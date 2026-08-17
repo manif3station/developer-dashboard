@@ -2715,7 +2715,7 @@ security verification guidance, then keep the focused web and SSL regressions
 green:
 
   rg -n "LWP::Simple|HTTP::Tiny|JSON::PP|capture_merged" bin lib t
-  rg -n "demo house|demo|demo|demo|demo|demo|demo|demo|demo|password=|dsn=" bin lib README doc t
+  rg -n "demo house|\\bdemo|demo|demo|demo|\\bdemo|demo|demo|demo|password=|dsn=" bin lib README doc t
   rg -n "X-Content-Type-Options|nosniff|Content-Security-Policy|X-Frame-Options|Referrer-Policy|SameSite=Strict|HttpOnly" lib doc SECURITY
   rg -n "Transient token URLs are disabled|_transient_url_tokens_allowed|verify_user|login_response|_session_cookie" lib/Developer/Dashboard/Web lib/Developer/Dashboard/Auth.pm
   rg -n "DBI->connect|\\$dbh->prepare\\(\\$sql\\)|table_info|column_info" bin/dashboard lib t
