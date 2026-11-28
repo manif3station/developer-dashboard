@@ -2344,7 +2344,17 @@ my $M7_END_REPEATING_PENDING = Developer::Dashboard::GoRoutine::go(
     sub { return; }, { every => 60 } );
 my $M7_END_REPEATING_FAILED = Developer::Dashboard::GoRoutine::go(
     sub { die "m7 end failed\n"; }, { every => 0.05 } );
-Developer::Dashboard::GoRoutine::pump(1);
+{
+    # Pump until the dying routine is failed: a single pump(1)
+    # is not enough on a slow Windows leg, where the 0.05s
+    # repeating trigger can take longer than one pump to fire
+    # and dispatch (re-proof #224, test 202).
+    my $deadline = time() + 5;
+    while ( time() < $deadline ) {
+        last if $M7_END_REPEATING_FAILED->status eq 'failed';
+        Developer::Dashboard::GoRoutine::pump(0.1);
+    }
+}
 is( $M7_END_REPEATING_PENDING->status, 'pending',
     'end drain: a repeating routine left pending stays pending until exit' );
 is( $M7_END_REPEATING_FAILED->status, 'failed',
@@ -2671,7 +2681,12 @@ sub _m7_fake_powershell_dir {
         $Win32::Process::M7_OPEN_MODE = 'ok';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($gone);
     }
-    kill 'TERM', $gone;
+    # Terminate through the product call, not builtin kill: on
+    # Windows builtin kill TERM never reaches a CreateProcess
+    # child, so the child stays alive and the reap below answers
+    # zero (re-proof #224, test 224; same cause as test 166,
+    # R198/R199).
+    Developer::Dashboard::GoRoutine::terminate_process( $gone, 'TERM' );
     {
         # Poll for the exit without reaping: reap_child inside
         # _waitpid_nonblocking is the one that reaps it.
