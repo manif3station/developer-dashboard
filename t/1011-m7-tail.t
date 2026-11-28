@@ -70,6 +70,11 @@ use Errno qw(EAGAIN);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
 use FindBin qw($Bin);
+# R202 (proof #222): IO::Select must load at the top of the file.
+# _m7_wait_readable calls IO::Select->new, and test 172 (block 3f)
+# calls it on Windows before the section-5 require at line 3255
+# runs, so the test process died with exit 255 after test 171.
+use IO::Select ();
 use Test::More;
 use Time::HiRes ();
 
