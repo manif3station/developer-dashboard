@@ -2231,16 +2231,22 @@ sub _m7_orphan_sender_entry {
     # triggers at all. pump(undef) returns zero progress, the
     # bounded fallback runs, and an alarm finishes the routine so
     # the wait ends instead of hanging.
-    my $h = Developer::Dashboard::GoRoutine::go( sub { return; }, { after => 60 } );
-    my $id = $h->{id};
-    Developer::Dashboard::GoRoutine::_ev_cancel($id);
-    local $SIG{ALRM} = sub {
-        Developer::Dashboard::GoRoutine::_finish_routine( $id, 'done' );
-    };
-    Time::HiRes::alarm(0.2);
-    Developer::Dashboard::GoRoutine::wait_all();
-    Time::HiRes::alarm(0);
-    is( $h->status, 'done', 'wait_all: a triggerless routine finished by a signal ends the wait' );
+    # Skipped on Windows: Time::HiRes::alarm is unimplemented on
+    # Windows, so the alarm never fires and wait_all never ends.
+    SKIP: {
+        skip 'wait_all by SIGALRM needs Time::HiRes::alarm, unimplemented on Windows', 1
+          if $^O eq 'MSWin32';
+        my $h = Developer::Dashboard::GoRoutine::go( sub { return; }, { after => 60 } );
+        my $id = $h->{id};
+        Developer::Dashboard::GoRoutine::_ev_cancel($id);
+        local $SIG{ALRM} = sub {
+            Developer::Dashboard::GoRoutine::_finish_routine( $id, 'done' );
+        };
+        Time::HiRes::alarm(0.2);
+        Developer::Dashboard::GoRoutine::wait_all();
+        Time::HiRes::alarm(0);
+        is( $h->status, 'done', 'wait_all: a triggerless routine finished by a signal ends the wait' );
+    }
 }
 
 {
