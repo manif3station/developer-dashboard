@@ -1469,9 +1469,36 @@ sub _run_streaming_command {
     my $stderr = '';
     my %target_for;
 
+    # On Windows the drain resolves the child pipes with
+    # Win32API::File::GetOsFHandle, and that call cannot resolve the pipes
+    # open3 creates: the drain returns 0 and the select fallback reads
+    # nothing (Windows select cannot see pipes), so the child's output
+    # arrives empty even though the child runs and exits 0. Create the
+    # pipes here instead, exactly as t/1009 proves the drain with, and
+    # hand the write ends to the child through open3's dup form, keeping
+    # the read ends for the drain. Off Windows open3 keeps creating the
+    # pipes, as before.
+    my ( $stdout_write, $stderr_write );
+    if ( $^O eq 'MSWin32' ) {
+        pipe( $stdout_handle, $stdout_write )
+          or die "Cannot pipe streaming stdout: $!\n";
+        pipe( $stderr_handle, $stderr_write )
+          or die "Cannot pipe streaming stderr: $!\n";
+    }
+
     my $launcher = sub {
         local @ENV{ keys %{$env} } = values %{$env} if $env;
-        $pid = open3( $stdin_handle, $stdout_handle, $stderr_handle, @{$command} );
+        if ( $^O eq 'MSWin32' ) {
+            $pid = open3(
+                $stdin_handle,
+                '>&' . fileno($stdout_write),
+                '>&' . fileno($stderr_write),
+                @{$command},
+            );
+        }
+        else {
+            $pid = open3( $stdin_handle, $stdout_handle, $stderr_handle, @{$command} );
+        }
     };
 
     if ( defined $cwd && $cwd ne '' ) {
@@ -1487,6 +1514,13 @@ sub _run_streaming_command {
     }
 
     close $stdin_handle;
+
+    # The child inherited the write ends through the dup form above, so
+    # close this process's copies now: while any write end stays open the
+    # read ends never see end of file and the drain polls until the
+    # deadline. On other platforms these are undef and nothing closes.
+    close $stdout_write if defined $stdout_write;
+    close $stderr_write if defined $stderr_write;
     %target_for = (
         fileno($stdout_handle) => \$stdout,
         fileno($stderr_handle) => \$stderr,
