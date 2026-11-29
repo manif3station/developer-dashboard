@@ -5373,7 +5373,9 @@ is( Developer::Dashboard::Collector::_normalize_log_text("a\n\n\n"), "a\n",
 
 # 10b: TimeUtils _now_iso8601, the negative-offset side. A POSIX zone
 # west of UTC makes localtime lag gmtime, so the sign is '-'.
-{
+SKIP: {
+    skip 'POSIX::tzset is not implemented on this Windows Perl', 1
+        if $^O eq 'MSWin32';
     local $ENV{TZ} = 'EST5';
     POSIX::tzset();
     my $m7_local = Developer::Dashboard::TimeUtils::_now_iso8601( tz => 'local' );
