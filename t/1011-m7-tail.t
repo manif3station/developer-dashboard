@@ -4394,15 +4394,20 @@ sub _m7_parse_windows_command_line {
 }
 
 {
-    # 6j. Diagnostic probe for the R216 extra newline (R216 Group 2):
-    # pins the byte step on Windows by reading the same child three
-    # ways. Each method spawns its own fresh child printing exactly
-    # "m7-out\n" (7 bytes), so the three byte counts are directly
+    # 6j. Diagnostic probe for the R216 extra newline (R216 Group 2,
+    # R217 Group 1): pins the byte step on Windows by reading the same
+    # child three ways. Each method spawns its own fresh child printing
+    # exactly "m7-out\n" (7 bytes), so the three byte counts are directly
     # comparable. The block always passes and only reports via diag;
     # it must never fail the proof. Skipped off Windows.
     #   sysread: raw pipe bytes, layers bypassed (what the drain sees).
     #   :crlf read: the PerlIO :crlf layer translates CRLF to LF.
     #   ReadFile: raw bytes straight from the OS handle via Win32::API.
+    # The spawn is the product's CreateProcessA spawn (R217): the open
+    # pipe spawn delivers no output on Windows (236: 0 bytes on all three
+    # methods), because open3's DO_SPAWN path never connects the child to
+    # the pipes (R211). _spawn_streaming_child hands the child inheritable
+    # pipe HANDLEs via STARTUPINFO, which is the proven spawn.
     my $m7_probe_child = [ $^X, '-e', 'print "m7-out\n";' ];
     my $m7_probe_show = sub {
         my ( $label, $bytes ) = @_;
@@ -4412,60 +4417,108 @@ sub _m7_parse_windows_command_line {
         $escaped =~ s/\n/\\n/g;
         diag "R216 probe $label: " . length($bytes) . " bytes: [$escaped]";
     };
+    my $m7_probe_spawn = sub {
+        my ($command) = @_;
+        my ( $out_r, $out_w, $err_r, $err_w, $in_r, $in_w );
+        pipe( $out_r, $out_w ) or return;
+        pipe( $err_r, $err_w ) or return;
+        pipe( $in_r, $in_w ) or return;
+        for my $h ( $out_r, $out_w, $err_r, $err_w, $in_r, $in_w ) {
+            binmode $h, ':raw';
+        }
+        for my $child_end ( $in_r, $out_w, $err_w ) {
+            $M7_SM->_make_stream_handle_inheritable($child_end) or return;
+        }
+        my $pid = eval {
+            $M7_SM->_spawn_streaming_child(
+                $in_r, $in_w, $out_r, $out_w, $err_r, $err_w, $command,
+            );
+        };
+        if ( !$pid ) {
+            diag "R216 probe: product spawn failed: $@";
+            return;
+        }
+        close $in_r;
+        close $in_w;
+        close $out_w;
+        close $err_w;
+        return ( $out_r, $err_r, $pid );
+    };
+    my $m7_probe_reap = sub {
+        my ( $out_r, $err_r, $pid ) = @_;
+        close $out_r if defined $out_r;
+        close $err_r if defined $err_r;
+        eval { Developer::Dashboard::GoRoutine::wait_process($pid); 1 }
+          if defined $pid;
+    };
     SKIP: {
         skip 'the R216 probe reads Windows pipe bytes, only meaningful on Windows', 3
           if $^O ne 'MSWin32';
         my $m7_probe_sys;
         {
-            open my $fh, '-|', @$m7_probe_child
-                or diag "R216 probe sysread: cannot spawn: $!";
-            if ($fh) {
+            my ( $out_r, $err_r, $pid ) = $m7_probe_spawn->($m7_probe_child);
+            if ($out_r) {
                 my $buf = '';
-                my $n = sysread( $fh, $buf, 100 );
-                $m7_probe_sys = $buf if defined $n;
-                close $fh;
+                while (1) {
+                    my $chunk = '';
+                    my $n = sysread( $out_r, $chunk, 100 );
+                    last if !defined $n || $n == 0;
+                    $buf .= $chunk;
+                }
+                $m7_probe_sys = $buf;
+                $m7_probe_reap->( $out_r, $err_r, $pid );
             }
         }
         $m7_probe_show->( 'sysread', $m7_probe_sys );
         ok( 1, 'section 6j: probe sysread reports the raw pipe bytes' );
         my $m7_probe_crlf;
         {
-            open my $fh, '-|', @$m7_probe_child
-                or diag "R216 probe :crlf: cannot spawn: $!";
-            if ($fh) {
-                binmode $fh, ':crlf';
+            my ( $out_r, $err_r, $pid ) = $m7_probe_spawn->($m7_probe_child);
+            if ($out_r) {
+                binmode $out_r, ':crlf';
                 my $buf = '';
-                my $n = read( $fh, $buf, 100 );
-                $m7_probe_crlf = $buf if defined $n;
-                close $fh;
+                while (1) {
+                    my $chunk = '';
+                    my $n = read( $out_r, $chunk, 100 );
+                    last if !defined $n || $n == 0;
+                    $buf .= $chunk;
+                }
+                $m7_probe_crlf = $buf;
+                $m7_probe_reap->( $out_r, $err_r, $pid );
             }
         }
         $m7_probe_show->( ':crlf read', $m7_probe_crlf );
         ok( 1, 'section 6j: probe :crlf read reports the layered bytes' );
         my $m7_probe_rf;
         {
-            open my $fh, '-|', @$m7_probe_child
-                or diag "R216 probe ReadFile: cannot spawn: $!";
-            if ($fh) {
+            my ( $out_r, $err_r, $pid ) = $m7_probe_spawn->($m7_probe_child);
+            if ($out_r) {
                 eval {
                     require Win32::API;
                     require Win32API::File;
                     my $readfile = Win32::API->new(
                         'kernel32', 'ReadFile', 'PPLPP', 'I' );
-                    my $h = Win32API::File::GetOsFHandle($fh);
+                    my $h = Win32API::File::GetOsFHandle($out_r);
                     if ( $readfile && defined $h && $h ) {
-                        my $buf = "\0" x 100;
-                        my $read = pack( 'L', 0 );
-                        $readfile->Call( $h, $buf, 100, $read, 0 );
-                        my ($n) = unpack( 'L', $read );
-                        $m7_probe_rf = substr( $buf, 0, $n ) if $n;
+                        my $buf = '';
+                        while (1) {
+                            my $chunk = "\0" x 100;
+                            my $read = pack( 'L', 0 );
+                            my $ok
+                              = $readfile->Call( $h, $chunk, 100, $read, 0 );
+                            last if !$ok;
+                            my ($n) = unpack( 'L', $read );
+                            last if !$n;
+                            $buf .= substr( $chunk, 0, $n );
+                        }
+                        $m7_probe_rf = $buf;
                     }
                     else {
                         diag 'R216 probe ReadFile: no handle or no ReadFile';
                     }
                     1;
                 } or diag "R216 probe ReadFile: $@";
-                close $fh;
+                $m7_probe_reap->( $out_r, $err_r, $pid );
             }
         }
         $m7_probe_show->( 'ReadFile', $m7_probe_rf );
