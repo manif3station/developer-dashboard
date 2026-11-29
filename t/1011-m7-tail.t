@@ -6993,9 +6993,20 @@ SKIP: {
     my $m7_tmp = tempdir( CLEANUP => 1 );
     my $m7_bin = File::Spec->catdir( $m7_tmp, 'bin' );
     File::Path::make_path($m7_bin) or die "Unable to make $m7_bin: $!";
-    my $m7_docker = File::Spec->catfile( $m7_bin, 'docker' );
+    # R227: on real Windows the fake must be a .bat file, an
+    # extensionless shell script never runs there (re-proof 242).
+    my $m7_docker = File::Spec->catfile( $m7_bin, $^O eq 'MSWin32' ? 'docker.bat' : 'docker' );
     open my $m7_w, '>', $m7_docker or die "Unable to write $m7_docker: $!";
-    print {$m7_w} "#!/bin/sh\nprintf 'services:\\n  web:\\n    image: m7-test\\n'\nexit 0\n";
+    if ( $^O eq 'MSWin32' ) {
+        print {$m7_w} "\@echo off\n";
+        print {$m7_w} "echo services:\n";
+        print {$m7_w} "echo   web:\n";
+        print {$m7_w} "echo     image: m7-test\n";
+        print {$m7_w} "exit /b 0\n";
+    }
+    else {
+        print {$m7_w} "#!/bin/sh\nprintf 'services:\\n  web:\\n    image: m7-test\\n'\nexit 0\n";
+    }
     close $m7_w or die "Unable to close: $!";
     chmod 0755, $m7_docker or die "Unable to chmod $m7_docker: $!";
     my $m7_base = File::Spec->catfile( $m7_tmp, 'compose.yml' );
@@ -7020,7 +7031,9 @@ SKIP: {
         modes         => [],
         env           => {},
     };
-    local $ENV{PATH} = "$m7_bin:$ENV{PATH}";
+    # R227: join with $Config{path_sep}, a hardcoded colon is not a
+    # PATH separator on Windows, so the fake bin is never searched.
+    local $ENV{PATH} = join $Config{path_sep}, $m7_bin, $ENV{PATH};
     my $m7_orig_tempfile = \&File::Temp::tempfile;
     local *File::Temp::tempfile = sub {
         die "m7-tempfile-fail\n" if defined $_[0] && $_[0] =~ /merged-compose/;
