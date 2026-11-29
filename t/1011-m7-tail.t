@@ -7013,13 +7013,42 @@ require Developer::Dashboard::Prompt;
     # 14a4. C 501 l&&!r: with every file descriptor held, the shebang
     # open fails while -f still passes, so _command_exec dies after
     # the raw exec returns false.
+    # R206 (proof #226): the exhaustion loop was unbounded. On a
+    # high-limit Linux leg it holds over a million fds with no test
+    # output and trips the 3-minute fail-safe. The soft limit is
+    # lowered to 128 through the setrlimit syscall first (Linux
+    # numbers only, same pattern as section 9d), so the loop exhausts
+    # fast on any leg. The limit is restored before the assertion.
+    # The loop is also capped at 10000 holds, so it can never hang
+    # even if the limit does not move.
     my $m7_tmp = tempdir( CLEANUP => 1 );
     my $m7_cmd = File::Spec->catfile( $m7_tmp, 'm7-cmd.txt' );
     open my $m7_w, '>', $m7_cmd or die "Unable to write $m7_cmd: $!";
     print {$m7_w} "hello\n";
     close $m7_w or die "Unable to close: $!";
+    my ( $m7_rl_soft, $m7_rl_hard, $m7_rl_set, $m7_rl_lowered );
+    if ( $^O eq 'linux' ) {
+        my $m7_rl_get;
+        ( $m7_rl_get, $m7_rl_set ) = $Config{archname} =~ /aarch64/ ? ( 163, 164 )
+          : $Config{archname} =~ /x86_64/ ? ( 97, 160 ) : ( undef, undef );
+        if ( defined $m7_rl_get ) {
+            my $m7_rl_buf = pack( 'Q Q', 0, 0 );
+            if ( syscall( $m7_rl_get, 7, $m7_rl_buf ) == 0 ) {
+                ( $m7_rl_soft, $m7_rl_hard ) = unpack( 'Q Q', $m7_rl_buf );
+                if ( $m7_rl_soft > 256 ) {
+                    if ( syscall( $m7_rl_set, 7, pack( 'Q Q', 128, $m7_rl_hard ) ) == 0 ) {
+                        my $m7_rl_check = pack( 'Q Q', 0, 0 );
+                        if ( syscall( $m7_rl_get, 7, $m7_rl_check ) == 0 ) {
+                            my ($m7_rl_now) = unpack( 'Q', $m7_rl_check );
+                            $m7_rl_lowered = 1 if $m7_rl_now == 128;
+                        }
+                    }
+                }
+            }
+        }
+    }
     my @m7_held;
-    while (1) {
+    while ( @m7_held < 10000 ) {
         my $m7_ok = open my $m7_fh, '<', '/dev/null';
         last if !$m7_ok;
         push @m7_held, $m7_fh;
@@ -7031,6 +7060,10 @@ require Developer::Dashboard::Prompt;
         $m7_died = eval { Developer::Dashboard::CLI::OpenFile::_command_exec($m7_cmd); 1 } ? '' : $@;
     }
     close $_ for @m7_held;
+    @m7_held = ();
+    if ($m7_rl_lowered) {
+        syscall( $m7_rl_set, 7, pack( 'Q Q', $m7_rl_soft, $m7_rl_hard ) );
+    }
     like( $m7_died, qr/Unable to run command/,
         'section 14: a command with no readable shebang dies instead of exiting' );
 }
