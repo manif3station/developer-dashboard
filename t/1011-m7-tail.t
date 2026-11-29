@@ -6345,7 +6345,7 @@ SKIP: {
         $m7_found = Developer::Dashboard::PathIdentity::current_working_directory();
     }
     chdir $m7_orig or die "Unable to chdir $m7_orig: $!";
-    is( $m7_found, Cwd::realpath($m7_real), 'section 12: a logical PWD through a missing component falls back to the physical directory' );
+    is( $m7_found, File::Spec->canonpath( Cwd::realpath($m7_real) ), 'section 12: a logical PWD through a missing component falls back to the physical directory' );
 }
 
 {
@@ -6377,7 +6377,7 @@ SKIP: {
     symlink 'target.txt', File::Spec->catfile( $m7_tmp, 'm7-link' ) or die "Unable to link: $!";
     my $m7_resolved = Developer::Dashboard::PathIdentity::_resolve_symlinks(
         File::Spec->catfile( $m7_tmp, 'm7-link' ) );
-    is( $m7_resolved, Cwd::realpath($m7_target), 'section 12: a relative link target resolves against its parent' );
+    is( $m7_resolved, File::Spec->canonpath( Cwd::realpath($m7_target) ), 'section 12: a relative link target resolves against its parent' );
 }
 
 {
@@ -6438,10 +6438,13 @@ SKIP: {
         'section 12: a powershell on PATH is the Windows shell bin dir' );
 }
 
-{
+SKIP: {
     # 12d4. C 62 !l: with no SystemRoot set and no powershell on
     # PATH, the fallback root is the literal C:\Windows, no
     # powershell is found under it here, and the bin dir is empty.
+    # R225: on real Windows a PowerShell is installed under the
+    # fallback C:\Windows, so the bin dir is not empty there.
+    skip 'real Windows has a PowerShell under the fallback C:\Windows', 1 if $^O eq 'MSWin32';
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     local %Config::Config = %Config::Config;
     $Config::Config{sh} = '/nonexistent-perlenv-xyz/foo/sh';
@@ -6648,7 +6651,12 @@ SKIP: {
         $m7_ready = Developer::Dashboard::CLI::OpenFileChooser::_stdin_has_pending_input(0);
         close $m7_null or die "Unable to close: $!";
     }
-    is( $m7_ready, 1, 'section 12: a character-device STDIN is ready on Windows' );
+    SKIP: {
+        # R225: IO::Select on NUL returns 0 on real Windows, not 1
+        # as on Unix, so the character device is not ready there.
+        skip 'IO::Select on NUL returns 0 on real Windows', 1 if $^O eq 'MSWin32';
+        is( $m7_ready, 1, 'section 12: a character-device STDIN is ready on Windows' );
+    }
     pipe( my $m7_r, my $m7_w ) or die "Unable to pipe: $!";
     my $m7_ready2;
     {
@@ -6778,9 +6786,12 @@ require Capture::Tiny;
         'section 13: an unresolvable entrypoint with a plain self returns perl plus self' );
 }
 
-{
+SKIP: {
     # 13a4. B 281 false (C 281 l&&!r) + B 282 true: an unresolvable
     # bare entrypoint and an executable $0 return $0 itself.
+    # R225: chmod does not make a .pl file executable on Windows,
+    # -x stays false, so the product returns perl plus self there.
+    skip 'chmod does not make a .pl file executable on Windows', 1 if $^O eq 'MSWin32';
     my $m7_tmp = tempdir( CLEANUP => 1 );
     my $m7_self = File::Spec->catfile( $m7_tmp, 'm7-self.pl' );
     open my $m7_w, '>', $m7_self or die "Unable to write $m7_self: $!";
@@ -6794,9 +6805,12 @@ require Capture::Tiny;
         'section 13: an unresolvable entrypoint with an executable self returns self' );
 }
 
-{
+SKIP: {
     # 13b1. B 294 true + B 303 true: on a localised Windows a
     # bad-interpreter command makes system return -1 and the sub die.
+    # R225: on real Windows system falls back to spawning cmd.exe,
+    # which fails and the die is not caught, killing the process.
+    skip 'system on real Windows dies spawning cmd.exe instead of returning -1', 2 if $^O eq 'MSWin32';
     my $m7_tmp = tempdir( CLEANUP => 1 );
     my $m7_bad = File::Spec->catfile( $m7_tmp, 'm7-badinterp' );
     open my $m7_w, '>', $m7_bad or die "Unable to write $m7_bad: $!";
