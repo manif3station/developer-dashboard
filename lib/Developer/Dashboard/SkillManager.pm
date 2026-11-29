@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.31';
 
+use Config ();
 use Cwd qw(realpath);
 use File::Copy qw(copy);
 use File::Path qw(make_path remove_tree);
@@ -1669,66 +1670,139 @@ sub _make_stream_handle_inheritable {
     return 1;
 }
 
+# _windows_command_line($command)
+# Builds one Windows command line string from an argv array reference,
+# with the standard MSVC quoting rules, exactly as GoRoutine's
+# dd_windows_command_line does in C: an argument is quoted when it is
+# empty or contains a space, tab, newline, vertical tab or double quote;
+# a backslash before a double quote is doubled with the quote escaped,
+# and trailing backslashes inside quotes are doubled before the closing
+# quote. Input: command array reference. Output: command line string.
+sub _windows_command_line {
+    my ( $self, $command ) = @_;
+    my @parts;
+    for my $arg ( @{$command} ) {
+        my $quote = $arg eq '' || $arg =~ /[ \t\n\v"]/;
+        my $out = '';
+        $out .= '"' if $quote;
+        my $slashes = 0;
+        for my $ch ( split //, $arg ) {
+            if ( $ch eq '\\' ) {
+                $slashes++;
+                next;
+            }
+            if ( $ch eq '"' ) {
+                $out .= '\\' x ( $slashes * 2 );
+                $out .= '\\"';
+                $slashes = 0;
+                next;
+            }
+            $out .= '\\' x $slashes;
+            $slashes = 0;
+            $out .= $ch;
+        }
+        if ($quote) {
+            $out .= '\\' x ( $slashes * 2 );
+            $out .= '"';
+        }
+        else {
+            $out .= '\\' x $slashes;
+        }
+        push @parts, $out;
+    }
+    return join( ' ', @parts );
+}
+
 # _spawn_streaming_child($stdin_read, $stdin_write, $stdout_handle, $stdout_write, $stderr_handle, $stderr_write, $command)
 # Spawns one streaming child on Windows with its standard handles connected
-# to the given CRT-backed pipe ends, without IPC::Open3. open3's DO_SPAWN
-# path redirects the parent's standard handles and spawns with system
-# P_NOWAIT, but the child never receives the pipes (R211), so this does
-# the same redirect and then spawns through GoRoutine, the project's
-# sanctioned process API (t/246 forbids a direct fork in lib): the child
-# inherits the parent's current standard handles, so they must point at
-# the pipes at spawn time, and the pipe ends were made inheritable first.
-# No standard handle option is passed, so the child keeps the redirected
-# handles instead of a file: on Windows the native spawn hands the child
-# the parent's Win32 standard handles, on POSIX it inherits the parent's
-# descriptors. Input: the six pipe ends and the command array reference.
-# Output: child process id integer. The caller closes its own copies of
-# the pipe ends after the spawn, exactly as for open3, and collects the
-# child with GoRoutine wait_process, because waitpid cannot see a
-# GoRoutine child on Windows.
+# to the given CRT-backed pipe ends, with Win32::API CreateProcessA (R214).
+# The fdopen redirect plus GoRoutine spawn (R211) connects the child through
+# the parent's standard handles, and the child CRT creates new fds for the
+# inherited HANDLEs defaulting to O_TEXT, so the child's output gains an
+# extra trailing newline (R213 Group 3, 232 and 233). CreateProcessA hands
+# the raw pipe HANDLEs to the child directly in STARTUPINFO with
+# STARTF_USESTDHANDLES, with no parent standard handle redirect, so the
+# child side is the only side that touches the pipes. The handles were made
+# inheritable by the caller, and bInheritHandles is true. The child is
+# registered with GoRoutine _keep_spawn_handle so the GoRoutine wait and
+# termination API works, and the PROCESS_INFORMATION handles are closed
+# after registering. No binmode is set here: the R212 parent-side binmode
+# is proven not to reach the child's fds. Input: the six pipe ends and the
+# command array reference. Output: child process id integer. The caller
+# closes its own copies of the pipe ends after the spawn, exactly as for
+# open3, and collects the child with GoRoutine wait_process, because
+# waitpid cannot see a GoRoutine child on Windows.
 sub _spawn_streaming_child {
     my ( $self, $stdin_read, $stdin_write, $stdout_handle, $stdout_write,
         $stderr_handle, $stderr_write, $command ) = @_;
 
-    # Save the parent's standard handles, then point them at the pipe
-    # ends: stdin reads from the stdin pipe, stdout and stderr write to
-    # their pipes. The child inherits these three descriptors at spawn.
-    my @saved;
-    for my $redirect (
-        [ \*STDIN,  '<', $stdin_read ],
-        [ \*STDOUT, '>', $stdout_write ],
-        [ \*STDERR, '>', $stderr_write ],
-      )
-    {
-        my ( $handle, $mode, $target ) = @{$redirect};
-        my $saved = IO::Handle->new_from_fd( $handle, $mode );
-        die "Cannot save a standard handle for a streaming child\n" if !defined $saved;
-        push @saved, [ $handle, $mode, $saved ];
-        $handle->fdopen( fileno($target), $mode )
-          or die "Cannot redirect a standard handle for a streaming child\n";
+    # Resolve the raw Win32 HANDLEs for the three child ends. The caller
+    # made them inheritable already, so CreateProcessA with
+    # bInheritHandles true duplicates them into the child.
+    require Win32API::File;
+    require Win32::API;
+    my $h_in = Win32API::File::GetOsFHandle($stdin_read);
+    die "Could not resolve a Win32 HANDLE for streaming stdin\n" if !defined $h_in;
+    my $h_out = Win32API::File::GetOsFHandle($stdout_write);
+    die "Could not resolve a Win32 HANDLE for streaming stdout\n" if !defined $h_out;
+    my $h_err = Win32API::File::GetOsFHandle($stderr_write);
+    die "Could not resolve a Win32 HANDLE for streaming stderr\n" if !defined $h_err;
+
+    my $cmdline = $self->_windows_command_line($command);
+
+    # Build the STARTUPINFO struct with the raw pipe HANDLEs, and a blank
+    # PROCESS_INFORMATION struct for CreateProcessA to fill. The handle
+    # fields are the last three pointer-sized fields of STARTUPINFO, so
+    # their offsets depend on the pointer size: 64-bit packs them at 80,
+    # 88 and 96 in a 104-byte struct, 32-bit at 56, 60 and 64 in a
+    # 68-byte struct.
+    my $ptrsize = $Config::Config{ptrsize} || 8;
+    my ( $startup, $procinfo );
+    if ( $ptrsize == 8 ) {
+        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q',
+            104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err );
+        $procinfo = "\0" x 24;
+    }
+    else {
+        $startup = pack( 'L L L L L L L L L L L L S S L L L L',
+            68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err );
+        $procinfo = "\0" x 16;
     }
 
-    # Spawn, then restore the parent's standard handles whatever happened:
-    # a parent left writing into the pipes would corrupt every later read.
-    my $pid;
-    my $error;
-    my $spawned = eval {
-        require Developer::Dashboard::GoRoutine;
-        $pid = Developer::Dashboard::GoRoutine::spawn( $command, {} );
-        die "Cannot spawn a streaming command\n" if !$pid;
-        1;
-    };
-    $error = $@ if !$spawned;
+    my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
+    die "Could not import CreateProcessA from kernel32\n" if !defined $create;
+    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'P', 'I' );
+    die "Could not import CloseHandle from kernel32\n" if !defined $close;
 
-    for my $entry ( reverse @saved ) {
-        my ( $handle, $mode, $saved ) = @{$entry};
-        $handle->fdopen( $saved, $mode );
-    }
-    for my $entry (@saved) {
-        $entry->[2]->close;
+    # CREATE_NO_WINDOW (0x08000000), matching GoRoutine's spawn: the
+    # child runs with no console window, and the parent's current
+    # directory is inherited (the caller chdirs before the spawn).
+    my $ok = $create->Call( undef, $cmdline, undef, undef, 1, 0x08000000,
+        undef, undef, $startup, $procinfo );
+    if ( !$ok ) {
+        my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+        my $code = defined $get_error ? $get_error->Call() : 0;
+        die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n";
     }
 
-    die $error if $error;
+    # Read the child pid and the two handles out of PROCESS_INFORMATION,
+    # register the child with GoRoutine so the wait and termination API
+    # works, then close the PROCESS_INFORMATION handles: GoRoutine keeps
+    # its own handle opened by pid, so these are duplicates.
+    my ( $h_process, $h_thread, $pid );
+    if ( $ptrsize == 8 ) {
+        ( $h_process, $h_thread, $pid ) = unpack( 'Q Q L L', $procinfo );
+    }
+    else {
+        ( $h_process, $h_thread, $pid ) = unpack( 'L L L L', $procinfo );
+    }
+    die "CreateProcessA returned no child process id\n" if !$pid;
+    require Developer::Dashboard::GoRoutine;
+    Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
+    $close->Call($h_process);
+    $close->Call($h_thread);
     return $pid;
 }
 
