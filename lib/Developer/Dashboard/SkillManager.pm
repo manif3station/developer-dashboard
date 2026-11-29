@@ -13,6 +13,7 @@ use File::Basename qw(basename dirname);
 use File::Find qw(find);
 use File::Temp qw(tempdir);
 use Capture::Tiny qw(capture);
+use IO::Handle ();
 use IO::Select;
 use IPC::Open3;
 use JSON::XS qw(decode_json encode_json);
@@ -1474,26 +1475,40 @@ sub _run_streaming_command {
     # open3 creates: the drain returns 0 and the select fallback reads
     # nothing (Windows select cannot see pipes), so the child's output
     # arrives empty even though the child runs and exits 0. Create the
-    # pipes here instead, exactly as t/1009 proves the drain with, and
-    # hand the write ends to the child through open3's dup form, keeping
-    # the read ends for the drain. Off Windows open3 keeps creating the
+    # pipes here instead, exactly as t/1009 proves the drain with, keeping
+    # the read ends for the drain. The child is connected to them by
+    # _spawn_streaming_child, not by open3: open3's DO_SPAWN path never
+    # connects the child to the pipes (R211), so the dup form is gone.
+    # The three ends the child needs are made inheritable first: a pipe
+    # end Perl creates is not inherited by a spawned child, so without
+    # this the child runs and exits 0 with its output reaching nothing,
+    # which is the empty drain 231 showed. Only those three ends are
+    # flagged; the read ends and the stdin write end stay non-inheritable,
+    # so the child cannot hold them open and the read ends still see end
+    # of file when the child exits. Off Windows open3 keeps creating the
     # pipes, as before.
-    my ( $stdout_write, $stderr_write );
+    my ( $stdout_write, $stderr_write, $stdin_read, $stdin_write );
     if ( $^O eq 'MSWin32' ) {
         pipe( $stdout_handle, $stdout_write )
           or die "Cannot pipe streaming stdout: $!\n";
         pipe( $stderr_handle, $stderr_write )
           or die "Cannot pipe streaming stderr: $!\n";
+        pipe( $stdin_read, $stdin_write )
+          or die "Cannot pipe streaming stdin: $!\n";
+        for my $child_end ( $stdin_read, $stdout_write, $stderr_write ) {
+            $self->_make_stream_handle_inheritable($child_end)
+              or die "Cannot make a streaming pipe inheritable by the child\n";
+        }
     }
 
     my $launcher = sub {
         local @ENV{ keys %{$env} } = values %{$env} if $env;
         if ( $^O eq 'MSWin32' ) {
-            $pid = open3(
-                $stdin_handle,
-                '>&' . fileno($stdout_write),
-                '>&' . fileno($stderr_write),
-                @{$command},
+            $pid = $self->_spawn_streaming_child(
+                $stdin_read,  $stdin_write,
+                $stdout_handle, $stdout_write,
+                $stderr_handle, $stderr_write,
+                $command,
             );
         }
         else {
@@ -1513,9 +1528,15 @@ sub _run_streaming_command {
         $launcher->();
     }
 
-    close $stdin_handle;
+    if ( $^O eq 'MSWin32' ) {
+        close $stdin_read;
+        close $stdin_write;
+    }
+    else {
+        close $stdin_handle;
+    }
 
-    # The child inherited the write ends through the dup form above, so
+    # The child inherited the write ends through the spawn above, so
     # close this process's copies now: while any write end stays open the
     # read ends never see end of file and the drain polls until the
     # deadline. On other platforms these are undef and nothing closes.
@@ -1569,7 +1590,19 @@ sub _run_streaming_command {
                 }
             }
         }
-        waitpid $pid, 0;
+        if ( $^O eq 'MSWin32' ) {
+            # The child was spawned through GoRoutine, and waitpid cannot
+            # see a GoRoutine child on Windows, so collect its exit code
+            # with wait_process, which also releases the kept handle.
+            # Report it through $? as a wait status, so the return below
+            # reads it the same way waitpid leaves it on other platforms.
+            require Developer::Dashboard::GoRoutine;
+            my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
+            $? = $code << 8;
+        }
+        else {
+            waitpid $pid, 0;
+        }
     };
 
     if ($timeout_ms) {
@@ -1595,15 +1628,134 @@ sub _run_streaming_command {
     };
 }
 
+# _make_stream_handle_inheritable($fh)
+# Marks one pipe handle inheritable by a spawned child on Windows, so a
+# child spawned with the parent's standard handles redirected onto it
+# actually receives it. A pipe end Perl creates is not inherited by a
+# spawned child, which is why the R211 drain came back empty: the child
+# ran and exited 0 while its output reached nothing. The flag is set on
+# the real Win32 HANDLE behind the filehandle, taken from GetOsFHandle,
+# with SetHandleInformation from kernel32. Input: one pipe filehandle.
+# Output: true when the handle is now inheritable, false when the Windows
+# primitive was unavailable or the call failed, in which case the caller
+# fails loudly instead of silently returning empty output.
+sub _make_stream_handle_inheritable {
+    my ( $self, $fh ) = @_;
+    return 0 if !defined $fh || !defined fileno($fh);
+    my $made = eval {
+        require Win32API::File;
+        require Win32::API;
+        my $handle = Win32API::File::GetOsFHandle($fh);
+        die "Could not resolve a Win32 HANDLE for a streaming pipe\n" if !defined $handle;
+        my $set = Win32::API->new( 'kernel32', 'SetHandleInformation', 'QII', 'I' );
+        die "Could not import SetHandleInformation from kernel32\n" if !defined $set;
+        $set->Call( $handle, 1, 1 ) ? 1 : 0;
+    };
+    return 0 if !$made;
+    return 1;
+}
+
+# _spawn_streaming_child($stdin_read, $stdin_write, $stdout_handle, $stdout_write, $stderr_handle, $stderr_write, $command)
+# Spawns one streaming child on Windows with its standard handles connected
+# to the given CRT-backed pipe ends, without IPC::Open3. open3's DO_SPAWN
+# path redirects the parent's standard handles and spawns with system
+# P_NOWAIT, but the child never receives the pipes (R211), so this does
+# the same redirect and then spawns through GoRoutine, the project's
+# sanctioned process API (t/246 forbids a direct fork in lib): the child
+# inherits the parent's current standard handles, so they must point at
+# the pipes at spawn time, and the pipe ends were made inheritable first.
+# No standard handle option is passed, so the child keeps the redirected
+# handles instead of a file: on Windows the native spawn hands the child
+# the parent's Win32 standard handles, on POSIX it inherits the parent's
+# descriptors. Input: the six pipe ends and the command array reference.
+# Output: child process id integer. The caller closes its own copies of
+# the pipe ends after the spawn, exactly as for open3, and collects the
+# child with GoRoutine wait_process, because waitpid cannot see a
+# GoRoutine child on Windows.
+sub _spawn_streaming_child {
+    my ( $self, $stdin_read, $stdin_write, $stdout_handle, $stdout_write,
+        $stderr_handle, $stderr_write, $command ) = @_;
+
+    # Save the parent's standard handles, then point them at the pipe
+    # ends: stdin reads from the stdin pipe, stdout and stderr write to
+    # their pipes. The child inherits these three descriptors at spawn.
+    my @saved;
+    for my $redirect (
+        [ \*STDIN,  '<', $stdin_read ],
+        [ \*STDOUT, '>', $stdout_write ],
+        [ \*STDERR, '>', $stderr_write ],
+      )
+    {
+        my ( $handle, $mode, $target ) = @{$redirect};
+        my $saved = IO::Handle->new_from_fd( $handle, $mode );
+        die "Cannot save a standard handle for a streaming child\n" if !defined $saved;
+        push @saved, [ $handle, $mode, $saved ];
+        $handle->fdopen( fileno($target), $mode )
+          or die "Cannot redirect a standard handle for a streaming child\n";
+    }
+
+    # Spawn, then restore the parent's standard handles whatever happened:
+    # a parent left writing into the pipes would corrupt every later read.
+    my $pid;
+    my $error;
+    my $spawned = eval {
+        require Developer::Dashboard::GoRoutine;
+        $pid = Developer::Dashboard::GoRoutine::spawn( $command, {} );
+        die "Cannot spawn a streaming command\n" if !$pid;
+        1;
+    };
+    $error = $@ if !$spawned;
+
+    for my $entry ( reverse @saved ) {
+        my ( $handle, $mode, $saved ) = @{$entry};
+        $handle->fdopen( $saved, $mode );
+    }
+    for my $entry (@saved) {
+        $entry->[2]->close;
+    }
+
+    die $error if $error;
+    return $pid;
+}
+
 # _terminate_streaming_command($pid)
 # Terminates a timed-out _run_streaming_command child with a bounded
 # TERM-then-KILL sequence, matching this project's established
-# CollectorRunner::_terminate_command_process discipline.
+# CollectorRunner::_terminate_command_process discipline. A GoRoutine
+# child is terminated and collected through the GoRoutine API instead:
+# waitpid cannot see a GoRoutine child on Windows, so the kill and wait
+# below would leave it running and unreaped there.
 # Input: direct command child pid integer.
 # Output: true value after bounded TERM/KILL cleanup or a no-op skip.
 sub _terminate_streaming_command {
     my ( $self, $pid ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+
+    my $is_goroutine = eval {
+        require Developer::Dashboard::GoRoutine;
+        Developer::Dashboard::GoRoutine::is_spawn_child($pid) ? 1 : 0;
+    };
+    if ($is_goroutine) {
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
+        my $reaped = 0;
+        for ( 1 .. 20 ) {
+            if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+                $reaped = 1;
+                last;
+            }
+            select( undef, undef, undef, 0.01 );
+        }
+        if ( !$reaped ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        }
+        # Collect it here: on a timeout the read loop's reap is skipped
+        # when the alarm fires, so this is the single collection. The
+        # exit code is discarded, the caller reports a timeout instead.
+        # A child already collected elsewhere makes wait_process fail,
+        # which is not an error here, so ignore it.
+        eval { Developer::Dashboard::GoRoutine::wait_process($pid); 1 };
+        return 1;
+    }
 
     kill 'TERM', $pid;
     my $reaped = 0;
