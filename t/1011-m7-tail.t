@@ -641,6 +641,31 @@ sub _make_executable {
     is( $argv[1], $py, 'argv for path: non-shell shebang falls through to the extension chain' );
 }
 
+# _command_exec on simulated Windows (R232, OpenFile 501): an
+# extensionless file with a sh shebang is routed through the POSIX
+# shell. On the macOS cover run the shebang open never ran there
+# because no extensionless shebang file was exercised; mock
+# _exec_raw so the command is captured instead of executed.
+{
+    require Developer::Dashboard::CLI::OpenFile;
+    my $dir = tempdir( CLEANUP => 1 );
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    my $script = File::Spec->catfile( $dir, 'runme' );
+    _make_executable( $script, "#!/bin/sh\necho hi\n" );
+    my @m7_captured;
+    {
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CLI::OpenFile::_exec_raw = sub {
+            @m7_captured = @_;
+            return;
+        };
+        eval { Developer::Dashboard::CLI::OpenFile::_command_exec($script); 1; };
+        like( $@, qr/Unable to run command/, 'command_exec macOS: a mocked exec falls through to the die' );
+    }
+    is( $m7_captured[1], $script, 'command_exec macOS: an extensionless sh shebang routes the script as the shell argument' );
+    like( $m7_captured[0], qr/sh(?:\.exe)?\z/, 'command_exec macOS: an extensionless sh shebang routes through a sh binary' );
+}
+
 # _git_for_windows_roots: the same root reached twice (lines
 # 788, 792) - once from the git on PATH, once from ProgramFiles.
 # And the empty-parts cell (line 786): a bare 'git' found through
@@ -1204,6 +1229,71 @@ sub _m7_read_file {
     _m7_kill_child($three);
 }
 
+# --- _managed_ajax_processes on macOS (R232, lines 653-668) ------------
+# macOS has no procfs, so _procfs_available is 0 there and the
+# second loop never runs: lines 653, 658-661, 663, 665, 666 and
+# 668 are uncovered on macOS while the same suite covers them on
+# Linux. Mock the procfs gate and the marker and title readers so
+# the second loop runs on every leg, with fabricated rows only
+# (no live process is needed: the readers are mocked, and
+# _proc_owned_by_current_user trusts a matching uid). The first
+# loop matches only the 'd2 ajax:' prefix row; the second loop
+# adds the two marked rows whose titles cannot be read, skips the
+# row with no singleton, the row whose runtime root disagrees,
+# the row with an empty runtime root, and the row with no runtime
+# root at all.
+{
+    my $root = $M7_MANAGER->{paths}->state_root;
+    my %marker = (
+        '1001:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => $root,
+        '1001:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'alpha',
+        '1002:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => $root,
+        '1002:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'beta',
+        '1003:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => $root,
+        '1003:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'gamma',
+        '1004:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => $root,
+        '1005:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => 'other-root',
+        '1005:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'delta',
+        '1006:DEVELOPER_DASHBOARD_RUNTIME_ROOT' => q{},
+        '1006:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'epsilon',
+        '1007:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'zeta',
+    );
+    my %title = (
+        1002 => undef,
+        1003 => q{},
+    );
+    my @rows = (
+        { pid => 1001, uid => $<, args => 'd2 ajax: singleton' },
+        { pid => 1002, uid => $<, args => 'perl sleep-two.pl' },
+        { pid => 1003, uid => $<, args => 'perl sleep-three.pl' },
+        { pid => 1004, uid => $<, args => 'perl sleep-four.pl' },
+        { pid => 1005, uid => $<, args => 'perl sleep-five.pl' },
+        { pid => 1006, uid => $<, args => 'perl sleep-six.pl' },
+        { pid => 1007, uid => $<, args => 'perl sleep-seven.pl' },
+    );
+    my @found;
+    {
+        no warnings qw(redefine);
+        local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            my ( $self, $pid, $key ) = @_;
+            return $marker{"$pid:$key"};
+        };
+        local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
+            my ( $self, $pid ) = @_;
+            return $title{$pid} if exists $title{$pid};
+            return 'real title';
+        };
+        @found = $M7_MANAGER->_managed_ajax_processes( \@rows );
+    }
+    is( scalar(@found), 3, 'ajax processes macOS: the mocked procfs scan finds three' );
+    is_deeply( [ map { $_->{pid} } @found ], [ 1001, 1002, 1003 ],
+        'ajax processes macOS: the prefix row and the two marked rows are found' );
+    is_deeply( [ map { $_->{args} } @found ],
+        [ 'd2 ajax: singleton', 'perl sleep-two.pl', 'perl sleep-three.pl' ],
+        'ajax processes macOS: an unreadable or empty title falls back to the scanned args' );
+}
+
 # --- _windows_process_tree_rows (lines 2236-2253) ----------------------
 # _powershell_command returns "" on Unix even simulated, so the
 # empty-powershell side is reached by pointing PATH at an empty
@@ -1255,6 +1345,49 @@ sub _m7_read_file {
         'started not before: a non-numeric parent start proves nothing' );
     is( Developer::Dashboard::RuntimeManager::_process_started_not_before( '123', '122' ), 1,
         'started not before: a child starting after its parent counts' );
+}
+
+# --- _windows_process_tree_rows on macOS (R232, lines 2250, 2253) -------
+# The parsing loop needs both sides on macOS: a line that does
+# not match the tab-separated shape (line 2250 takes the next),
+# and a listing with no valid rows at all (line 2253 returns
+# undef). The existing fake prints only matching rows, so the
+# not-match side and the empty-rows side are never taken on
+# macOS, where the same suite covers them on Linux. Both fakes
+# run under a localised $^O so the Windows shape is reached on
+# every leg.
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ),
+        "#!/bin/sh\nprintf 'garbage line\\n123\\t456\\t789\\n'\n" );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $ENV{SystemRoot} = $dir;
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the fake powershell uses printf, which cmd cannot run', 1
+          if $^O eq 'MSWin32';
+        is_deeply( $M7_MANAGER->_windows_process_tree_rows(),
+            [ { pid => 123, ppid => 456, started => '789' } ],
+            'tree rows macOS: a non-matching line is skipped and the valid row is parsed' );
+    }
+}
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ),
+        "#!/bin/sh\nprintf 'garbage line\\n'\n" );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $ENV{SystemRoot} = $dir;
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the fake powershell uses printf, which cmd cannot run', 1
+          if $^O eq 'MSWin32';
+        is( $M7_MANAGER->_windows_process_tree_rows(), undef,
+            'tree rows macOS: a listing with no valid rows returns undef' );
+    }
 }
 
 # --- _looks_like_collector_supervisor_process (line 2750) --------------
@@ -1483,6 +1616,223 @@ sub _m7_read_file {
     }
 }
 
+# --- _stop_web_pid_as_its_watcher on macOS (R232, lines 2355-2394) -----
+# The four scenarios above skip on macOS: the managed-web proof
+# reads the /proc env marker, which needs procfs. Mock the procfs
+# gate and the marker reader so the same scenarios run on every
+# leg. The marker mock answers '1' for the web-service key on
+# the spawned web pid only; every other marker read returns
+# undef, which is what macOS sees without procfs. The fake
+# powershell and taskkill are shell scripts, so they are skipped
+# on real Windows only.
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ),
+        "#!/bin/sh\nexit 0\n" );
+    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+        "#!/bin/sh\nkill \"\$2\" 2>/dev/null\nexit 1\n" );
+    my $log_path = File::Spec->catfile( $dir, 'watcher.log' );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the killing fake taskkill uses kill, which cmd cannot run', 3
+          if $^O eq 'MSWin32';
+        my $web = _m7_spawn_sleep(
+            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+        {
+            no warnings qw(redefine);
+            local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+                my ( $self, $pid, $key ) = @_;
+                return '1'
+                  if defined $pid && $pid == $web
+                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+                return undef;
+            };
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, undef ), $web,
+                'watcher stop macOS: an undefined prefix is set to empty and the stop returns the pid' );
+        }
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop macOS: the web is gone after the fallback stop' );
+        like( _m7_read_file($log_path), qr/web tree not listed: the process tree of web pid $web/,
+            'watcher stop macOS: the fallback logs that the web tree was not listed' );
+    }
+}
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ),
+        "#!/bin/sh\nprintf '111\\t1\\t100\\n222\\t1\\t100\\n'\n" );
+    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+        "#!/bin/sh\nkill \"\$2\" 2>/dev/null\nexit 1\n" );
+    my $log_path = File::Spec->catfile( $dir, 'watcher.log' );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the tree fake uses printf and the killing fake uses kill, which cmd cannot run', 2
+          if $^O eq 'MSWin32';
+        my $web = _m7_spawn_sleep(
+            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+        {
+            no warnings qw(redefine);
+            local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+                my ( $self, $pid, $key ) = @_;
+                return '1'
+                  if defined $pid && $pid == $web
+                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+                return undef;
+            };
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
+                'watcher stop macOS: a listing without the web pid falls back and returns the pid' );
+        }
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop macOS: the web is gone after the no-root fallback stop' );
+    }
+}
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    my $counter = File::Spec->catfile( $dir, 'calls.txt' );
+    my $rows_script = "#!/bin/sh\n"
+      . "c=\$(cat '$counter' 2>/dev/null || echo 0)\n"
+      . "c=\$((c + 1))\n"
+      . "echo \$c > '$counter'\n"
+      . "if [ \$c -eq 1 ]; then printf 'WEBPID\\t1\\t100\\nCHILD\\tWEBPID\\t150\\n'; fi\n"
+      . "exit 0\n";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $rows_script );
+    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+        "#!/bin/sh\nkill \"\$2\" 2>/dev/null\nexit 1\n" );
+    my $log_path = File::Spec->catfile( $dir, 'watcher.log' );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 1
+          if $^O eq 'MSWin32';
+        my $web = _m7_spawn_sleep(
+            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+        my $child = _m7_spawn_sleep();
+        my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
+        $script =~ s/WEBPID/$web/g;
+        $script =~ s/CHILD/$child/g;
+        _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $script );
+        {
+            no warnings qw(redefine);
+            local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+                my ( $self, $pid, $key ) = @_;
+                return '1'
+                  if defined $pid && $pid == $web
+                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+                return undef;
+            };
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
+                'watcher stop macOS: a second listing that fails ends the looks loop' );
+        }
+        _m7_kill_child($child);
+    }
+}
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    my $rows_script = "#!/bin/sh\nprintf 'WEBPID\\t1\\t100\\nCHILD\\tWEBPID\\t150\\n999\\t1\\t100\\n'\n";
+    _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $rows_script );
+    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+        "#!/bin/sh\nexit 0\n" );
+    my $log_path = File::Spec->catfile( $dir, 'watcher.log' );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the tree fake uses printf, which cmd cannot run', 2
+          if $^O eq 'MSWin32';
+        my $web = _m7_spawn_sleep(
+            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+        my $child = _m7_spawn_sleep();
+        my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
+        $script =~ s/WEBPID/$web/g;
+        $script =~ s/CHILD/$child/g;
+        _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $script );
+        {
+            no warnings qw(redefine);
+            local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+                my ( $self, $pid, $key ) = @_;
+                return '1'
+                  if defined $pid && $pid == $web
+                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+                return undef;
+            };
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
+                'watcher stop macOS: a web that survives the kill still returns its pid' );
+            is( $M7_MANAGER->_pid_is_running($web), 1,
+                'watcher stop macOS: the web is still running after the no-op kill' );
+        }
+        _m7_kill_child($web);
+        _m7_kill_child($child);
+    }
+}
+
+# --- stop_web ajax signals on macOS (R232, lines 500, 515) --------------
+# The Windows branch TERMs the managed ajax workers and then
+# KILLs the ones still alive. On the macOS cover run no ajax
+# worker was ever found (no procfs, so _managed_ajax_processes
+# returned none), so both signal lines never ran there. Fabricate
+# one ajax worker row for a real sleep child, mock the procfs
+# gate and the marker reader so it matches, and capture the
+# signals instead of sending them. Skip on real Windows: the
+# fabricated row and the mocked _send_signal are a macOS-leg
+# exercise, and the Windows leg covers these lines for real.
+{
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    SKIP: {
+        skip 'the stop_web ajax signals are a macOS-leg exercise', 2
+          if $^O eq 'MSWin32';
+        my $child = _m7_spawn_sleep();
+        my $runtime_root = $M7_MANAGER->{paths} ? $M7_MANAGER->{paths}->state_root : '';
+        my @m7_signals;
+        {
+            no warnings qw(redefine);
+            local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+                return ( { pid => $child, args => 'd2 ajax: singleton', uid => $< } );
+            };
+            local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+                my ( $self, $pid, $key ) = @_;
+                return $runtime_root
+                  if defined $pid && $pid == $child
+                  && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return undef;
+            };
+            local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+                my ( $self, $signal, @pids ) = @_;
+                push @m7_signals, [ $signal, @pids ];
+                return 1;
+            };
+            local *Developer::Dashboard::RuntimeManager::web_state = sub { return {} };
+            local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+            $M7_MANAGER->stop_web();
+        }
+        my @m7_term = grep { $_->[0] eq 'TERM' && grep { $_ == $child } @{$_}[ 1 .. $#$_ ] } @m7_signals;
+        my @m7_kill = grep { $_->[0] eq 'KILL' && grep { $_ == $child } @{$_}[ 1 .. $#$_ ] } @m7_signals;
+        ok( @m7_term, 'stop_web macOS: the managed ajax worker is TERMed on the Windows branch' );
+        ok( @m7_kill, 'stop_web macOS: the still-alive ajax worker is KILLed on the Windows branch' );
+        _m7_kill_child($child);
+    }
+}
+
 # --- _log_web_lifetime_owner_stop (line 2428) -------------------------
 # A missing owner or web pid writes nothing.
 {
@@ -1656,6 +2006,24 @@ sub _m7_read_file {
         'listener pids via lsof: no listener on a closed port' );
 }
 
+# --- _listener_pids_for_port via ss on macOS (R232, lines 3917-3918) --
+# macOS has no ss command, so the ss branch never runs there and
+# the code falls back to lsof by design. Fake ss in PATH so the
+# branch runs on every leg. The platform is NOT localised to
+# Windows here: the ss branch lives on the Unix path, and a
+# Windows simulation would take the netstat and powershell path
+# instead and never reach it.
+{
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
+    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+    _make_executable( File::Spec->catfile( $fakebin, 'ss' ),
+        "#!/bin/sh\nprintf 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\\ntcp LISTEN 0 128 0.0.0.0:54321 0.0.0.0:* users:((\"perl\",pid=9999,fd=3))\\n'\n" );
+    local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
+    is_deeply( [ $M7_MANAGER->_listener_pids_for_port(54321) ], [9999],
+        'listener pids via ss macOS: a fake ss in PATH reports the listener pid' );
+}
+
 # --- _web_runtime_ready, Windows branch (lines 4216-4220) ------------
 # The two missing cells at 4216 are the two sides of the
 # namespace/match decision in the Windows branch. C 4216 [or 3]
@@ -1782,6 +2150,27 @@ SKIP: {
     my $web_state_file = $M7_FILES->web_state;
     unlink $web_state_file if -f $web_state_file;
     _m7_kill_child($listener);
+}
+
+# --- _web_runtime_ready namespace decision on macOS (R232, lines 4216-4217)
+# macOS has no /proc, so _same_pid_namespace always answers 1
+# (unknown reads as same) and the foreign-namespace side of the
+# Windows-branch decision never runs there. Mock it to 0 so the
+# decision runs on every leg. The listener lookup and the web
+# state are mocked too: this test pins the namespace decision
+# only, not the lookup.
+{
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = '2';
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = '1';
+    {
+        no warnings qw(redefine);
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (999999) };
+        local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 0 };
+        is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 1,
+            'web runtime ready macOS: a foreign namespace reads ready when its port listens' );
+    }
 }
 
 # SECTION 3 - GoRoutine (R178).
@@ -2972,6 +3361,93 @@ SKIP: {
             'loop_runtime_matches: a title carrying this runtime token matches' );
     }
     _m7_kill_child($token);
+}
+
+# --- _loop_runtime_matches and _is_managed_loop on macOS (R232) -------
+# macOS has no procfs, so the env marker and the process title
+# both read as undef there: the marker-match cell (CollectorRunner
+# 1370) never fires, and the Windows-block title and marker
+# disagreement cells (1442, 1448) never evaluate past the
+# defined checks. Mock the marker and title readers so the
+# conditions run on every leg.
+{
+    my $cr_files = Local::CRFiles->new( File::Spec->catfile( $M7_HOME, 'm7-cr.log' ) );
+    my $runner = _m7_collector_runner($cr_files);
+    my $key = $runner->_runtime_state_key;
+    my $child = _m7_spawn_sleep();
+    {
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( $self, $pid, $key_arg ) = @_;
+            return $key if defined $pid && $pid == $child && $key_arg eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return undef;
+        };
+        is( $runner->_loop_runtime_matches( $child, 'm7r9' ), 1,
+            'loop_runtime_matches macOS: a mocked marker naming this runtime matches' );
+    }
+    _m7_kill_child($child);
+}
+{
+    my $cr_files = Local::CRFiles->new( File::Spec->catfile( $M7_HOME, 'm7-cr.log' ) );
+    my $runner = _m7_collector_runner($cr_files);
+    my $child = _m7_spawn_sleep( title => 'plain process' );
+    {
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( $self, $pid, $key_arg ) = @_;
+            return 'other-name' if defined $pid && $pid == $child && $key_arg eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return undef;
+        };
+        local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {
+            my ( $self, $pid ) = @_;
+            return 'plain process' if defined $pid && $pid == $child;
+            return undef;
+        };
+        local $^O = 'MSWin32';
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        is( $runner->_is_managed_loop( $child, 'm7r10' ), 0,
+            'is_managed_loop macOS: a mocked title and marker that both disagree are not a loop' );
+    }
+    _m7_kill_child($child);
+}
+{
+    # _find_running_loop on macOS (CollectorRunner 1548): the
+    # sub returns at once when /proc cannot be opened, so the
+    # title-match cell never runs there. Point PROCFS_ROOT at a
+    # fake tree with one candidate whose cmdline is non-empty,
+    # and mock the title and marker readers so the title matches
+    # and the runtime scope confirms it.
+    my $cr_files = Local::CRFiles->new( File::Spec->catfile( $M7_HOME, 'm7-cr.log' ) );
+    my $runner = _m7_collector_runner($cr_files);
+    my $key = $runner->_runtime_state_key;
+    my $name = 'm7r11';
+    my $title = $runner->_process_title($name);
+    my $fakeproc = tempdir( CLEANUP => 1 );
+    my $child = _m7_spawn_sleep();
+    mkdir File::Spec->catdir( $fakeproc, $child ) or die "Unable to mkdir $child: $!";
+    {
+        open my $cfh, '>', File::Spec->catfile( $fakeproc, $child, 'cmdline' )
+          or die 'Unable to write cmdline';
+        print {$cfh} "perl sleep\n" or die 'Unable to write cmdline';
+        close $cfh or die 'Unable to close cmdline';
+    }
+    {
+        no warnings qw(redefine);
+        local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $fakeproc;
+        local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {
+            my ( $self, $pid ) = @_;
+            return $title if defined $pid && $pid == $child;
+            return undef;
+        };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( $self, $pid, $key_arg ) = @_;
+            return $key if defined $pid && $pid == $child && $key_arg eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return undef;
+        };
+        is( $runner->_find_running_loop($name), $child,
+            'find_running_loop macOS: a mocked title and marker adopt the loop' );
+    }
+    _m7_kill_child($child);
 }
 
 {
@@ -5626,6 +6102,37 @@ SKIP: {
     ok( substr( $m7_sd_exhausted, -1 ) ne "\0", 'section 9: exhaustion returns the bare identity, without children' );
     my $m7_sd_released = Developer::Dashboard::SkillDispatcher::_skill_nav_directory_fingerprint($m7_sd_dir);
     ok( substr( $m7_sd_released, -1 ) eq "\0", 'section 9: a released descriptor table returns the identity with children' );
+}
+
+# --- SkillDispatcher layer directories on macOS (R232) ----------------------
+# On the macOS cover run no skill layer carried a perl5/lib/perl5
+# directory, so the -d check in _skill_env (SkillDispatcher 1617)
+# never ran true there; and the fingerprint test only exercised the
+# exhaustion path. Create a layer with the directories and call
+# _skill_env, and fingerprint a directory with a child.
+{
+    my $m7_sd_layer = tempdir( CLEANUP => 1 );
+    my $m7_sd_lib = File::Spec->catdir( $m7_sd_layer, 'perl5', 'lib', 'perl5' );
+    require File::Path;
+    File::Path::make_path($m7_sd_lib);
+    my %m7_sd_env = $M7_SD->_skill_env(
+        skill_path   => $m7_sd_layer,
+        skill_name   => 'm7r12',
+        command      => 'run',
+        skill_layers => [$m7_sd_layer],
+    );
+    ok( index( $m7_sd_env{PERL5LIB} // '', $m7_sd_lib ) >= 0,
+        'skill_env macOS: a layer perl5 lib dir is added to PERL5LIB' );
+    my $m7_sd_dir = tempdir( CLEANUP => 1 );
+    {
+        open my $fh, '>', File::Spec->catfile( $m7_sd_dir, 'child.txt' )
+          or die 'Unable to write child.txt';
+        print {$fh} "x\n" or die 'Unable to write child.txt';
+        close $fh or die 'Unable to close child.txt';
+    }
+    my $m7_sd_fp = Developer::Dashboard::SkillDispatcher::_skill_nav_directory_fingerprint($m7_sd_dir);
+    ok( defined $m7_sd_fp && index( $m7_sd_fp, 'child.txt' ) >= 0,
+        'skill_nav_directory_fingerprint macOS: an existing directory with a child folds the child into the fingerprint' );
 }
 
 # 9e: B 2235 true is probed-uncoverable (see the section header).
