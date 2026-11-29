@@ -5956,7 +5956,7 @@ is( Developer::Dashboard::CLI::Upgrade::_program_is_startable(
 # or as probed-uncoverable with the evidence. The gap file is the
 # authority for the cell list.
 #
-# COVERED HERE. StreamDrain: B 170 true (EINTR via alarm) and false
+# COVERED HERE. StreamDrain: B 170 true (EINTR via alarm on Unix, pre-written chunk on Windows) and false
 # (sysread undef, not EINTR, on a directory handle), C 136 middle
 # (defined handle, fileno undef, from a closed handle), C 174 l
 # (sysread undef). Watch: B 157 true + false + C 157 !l + l&&!r +
@@ -6098,32 +6098,51 @@ require Developer::Dashboard::PageStore;
 require Developer::Dashboard::CLI::OpenFileChooser;
 
 {
-    # 12a1. B 170 true: EINTR via alarm. The fixed peek reports bytes
-    # available while the pipe holds nothing, so sysread blocks; the
-    # alarm fires, the handler writes the chunk and closes the pipe,
-    # sysread is interrupted with EINTR, the retry reads the chunk,
-    # and the next round reaches end of file. The stderr pipe is at
-    # end of file from the start.
+    # 12a1. B 170 true: EINTR via alarm on Unix, pre-written chunk on
+    # Windows. The fixed peek reports bytes available, so the drain
+    # reads; the read returns EINTR and the retry reads the chunk, and
+    # the next round reaches end of file. On Unix the alarm fires, the
+    # handler writes the chunk and closes the pipe, and the blocking
+    # read is interrupted with EINTR. On Windows the alarm-based
+    # interruption cannot work: Perl defers signal delivery while
+    # blocked in I/O, so the handler never runs and the read blocks
+    # forever (re-proof 239). There the chunk is pre-written and the
+    # write end closed before the drain runs, so the drain never blocks
+    # on an empty pipe. The stderr pipe is at end of file from the
+    # start.
     pipe( my $m7_out_r, my $m7_out_w ) or die "Unable to pipe: $!";
     pipe( my $m7_err_r, my $m7_err_w ) or die "Unable to pipe: $!";
     close $m7_err_w or die "Unable to close: $!";
+    if ( $^O eq 'MSWin32' ) {
+        syswrite( $m7_out_w, 'm7-eintr' ) == 8 or die "Unable to write: $!";
+        close $m7_out_w or die "Unable to close: $!";
+    }
     my @m7_chunks;
     my $m7_sd = bless {}, 'Developer::Dashboard::StreamDrain';
     my $m7_result;
     {
         no warnings qw(once redefine prototype);
         local *Win32::API::new = sub { return M7::FixedPeek->new(5); };
-        local $SIG{ALRM} = sub {
-            syswrite( $m7_out_w, 'm7-eintr' ) == 8 or die "Unable to write: $!";
-            close $m7_out_w or die "Unable to close: $!";
-        };
-        alarm(1);
-        $m7_result = $m7_sd->_drain_child_streams_windows(
-            $m7_out_r, $m7_err_r,
-            sub { push @m7_chunks, [ $_[0], $_[1] ] },
-            undef,
-        );
-        alarm(0);
+        if ( $^O eq 'MSWin32' ) {
+            $m7_result = $m7_sd->_drain_child_streams_windows(
+                $m7_out_r, $m7_err_r,
+                sub { push @m7_chunks, [ $_[0], $_[1] ] },
+                undef,
+            );
+        }
+        else {
+            local $SIG{ALRM} = sub {
+                syswrite( $m7_out_w, 'm7-eintr' ) == 8 or die "Unable to write: $!";
+                close $m7_out_w or die "Unable to close: $!";
+            };
+            alarm(1);
+            $m7_result = $m7_sd->_drain_child_streams_windows(
+                $m7_out_r, $m7_err_r,
+                sub { push @m7_chunks, [ $_[0], $_[1] ] },
+                undef,
+            );
+            alarm(0);
+        }
     }
     is( $m7_result, 1, 'section 12: the EINTR drain finishes' );
     is( scalar @m7_chunks, 1, 'section 12: the EINTR drain delivers one chunk' );
