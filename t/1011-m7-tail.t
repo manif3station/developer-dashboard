@@ -3625,11 +3625,20 @@ my $M7_WS_SERVER = bless {
     # finishes the client on any other errno.
     my ( $c1, $p1 ) = _m7_tcp_pair();
     my ( $c2, $p2 ) = _m7_tcp_pair();
-    _m7_fill_socket($c1);
     my $full_state = _m7_ws_state(
         client => $c1, backend => $c2, buf_c2b => 'hello', off_c2b => 0,
         worker_server => $M7_WS_SERVER,
     );
+    # Fill until the socket stays full: the kernel drains the send
+    # buffer into the peer receive buffer, so a single fill can go
+    # writable again before the flush runs (macOS, re-proof 228).
+    # Re-fill while it is writable; the peer buffer saturates too,
+    # so the socket stays not writable for the call at once.
+    for my $try ( 1 .. 50 ) {
+        _m7_fill_socket($c1);
+        my $sel = IO::Select->new($c1);
+        last if !$sel->can_write(0);
+    }
     Developer::Dashboard::Web::Server::_ssl_frontend_client_proxy_dir(
         $full_state, $c2, $c1, 'buf_c2b', 'off_c2b' );
     is( $full_state->{buf_c2b}, 'hello', 'proxy flush: a full send buffer leaves the buffer' );
