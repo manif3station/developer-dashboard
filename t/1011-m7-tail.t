@@ -2017,11 +2017,14 @@ sub _m7_read_file {
 # --- _listener_pids_for_port via ss on macOS (R232, lines 3917-3918) --
 # macOS has no ss command, so the ss branch never runs there and
 # the code falls back to lsof by design. Fake ss in PATH so the
-# branch runs on every leg. The platform is NOT localised to
-# Windows here: the ss branch lives on the Unix path, and a
-# Windows simulation would take the netstat and powershell path
-# instead and never reach it.
-{
+# branch runs on the Unix legs. SKIP on Windows (R238): on real
+# Windows _listener_pids_for_port takes the netstat and PowerShell
+# branch and returns before the ss code, so the fake ss never
+# runs; and the fake is an extensionless shell script, which cmd
+# cannot execute. The ss branch stays covered on macOS and Linux.
+SKIP: {
+    skip 'the fake ss is a shell script, which cmd cannot run, and the ss branch is Unix only', 1
+      if $^O eq 'MSWin32';
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
     mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
