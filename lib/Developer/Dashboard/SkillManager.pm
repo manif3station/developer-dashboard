@@ -1495,6 +1495,20 @@ sub _run_streaming_command {
           or die "Cannot pipe streaming stderr: $!\n";
         pipe( $stdin_read, $stdin_write )
           or die "Cannot pipe streaming stdin: $!\n";
+        # R212: the pipes are in the CRT default text mode, and the
+        # :crlf layer is carried onto the child's handles by the fdopen
+        # redirect, so the child's \n is translated and the drain returns
+        # an extra trailing newline (232). Set the streaming pipe handles
+        # to binary with binmode :raw, following the R131 precedent in
+        # Platform.pm: binmode sets the fd to binary at the CRT level, so
+        # the child's output passes through byte-exact.
+        for my $pipe_handle (
+            $stdout_handle, $stdout_write,
+            $stderr_handle, $stderr_write,
+            $stdin_read,    $stdin_write,
+        ) {
+            binmode $pipe_handle, ':raw';
+        }
         for my $child_end ( $stdin_read, $stdout_write, $stderr_write ) {
             $self->_make_stream_handle_inheritable($child_end)
               or die "Cannot make a streaming pipe inheritable by the child\n";
