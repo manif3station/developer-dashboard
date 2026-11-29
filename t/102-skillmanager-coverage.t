@@ -514,14 +514,15 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     like( $@, qr/Unable to chdir to/, 'streaming command dies when the cwd cannot be entered' );
 
     # launcher failure (exec of a missing binary) is rethrown after chdir back.
-    # On Windows open3 falls back to cmd.exe for a missing binary instead of
-    # throwing, so the failure surfaces as a non-zero exit with cmd's message
-    # rather than an exception; the cwd is still restored.
+    # R246: the product now spawns through raw CreateProcessA, which dies with
+    # "Cannot spawn a streaming command with CreateProcessA (Windows error 2)"
+    # on a missing binary instead of falling back to cmd.exe, so the Windows
+    # branch must expect the die, matching the Unix branch, instead of a
+    # returned non-zero exit with cmd's message.
     my $before_cwd = getcwd();
     if ( $^O eq 'MSWin32' ) {
-        my $missing = $manager->_run_streaming_command( command => ['/nonexistent-binary-xyz'], cwd => $work );
-        is( $missing->{exit}, 1, 'streaming command reports a launcher failure as a non-zero exit on Windows' );
-        like( $missing->{stderr}, qr/not recognized/, 'streaming command surfaces the missing binary through cmd on Windows' );
+        eval { $manager->_run_streaming_command( command => ['/nonexistent-binary-xyz'], cwd => $work ); 1 };
+        like( $@, qr/Cannot spawn a streaming command with CreateProcessA \(Windows error 2\)/, 'streaming command rethrows a launcher failure on Windows' );
     }
     else {
         eval { $manager->_run_streaming_command( command => ['/nonexistent-binary-xyz'], cwd => $work ); 1 };
