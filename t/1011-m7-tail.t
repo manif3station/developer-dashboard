@@ -3829,6 +3829,16 @@ my $M7_WS_SERVER = bless {
         my $sel = IO::Select->new($c1);
         last if !$sel->can_write(0);
     }
+    # Re-check writability immediately before the call, and re-fill
+    # while it is writable, so the buffer is full at the moment of
+    # the call (macOS, re-proof 237: the socket went writable again
+    # in the gap after the fill loop, and the redirect wrote 100
+    # bytes instead of nothing).
+    for my $try ( 1 .. 50 ) {
+        my $sel = IO::Select->new($c1);
+        last if !$sel->can_write(0);
+        _m7_fill_socket($c1);
+    }
     Developer::Dashboard::Web::Server::_ssl_frontend_client_write_redirect($state);
     is( $state->{write_off}, 0, 'write redirect: a full send buffer writes nothing' );
 
