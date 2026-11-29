@@ -6151,10 +6151,14 @@ require Developer::Dashboard::CLI::OpenFileChooser;
     close $m7_err_r or die "Unable to close: $!";
 }
 
-{
+SKIP: {
     # 12a2. B 170 false + C 174 l: sysread fails on a directory
     # handle, which is not EINTR, so the warn fires and the read
-    # counts as undef. The stderr pipe is at end of file.
+    # counts as undef. The stderr pipe is at end of file. Windows
+    # does not allow opening a directory with open, so the block is
+    # skipped there; the failed-read path is covered on Unix, where
+    # the cover gate reads (re-proof 240).
+    skip 'Windows does not allow opening a directory with open', 2 if $^O eq 'MSWin32';
     my $m7_tmp = tempdir( CLEANUP => 1 );
     open my $m7_dir_fh, '<', $m7_tmp or die "Unable to open $m7_tmp: $!";
     pipe( my $m7_err_r, my $m7_err_w ) or die "Unable to pipe: $!";
