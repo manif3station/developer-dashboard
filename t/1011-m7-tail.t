@@ -4089,7 +4089,10 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
     # to /private, so the walk resolves them and the unresolved
     # paths never match (proof #217 tests 339-341). R210: the
     # dot-dot test uses a real temp dir, not /tmp, because /tmp
-    # does not exist on Windows (re-proof 230).
+    # does not exist on Windows (re-proof 230). R211: the expected
+    # value is wrapped in File::Spec canonpath, because Cwd::realpath
+    # returns forward slashes on this Windows Perl while the resolve
+    # returns backslashes, so they never match (re-proof 231).
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks( '/x', 41 ),
         undef, 'resolve: depth past 40 gives undef' );
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks(undef),
@@ -4107,7 +4110,8 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
     mkdir $target or die "Unable to mkdir $target: $!";
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks(
             File::Spec->catdir( $target, '..', 'target' ) ),
-        Cwd::realpath($target), 'resolve: a dot-dot part steps up' );
+        File::Spec->canonpath( Cwd::realpath($target) ),
+        'resolve: a dot-dot part steps up' );
     symlink 'target', File::Spec->catfile( $dir, 'link' )
         or die "Unable to symlink a relative target: $!";
     symlink $target, File::Spec->catfile( $dir, 'link2' )
