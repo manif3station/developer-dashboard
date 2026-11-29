@@ -3096,7 +3096,13 @@ like( $manager->install('https://example.invalid/not-a-repo.git')->{error}, qr/F
     );
 }
 {
-    my $local_repo = _create_skill_repo( $test_repos, 'no-rsync-local-skill' );
+    # R247: the repo ships a cpanfile by default, and the install spawns bare
+    # cpanm for it through raw CreateProcessA, which dies with Windows error
+    # 2 because there is no cpanm.exe (Strawberry ships cpanm.bat and
+    # CreateProcessA does not consult PATHEXT). The test is about the rsync
+    # fallback, not the cpanfile step, so ship the repo without a cpanfile on
+    # Windows and the install never reaches the spawn there.
+    my $local_repo = _create_skill_repo( $test_repos, 'no-rsync-local-skill', with_cpanfile => ( $^O eq 'MSWin32' ? 0 : 1 ) );
     open my $local_env_fh, '>', File::Spec->catfile( $local_repo, '.env' ) or die "Unable to write local fallback .env: $!";
     print {$local_env_fh} "VERSION=1.00\n";
     close $local_env_fh;
