@@ -662,7 +662,15 @@ sub _make_executable {
         eval { Developer::Dashboard::CLI::OpenFile::_command_exec($script); 1; };
         like( $@, qr/Unable to run command/, 'command_exec macOS: a mocked exec falls through to the die' );
     }
-    is( $m7_captured[1], $script, 'command_exec macOS: an extensionless sh shebang routes the script as the shell argument' );
+    # R235: the shell receives the MSYS spelling on Windows (C:\... becomes
+    # /c/...); on Unix the spelling is unchanged, so the same expectation
+    # holds on every leg. The raw path is wrong on real Windows (proof 245
+    # test 62); the command_argv_for_path test just above already expects
+    # this spelling (proof 210 test 58).
+    my $expected_script = $script;
+    $expected_script =~ s{\\}{/}g;
+    $expected_script =~ s{\A([A-Za-z]):}{'/' . lc($1)}e;
+    is( $m7_captured[1], $expected_script, 'command_exec macOS: an extensionless sh shebang routes the script as the shell argument' );
     like( $m7_captured[0], qr/sh(?:\.exe)?\z/, 'command_exec macOS: an extensionless sh shebang routes through a sh binary' );
 }
 
