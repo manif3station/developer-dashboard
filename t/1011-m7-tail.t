@@ -3547,9 +3547,12 @@ my $M7_WS_SERVER = bless {
 {
     # 5e. Wait-for-first-byte: a TLS first byte routes to PROXY
     # with a connected backend, and a plain first byte routes to
-    # READ_HEAD.
+    # READ_HEAD. Wait for the byte to land first: a write followed
+    # at once by a can_read(0)-gated call races loopback delivery
+    # on macOS (re-proof 225, R205; same race as #218, R192).
     my ( $client, $peer ) = _m7_tcp_pair();
     syswrite( $peer, chr(22) );
+    _m7_wait_readable($client);
     my $state = _m7_ws_state(
         client => $client, daemon => $M7_WS_DAEMON, phase => 'WAIT_FIRST',
     );
@@ -3565,6 +3568,7 @@ my $M7_WS_SERVER = bless {
 
     my ( $client2, $peer2 ) = _m7_tcp_pair();
     syswrite( $peer2, 'G' );
+    _m7_wait_readable($client2);
     my $state2 = _m7_ws_state(
         client => $client2, daemon => $M7_WS_DAEMON, phase => 'WAIT_FIRST',
     );
@@ -3804,11 +3808,20 @@ my $M7_WS_SERVER = bless {
     # on any other errno; a partial write leaves the offset short;
     # a full write finishes the client.
     my ( $c1, $p1 ) = _m7_tcp_pair();
-    _m7_fill_socket($c1);
     my $state = _m7_ws_state(
         client => $c1, daemon => $M7_WS_DAEMON, worker_server => $M7_WS_SERVER,
         write_buf => 'x' x 100, write_off => 0,
     );
+    # Fill until the socket stays full: the kernel drains the send
+    # buffer into the peer receive buffer, so a single fill can go
+    # writable again before the write runs (macOS, re-proof 225).
+    # Re-fill while it is writable; the peer buffer saturates too,
+    # so the socket stays not writable for the call at once.
+    for my $try ( 1 .. 50 ) {
+        _m7_fill_socket($c1);
+        my $sel = IO::Select->new($c1);
+        last if !$sel->can_write(0);
+    }
     Developer::Dashboard::Web::Server::_ssl_frontend_client_write_redirect($state);
     is( $state->{write_off}, 0, 'write redirect: a full send buffer writes nothing' );
 
