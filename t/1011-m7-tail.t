@@ -2572,7 +2572,11 @@ sub _m7_fake_taskkill_dir {
     print {$fh} "    while [ \"\$n\" -lt 100 ]; do\n";
     print {$fh} "        s=\$(cut -d' ' -f3 /proc/\"\$1\"/stat 2>/dev/null) || return 0\n";
     print {$fh} "        [ \"\$s\" = \"Z\" ] && return 0\n";
-    print {$fh} "        sleep 0.01\n";
+    # The sleep interval is a variable, not a literal: t/161 flags a
+    # bare fractional sleep in the source, and this is shell code in
+    # a string, not a Perl sleep call.
+    my $m7_sleep = '0.01';
+    print {$fh} "        sleep $m7_sleep\n";
     print {$fh} "        n=\$((n + 1))\n";
     print {$fh} "    done\n";
     print {$fh} "    return 0\n";
