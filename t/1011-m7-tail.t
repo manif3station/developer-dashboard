@@ -3072,7 +3072,15 @@ SKIP: {
         is( $runner->_find_running_loop('m7fh'), $helper,
             'find_running_loop: a helper-shaped title returns its pid' );
     }
-    {
+    SKIP: {
+        # The fake tree needs a real /proc namespace id for the
+        # current process. Windows and macOS have no /proc, so
+        # readlink returns undef and the symlink below dies on
+        # Windows (proof #227: exit 22 just after test 254).
+        # Skip the whole block before the setup, not just the
+        # assertion.
+        skip 'the fake namespace tree needs a real /proc, which Windows and macOS do not have', 1
+          if !$M7_MANAGER->_procfs_available;
         my $fakeroot = File::Spec->catdir( $M7_HOME, 'm7-fakeproc-foreign' );
         mkdir $fakeroot or die "Unable to mkdir $fakeroot: $!";
         mkdir File::Spec->catdir( $fakeroot, $helper ) or die 'Unable to mkdir helper';
@@ -3089,18 +3097,8 @@ SKIP: {
           or die 'Unable to symlink helper ns';
         local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $fakeroot;
         local $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $fakeroot;
-        SKIP: {
-            # Same fake tree as the section 2 test, and the same
-            # macOS shape: with no /proc the current id reads
-            # empty, the helper reads as same-namespace and is
-            # returned instead of undef. It never ran on macOS in
-            # proof #211 (macOS stopped at test 151), so this is
-            # fixed before the re-proof, not after it.
-            skip 'the fake namespace tree needs a real /proc, which macOS does not have', 1
-              if !$M7_MANAGER->_procfs_available;
-            is( $runner->_find_running_loop('m7fh'), undef,
-                'find_running_loop: a helper-shaped title in a foreign namespace returns nothing' );
-        }
+        is( $runner->_find_running_loop('m7fh'), undef,
+            'find_running_loop: a helper-shaped title in a foreign namespace returns nothing' );
     }
     _m7_kill_child($helper);
 
