@@ -668,8 +668,8 @@ sub _spawn_streaming_child {
     # CREATE_NO_WINDOW (0x08000000), matching GoRoutine's spawn: the
     # child runs with no console window, and the parent's current
     # directory is inherited.
-    my $ok = $create->Call( undef, $cmdline, undef, undef, 1, 0x08000000,
-        undef, undef, $startup, $procinfo );
+    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08000000,
+        0, 0, $startup, $procinfo );
     if ( !$ok ) {
         my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
         my $code = defined $get_error ? $get_error->Call() : 0;
