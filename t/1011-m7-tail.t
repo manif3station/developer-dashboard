@@ -4087,7 +4087,9 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
     # absolute link targets. R190: the expectations are built from
     # Cwd::realpath, because on macOS /tmp and /var are symlinks
     # to /private, so the walk resolves them and the unresolved
-    # paths never match (proof #217 tests 339-341).
+    # paths never match (proof #217 tests 339-341). R210: the
+    # dot-dot test uses a real temp dir, not /tmp, because /tmp
+    # does not exist on Windows (re-proof 230).
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks( '/x', 41 ),
         undef, 'resolve: depth past 40 gives undef' );
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks(undef),
@@ -4095,16 +4097,17 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks(''),
         '', 'resolve: empty gives empty' );
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks('/a/b/'),
-        '/a/b', 'resolve: a trailing slash drops the empty file part' );
+        File::Spec->catdir( '', 'a', 'b' ), 'resolve: a trailing slash drops the empty file part' );
     require Cwd;
     is( Developer::Dashboard::SkillManager::_resolve_path_symlinks('a/b'),
         File::Spec->catdir( Cwd::getcwd(), 'a', 'b' ),
         'resolve: a relative path starts at the working directory' );
-    is( Developer::Dashboard::SkillManager::_resolve_path_symlinks('/tmp/../tmp'),
-        Cwd::realpath('/tmp'), 'resolve: a dot-dot part steps up' );
     my $dir = tempdir( CLEANUP => 1 );
     my $target = File::Spec->catdir( $dir, 'target' );
     mkdir $target or die "Unable to mkdir $target: $!";
+    is( Developer::Dashboard::SkillManager::_resolve_path_symlinks(
+            File::Spec->catdir( $target, '..', 'target' ) ),
+        Cwd::realpath($target), 'resolve: a dot-dot part steps up' );
     symlink 'target', File::Spec->catfile( $dir, 'link' )
         or die "Unable to symlink a relative target: $!";
     symlink $target, File::Spec->catfile( $dir, 'link2' )
@@ -4124,10 +4127,13 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
         0, 'strict: undef is not a directory' );
     is( Developer::Dashboard::SkillManager::_strict_directory(''),
         0, 'strict: empty is not a directory' );
-    is( Developer::Dashboard::SkillManager::_strict_directory('/tmp/../tmp'),
+    my $m7_strict_dir = tempdir( CLEANUP => 1 );
+    my $m7_strict_base = ( File::Spec->splitdir($m7_strict_dir) )[-1];
+    is( Developer::Dashboard::SkillManager::_strict_directory(
+            File::Spec->catdir( $m7_strict_dir, '..', $m7_strict_base ) ),
         1, 'strict: a dot-dot part steps up' );
-    is( Developer::Dashboard::SkillManager::_strict_directory('/tmp'),
-        1, 'strict: tmp is a directory' );
+    is( Developer::Dashboard::SkillManager::_strict_directory($m7_strict_dir),
+        1, 'strict: a real directory is a directory' );
     is( Developer::Dashboard::SkillManager::_strict_directory('/tmp/nonexistent-m7-xyz'),
         0, 'strict: a missing path is not a directory' );
 }
@@ -4444,7 +4450,10 @@ sub _m7_windows_api_with_fail {
 # 7d: B 452 true, C 449 l&&!r, C 450 l - _taskkill_command on a
 # simulated Windows. The PATH is localised to an empty directory
 # so command_in_path finds nothing, and the empty resolution is
-# fed by a stub in the ProcessSupervision stash.
+# fed by a stub in the ProcessSupervision stash. R210: SystemRoot
+# is set to an empty temp dir, not deleted, because deleting it
+# falls back to the hardcoded C:\Windows path, which exists on
+# real Windows (re-proof 230).
 {
     my $m7_ps_empty = tempdir( CLEANUP => 1 );
     my $m7_ps_root  = tempdir( CLEANUP => 1 );
@@ -4452,7 +4461,7 @@ sub _m7_windows_api_with_fail {
     {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         local $ENV{PATH} = $m7_ps_empty;
-        delete local $ENV{SystemRoot};
+        local $ENV{SystemRoot} = $m7_ps_root;
         $m7_ps_cmd = Developer::Dashboard::ProcessSupervision::_taskkill_command();
     }
     is( $m7_ps_cmd, 'taskkill', 'section 7: no taskkill anywhere falls back to the bare name' );
