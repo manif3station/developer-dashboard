@@ -4393,6 +4393,86 @@ sub _m7_parse_windows_command_line {
     is( $r2->{exit}, 0, 'streaming: the child without a timeout exits cleanly' );
 }
 
+{
+    # 6j. Diagnostic probe for the R216 extra newline (R216 Group 2):
+    # pins the byte step on Windows by reading the same child three
+    # ways. Each method spawns its own fresh child printing exactly
+    # "m7-out\n" (7 bytes), so the three byte counts are directly
+    # comparable. The block always passes and only reports via diag;
+    # it must never fail the proof. Skipped off Windows.
+    #   sysread: raw pipe bytes, layers bypassed (what the drain sees).
+    #   :crlf read: the PerlIO :crlf layer translates CRLF to LF.
+    #   ReadFile: raw bytes straight from the OS handle via Win32::API.
+    my $m7_probe_child = [ $^X, '-e', 'print "m7-out\n";' ];
+    my $m7_probe_show = sub {
+        my ( $label, $bytes ) = @_;
+        $bytes = '' if !defined $bytes;
+        my $escaped = $bytes;
+        $escaped =~ s/\r/\\r/g;
+        $escaped =~ s/\n/\\n/g;
+        diag "R216 probe $label: " . length($bytes) . " bytes: [$escaped]";
+    };
+    SKIP: {
+        skip 'the R216 probe reads Windows pipe bytes, only meaningful on Windows', 3
+          if $^O ne 'MSWin32';
+        my $m7_probe_sys;
+        {
+            open my $fh, '-|', @$m7_probe_child
+                or diag "R216 probe sysread: cannot spawn: $!";
+            if ($fh) {
+                my $buf = '';
+                my $n = sysread( $fh, $buf, 100 );
+                $m7_probe_sys = $buf if defined $n;
+                close $fh;
+            }
+        }
+        $m7_probe_show->( 'sysread', $m7_probe_sys );
+        ok( 1, 'section 6j: probe sysread reports the raw pipe bytes' );
+        my $m7_probe_crlf;
+        {
+            open my $fh, '-|', @$m7_probe_child
+                or diag "R216 probe :crlf: cannot spawn: $!";
+            if ($fh) {
+                binmode $fh, ':crlf';
+                my $buf = '';
+                my $n = read( $fh, $buf, 100 );
+                $m7_probe_crlf = $buf if defined $n;
+                close $fh;
+            }
+        }
+        $m7_probe_show->( ':crlf read', $m7_probe_crlf );
+        ok( 1, 'section 6j: probe :crlf read reports the layered bytes' );
+        my $m7_probe_rf;
+        {
+            open my $fh, '-|', @$m7_probe_child
+                or diag "R216 probe ReadFile: cannot spawn: $!";
+            if ($fh) {
+                eval {
+                    require Win32::API;
+                    require Win32API::File;
+                    my $readfile = Win32::API->new(
+                        'kernel32', 'ReadFile', 'PPLPP', 'I' );
+                    my $h = Win32API::File::GetOsFHandle($fh);
+                    if ( $readfile && defined $h && $h ) {
+                        my $buf = "\0" x 100;
+                        my $read = pack( 'L', 0 );
+                        $readfile->Call( $h, $buf, 100, $read, 0 );
+                        my ($n) = unpack( 'L', $read );
+                        $m7_probe_rf = substr( $buf, 0, $n ) if $n;
+                    }
+                    else {
+                        diag 'R216 probe ReadFile: no handle or no ReadFile';
+                    }
+                    1;
+                } or diag "R216 probe ReadFile: $@";
+                close $fh;
+            }
+        }
+        $m7_probe_show->( 'ReadFile', $m7_probe_rf );
+        ok( 1, 'section 6j: probe ReadFile reports the raw OS bytes' );
+    }
+}
+
 # ======================================================================
 # SECTION 7 - ProcessSupervision (R178).
 #
@@ -5617,7 +5697,9 @@ SKIP: {
     my $m7_out = $m7_prompt_no_home->render( no_indicators => 1 );
     ok( defined $m7_out, 'section 10: an undef home renders' );
 }
-{
+SKIP: {
+    skip 'Windows forbids removing the current directory, so a deleted cwd cannot be made', 2
+      if $^O eq 'MSWin32';
     require Cwd;
     my $m7_del_dir = tempdir( CLEANUP => 1 );
     my $m7_saved_cwd = Cwd::getcwd();
