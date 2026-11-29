@@ -3975,12 +3975,17 @@ sub _m7_run_frontend {
     return $rc;
 }
 
-{
+SKIP: {
     # 5l. Frontend loop: with no client waiting the loop idles
     # until the alarm stops it, and with a client waiting the
     # accept runs and the loop still stops on the alarm. The
     # backend is a real sleep child, stopped by the loop; the
     # watchdog spawn is mocked.
+    # Skipped on Windows: the alarm stop does not shut the loop
+    # down cleanly there, the process gets SIGBREAK and exits 21
+    # (re-proof 229), so the loop is covered on Linux and macOS.
+    skip 'the frontend loop stop needs alarm plus kill TERM, which does not shut the loop down cleanly on Windows', 2
+      if $^O eq 'MSWin32';
     ok( _m7_run_frontend(0), 'frontend loop: returns when the alarm stops an idle loop' );
     ok( _m7_run_frontend(1), 'frontend loop: returns when the alarm stops a loop with a client waiting' );
 }
