@@ -4217,6 +4217,69 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
         'x', 'protected: a plain argument stays as-is off Windows' );
 }
 
+# _m7_parse_windows_command_line($cmdline)
+# Parses one Windows command line string back into an argv list, with the
+# standard MSVC parsing rules, exactly inverting what _windows_command_line
+# builds in SkillManager and SkillDispatcher: an argument is quoted when it
+# is empty or contains a space, tab, newline, vertical tab or double quote;
+# a backslash before a double quote is doubled with the quote escaped, and
+# trailing backslashes inside quotes are doubled before the closing quote.
+# The parser splits on unquoted spaces and tabs. A run of backslashes
+# before a double quote contributes half as many literal backslashes, and
+# the quote toggles the quoted state when the run is even and becomes a
+# literal quote when the run is odd. Input: command line string. Output:
+# argv list.
+sub _m7_parse_windows_command_line {
+    my ($cmdline) = @_;
+    my @argv;
+    my $len = length $cmdline;
+    my $i = 0;
+    while ( $i < $len ) {
+        # Skip the separators between arguments.
+        $i++ while $i < $len
+            && ( substr( $cmdline, $i, 1 ) eq ' ' || substr( $cmdline, $i, 1 ) eq "\t" );
+        last if $i >= $len;
+        my $arg = '';
+        my $in_quotes = 0;
+        my $started = 0;
+        while ( $i < $len ) {
+            my $ch = substr( $cmdline, $i, 1 );
+            last if ( $ch eq ' ' || $ch eq "\t" ) && !$in_quotes;
+            $started = 1;
+            if ( $ch eq '"' ) {
+                $in_quotes = !$in_quotes;
+                $i++;
+            }
+            elsif ( $ch eq '\\' ) {
+                my $slashes = 0;
+                while ( $i < $len && substr( $cmdline, $i, 1 ) eq '\\' ) {
+                    $slashes++;
+                    $i++;
+                }
+                if ( $i < $len && substr( $cmdline, $i, 1 ) eq '"' ) {
+                    $arg .= '\\' x int( $slashes / 2 );
+                    if ( $slashes % 2 == 0 ) {
+                        $in_quotes = !$in_quotes;
+                    }
+                    else {
+                        $arg .= '"';
+                    }
+                    $i++;
+                }
+                else {
+                    $arg .= '\\' x $slashes;
+                }
+            }
+            else {
+                $arg .= $ch;
+                $i++;
+            }
+        }
+        push @argv, $arg if $started;
+    }
+    return @argv;
+}
+
 {
     # 6i. Streaming command on Windows: the drain is driven by
     # fake Win32 modules (the t/1009 pattern, M7 names) that
@@ -4231,7 +4294,18 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
         $INC{'Win32API/File.pm'} = 'fake-t1011';
         no warnings qw(once redefine prototype);
         *Win32::API::new = sub {
-            my ( $class, @args ) = @_;
+            my ( $class, $dll, $name ) = @_;
+            # Dispatch on the function name (R214): PeekNamedPipe keeps
+            # the FIONREAD behaviour, SetHandleInformation always
+            # succeeds, CreateProcessA spawns through open3 and fills
+            # PROCESS_INFORMATION, CloseHandle always succeeds, and
+            # GetLastError reports no error. The old fake returned the
+            # peek object for every call, which the CreateProcessA redo
+            # would read as a failed spawn.
+            return bless {}, 'M7::FakeCreateProcess' if $name eq 'CreateProcessA';
+            return bless {}, 'M7::FakeCloseHandle' if $name eq 'CloseHandle';
+            return bless {}, 'M7::FakeGetLastError' if $name eq 'GetLastError';
+            return bless {}, 'M7::FakeSetHandle' if $name eq 'SetHandleInformation';
             return bless {}, 'M7::FakePeek';
         };
         *M7::FakePeek::Call = sub {
@@ -4250,6 +4324,42 @@ my $M7_SM = Developer::Dashboard::SkillManager->new( paths => $M7_PATHS );
             my $count = unpack 'L', $packed;
             return 0 if $count == 0;
             $_[5] = pack 'L', $count;
+            return 1;
+        };
+        *M7::FakeSetHandle::Call = sub { return 1; };
+        *M7::FakeCloseHandle::Call = sub { return 1; };
+        *M7::FakeGetLastError::Call = sub { return 0; };
+        *M7::FakeCreateProcess::Call = sub {
+            # The command line is $_[2], STARTUPINFO is $_[9] and
+            # PROCESS_INFORMATION is $_[10]. Read the handles from the
+            # last three pointer-sized fields of STARTUPINFO, spawn
+            # through open3 with the dup form, and write the filled
+            # PROCESS_INFORMATION through the alias, never a copy: a
+            # copy would swallow the write and the caller would read a
+            # zero pid. The handles are filenos on Linux, recorded by
+            # the GetOsFHandle fake. IPC::Open3 is already loaded by
+            # SkillManager and SkillDispatcher, so the require is a
+            # no-op and the fork path stays in force (DO_SPAWN was
+            # fixed at load time with the real $^O).
+            my $cmdline = $_[2];
+            my $startup = $_[9];
+            my @argv = _m7_parse_windows_command_line($cmdline);
+            my $ptrsize = $Config::Config{ptrsize} || 8;
+            my ( $h_in, $h_out, $h_err );
+            if ( $ptrsize == 8 ) {
+                ( $h_in, $h_out, $h_err ) = unpack( 'Q Q Q', substr( $startup, 80, 24 ) );
+            }
+            else {
+                ( $h_in, $h_out, $h_err ) = unpack( 'L L L', substr( $startup, 56, 12 ) );
+            }
+            require IPC::Open3;
+            my $pid = IPC::Open3::open3( '<&' . $h_in, '>&' . $h_out, '>&' . $h_err, @argv );
+            if ( $ptrsize == 8 ) {
+                $_[10] = pack( 'Q Q L L', $pid, $pid, $pid, 0 );
+            }
+            else {
+                $_[10] = pack( 'L L L L', $pid, $pid, $pid, 0 );
+            }
             return 1;
         };
         *Win32API::File::GetOsFHandle = sub {
