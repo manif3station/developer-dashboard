@@ -5156,6 +5156,39 @@ sub _m7_reload_skill_dispatcher {
     is( $m7_sd_result->{exit_code}, 0, 'section 9: the Windows drain reports a clean exit' );
 }
 
+# 9a null stdin: the MSWin32 plus null stdin branch. The 9a block
+# above exercises inherit mode under local MSWin32, and the null-mode
+# tests in t/104, t/21 and t/560 do not localise $^O to MSWin32, so
+# without this block the stdin pipe creation and the STDIN redirect
+# for null mode never run. Same child and assertions as 9a, with
+# stdin_mode null, and it runs after 9b like 9a so the reload does
+# not discard its cover data.
+{
+    my $m7_sd_null_result;
+    my ( $m7_sd_null_in, $m7_sd_null_out, $m7_sd_null_err ) = _m7_save_handles();
+    open STDOUT, '>', File::Spec->devnull() or die "Unable to silence STDOUT: $!";
+    open STDERR, '>', File::Spec->devnull() or die "Unable to silence STDERR: $!";
+    my $m7_sd_null_ok = eval {
+        local $^O = 'MSWin32';
+        $m7_sd_null_result = $M7_SD->_run_child_command_streaming(
+            command      => [$^X],
+            args         => [ '-e', 'print "OUT\n"; print STDERR "ERR\n";' ],
+            skill_layers => [],
+            stdin_mode   => 'null',
+        );
+        1;
+    };
+    my $m7_sd_null_call_error = $@ if !$m7_sd_null_ok;
+    _m7_restore_handles( $m7_sd_null_in, $m7_sd_null_out, $m7_sd_null_err );
+    close $m7_sd_null_in;
+    close $m7_sd_null_out;
+    close $m7_sd_null_err;
+    die $m7_sd_null_call_error if !$m7_sd_null_ok;
+    is( $m7_sd_null_result->{stdout}, "OUT\n", 'section 9: the Windows drain with null stdin collects the stdout text' );
+    is( $m7_sd_null_result->{stderr}, "ERR\n", 'section 9: the Windows drain with null stdin collects the stderr text' );
+    is( $m7_sd_null_result->{exit_code}, 0, 'section 9: the Windows drain with null stdin reports a clean exit' );
+}
+
 # 9c: B 1136 true + C 1136 l&&r, B 1143 true/false + C 1143 or-3
 # !l / l&&!r / l&&r + C 1143 or-2 l / !l&&r, B 1249 false,
 # B 1250 true/false + C 1250 l / !l&&r / !l&&!r, B 1251 true/false
