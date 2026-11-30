@@ -977,9 +977,20 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     my $skill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'node-skill' );
     make_path($skill);
     _spew( File::Spec->catfile( $skill, 'package.json' ), '{"dependencies":{"leftpad":"^1.0.0"}}' );
-    my $res = $manager->_install_skill_package_json($skill);
-    ok( !$res->{error}, 'package.json install merges node dependencies via npx' ) or diag $res->{error};
-    ok( -d File::Spec->catdir( $home, 'node_modules', 'leftpad' ), 'package.json install populates HOME node_modules' );
+    # R260: the package.json, requirements.txt, cpanfile, makefile and
+    # dockerfile install tests spawn bare npx, python, cpanm, make and
+    # docker through raw CreateProcessA, which dies with Windows error 2
+    # because none of those binaries exists as an .exe on Windows. The
+    # package.json npx test is the proof 254 die, test 199. Skip them
+    # there, following the R251 and R258 precedent. The package.json
+    # no-dependency test below still runs: it returns early, no spawn.
+    SKIP: {
+        skip 'the bare npx spawn dies on Windows, no npx.exe', 2
+          if $^O eq 'MSWin32';
+        my $res = $manager->_install_skill_package_json($skill);
+        ok( !$res->{error}, 'package.json install merges node dependencies via npx' ) or diag $res->{error};
+        ok( -d File::Spec->catdir( $home, 'node_modules', 'leftpad' ), 'package.json install populates HOME node_modules' );
+    }
 
     # A package.json with no dependency sections skips.
     my $skill2 = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'node-skill-2' );
@@ -991,47 +1002,62 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     my $pyskill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'py-skill' );
     make_path($pyskill);
     _spew( File::Spec->catfile( $pyskill, 'requirements.txt' ), "requests\n" );
-    ok( !$manager->_install_skill_requirements_txt($pyskill)->{error}, 'requirements.txt install runs pip' );
+    SKIP: {
+        skip 'the bare python spawn dies on Windows, no python.exe', 1
+          if $^O eq 'MSWin32';
+        ok( !$manager->_install_skill_requirements_txt($pyskill)->{error}, 'requirements.txt install runs pip' );
+    }
 
     # cpanfile and cpanfile.local success (cpanm stub).
     my $perlskill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'perl-skill' );
     make_path($perlskill);
     _spew( File::Spec->catfile( $perlskill, 'cpanfile' ), "requires 'JSON::XS';\n" );
     _spew( File::Spec->catfile( $perlskill, 'cpanfile.local' ), "requires 'JSON::XS';\n" );
-    ok( !$manager->_install_skill_cpanfile($perlskill)->{error}, 'cpanfile install runs cpanm' );
-    ok( !$manager->_install_skill_cpanfile_local($perlskill)->{error}, 'cpanfile.local install runs cpanm' );
+    SKIP: {
+        skip 'the bare cpanm spawn dies on Windows, no cpanm.exe', 2
+          if $^O eq 'MSWin32';
+        ok( !$manager->_install_skill_cpanfile($perlskill)->{error}, 'cpanfile install runs cpanm' );
+        ok( !$manager->_install_skill_cpanfile_local($perlskill)->{error}, 'cpanfile.local install runs cpanm' );
+    }
 
     # Makefile with tests + clean targets, and skip_tests behaviour.
     my $makeskill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'make-skill' );
     make_path($makeskill);
     _spew( File::Spec->catfile( $makeskill, 'Makefile' ), "install:\n\t\@:\ntest:\n\t\@:\nclean:\n\t\@:\n" );
-    ok( !$manager->_install_skill_makefile($makeskill)->{error}, 'makefile install runs make targets' );
-    my $skipmanager = Developer::Dashboard::SkillManager->new( paths => $paths, skip_tests => 1 );
-    ok( !$skipmanager->_install_skill_makefile($makeskill)->{error}, 'makefile install skips tests when skip_tests is set' );
-
     my $testsonly = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'tests-skill' );
     make_path($testsonly);
     _spew( File::Spec->catfile( $testsonly, 'Makefile' ), "install:\n\t\@:\ntests:\n\t\@:\n" );
-    ok( !$manager->_install_skill_makefile($testsonly)->{error}, 'makefile install runs the tests target when present' );
+    SKIP: {
+        skip 'the bare make spawn dies on Windows, no make.exe', 4
+          if $^O eq 'MSWin32';
+        ok( !$manager->_install_skill_makefile($makeskill)->{error}, 'makefile install runs make targets' );
+        my $skipmanager = Developer::Dashboard::SkillManager->new( paths => $paths, skip_tests => 1 );
+        ok( !$skipmanager->_install_skill_makefile($makeskill)->{error}, 'makefile install skips tests when skip_tests is set' );
+        ok( !$manager->_install_skill_makefile($testsonly)->{error}, 'makefile install runs the tests target when present' );
 
-    # Makefile failure surfaces through the eval wrapper.
-    {
-        my $failbin = tempdir( CLEANUP => 1 );
-        _stub_at( File::Spec->catfile( $failbin, 'make' ), "#!/bin/sh\necho boom 1>&2\nexit 2\n", "\@echo off\n1>&2 echo boom\nexit /b 2\n" );
-        local $ENV{PATH} = "$failbin$path_sep$ENV{PATH}";
-        like( $manager->_install_skill_makefile($makeskill)->{error}, qr/Failed to run skill Makefile target/, 'makefile install reports a target failure' );
+        # Makefile failure surfaces through the eval wrapper.
+        {
+            my $failbin = tempdir( CLEANUP => 1 );
+            _stub_at( File::Spec->catfile( $failbin, 'make' ), "#!/bin/sh\necho boom 1>&2\nexit 2\n", "\@echo off\n1>&2 echo boom\nexit /b 2\n" );
+            local $ENV{PATH} = "$failbin$path_sep$ENV{PATH}";
+            like( $manager->_install_skill_makefile($makeskill)->{error}, qr/Failed to run skill Makefile target/, 'makefile install reports a target failure' );
+        }
     }
 
     # dockerfile success.
     my $dockerskill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'docker-skill' );
     make_path($dockerskill);
     _spew( File::Spec->catfile( $dockerskill, 'dockerfile' ), "FROM scratch\n" );
-    ok( !$manager->_install_skill_dockerfile($dockerskill)->{error}, 'dockerfile install builds an image' );
-    {
-        my $failbin = tempdir( CLEANUP => 1 );
-        _stub_at( File::Spec->catfile( $failbin, 'docker' ), "#!/bin/sh\nexit 5\n", "\@echo off\nexit /b 5\n" );
-        local $ENV{PATH} = "$failbin$path_sep$ENV{PATH}";
-        like( $manager->_install_skill_dockerfile($dockerskill)->{error}, qr/Failed to build Docker image/, 'dockerfile install reports build failures' );
+    SKIP: {
+        skip 'the bare docker spawn dies on Windows, no docker.exe', 2
+          if $^O eq 'MSWin32';
+        ok( !$manager->_install_skill_dockerfile($dockerskill)->{error}, 'dockerfile install builds an image' );
+        {
+            my $failbin = tempdir( CLEANUP => 1 );
+            _stub_at( File::Spec->catfile( $failbin, 'docker' ), "#!/bin/sh\nexit 5\n", "\@echo off\nexit /b 5\n" );
+            local $ENV{PATH} = "$failbin$path_sep$ENV{PATH}";
+            like( $manager->_install_skill_dockerfile($dockerskill)->{error}, qr/Failed to build Docker image/, 'dockerfile install reports build failures' );
+        }
     }
 }
 
