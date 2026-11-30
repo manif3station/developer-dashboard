@@ -4224,6 +4224,8 @@ my $M7_WS_SERVER = bless {
     # R192: the three real reads wait for readability first - a
     # write followed at once by a can_read(0)-gated call races the
     # loopback delivery on macOS (re-proof #218, tests 300-303).
+    # R284: the close in test 330 waits too - the FIN races the
+    # loopback delivery the same way (proof 261, test 330).
     my ( $c1, $p1 ) = _m7_tcp_pair();
     syswrite( $p1, "GET / HTTP/1.1\r\nHost: example.com\r\n" );
     _m7_wait_readable($c1);
@@ -4283,6 +4285,7 @@ my $M7_WS_SERVER = bless {
 
     my ( $c6, $p6 ) = _m7_tcp_pair();
     close $p6;
+    _m7_wait_readable($c6);
     my $state6 = _m7_ws_state(
         client => $c6, daemon => $M7_WS_DAEMON, worker_server => $M7_WS_SERVER,
     );
