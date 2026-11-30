@@ -2257,10 +2257,21 @@ my ( $failed_skill_stdout, $failed_skill_stderr, $failed_skill_exit ) = _sh_capt
     "PATH='$fake_bin':\"\$PATH\" $perl -I'$lib' '$dashboard' skills install 'file://$failing_skill_repo'",
     { env => { DEVELOPER_DASHBOARD_PROGRESS => 1, DD_TEST_OS => 'linux', DD_TEST_DEBIAN_LIKE => 1 } },
 );
-is( $failed_skill_exit, 1, 'd2 skills install exits non-zero when aptfile installation fails' );
-like( $failed_skill_stderr, qr/\[X\] Install aptfile dependencies from .*failing-apt-skill.*aptfile \(error: Failed to install skill apt dependencies .*?\)/, 'd2 skills install progress prints the failure reason directly on the failed aptfile row' );
-like( $failed_skill_stdout, qr/^Error: Failed to install skill apt dependencies /m, 'd2 skills install table mode prints the install error instead of a no-update summary when installation fails' );
-unlike( $failed_skill_stdout, qr/No update\./, 'd2 skills install does not claim no update when installation failed' );
+# R250: the aptfile install test ships fake apt-get and dpkg-query as
+# extensionless shell scripts, and the install spawns bare apt-get through
+# raw CreateProcessA, which dies with Windows error 2 because it only looks
+# for .exe and cannot execute a shell script. The die propagates, so the CLI
+# exits 25 instead of returning a clean error, and the structured error never
+# reaches stdout. The aptfile failure path is a Debian Linux behaviour; skip
+# its assertions on Windows, where the fakes cannot run.
+SKIP: {
+    skip 'the fake apt-get is a shell script, which cmd cannot run, and the aptfile failure path is Debian only', 4
+      if $^O eq 'MSWin32';
+    is( $failed_skill_exit, 1, 'd2 skills install exits non-zero when aptfile installation fails' );
+    like( $failed_skill_stderr, qr/\[X\] Install aptfile dependencies from .*failing-apt-skill.*aptfile \(error: Failed to install skill apt dependencies .*?\)/, 'd2 skills install progress prints the failure reason directly on the failed aptfile row' );
+    like( $failed_skill_stdout, qr/^Error: Failed to install skill apt dependencies /m, 'd2 skills install table mode prints the install error instead of a no-update summary when installation fails' );
+    unlike( $failed_skill_stdout, qr/No update\./, 'd2 skills install does not claim no update when installation failed' );
+}
 
 my $manifest_global_skill_repo = File::Spec->catdir( $ENV{HOME}, 'manifest-global-skill-fixture' );
 make_path($manifest_global_skill_repo);
