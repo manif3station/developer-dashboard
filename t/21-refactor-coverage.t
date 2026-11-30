@@ -3195,7 +3195,10 @@ my $dep_repo = _create_skill_repo(
     with_ddfile_local => 1,
     with_makefile => 1,
     with_dockerfile => 1,
-    with_package_json => 1,
+    # R253: no package.json on Windows. The install spawns bare npx for the
+    # package.json step, and there is no npx.exe on Windows, so CreateProcessA
+    # dies with Windows error 2 and the file exits 254.
+    with_package_json => ( $^O eq 'MSWin32' ? 0 : 1 ),
     with_requirements_txt => 1,
     with_cpanfile_local => 1,
 );
