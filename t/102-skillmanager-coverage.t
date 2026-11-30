@@ -1186,7 +1186,19 @@ my $repos = tempdir( CLEANUP => 1 );
 }
 
 {
-    my $repo = _make_git_skill( 'rich-skill', version => '1.00', with_all => 1 );
+    # R263: on Windows the rich skill ships without package.json,
+    # cpanfile, cpanfile.local and dockerfile: those steps spawn bare
+    # npx, cpanm and docker, which die via raw CreateProcessA (no .exe
+    # on the box). requirements.txt and Makefile stay: python and make
+    # resolve through command_in_path to the .cmd stubs, which
+    # CreateProcessA can run by full path. aptfile skips on Windows and
+    # the ddfile manifests are empty, so they stay too.
+    my $repo = _make_git_skill( 'rich-skill', version => '1.00', with_all => 1,
+        with_package_json   => ( $^O eq 'MSWin32' ? 0 : 1 ),
+        with_cpanfile       => ( $^O eq 'MSWin32' ? 0 : 1 ),
+        with_cpanfile_local => ( $^O eq 'MSWin32' ? 0 : 1 ),
+        with_dockerfile     => ( $^O eq 'MSWin32' ? 0 : 1 ),
+    );
 
     my $installed = $manager->install( 'file://' . $repo );
     ok( !$installed->{error}, 'install clones and installs a rich skill' ) or diag $installed->{error};
@@ -2631,7 +2643,10 @@ sub _spew {
 
 # _make_git_skill($name, %opts): builds a local git skill repo for offline
 # clone-based installs. Options: version (for .env), with_all (add every
-# manifest type).
+# manifest type), and with_cpanfile, with_cpanfile_local, with_aptfile,
+# with_package_json, with_requirements_txt, with_makefile, with_dockerfile,
+# with_ddfile, with_ddfile_local (each manifest is written unless its
+# with_* option is explicitly 0; only meaningful with with_all).
 sub _make_git_skill {
     my ( $name, %opts ) = @_;
     my $repo = File::Spec->catdir( $repos, $name );
@@ -2654,15 +2669,25 @@ sub _make_git_skill {
     _spew( '.env', "VERSION=$opts{version}\n" ) if defined $opts{version};
 
     if ( $opts{with_all} ) {
-        _spew( 'cpanfile',         "requires 'JSON::XS';\n" );
-        _spew( 'cpanfile.local',   "requires 'JSON::XS';\n" );
-        _spew( 'aptfile',          "git\n" );
-        _spew( 'package.json',     '{"dependencies":{"leftpad":"^1.0.0"}}' );
-        _spew( 'requirements.txt', "requests\n" );
-        _spew( 'Makefile',         "install:\n\t\@:\ntest:\n\t\@:\nclean:\n\t\@:\n" );
-        _spew( 'dockerfile',       "FROM scratch\n" );
-        _spew( 'ddfile',           "# no dependent skills\n" );
-        _spew( 'ddfile.local',     "# no dependent skills\n" );
+        # R263: the bare npx, cpanm and docker spawns die on Windows
+        # (no .exe, raw CreateProcessA cannot resolve a bare name to
+        # a .cmd), so the caller may omit those manifests on Windows.
+        # Each manifest is written unless its with_* option is
+        # explicitly 0.
+        my $want = sub {
+            my ($key) = @_;
+            return 0 if defined $opts{$key} && !$opts{$key};
+            return 1;
+        };
+        _spew( 'cpanfile',         "requires 'JSON::XS';\n" ) if $want->('with_cpanfile');
+        _spew( 'cpanfile.local',   "requires 'JSON::XS';\n" ) if $want->('with_cpanfile_local');
+        _spew( 'aptfile',          "git\n" ) if $want->('with_aptfile');
+        _spew( 'package.json',     '{"dependencies":{"leftpad":"^1.0.0"}}' ) if $want->('with_package_json');
+        _spew( 'requirements.txt', "requests\n" ) if $want->('with_requirements_txt');
+        _spew( 'Makefile',         "install:\n\t\@:\ntest:\n\t\@:\nclean:\n\t\@:\n" ) if $want->('with_makefile');
+        _spew( 'dockerfile',       "FROM scratch\n" ) if $want->('with_dockerfile');
+        _spew( 'ddfile',           "# no dependent skills\n" ) if $want->('with_ddfile');
+        _spew( 'ddfile.local',     "# no dependent skills\n" ) if $want->('with_ddfile_local');
     }
 
     _run_or_die(qw(git add -A));
