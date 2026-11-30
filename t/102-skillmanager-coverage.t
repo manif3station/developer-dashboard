@@ -864,12 +864,20 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     _spew( File::Spec->catfile( $skill, 'brewfile' ),   "jq\n" );
     _spew( File::Spec->catfile( $skill, 'aptfile' ),    "git\n" );
 
-    {
+    # R251: the Unix package-manager tests spawn bare apk, dnf, brew and
+    # apt-get through raw CreateProcessA, which dies with Windows error 2
+    # because none of those binaries exists on Windows. Skip them there; the
+    # wingetfile test below is the Windows one and still runs.
+    SKIP: {
+        skip 'the bare apk spawn dies on Windows, no apk.exe', 1
+          if $^O eq 'MSWin32';
         local $ENV{DD_TEST_OS} = 'linux';
         local $ENV{DD_TEST_ALPINE} = 1;
         ok( !$manager->_install_skill_apkfile($skill)->{error}, 'apkfile install runs on Alpine' );
     }
-    {
+    SKIP: {
+        skip 'the bare dnf spawn dies on Windows, no dnf.exe', 1
+          if $^O eq 'MSWin32';
         local $ENV{DD_TEST_OS} = 'linux';
         local $ENV{DD_TEST_FEDORA} = 1;
         ok( !$manager->_install_skill_dnfile($skill)->{error}, 'dnfile install runs on Fedora' );
@@ -879,11 +887,15 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
         local $ENV{PATH} = _path_without_winget($fake_bin);
         ok( !$manager->_install_skill_wingetfile($skill)->{error}, 'wingetfile install runs on Windows' );
     }
-    {
+    SKIP: {
+        skip 'the bare brew spawn dies on Windows, no brew.exe', 1
+          if $^O eq 'MSWin32';
         local $ENV{DD_TEST_OS} = 'darwin';
         ok( !$manager->_install_skill_brewfile($skill)->{error}, 'brewfile install runs on macOS' );
     }
-    {
+    SKIP: {
+        skip 'the bare apt-get spawn dies on Windows, no apt-get.exe', 1
+          if $^O eq 'MSWin32';
         local $ENV{DD_TEST_OS} = 'linux';
         local $ENV{DD_TEST_DEBIAN_LIKE} = 1;
         ok( !$manager->_install_skill_aptfile($skill)->{error}, 'aptfile install runs on Debian-like hosts' );
