@@ -1886,7 +1886,15 @@ sub _expected_system_task_ids {
 # _install_skill_dependencies: success with output, and failures with the
 # progress task visible and hidden.
 # ===========================================================================
-{
+# R266: the four _install_skill_dependencies tests below all call
+# $manager->_install_skill_dependencies on a skill with an aptfile, and the
+# aptfile step spawns bare apt-get via the product's raw CreateProcessA spawn
+# (SkillManager.pm line 2528), which cannot resolve the test's apt-get.cmd
+# fake (PATHEXT is not consulted) and dies with Windows error 2. Skip all
+# four on Windows, following the R251, R258 and R260 precedent.
+SKIP: {
+    skip 'the bare apt-get spawn dies on Windows, no apt-get.exe', 4 if $^O eq 'MSWin32';
+
     my $skill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'dep-run-skill' );
     make_path($skill);
     _spew( File::Spec->catfile( $skill, 'aptfile' ), "pkg\n" );
