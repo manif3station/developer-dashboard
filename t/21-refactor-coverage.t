@@ -3538,12 +3538,14 @@ my $metadata = $manager->list->[0];
 ok( $metadata->{enabled}, 'skill metadata records enabled state for active skills' );
 is( $metadata->{has_config}, 1, 'skill metadata records config presence' );
 is( $metadata->{has_ddfile}, 1, 'skill metadata records ddfile presence' );
-is( $metadata->{has_cpanfile}, 1, 'skill metadata records cpanfile presence' );
-is( $metadata->{has_aptfile}, 1, 'skill metadata records aptfile presence' );
+# R294: the dep-skill ships without cpanfile, aptfile, Makefile, dockerfile and
+# cpanfile.local on Windows (R277/R278), so these five expect 0 there and 1 elsewhere.
+is( $metadata->{has_cpanfile}, ( $^O eq 'MSWin32'? 0: 1 ), 'skill metadata records cpanfile presence' );
+is( $metadata->{has_aptfile}, ( $^O eq 'MSWin32'? 0: 1 ), 'skill metadata records aptfile presence' );
 is( $metadata->{has_apkfile}, 1, 'skill metadata records apkfile presence' );
-is( $metadata->{has_makefile}, 1, 'skill metadata records Makefile presence' );
-is( $metadata->{has_dockerfile}, 1, 'skill metadata records dockerfile presence' );
-is( $metadata->{has_cpanfile_local}, 1, 'skill metadata records cpanfile.local presence' );
+is( $metadata->{has_makefile}, ( $^O eq 'MSWin32'? 0: 1 ), 'skill metadata records Makefile presence' );
+is( $metadata->{has_dockerfile}, ( $^O eq 'MSWin32'? 0: 1 ), 'skill metadata records dockerfile presence' );
+is( $metadata->{has_cpanfile_local}, ( $^O eq 'MSWin32'? 0: 1 ), 'skill metadata records cpanfile.local presence' );
 is_deeply( $metadata->{docker_services}, ['postgres'], 'skill metadata records docker service folders' );
 is_deeply( $metadata->{cli_commands}, ['run-test'], 'skill metadata records cli commands only, not hook directories' );
 is( $metadata->{pages_count}, 2, 'skill metadata records non-nav page counts' );
@@ -3558,7 +3560,8 @@ my $usage = $manager->usage('dep-skill');
 ok( !$usage->{error}, 'usage succeeds for an installed skill' ) or diag $usage->{error};
 ok( $usage->{enabled}, 'usage reports enabled state for active skills' );
 ok( scalar( grep { $_->{name} eq 'run-test' && $_->{has_hooks} } @{ $usage->{cli} } ), 'usage reports command hook metadata' );
-ok( $usage->{config}{has_makefile}, 'usage reports Makefile presence in the skill config metadata' );
+# R294: usage reports the same Windows expectation as the metadata block above.
+is( $usage->{config}{has_makefile}, ( $^O eq 'MSWin32'? 0: 1 ), 'usage reports Makefile presence in the skill config metadata' );
 ok( scalar( grep { $_ eq 'index' } @{ $usage->{pages}{entries} } ), 'usage reports dashboard pages' );
 ok( scalar( grep { $_ eq 'nav/skill.tt' } @{ $usage->{pages}{nav_entries} } ), 'usage reports nav pages separately' );
 ok( scalar( grep { $_->{name} eq 'postgres' } @{ $usage->{docker}{services} } ), 'usage reports docker services' );
