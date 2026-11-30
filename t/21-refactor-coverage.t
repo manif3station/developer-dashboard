@@ -3195,7 +3195,10 @@ my $dep_repo = _create_skill_repo(
     $test_repos,
     'dep-skill',
     with_cpanfile => 1,
-    with_aptfile => 1,
+    # R277: no aptfile on Windows. The install spawns bare apt-get for the
+    # aptfile step, and there is no apt-get.exe on Windows, so CreateProcessA
+    # dies with Windows error 2 and the file exits 254.
+    with_aptfile => ( $^O eq 'MSWin32' ? 0 : 1 ),
     with_apkfile => 1,
     with_ddfile  => 1,
     with_ddfile_local => 1,
