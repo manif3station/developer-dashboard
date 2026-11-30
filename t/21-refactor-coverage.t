@@ -3698,11 +3698,17 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
     my $fail_repo = File::Spec->catdir( $test_repos, 'fail-dep-skill' );
     make_path($fail_repo);
     _write_file( File::Spec->catfile( $fail_repo, 'cpanfile' ), "requires 'JSON::XS';\n" );
-    like(
-        $manager->_install_skill_dependencies($fail_repo)->{error},
-        qr/Failed to install skill dependencies/,
-        'install reports isolated dependency installation failures',
-    );
+    SKIP: {
+        # R297: the direct _install_skill_dependencies call spawns bare cpanm,
+        # which dies on Windows, no cpanm.exe (R287 precedent).
+        skip 'the bare cpanm spawn dies on Windows, no cpanm.exe', 1
+          if $^O eq 'MSWin32';
+        like(
+            $manager->_install_skill_dependencies($fail_repo)->{error},
+            qr/Failed to install skill dependencies/,
+            'install reports isolated dependency installation failures',
+        );
+    }
 }
 {
     local $ENV{DD_TEST_ALPINE} = 1;
