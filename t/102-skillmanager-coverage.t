@@ -867,8 +867,12 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 
     # R251: the Unix package-manager tests spawn bare apk, dnf, brew and
     # apt-get through raw CreateProcessA, which dies with Windows error 2
-    # because none of those binaries exists on Windows. Skip them there; the
-    # wingetfile test below is the Windows one and still runs.
+    # because none of those binaries exists on Windows. Skip them there.
+    # R258: the wingetfile test below dies the same way on Windows - the
+    # test strips the real winget.exe from PATH with _path_without_winget
+    # and the fake is only winget.cmd, which CreateProcessA cannot resolve
+    # by bare name because it does not consult PATHEXT. Skip it there too;
+    # the five failure-paths tests below are skipped the same way.
     SKIP: {
         skip 'the bare apk spawn dies on Windows, no apk.exe', 1
           if $^O eq 'MSWin32';
@@ -883,7 +887,9 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
         local $ENV{DD_TEST_FEDORA} = 1;
         ok( !$manager->_install_skill_dnfile($skill)->{error}, 'dnfile install runs on Fedora' );
     }
-    {
+    SKIP: {
+        skip 'the bare winget spawn dies on Windows, no winget.exe', 1
+          if $^O eq 'MSWin32';
         local $ENV{DD_TEST_OS} = 'MSWin32';
         local $ENV{PATH} = _path_without_winget($fake_bin);
         ok( !$manager->_install_skill_wingetfile($skill)->{error}, 'wingetfile install runs on Windows' );
@@ -918,32 +924,45 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     ok( $manager->_install_skill_cpanfile_local($empty)->{skipped}, 'cpanfile.local install skips without a manifest' );
 
     # Failure paths: the package manager exits non-zero.
+    # R258: each of these spawns a bare package-manager name through raw
+    # CreateProcessA, which dies with Windows error 2 because the $failbin
+    # stubs are .cmd files it cannot resolve by bare name. Skip them there.
     my $failbin = tempdir( CLEANUP => 1 );
     for my $cmd (qw(apk dnf winget brew apt-get docker cpanm npx python make dpkg-query)) {
         _stub_at( File::Spec->catfile( $failbin, $cmd ), "#!/bin/sh\nexit 7\n", "\@echo off\nexit /b 7\n" );
     }
     {
         local $ENV{PATH} = "$failbin$path_sep$ENV{PATH}";
-        {
+        SKIP: {
+            skip 'the bare apk spawn dies on Windows, no apk.exe', 1
+              if $^O eq 'MSWin32';
             local $ENV{DD_TEST_OS} = 'linux';
             local $ENV{DD_TEST_ALPINE} = 1;
             like( $manager->_install_skill_apkfile($skill)->{error}, qr/apk dependencies/, 'apkfile install reports failures' );
         }
-        {
+        SKIP: {
+            skip 'the bare dnf spawn dies on Windows, no dnf.exe', 1
+              if $^O eq 'MSWin32';
             local $ENV{DD_TEST_OS} = 'linux';
             local $ENV{DD_TEST_FEDORA} = 1;
             like( $manager->_install_skill_dnfile($skill)->{error}, qr/dnf dependencies/, 'dnfile install reports failures' );
         }
-        {
+        SKIP: {
+            skip 'the bare winget spawn dies on Windows, no winget.exe', 1
+              if $^O eq 'MSWin32';
             local $ENV{DD_TEST_OS} = 'MSWin32';
             local $ENV{PATH} = _path_without_winget($failbin);
             like( $manager->_install_skill_wingetfile($skill)->{error}, qr/winget dependencies/, 'wingetfile install reports failures' );
         }
-        {
+        SKIP: {
+            skip 'the bare brew spawn dies on Windows, no brew.exe', 1
+              if $^O eq 'MSWin32';
             local $ENV{DD_TEST_OS} = 'darwin';
             like( $manager->_install_skill_brewfile($skill)->{error}, qr/brew dependencies/, 'brewfile install reports failures' );
         }
-        {
+        SKIP: {
+            skip 'the bare apt-get spawn dies on Windows, no apt-get.exe', 1
+              if $^O eq 'MSWin32';
             local $ENV{DD_TEST_OS} = 'linux';
             local $ENV{DD_TEST_DEBIAN_LIKE} = 1;
             like( $manager->_install_skill_aptfile($skill)->{error}, qr/apt dependencies/, 'aptfile install reports failures' );
