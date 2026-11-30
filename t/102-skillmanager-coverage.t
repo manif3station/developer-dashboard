@@ -2016,7 +2016,15 @@ SKIP: {
 # ===========================================================================
 # _install_skill_package_json merge failure; requirements/python resolution.
 # ===========================================================================
-{
+# R269: the package.json merge-failure test calls _install_skill_package_json
+# on a skill with a package.json, and the installer spawns bare npx via the
+# product's raw CreateProcessA spawn (SkillManager.pm line 2247) BEFORE the
+# mocked merge step, which cannot resolve the test's npx.cmd fake (PATHEXT
+# is not consulted) and dies with Windows error 2. Skip it on Windows,
+# following the R251, R258, R260 and R266 precedent.
+SKIP: {
+    skip 'the bare npx spawn dies on Windows, no npx.exe', 1 if $^O eq 'MSWin32';
+
     my $skill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'node-merge-fail' );
     make_path($skill);
     _spew( File::Spec->catfile( $skill, 'package.json' ), '{"dependencies":{"leftpad":"^1.0.0"}}' );
@@ -2041,7 +2049,17 @@ SKIP: {
 # hang indefinitely. A tiny timeout plus a deliberately hanging stub proves
 # the install is actually terminated rather than blocking the caller.
 # ===========================================================================
-{
+# R269: the DD-618 hung-npm-install test calls _install_skill_package_json on
+# a skill with a package.json, and the installer spawns bare npx via the
+# product's raw CreateProcessA spawn (SkillManager.pm line 2247), which
+# cannot resolve the test's npx.cmd fake (PATHEXT is not consulted) and dies
+# with Windows error 2 before the timeout can fire. Skip both tests in this
+# block on Windows, following the R251, R258, R260 and R266 precedent. The
+# requirements.txt pip hang test in the next block stays: python resolves via
+# command_in_path to the full .cmd path.
+SKIP: {
+    skip 'the bare npx spawn dies on Windows, no npx.exe', 2 if $^O eq 'MSWin32';
+
     local $ENV{DEVELOPER_DASHBOARD_SKILL_INSTALL_TIMEOUT_MS} = 200;
     my $bin = tempdir( CLEANUP => 1 );
     _stub_at( File::Spec->catfile( $bin, 'npx' ), "#!/bin/sh\nsleep 30\n", "\@echo off\nping -n 31 127.0.0.1 >nul\n" );
