@@ -4000,6 +4000,7 @@ my $M7_WS_SERVER = bless {
     # which is recorded as-is.
     my ( $sock, $peer ) = _m7_tcp_pair();
     syswrite( $peer, 'x' );
+    _m7_wait_readable($sock);
     open my $th, '+<', '/dev/null' or die "Unable to open a tied handle: $!";
     tie *$th, 'M7::TieProbe', fd => fileno($sock), die => M7::EmptyExc->new;
     my $state = _m7_ws_state(
@@ -4018,6 +4019,7 @@ my $M7_WS_SERVER = bless {
 
     my ( $sock2, $peer2 ) = _m7_tcp_pair();
     syswrite( $peer2, 'x' );
+    _m7_wait_readable($sock2);
     open my $th2, '+<', '/dev/null' or die "Unable to open a tied handle: $!";
     tie *$th2, 'M7::TieProbe', fd => fileno($sock2), die => 'm7 boom';
     my $state2 = _m7_ws_state(
@@ -4088,6 +4090,7 @@ my $M7_WS_SERVER = bless {
 
     my ( $c3, $p3 ) = _m7_tcp_pair();
     close $p3;
+    _m7_wait_readable($c3);
     my $eof_state = _m7_ws_state(
         client => $c3, worker_server => $M7_WS_SERVER,
     );
@@ -4097,6 +4100,7 @@ my $M7_WS_SERVER = bless {
 
     my ( $c4, $p4 ) = _m7_tcp_pair();
     syswrite( $p4, 'm7-data' );
+    _m7_wait_readable($c4);
     my $data_state = _m7_ws_state(
         client => $c4, worker_server => $M7_WS_SERVER,
     );
