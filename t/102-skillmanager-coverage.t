@@ -2353,10 +2353,15 @@ SKIP: {
     ok( $manager->_install_skill_aptfile($skill)->{skipped}, 'aptfile install skips on a non-Debian host even with packages' );
 }
 
-# ===========================================================================
-# _install_skill_wingetfile accumulates per-package output.
-# ===========================================================================
-{
+# R272: the wingetfile accumulates-output tests call _install_skill_wingetfile
+# on a skill with a wingetfile, and the installer spawns bare winget via the
+# product's raw CreateProcessA spawn (SkillManager.pm line 2630), which cannot
+# resolve the test's winget.cmd fake (PATHEXT is not consulted) and dies with
+# Windows error 2. Skip both tests on Windows, following the R258 precedent
+# (same bare winget spawn, same mechanism).
+SKIP: {
+    skip 'the bare winget spawn dies on Windows, no winget.exe', 2 if $^O eq 'MSWin32';
+
     my $skill = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'winget-out' );
     make_path($skill);
     _spew( File::Spec->catfile( $skill, 'wingetfile' ), "Git.Git\n" );
