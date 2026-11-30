@@ -3194,7 +3194,10 @@ is_deeply( $manager->uninstall('missing-skill'), { error => "Skill 'missing-skil
 my $dep_repo = _create_skill_repo(
     $test_repos,
     'dep-skill',
-    with_cpanfile => 1,
+    # R278: no cpanfile on Windows. The install spawns bare cpanm for the
+    # cpanfile step, and there is no cpanm.exe on Windows, so CreateProcessA
+    # dies with Windows error 2 and the file exits 254.
+    with_cpanfile => ( $^O eq 'MSWin32' ? 0 : 1 ),
     # R277: no aptfile on Windows. The install spawns bare apt-get for the
     # aptfile step, and there is no apt-get.exe on Windows, so CreateProcessA
     # dies with Windows error 2 and the file exits 254.
@@ -3202,14 +3205,24 @@ my $dep_repo = _create_skill_repo(
     with_apkfile => 1,
     with_ddfile  => 1,
     with_ddfile_local => 1,
-    with_makefile => 1,
-    with_dockerfile => 1,
+    # R278: no Makefile on Windows. The install resolves make through
+    # command_in_path, which returns the extensionless fake, and
+    # CreateProcessA dies with Windows error 193 on the sh script.
+    with_makefile => ( $^O eq 'MSWin32' ? 0 : 1 ),
+    # R278: no dockerfile on Windows. The install spawns bare docker for
+    # the dockerfile step, and there is no docker.exe on Windows, so
+    # CreateProcessA dies with Windows error 2 and the file exits 254.
+    with_dockerfile => ( $^O eq 'MSWin32' ? 0 : 1 ),
     # R253: no package.json on Windows. The install spawns bare npx for the
     # package.json step, and there is no npx.exe on Windows, so CreateProcessA
     # dies with Windows error 2 and the file exits 254.
     with_package_json => ( $^O eq 'MSWin32' ? 0 : 1 ),
-    with_requirements_txt => 1,
-    with_cpanfile_local => 1,
+    # R278: no requirements.txt on Windows. The install creates a venv via
+    # command_in_path('python'), which returns the extensionless fake, and
+    # CreateProcessA dies with Windows error 193 on the sh script.
+    with_requirements_txt => ( $^O eq 'MSWin32' ? 0 : 1 ),
+    # R278: no cpanfile.local on Windows, same bare cpanm spawn as cpanfile.
+    with_cpanfile_local => ( $^O eq 'MSWin32' ? 0 : 1 ),
 );
 my $local_dependency_repo = _create_skill_repo( $test_repos, 'shared-local-skill', with_cpanfile => 0 );
 _write_file( File::Spec->catfile( $local_dependency_repo, '.env' ), "VERSION=1.00\n" );
@@ -3252,8 +3265,14 @@ my $reinstalled_dispatch = $reinstall_dispatcher->dispatch( 'dep-skill', 'run-te
 like( $reinstalled_dispatch->{stdout}, qr/reinstalled-dep-skill/, 'reinstall refreshes the already-installed git-backed skill content' );
 my $dep_install = $manager->_install_skill_dependencies( $manager->get_skill_path('dep-skill') );
 ok( !$dep_install->{error}, '_install_skill_dependencies succeeds for a skill with a cpanfile' ) or diag $dep_install->{error};
-ok( -f $apt_log, '_install_skill_dependencies records an apt-get invocation when the skill ships an aptfile' );
-ok( -f $cpanm_log, '_install_skill_dependencies records cpanm invocations when the skill ships Perl dependency files' );
+SKIP: {
+    # R278: the dep-skill ships no aptfile and no cpanfile on Windows, so
+    # the apt-get and cpanm fakes never run and these logs are never created.
+    skip 'the dep-skill ships no aptfile or cpanfile on Windows, so no apt-get or cpanm log exists', 2
+      if $^O eq 'MSWin32';
+    ok( -f $apt_log, '_install_skill_dependencies records an apt-get invocation when the skill ships an aptfile' );
+    ok( -f $cpanm_log, '_install_skill_dependencies records cpanm invocations when the skill ships Perl dependency files' );
+}
 ok( -f $dashboard_log, '_install_skill_dependencies records dashboard install invocations when the skill ships a ddfile' );
 open my $dependency_log_fh, '<', $dependency_log or die "Unable to read $dependency_log: $!";
 my @dependency_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$dependency_log_fh>;
@@ -3261,11 +3280,18 @@ close $dependency_log_fh;
 # DD-824: requirements.txt now attempts venv creation (python -m venv)
 # before the pip install itself, so the PYTHON step logs twice - widen the
 # trailing slice by one and expect the extra PYTHON entry.
-is_deeply(
-    [ map { (/^(DDFILE|DOCKER|APT|BREW|NPM|PYTHON|CPANM|MAKE):/)[0] } @dependency_steps[-12 .. -1] ],
-    [ 'APT', 'NPM', 'PYTHON', 'PYTHON', 'CPANM', 'CPANM', 'MAKE', 'MAKE', 'MAKE', 'MAKE', 'DOCKER', 'DDFILE' ],
-    '_install_skill_dependencies follows the documented aptfile -> apkfile -> dnfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local order on Debian-like hosts while keeping ddfile.local installs private',
-);
+SKIP: {
+    # R278: the dep-skill ships no aptfile, package.json, requirements.txt,
+    # cpanfile, cpanfile.local, Makefile or dockerfile on Windows, so the
+    # 12-step order does not apply there; it is a Debian-like-host check.
+    skip 'the dep-skill ships no external-command manifests on Windows, so the 12-step order does not apply', 1
+      if $^O eq 'MSWin32';
+    is_deeply(
+        [ map { (/^(DDFILE|DOCKER|APT|BREW|NPM|PYTHON|CPANM|MAKE):/)[0] } @dependency_steps[-12 .. -1] ],
+        [ 'APT', 'NPM', 'PYTHON', 'PYTHON', 'CPANM', 'CPANM', 'MAKE', 'MAKE', 'MAKE', 'MAKE', 'DOCKER', 'DDFILE' ],
+        '_install_skill_dependencies follows the documented aptfile -> apkfile -> dnfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local order on Debian-like hosts while keeping ddfile.local installs private',
+    );
+}
 ok(
     -d File::Spec->catdir( $dep_skill_root, 'skills', 'shared-local-skill' ),
     'skill ddfile.local dependencies are installed into the owning skill private skills tree',
@@ -3274,53 +3300,87 @@ ok(
 # spelling _portable_path() gives both sides on Windows.
 my $portable_home           = _portable_path( $ENV{HOME} );
 my $portable_dep_skill_root = _portable_path($dep_skill_root);
-open my $cpanm_log_fh, '<', $cpanm_log or die "Unable to read $cpanm_log: $!";
-my @cpanm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$cpanm_log_fh>;
-close $cpanm_log_fh;
-is( $cpanm_steps[-4], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', '_install_skill_dependencies forces non-interactive CPAN environment defaults for cpanfile installs' );
-like( _portable_path( $cpanm_steps[-3] ), qr/^--notest -L \Q$portable_home\E\/skills-home\/perl5 --cpanfile .*\/cpanfile --installdeps \.$/, '_install_skill_dependencies installs cpanfile dependencies into HOME perl5 with cpanm --notest from the skill root itself' );
-is( $cpanm_steps[-2], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', '_install_skill_dependencies forces non-interactive CPAN environment defaults for cpanfile.local installs' );
-like( _portable_path( $cpanm_steps[-1] ), qr/^--notest -L .*\/perl5 --cpanfile .*\/cpanfile\.local --installdeps \.$/, '_install_skill_dependencies installs cpanfile.local dependencies into the skill-local perl5 root with cpanm --notest from the skill root itself' );
-open my $npm_log_fh, '<', $npx_log or die "Unable to read $npx_log: $!";
-my @npm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$npm_log_fh>;
-close $npm_log_fh;
-like(
-    _portable_path($npm_steps[-1]),
-    qr/^--yes npm install dep-skill-runtime\@\^1\.2\.3 dep-skill-dev\@\^4\.5\.6\|cwd=\Q$portable_home\E\/skills-home\/\.developer-dashboard\/cache\/node-package-installs\/npm-install-/,
-    '_install_skill_dependencies stages package.json work under the dashboard runtime cache through npx instead of using bare HOME as the npm project root',
-);
-open my $python_log_fh, '<', $python_log or die "Unable to read $python_log: $!";
-my @python_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$python_log_fh>;
-close $python_log_fh;
-is(
-    _portable_path($python_steps[-1]),
-    _portable_path("-m pip install --user --requirement $dep_skill_root/requirements.txt|cwd=$dep_skill_root"),
-    '_install_skill_dependencies installs requirements.txt through python -m pip install --user from the installed skill root',
-);
-open my $make_log_fh, '<', $make_log or die "Unable to read $make_log: $!";
-my @make_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$make_log_fh>;
-close $make_log_fh;
-is_deeply(
-    [ map { _portable_path($_) } @make_steps[ -4 .. -1 ] ],
-    [
-        map { _portable_path($_) } (
-            "|cwd=$dep_skill_root",
-            "test|cwd=$dep_skill_root",
-            "install|cwd=$dep_skill_root",
-            "clean|cwd=$dep_skill_root",
-        ),
-    ],
-    '_install_skill_dependencies runs the default Makefile command chain before ddfile processing',
-);
-open my $docker_log_fh, '<', $docker_log or die "Unable to read $docker_log: $!";
-my @docker_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$docker_log_fh>;
-close $docker_log_fh;
-like(
-    _portable_path($docker_steps[-1]),
-    qr/^build -t dep-skill -f \Q$portable_dep_skill_root\E\/dockerfile \Q$portable_dep_skill_root\E\|cwd=\Q$portable_dep_skill_root\E$/,
-    '_install_skill_dependencies builds dockerfile-based skill images from the installed skill root',
-);
-{
+SKIP: {
+    # R278: the dep-skill ships no cpanfile or cpanfile.local on Windows, so
+    # the cpanm fake never runs and the cpanm log is never created.
+    skip 'the dep-skill ships no cpanfile or cpanfile.local on Windows, so no cpanm log exists', 4
+      if $^O eq 'MSWin32';
+    open my $cpanm_log_fh, '<', $cpanm_log or die "Unable to read $cpanm_log: $!";
+    my @cpanm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$cpanm_log_fh>;
+    close $cpanm_log_fh;
+    is( $cpanm_steps[-4], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', '_install_skill_dependencies forces non-interactive CPAN environment defaults for cpanfile installs' );
+    like( _portable_path( $cpanm_steps[-3] ), qr/^--notest -L \Q$portable_home\E\/skills-home\/perl5 --cpanfile .*\/cpanfile --installdeps \.$/, '_install_skill_dependencies installs cpanfile dependencies into HOME perl5 with cpanm --notest from the skill root itself' );
+    is( $cpanm_steps[-2], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', '_install_skill_dependencies forces non-interactive CPAN environment defaults for cpanfile.local installs' );
+    like( _portable_path( $cpanm_steps[-1] ), qr/^--notest -L .*\/perl5 --cpanfile .*\/cpanfile\.local --installdeps \.$/, '_install_skill_dependencies installs cpanfile.local dependencies into the skill-local perl5 root with cpanm --notest from the skill root itself' );
+}
+SKIP: {
+    # R253: the dep-skill ships no package.json on Windows, so the npx fake
+    # never runs and the npx log is never created.
+    skip 'the dep-skill ships no package.json on Windows, so no npx log exists', 1
+      if $^O eq 'MSWin32';
+    open my $npm_log_fh, '<', $npx_log or die "Unable to read $npx_log: $!";
+    my @npm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$npm_log_fh>;
+    close $npm_log_fh;
+    like(
+        _portable_path($npm_steps[-1]),
+        qr/^--yes npm install dep-skill-runtime\@\^1\.2\.3 dep-skill-dev\@\^4\.5\.6\|cwd=\Q$portable_home\E\/skills-home\/\.developer-dashboard\/cache\/node-package-installs\/npm-install-/,
+        '_install_skill_dependencies stages package.json work under the dashboard runtime cache through npx instead of using bare HOME as the npm project root',
+    );
+}
+SKIP: {
+    # R278: the dep-skill ships no requirements.txt on Windows, so the
+    # python fake never runs and the python log is never created.
+    skip 'the dep-skill ships no requirements.txt on Windows, so no python log exists', 1
+      if $^O eq 'MSWin32';
+    open my $python_log_fh, '<', $python_log or die "Unable to read $python_log: $!";
+    my @python_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$python_log_fh>;
+    close $python_log_fh;
+    is(
+        _portable_path($python_steps[-1]),
+        _portable_path("-m pip install --user --requirement $dep_skill_root/requirements.txt|cwd=$dep_skill_root"),
+        '_install_skill_dependencies installs requirements.txt through python -m pip install --user from the installed skill root',
+    );
+}
+SKIP: {
+    # R278: the dep-skill ships no Makefile on Windows, so the make fake
+    # never runs and the make log is never created.
+    skip 'the dep-skill ships no Makefile on Windows, so no make log exists', 1
+      if $^O eq 'MSWin32';
+    open my $make_log_fh, '<', $make_log or die "Unable to read $make_log: $!";
+    my @make_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$make_log_fh>;
+    close $make_log_fh;
+    is_deeply(
+        [ map { _portable_path($_) } @make_steps[ -4 .. -1 ] ],
+        [
+            map { _portable_path($_) } (
+                "|cwd=$dep_skill_root",
+                "test|cwd=$dep_skill_root",
+                "install|cwd=$dep_skill_root",
+                "clean|cwd=$dep_skill_root",
+            ),
+        ],
+        '_install_skill_dependencies runs the default Makefile command chain before ddfile processing',
+    );
+}
+SKIP: {
+    # R278: the dep-skill ships no dockerfile on Windows, so the docker fake
+    # never runs and the docker log is never created.
+    skip 'the dep-skill ships no dockerfile on Windows, so no docker log exists', 1
+      if $^O eq 'MSWin32';
+    open my $docker_log_fh, '<', $docker_log or die "Unable to read $docker_log: $!";
+    my @docker_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$docker_log_fh>;
+    close $docker_log_fh;
+    like(
+        _portable_path($docker_steps[-1]),
+        qr/^build -t dep-skill -f \Q$portable_dep_skill_root\E\/dockerfile \Q$portable_dep_skill_root\E\|cwd=\Q$portable_dep_skill_root\E$/,
+        '_install_skill_dependencies builds dockerfile-based skill images from the installed skill root',
+    );
+}
+SKIP: {
+    # R278: the dep-skill ships no Makefile on Windows, so the makefile step
+    # is skipped and the make log is never created.
+    skip 'the dep-skill ships no Makefile on Windows, so no make log exists', 2
+      if $^O eq 'MSWin32';
     unlink $make_log;
     my $skip_test_manager = Developer::Dashboard::SkillManager->new(
         paths      => $skill_paths,
@@ -3344,9 +3404,19 @@ like(
         '_install_skill_makefile skips the test target when the manager is configured for --notest installs',
     );
 }
-ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'dep-skill-runtime' ), '_install_skill_dependencies merges staged Node dependencies into the manager HOME node_modules tree' );
-ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'dep-skill-dev' ), '_install_skill_dependencies merges staged dev Node dependencies into the manager HOME node_modules tree' );
-{
+SKIP: {
+    # R253: the dep-skill ships no package.json on Windows, so no Node
+    # dependencies are staged or merged into the HOME node_modules tree.
+    skip 'the dep-skill ships no package.json on Windows, so no Node dependencies are merged', 2
+      if $^O eq 'MSWin32';
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'dep-skill-runtime' ), '_install_skill_dependencies merges staged Node dependencies into the manager HOME node_modules tree' );
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'dep-skill-dev' ), '_install_skill_dependencies merges staged dev Node dependencies into the manager HOME node_modules tree' );
+}
+SKIP: {
+    # R277: the dep-skill ships no aptfile on Windows, so the aptfile step
+    # is skipped and the apt log is never created.
+    skip 'the dep-skill ships no aptfile on Windows, so no apt log exists', 2
+      if $^O eq 'MSWin32';
     local $ENV{DD_TEST_APT_INSTALLED} = 'git';
     unlink $apt_log;
     my $partial_apt = $manager->_install_skill_aptfile( $dep_skill_root );
@@ -3357,7 +3427,12 @@ ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'dep-skill
     close $partial_apt_fh;
     is( $partial_apt_steps[-1], 'install -y curl', '_install_skill_aptfile only installs the Debian packages that are still missing' );
 }
-{
+SKIP: {
+    # R277: the dep-skill ships no aptfile on Windows, so the aptfile step
+    # is skipped for no aptfile, not for all packages already installed,
+    # and the skip reason and progress label differ.
+    skip 'the dep-skill ships no aptfile on Windows, so the all-installed skip does not apply', 6
+      if $^O eq 'MSWin32';
     local $ENV{DD_TEST_APT_INSTALLED} = 'git,curl';
     unlink $apt_log;
     unlink $sudo_log;
