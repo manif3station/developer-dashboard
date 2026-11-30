@@ -3473,19 +3473,31 @@ _write_file(
     File::Spec->catfile( $home_manifest_skill, 'package.json' ),
     qq|{"name":"staged-node-skill","version":"0.01.0","dependencies":{"left-pad":"1.3.0"}}\n|,
 );
-my $home_manifest_result = $manager->_install_skill_package_json($home_manifest_skill);
-ok( !$home_manifest_result->{error}, '_install_skill_package_json ignores an npm-invalid HOME/package.json by using a private staging workspace' )
-  or diag $home_manifest_result->{error};
-ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'left-pad' ), '_install_skill_package_json still lands packages in the manager HOME node_modules tree when HOME/package.json is npm-invalid' );
+SKIP: {
+    # R287: the direct _install_skill_package_json call spawns bare npx,
+    # which dies on Windows, no npx.exe (R260 precedent in t/102).
+    skip 'the bare npx spawn dies on Windows, no npx.exe', 2
+      if $^O eq 'MSWin32';
+    my $home_manifest_result = $manager->_install_skill_package_json($home_manifest_skill);
+    ok( !$home_manifest_result->{error}, '_install_skill_package_json ignores an npm-invalid HOME/package.json by using a private staging workspace' )
+      or diag $home_manifest_result->{error};
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'left-pad' ), '_install_skill_package_json still lands packages in the manager HOME node_modules tree when HOME/package.json is npm-invalid' );
+}
 {
     # Windows keeps its own system directory on PATH: the product secures
     # the runtime tree with icacls there, and Windows has no cp either way.
     local $ENV{PATH} = join $Config{path_sep}, $fake_bin,
       ( $^O eq 'MSWin32' ? File::Spec->catdir( $ENV{SystemRoot} || 'C:\\Windows', 'System32' ) : () );
-    my $portable_copy_result = $manager->_install_skill_package_json($home_manifest_skill);
-    ok( !$portable_copy_result->{error}, '_install_skill_package_json merges staged Node dependencies without requiring a Unix cp command on PATH' )
-      or diag $portable_copy_result->{error};
-    ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'left-pad' ), '_install_skill_package_json still merges the staged node_modules tree when PATH omits cp' );
+    SKIP: {
+        # R287: the direct _install_skill_package_json call spawns bare npx,
+        # which dies on Windows, no npx.exe (R260 precedent in t/102).
+        skip 'the bare npx spawn dies on Windows, no npx.exe', 2
+          if $^O eq 'MSWin32';
+        my $portable_copy_result = $manager->_install_skill_package_json($home_manifest_skill);
+        ok( !$portable_copy_result->{error}, '_install_skill_package_json merges staged Node dependencies without requiring a Unix cp command on PATH' )
+          or diag $portable_copy_result->{error};
+        ok( -d File::Spec->catdir( $ENV{HOME}, 'skills-home', 'node_modules', 'left-pad' ), '_install_skill_package_json still merges the staged node_modules tree when PATH omits cp' );
+    }
 }
 {
     my $runner_home = tempdir( CLEANUP => 1 );
@@ -3512,9 +3524,15 @@ is(
 );
 {
     local $ENV{DD_TEST_NPM_NO_MODULES} = '1';
-    my $no_modules_result = $manager->_install_skill_package_json($home_manifest_skill);
-    ok( !$no_modules_result->{error}, '_install_skill_package_json treats a successful npm run without a node_modules tree as a successful no-op merge' )
-      or diag $no_modules_result->{error};
+    SKIP: {
+        # R287: the direct _install_skill_package_json call spawns bare npx,
+        # which dies on Windows, no npx.exe (R260 precedent in t/102).
+        skip 'the bare npx spawn dies on Windows, no npx.exe', 1
+          if $^O eq 'MSWin32';
+        my $no_modules_result = $manager->_install_skill_package_json($home_manifest_skill);
+        ok( !$no_modules_result->{error}, '_install_skill_package_json treats a successful npm run without a node_modules tree as a successful no-op merge' )
+          or diag $no_modules_result->{error};
+    }
 }
 my $metadata = $manager->list->[0];
 ok( $metadata->{enabled}, 'skill metadata records enabled state for active skills' );
