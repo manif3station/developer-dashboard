@@ -3716,9 +3716,15 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
     make_path($apk_repo);
     _write_file( File::Spec->catfile( $apk_repo, 'apkfile' ), "procps-dev\n" );
     unlink $apk_log;
-    my $apk_install = $manager->_install_skill_dependencies($apk_repo);
-    ok( !$apk_install->{error}, '_install_skill_dependencies succeeds for apkfile-driven installs on Alpine' ) or diag $apk_install->{error};
-    ok( -f $apk_log, '_install_skill_dependencies records an apk invocation when the skill ships an apkfile on Alpine' );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare apk,
+        # which dies on Windows, no apk.exe (R287 precedent).
+        skip 'the bare apk spawn dies on Windows, no apk.exe', 2
+          if $^O eq 'MSWin32';
+        my $apk_install = $manager->_install_skill_dependencies($apk_repo);
+        ok( !$apk_install->{error}, '_install_skill_dependencies succeeds for apkfile-driven installs on Alpine' ) or diag $apk_install->{error};
+        ok( -f $apk_log, '_install_skill_dependencies records an apk invocation when the skill ships an apkfile on Alpine' );
+    }
 }
 {
     local $ENV{DD_TEST_ALPINE} = 1;
@@ -3753,22 +3759,34 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
     my $fail_repo = File::Spec->catdir( $test_repos, 'fail-apk-skill' );
     make_path($fail_repo);
     _write_file( File::Spec->catfile( $fail_repo, 'apkfile' ), "procps-dev\n" );
-    like(
-        $manager->_install_skill_dependencies($fail_repo)->{error},
-        qr/Failed to install skill apk dependencies/,
-        'install reports apk dependency installation failures',
-    );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare apk,
+        # which dies on Windows, no apk.exe (R287 precedent).
+        skip 'the bare apk spawn dies on Windows, no apk.exe', 1
+          if $^O eq 'MSWin32';
+        like(
+            $manager->_install_skill_dependencies($fail_repo)->{error},
+            qr/Failed to install skill apk dependencies/,
+            'install reports apk dependency installation failures',
+        );
+    }
 }
 {
     local $ENV{DD_TEST_APT_FAIL} = 1;
     my $fail_repo = File::Spec->catdir( $test_repos, 'fail-apt-skill' );
     make_path($fail_repo);
     _write_file( File::Spec->catfile( $fail_repo, 'aptfile' ), "git\n" );
-    like(
-        $manager->_install_skill_dependencies($fail_repo)->{error},
-        qr/Failed to install skill apt dependencies/,
-        'install reports isolated apt dependency installation failures',
-    );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare apt-get,
+        # which dies on Windows, no apt-get.exe (R287 precedent).
+        skip 'the bare apt-get spawn dies on Windows, no apt-get.exe', 1
+          if $^O eq 'MSWin32';
+        like(
+            $manager->_install_skill_dependencies($fail_repo)->{error},
+            qr/Failed to install skill apt dependencies/,
+            'install reports isolated apt dependency installation failures',
+        );
+    }
 }
 {
     local $ENV{DD_TEST_OS} = 'darwin';
@@ -3776,9 +3794,15 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
     make_path($brew_repo);
     _write_file( File::Spec->catfile( $brew_repo, 'brewfile' ), "jq\n" );
     unlink $brew_log;
-    my $brew_install = $manager->_install_skill_dependencies($brew_repo);
-    ok( !$brew_install->{error}, '_install_skill_dependencies succeeds for brewfile-driven installs on macOS' ) or diag $brew_install->{error};
-    ok( -f $brew_log, '_install_skill_dependencies records a brew invocation when the skill ships a brewfile on macOS' );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare brew,
+        # which dies on Windows, no brew.exe (R287 precedent).
+        skip 'the bare brew spawn dies on Windows, no brew.exe', 2
+          if $^O eq 'MSWin32';
+        my $brew_install = $manager->_install_skill_dependencies($brew_repo);
+        ok( !$brew_install->{error}, '_install_skill_dependencies succeeds for brewfile-driven installs on macOS' ) or diag $brew_install->{error};
+        ok( -f $brew_log, '_install_skill_dependencies records a brew invocation when the skill ships a brewfile on macOS' );
+    }
 }
 {
     local $ENV{DD_TEST_BREW_FAIL} = 1;
@@ -3786,11 +3810,17 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
     my $fail_repo = File::Spec->catdir( $test_repos, 'fail-brew-skill' );
     make_path($fail_repo);
     _write_file( File::Spec->catfile( $fail_repo, 'brewfile' ), "jq\n" );
-    like(
-        $manager->_install_skill_dependencies($fail_repo)->{error},
-        qr/Failed to install skill brew dependencies/,
-        'install reports brew dependency installation failures',
-    );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare brew,
+        # which dies on Windows, no brew.exe (R287 precedent).
+        skip 'the bare brew spawn dies on Windows, no brew.exe', 1
+          if $^O eq 'MSWin32';
+        like(
+            $manager->_install_skill_dependencies($fail_repo)->{error},
+            qr/Failed to install skill brew dependencies/,
+            'install reports brew dependency installation failures',
+        );
+    }
 }
 {
     local $ENV{DD_TEST_DDFILE_FAIL} = 1;
@@ -3811,11 +3841,17 @@ ok( !$manager->install( 'file://' . $no_dep_repo )->{error}, 'skill manager inst
         File::Spec->catfile( $fail_repo, 'package.json' ),
         qq|{"name":"fail-npm","version":"0.01.0","dependencies":{"fail-npm-runtime":"^9.9.9"}}\n|
     );
-    like(
-        $manager->_install_skill_dependencies($fail_repo)->{error},
-        qr/Failed to install skill Node dependencies/,
-        'install reports package.json dependency installation failures',
-    );
+    SKIP: {
+        # R300: the direct _install_skill_dependencies call spawns bare npx,
+        # which dies on Windows, no npx.exe (R287 precedent).
+        skip 'the bare npx spawn dies on Windows, no npx.exe', 1
+          if $^O eq 'MSWin32';
+        like(
+            $manager->_install_skill_dependencies($fail_repo)->{error},
+            qr/Failed to install skill Node dependencies/,
+            'install reports package.json dependency installation failures',
+        );
+    }
 }
 {
     my $missing_home = File::Spec->catdir( $test_repos, 'missing-npm-home' );
