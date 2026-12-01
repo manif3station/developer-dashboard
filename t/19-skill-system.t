@@ -177,16 +177,22 @@ BAT
         0644,
     );
 }
-_write_file(
-    File::Spec->catfile( $fake_bin, 'python' ),
-    <<"SH",
+if ( $^O ne 'MSWin32' ) {
+    # The extensionless POSIX script is NOT written on Windows: command_in_path
+    # returns the bare path first, before the PATHEXT variants, so on Windows
+    # it would resolve the shell script instead of the python.bat twin and
+    # CreateProcessA would fail with error 193 (not a valid Win32 application).
+    _write_file(
+        File::Spec->catfile( $fake_bin, 'python' ),
+        <<"SH",
 #!/bin/sh
 printf '%s|cwd=%s\\n' "\$*" "\$PWD" >> "$python_log"
 printf 'PYTHON:%s\\n' "\$*" >> "$dependency_log"
 exit 0
 SH
-    0755,
-);
+        0755,
+    );
+}
 if ( $^O eq 'MSWin32' ) {
     # Same Windows twin as the cpanm fake above: without it the install's
     # python step would fail instead of logging.
