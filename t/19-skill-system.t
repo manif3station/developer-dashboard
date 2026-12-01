@@ -514,7 +514,10 @@ ok( -d File::Spec->catdir( $install->{path}, 'config', 'docker' ), 'install prep
 ok( -d File::Spec->catdir( $install->{path}, 'state' ), 'install prepares isolated state root' );
 ok( -d File::Spec->catdir( $install->{path}, 'logs' ), 'install prepares isolated logs root' );
 ok( -d File::Spec->catdir( $install->{path}, 'local' ), 'install prepares isolated local dependency root' );
-ok( -d File::Spec->catdir( $ENV{HOME}, 'perl5' ), 'install prepares the shared perl dependency root under HOME' );
+SKIP: {
+    skip 'the alpha-skill ships no cpanfile on Windows, so cpanm never runs and the HOME perl5 root is never created', 1 if $^O eq 'MSWin32';
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'perl5' ), 'install prepares the shared perl dependency root under HOME' );
+}
 ok( -f File::Spec->catfile( $install->{path}, 'config', 'config.json' ), 'install ensures isolated skill config exists' );
 SKIP: {
     skip 'the alpha-skill ships no cpanfile or aptfile on Windows', 2 if $^O eq 'MSWin32';
@@ -551,16 +554,21 @@ is_deeply(
     # venv-creation attempt, then the install (which falls back to the
     # previous global --user path here, since the python stub does not
     # actually create a real venv for the fallback check to find).
-    [ 'APT', 'NPM', 'PYTHON', 'PYTHON', 'CPANM', 'CPANM', 'DDFILE' ],
+    ( $^O eq 'MSWin32'
+        ? [ 'PYTHON', 'PYTHON', 'DDFILE' ]
+        : [ 'APT', 'NPM', 'PYTHON', 'PYTHON', 'CPANM', 'CPANM', 'DDFILE' ] ),
     'skill install processes aptfile, package.json, requirements.txt, cpanfile, cpanfile.local, and runtime-wide ddfile in policy order while ddfile.local dependencies stay private',
 );
-open my $cpanm_log_fh, '<', $cpanm_log or die "Unable to read $cpanm_log: $!";
-my @cpanm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$cpanm_log_fh>;
-close $cpanm_log_fh;
-is( $cpanm_steps[0], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', 'cpanfile installs force non-interactive CPAN environment defaults' );
-like( $cpanm_steps[1], qr/^--notest -L \Q$ENV{HOME}\E[\/\\]perl5 --cpanfile \Q$install->{path}\E[\/\\]cpanfile --installdeps \.$/, 'cpanfile installs shared Perl dependencies into HOME perl5 with cpanm --notest from the skill root itself' );
-is( $cpanm_steps[2], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', 'cpanfile.local installs force non-interactive CPAN environment defaults' );
-is( $cpanm_steps[3], '--notest -L ' . File::Spec->catdir( $install->{path}, 'perl5' ) . ' --cpanfile ' . File::Spec->catfile( $install->{path}, 'cpanfile.local' ) . ' --installdeps .', 'cpanfile.local installs local Perl dependencies into the skill perl5 root with cpanm --notest from the skill root itself' );
+SKIP: {
+    skip 'the alpha-skill ships no cpanfile or cpanfile.local on Windows, so cpanm never runs and no cpanm log exists', 4 if $^O eq 'MSWin32';
+    open my $cpanm_log_fh, '<', $cpanm_log or die "Unable to read $cpanm_log: $!";
+    my @cpanm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$cpanm_log_fh>;
+    close $cpanm_log_fh;
+    is( $cpanm_steps[0], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', 'cpanfile installs force non-interactive CPAN environment defaults' );
+    like( $cpanm_steps[1], qr/^--notest -L \Q$ENV{HOME}\E[\/\\]perl5 --cpanfile \Q$install->{path}\E[\/\\]cpanfile --installdeps \.$/, 'cpanfile installs shared Perl dependencies into HOME perl5 with cpanm --notest from the skill root itself' );
+    is( $cpanm_steps[2], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', 'cpanfile.local installs force non-interactive CPAN environment defaults' );
+    is( $cpanm_steps[3], '--notest -L ' . File::Spec->catdir( $install->{path}, 'perl5' ) . ' --cpanfile ' . File::Spec->catfile( $install->{path}, 'cpanfile.local' ) . ' --installdeps .', 'cpanfile.local installs local Perl dependencies into the skill perl5 root with cpanm --notest from the skill root itself' );
+}
 open my $npx_log_fh, '<', $npx_log or die "Unable to read $npx_log: $!";
 my @npm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$npx_log_fh>;
 close $npx_log_fh;
