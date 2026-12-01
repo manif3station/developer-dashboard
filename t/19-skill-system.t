@@ -601,6 +601,37 @@ is(
     _without_private_var_prefix( '-m pip install --user --requirement ' . File::Spec->catfile( $install->{path}, 'requirements.txt' ) . '|cwd=' . $install->{path} ),
     'requirements.txt falls back to python -m pip install --user from the skill root itself when the venv the stub "created" is not actually a real interpreter',
 );
+
+{
+    # R352: _python_dependency_command resolves through plain command_in_path,
+    # which returns the bare path first, before the PATHEXT variants, so on
+    # Windows an extensionless python script on PATH is resolved instead of
+    # the python.bat twin and CreateProcessA fails with error 193 (R320,
+    # diagnostic build 276). The resolver the product spawns must be the
+    # runnable one: command_in_path_direct.
+    my $r352_bin   = tempdir( CLEANUP => 1 );
+    my $r352_skill = tempdir( CLEANUP => 1 );
+    _write_file( File::Spec->catfile( $r352_skill, 'requirements.txt' ), "requests==2.32.3\n", 0644 );
+    _write_file( File::Spec->catfile( $r352_bin, 'python' ), "#!/bin/sh\nexit 0\n", 0755 );
+    _write_file( File::Spec->catfile( $r352_bin, 'python.bat' ), "\@echo off\nexit /b 0\n", 0644 );
+    my $r352_python_bat = File::Spec->catfile( $r352_bin, 'python.bat' );
+    my @r352_argv;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        local $ENV{PATH} = $r352_bin . ( $^O eq 'MSWin32' ? ';' : ':' ) . ( $ENV{PATH} || '' );
+        no warnings 'redefine';
+        local *Developer::Dashboard::SkillManager::_run_streaming_command = sub {
+            my ( undef, %args ) = @_;
+            push @r352_argv, [ @{ $args{command} } ];
+            return { stdout => '', stderr => '', exit => 0 };
+        };
+        my $r352_result = $manager->_install_skill_requirements_txt($r352_skill);
+        ok( !$r352_result->{error}, '_install_skill_requirements_txt succeeds when the python resolver picks the runnable twin' ) or diag $r352_result->{error};
+    }
+    is( scalar @r352_argv, 2, 'requirements.txt install spawns exactly two python commands (venv, then pip install)' );
+    is( $r352_argv[0][0], $r352_python_bat, 'requirements.txt venv creation spawns the runnable python.bat twin, not the extensionless python script (R352)' );
+    is( $r352_argv[1][0], $r352_python_bat, 'requirements.txt pip install spawns the runnable python.bat twin, not the extensionless python script (R352)' );
+}
 SKIP: {
     skip 'the alpha-skill ships no package.json on Windows, so npx never runs and no Node dependencies are merged into HOME/node_modules', 3 if $^O eq 'MSWin32';
     ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'express' ), 'package.json merges staged Node dependencies into HOME/node_modules' );
