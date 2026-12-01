@@ -20,7 +20,7 @@ use IPC::Open3;
 use JSON::XS qw(decode_json encode_json);
 use Symbol qw(gensym);
 use Time::HiRes ();
-use Developer::Dashboard::Platform qw(command_in_path passwd_home_directory);
+use Developer::Dashboard::Platform qw(command_in_path command_in_path_direct passwd_home_directory);
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
@@ -2349,7 +2349,7 @@ sub _install_skill_requirements_txt {
 # Input: none.
 # Output: executable path or command name string.
 sub _python_dependency_command {
-    return command_in_path('python') || command_in_path('python3') || 'python';
+    return command_in_path_direct('python') || command_in_path_direct('python3') || 'python';
 }
 
 # _skill_install_timeout_ms()
@@ -2767,7 +2767,7 @@ sub _install_skill_makefile {
     my ( $self, $skill_path ) = @_;
     my $makefile = File::Spec->catfile( $skill_path, 'Makefile' );
     return { success => 1, skipped => 1 } if !-f $makefile;
-    my $make = command_in_path('make') || 'make';
+    my $make = command_in_path_direct('make') || 'make';
 
     my %targets = map { $_ => 1 } $self->_makefile_targets($makefile);
     my @commands = (
