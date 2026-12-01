@@ -2174,12 +2174,19 @@ SKIP: {
 
 {
     # _python_dependency_command resolution order.
+    # R357: on Windows the fixture must be a runnable python3.bat twin, not
+    # an extensionless POSIX script: command_in_path_direct counts only
+    # .com/.exe/.bat/.cmd on Windows, so the extensionless script never
+    # resolves there (proof 287, t/102 test 387) and the bare 'python'
+    # fallback is returned instead.
     my $only3 = tempdir( CLEANUP => 1 );
-    _spew( File::Spec->catfile( $only3, 'python3' ), "#!/bin/sh\nexit 0\n" );
-    chmod 0755, File::Spec->catfile( $only3, 'python3' );
+    my $python3_name = $^O eq 'MSWin32' ? 'python3.bat' : 'python3';
+    my $python3_text = $^O eq 'MSWin32' ? "\@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n";
+    _spew( File::Spec->catfile( $only3, $python3_name ), $python3_text );
+    chmod 0755, File::Spec->catfile( $only3, $python3_name );
     {
         local $ENV{PATH} = $only3;
-        like( Developer::Dashboard::SkillManager::_python_dependency_command(), qr/python3$/, 'python resolution falls back to python3' );
+        like( Developer::Dashboard::SkillManager::_python_dependency_command(), qr/python3(?:\.bat)?$/i, 'python resolution falls back to python3' );
     }
     {
         local $ENV{PATH} = tempdir( CLEANUP => 1 );
