@@ -703,7 +703,11 @@ SKIP: {
     ok( !$skip_apt->{error}, '_install_skill_aptfile succeeds when every Debian package is already installed' )
       or diag $skip_apt->{error};
     ok( $skip_apt->{skipped}, '_install_skill_aptfile reports a skip when every Debian package is already installed' );
-    is( $skip_apt->{skip_reason}, 'all aptfile packages already installed', '_install_skill_aptfile returns an explicit skip reason for fully installed Debian package manifests' );
+    SKIP: {
+        skip 'the alpha-skill ships no aptfile on Windows, so there is no aptfile skip reason', 1
+          if $^O eq 'MSWin32';
+        is( $skip_apt->{skip_reason}, 'all aptfile packages already installed', '_install_skill_aptfile returns an explicit skip reason for fully installed Debian package manifests' );
+    }
     ok( !-f $apt_log, '_install_skill_aptfile does not invoke apt-get when every Debian package is already installed' );
     ok( !-f $sudo_log, '_install_skill_aptfile does not invoke sudo when every Debian package is already installed' );
 }
@@ -744,11 +748,19 @@ ok( $listed->[0]{enabled}, 'list reports installed skills as enabled by default'
 is( $listed->[0]{pages_count}, 1, 'list reports the number of non-nav skill pages' );
 is( $listed->[0]{docker_services_count}, 1, 'list reports the number of skill docker services' );
 is( $listed->[0]{has_ddfile}, 1, 'list reports ddfile presence for one installed skill' );
-is( $listed->[0]{has_aptfile}, 1, 'list reports aptfile presence for one installed skill' );
+SKIP: {
+    skip 'the alpha-skill ships no aptfile on Windows, so list reports no aptfile', 1
+      if $^O eq 'MSWin32';
+    is( $listed->[0]{has_aptfile}, 1, 'list reports aptfile presence for one installed skill' );
+}
 is( $listed->[0]{has_apkfile}, 1, 'list reports apkfile presence for one installed skill' );
 is( $listed->[0]{has_dnfile}, 1, 'list reports dnfile presence for one installed skill' );
 is( $listed->[0]{has_brewfile}, 1, 'list reports brewfile presence for one installed skill' );
-is( $listed->[0]{has_cpanfile_local}, 1, 'list reports cpanfile.local presence for one installed skill' );
+SKIP: {
+    skip 'the alpha-skill ships no cpanfile.local on Windows, so list reports no cpanfile.local', 1
+      if $^O eq 'MSWin32';
+    is( $listed->[0]{has_cpanfile_local}, 1, 'list reports cpanfile.local presence for one installed skill' );
+}
 ok(
     index( $listed->[0]{path}, File::Spec->catdir( $paths->skills_root, 'alpha-skill' ) ) == 0,
     'installed skill lives under the active DD-OOP-LAYER skills root',
