@@ -1149,6 +1149,7 @@ use strict;
 use warnings;
 print "beta\n";
 PL
+    with_cpanfile => ( $^O ne 'MSWin32' ),
 );
 my $beta_install = $manager->install( 'file://' . $beta_repo );
 ok( !$beta_install->{error}, 'second skill installs without interfering with the first one' ) or diag $beta_install->{error};
@@ -1163,6 +1164,7 @@ use strict;
 use warnings;
 print "local-v1\n";
 PL
+        with_cpanfile => ( $^O ne 'MSWin32' ),
     );
     _write_file( File::Spec->catfile( $local_repo, '.env' ), "VERSION=1.00\n", 0644 );
     my $local_install = $manager->install($local_repo);
@@ -1290,6 +1292,7 @@ HTML:
 Home layer welcome
 BOOKMARK
     nav_body => "<div>Home layer nav</div>\n",
+    with_cpanfile => ( $^O ne 'MSWin32' ),
 );
 my $layered_home_only_repo = _create_skill_repo(
     'home-only-skill',
@@ -1299,6 +1302,7 @@ use strict;
 use warnings;
 print "home-only\n";
 PL
+    with_cpanfile => ( $^O ne 'MSWin32' ),
 );
 
 my $layered_home_paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
@@ -1478,7 +1482,7 @@ is(
     'd2 which --edit <skill>.<command> opens the resolved skill command path through d2 open-file',
 );
 
-my $python_skill_repo = _create_skill_repo('python-dotted-skill');
+my $python_skill_repo = _create_skill_repo( 'python-dotted-skill', with_cpanfile => ( $^O ne 'MSWin32' ) );
 _append_repo_commit(
     $python_skill_repo,
     File::Spec->catfile( 'cli', 'bar.py' ),
@@ -1522,7 +1526,7 @@ like(
     'd2 which reports the cli/<command>.py path for dotted python skill commands',
 );
 
-my $javascript_skill_repo = _create_skill_repo('javascript-dotted-skill');
+my $javascript_skill_repo = _create_skill_repo( 'javascript-dotted-skill', with_cpanfile => ( $^O ne 'MSWin32' ) );
 _append_repo_commit(
     $javascript_skill_repo,
     File::Spec->catfile( 'cli', 'foo.js' ),
