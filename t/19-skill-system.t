@@ -569,19 +569,22 @@ SKIP: {
     is( $cpanm_steps[2], 'PERL_MM_USE_DEFAULT=1 NONINTERACTIVE_TESTING=1 PERL_CANARY_STABILITY_NOPROMPT=1', 'cpanfile.local installs force non-interactive CPAN environment defaults' );
     is( $cpanm_steps[3], '--notest -L ' . File::Spec->catdir( $install->{path}, 'perl5' ) . ' --cpanfile ' . File::Spec->catfile( $install->{path}, 'cpanfile.local' ) . ' --installdeps .', 'cpanfile.local installs local Perl dependencies into the skill perl5 root with cpanm --notest from the skill root itself' );
 }
-open my $npx_log_fh, '<', $npx_log or die "Unable to read $npx_log: $!";
-my @npm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$npx_log_fh>;
-close $npx_log_fh;
-like(
-    _without_private_var_prefix($npm_steps[0]),
-    # The specs carry a ^ semver prefix. cmd.exe used to eat the caret
-    # before the .bat twin ever saw it; the product now double-quotes any
-    # spec carrying a cmd.exe metacharacter on Windows, so the caret
-    # survives there and the log line shows the quoted spec. The caret is
-    # therefore required on every platform and the quotes are optional.
-    qr/^--yes npm install "?express\@\^4\.19\.2"? "?uuid\@\^11\.0\.0"? "?playwright\@\^1\.52\.0"?\|cwd=\Q$ENV{HOME}\E[\/\\]\.developer-dashboard[\/\\]cache[\/\\]node-package-installs[\/\\]npm-install-/,
-    'package.json installs declared Node dependencies through npx from a private staging workspace instead of using bare HOME as the npm project root',
-);
+SKIP: {
+    skip 'the alpha-skill ships no package.json on Windows, so npx never runs and no npx log exists', 1 if $^O eq 'MSWin32';
+    open my $npx_log_fh, '<', $npx_log or die "Unable to read $npx_log: $!";
+    my @npm_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$npx_log_fh>;
+    close $npx_log_fh;
+    like(
+        _without_private_var_prefix($npm_steps[0]),
+        # The specs carry a ^ semver prefix. cmd.exe used to eat the caret
+        # before the .bat twin ever saw it; the product now double-quotes any
+        # spec carrying a cmd.exe metacharacter on Windows, so the caret
+        # survives there and the log line shows the quoted spec. The caret is
+        # therefore required on every platform and the quotes are optional.
+        qr/^--yes npm install "?express\@\^4\.19\.2"? "?uuid\@\^11\.0\.0"? "?playwright\@\^1\.52\.0"?\|cwd=\Q$ENV{HOME}\E[\/\\]\.developer-dashboard[\/\\]cache[\/\\]node-package-installs[\/\\]npm-install-/,
+        'package.json installs declared Node dependencies through npx from a private staging workspace instead of using bare HOME as the npm project root',
+    );
+}
 open my $python_log_fh, '<', $python_log or die "Unable to read $python_log: $!";
 my @python_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$python_log_fh>;
 close $python_log_fh;
@@ -598,9 +601,12 @@ is(
     _without_private_var_prefix( '-m pip install --user --requirement ' . File::Spec->catfile( $install->{path}, 'requirements.txt' ) . '|cwd=' . $install->{path} ),
     'requirements.txt falls back to python -m pip install --user from the skill root itself when the venv the stub "created" is not actually a real interpreter',
 );
-ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'express' ), 'package.json merges staged Node dependencies into HOME/node_modules' );
-ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'uuid' ), 'package.json merges additional staged Node dependencies into HOME/node_modules' );
-ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'playwright' ), 'package.json merges staged Playwright dependencies into HOME/node_modules' );
+SKIP: {
+    skip 'the alpha-skill ships no package.json on Windows, so npx never runs and no Node dependencies are merged into HOME/node_modules', 3 if $^O eq 'MSWin32';
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'express' ), 'package.json merges staged Node dependencies into HOME/node_modules' );
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'uuid' ), 'package.json merges additional staged Node dependencies into HOME/node_modules' );
+    ok( -d File::Spec->catdir( $ENV{HOME}, 'node_modules', 'playwright' ), 'package.json merges staged Playwright dependencies into HOME/node_modules' );
+}
 open my $dashboard_log_fh, '<', $dashboard_log or die "Unable to read $dashboard_log: $!";
 my @dashboard_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$dashboard_log_fh>;
 close $dashboard_log_fh;
