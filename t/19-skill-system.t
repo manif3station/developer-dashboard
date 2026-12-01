@@ -38,6 +38,9 @@ use Developer::Dashboard::PerlEnv;
 use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::SkillDispatcher;
 use Developer::Dashboard::SkillManager;
+# R311 diagnostic probe: temporary markers, removed after the run.
+warn "T19-PROBE 01 compile and load complete\n";
+END { warn "T19-PROBE 10 END reached exit=$?\n"; }
 
 local $ENV{HOME} = tempdir( CLEANUP => 1 );
 my $repo_root = getcwd();
@@ -408,8 +411,10 @@ BAT
 # The fake bin must be reachable by the platform that runs the product:
 # joining with ':' mangles the drive-letter entries of a Windows PATH, so
 # the fake bin directory would never be reached (t/05 line 543).
+warn "T19-PROBE 02 fake binaries written\n";
 local $ENV{PATH} = join Developer::Dashboard::PerlEnv::path_separator(), $fake_bin, ( $ENV{PATH} || () );
 
+warn "T19-PROBE 03 PATH set\n";
 sub _portable_path {
     my ($path) = @_;
     return undef if !defined $path;
@@ -421,7 +426,9 @@ my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
 my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
 
+warn "T19-PROBE 04 managers built\n";
 my $dep_beta_repo = _create_skill_repo( 'dep-beta', with_cpanfile => 0 );
+warn "T19-PROBE 05 dep-beta repo created\n";
 _write_file( File::Spec->catfile( $dep_beta_repo, '.env' ), "VERSION=1.00\n", 0644 );
 {
     my $cwd = getcwd();
@@ -431,6 +438,7 @@ _write_file( File::Spec->catfile( $dep_beta_repo, '.env' ), "VERSION=1.00\n", 06
     chdir $cwd or die "Unable to chdir back to $cwd: $!";
 }
 
+warn "T19-PROBE 06 dep-beta committed\n";
 my $alpha_repo = _create_skill_repo(
     'alpha-skill',
     command_body => <<'PL',
@@ -465,7 +473,10 @@ Skill bookmark body
 BOOKMARK
 );
 
+warn "T19-PROBE 07 alpha-skill repo created\n";
+warn "T19-PROBE 08 before install\n";
 my $install = $manager->install( 'file://' . $alpha_repo );
+warn "T19-PROBE 09 after install error=" . ( $install->{error} // 'none' ) . "\n";
 ok( !$install->{error}, 'skill installs from a git url' ) or diag $install->{error};
 is( $install->{repo_name}, 'alpha-skill', 'install returns the repo-derived skill name' );
 
