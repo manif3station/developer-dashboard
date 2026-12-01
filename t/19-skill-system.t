@@ -454,7 +454,8 @@ PL
     brewfile_body => "jq\n",
     package_json_body => ( $^O eq 'MSWin32' ? undef : qq|{"name":"alpha-skill-node","version":"0.01.0","dependencies":{"express":"^4.19.2","uuid":"^11.0.0"},"devDependencies":{"playwright":"^1.52.0"}}\n| ),
     requirements_txt_body => "requests==2.32.3\nrich==13.9.4\n",
-    cpanfile_local_body => "requires 'YAML::XS';\n",
+    with_cpanfile => ( $^O eq 'MSWin32' ? 0 : 1 ),
+    cpanfile_local_body => ( $^O eq 'MSWin32' ? undef : "requires 'YAML::XS';\n" ),
     bookmark_body => <<'BOOKMARK',
 TITLE: Skill Bookmark
 :--------------------------------------------------------------------------------:
@@ -509,16 +510,25 @@ ok( -d File::Spec->catdir( $install->{path}, 'logs' ), 'install prepares isolate
 ok( -d File::Spec->catdir( $install->{path}, 'local' ), 'install prepares isolated local dependency root' );
 ok( -d File::Spec->catdir( $ENV{HOME}, 'perl5' ), 'install prepares the shared perl dependency root under HOME' );
 ok( -f File::Spec->catfile( $install->{path}, 'config', 'config.json' ), 'install ensures isolated skill config exists' );
-ok( -f File::Spec->catfile( $install->{path}, 'cpanfile' ), 'test skill includes cpanfile for dependency handling' );
-ok( -f File::Spec->catfile( $install->{path}, 'aptfile' ), 'test skill includes aptfile for dependency handling' );
+SKIP: {
+    skip 'the alpha-skill ships no cpanfile or aptfile on Windows', 2 if $^O eq 'MSWin32';
+    ok( -f File::Spec->catfile( $install->{path}, 'cpanfile' ), 'test skill includes cpanfile for dependency handling' );
+    ok( -f File::Spec->catfile( $install->{path}, 'aptfile' ), 'test skill includes aptfile for dependency handling' );
+}
 ok( -f File::Spec->catfile( $install->{path}, 'apkfile' ), 'test skill includes apkfile for dependency handling' );
 ok( -f File::Spec->catfile( $install->{path}, 'dnfile' ), 'test skill includes dnfile for dependency handling' );
-ok( -f File::Spec->catfile( $install->{path}, 'wingetfile' ), 'test skill includes wingetfile for dependency handling' );
+SKIP: {
+    skip 'the alpha-skill ships no wingetfile on Windows', 1 if $^O eq 'MSWin32';
+    ok( -f File::Spec->catfile( $install->{path}, 'wingetfile' ), 'test skill includes wingetfile for dependency handling' );
+}
 ok( -f File::Spec->catfile( $install->{path}, 'brewfile' ), 'test skill includes brewfile for dependency handling' );
 ok( -f File::Spec->catfile( $install->{path}, 'requirements.txt' ), 'test skill includes requirements.txt for Python dependency handling' );
-ok( -f File::Spec->catfile( $install->{path}, 'cpanfile.local' ), 'test skill includes cpanfile.local for local dependency handling' );
-ok( -f $apt_log, 'install runs apt-get for isolated skill apt dependencies when an aptfile is present' );
-ok( -f $cpanm_log, 'install runs cpanm for isolated skill dependencies when a cpanfile is present' );
+SKIP: {
+    skip 'the alpha-skill ships no cpanfile.local, aptfile or cpanfile on Windows, so no apt or cpanm log exists', 3 if $^O eq 'MSWin32';
+    ok( -f File::Spec->catfile( $install->{path}, 'cpanfile.local' ), 'test skill includes cpanfile.local for local dependency handling' );
+    ok( -f $apt_log, 'install runs apt-get for isolated skill apt dependencies when an aptfile is present' );
+    ok( -f $cpanm_log, 'install runs cpanm for isolated skill dependencies when a cpanfile is present' );
+}
 is_deeply(
     [ $paths->installed_skill_docker_roots ],
     [ File::Spec->catdir( $install->{path}, 'config', 'docker' ) ],
@@ -583,6 +593,8 @@ close $dashboard_log_fh;
 is( $dashboard_steps[0], 'skills install dep-alpha', 'deferred ddfile installs dependent skills through d2 skills install' );
 is( scalar @dashboard_steps, 1, 'private ddfile.local dependencies do not invoke the runtime-wide dashboard installer' );
 ok( -d File::Spec->catdir( $install->{path}, 'skills', 'dep-beta' ), 'ddfile.local dependencies install beneath the owning skill' );
+SKIP: {
+    skip 'the alpha-skill ships no wingetfile on Windows, so no winget log exists', 2 if $^O eq 'MSWin32';
 {
     local $ENV{DD_TEST_OS} = 'MSWin32';
     unlink $winget_log;
@@ -600,6 +612,7 @@ ok( -d File::Spec->catdir( $install->{path}, 'skills', 'dep-beta' ), 'ddfile.loc
         ],
         '_install_skill_wingetfile installs every declared Windows package through winget when running on Windows',
     );
+}
 }
 {
     local $ENV{DD_TEST_OS} = 'linux';
@@ -635,6 +648,8 @@ ok( -d File::Spec->catdir( $install->{path}, 'skills', 'dep-beta' ), 'ddfile.loc
     close $root_dnf_fh;
     is( $root_dnf_steps[0], 'install -y jq', '_install_skill_dnfile calls dnf install -y with only the missing Fedora packages' );
 }
+SKIP: {
+    skip 'the alpha-skill ships no aptfile on Windows, so no apt log exists', 3 if $^O eq 'MSWin32';
 {
     no warnings 'redefine';
     local *Developer::Dashboard::SkillManager::_skill_package_runner_prefix = sub { return (); };
@@ -655,6 +670,7 @@ ok( -d File::Spec->catdir( $install->{path}, 'skills', 'dep-beta' ), 'ddfile.loc
         close $sudo_fh;
     }
     ok( $sudo_text eq '', '_install_skill_aptfile does not invoke sudo when package installs already run as root' );
+}
 }
 {
     local $ENV{DD_TEST_APT_INSTALLED} = 'git,curl';
