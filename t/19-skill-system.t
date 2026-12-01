@@ -655,18 +655,21 @@ SKIP: {
     is( $skip_dnf->{skip_reason}, 'all dnfile packages already installed', '_install_skill_dnfile returns an explicit skip reason for fully installed Fedora package manifests' );
     ok( !-f $dnf_log, '_install_skill_dnfile does not invoke dnf when every Fedora package is already installed' );
 }
-{
-    local $ENV{DD_TEST_OS} = 'linux';
-    local $ENV{DD_TEST_FEDORA} = 1;
-    local $ENV{DD_TEST_DNF_INSTALLED} = 'git-core';
-    unlink $dnf_log;
-    my $root_dnf = $manager->_install_skill_dnfile( $install->{path} );
-    ok( !$root_dnf->{error}, '_install_skill_dnfile succeeds on Fedora hosts when a dnfile is present and packages are missing' )
-      or diag $root_dnf->{error};
-    open my $root_dnf_fh, '<', $dnf_log or die "Unable to read $dnf_log: $!";
-    my @root_dnf_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$root_dnf_fh>;
-    close $root_dnf_fh;
-    is( $root_dnf_steps[0], 'install -y jq', '_install_skill_dnfile calls dnf install -y with only the missing Fedora packages' );
+SKIP: {
+    skip 'the bare dnf spawn dies on Windows, no dnf.exe', 2 if $^O eq 'MSWin32';
+    {
+        local $ENV{DD_TEST_OS} = 'linux';
+        local $ENV{DD_TEST_FEDORA} = 1;
+        local $ENV{DD_TEST_DNF_INSTALLED} = 'git-core';
+        unlink $dnf_log;
+        my $root_dnf = $manager->_install_skill_dnfile( $install->{path} );
+        ok( !$root_dnf->{error}, '_install_skill_dnfile succeeds on Fedora hosts when a dnfile is present and packages are missing' )
+          or diag $root_dnf->{error};
+        open my $root_dnf_fh, '<', $dnf_log or die "Unable to read $dnf_log: $!";
+        my @root_dnf_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$root_dnf_fh>;
+        close $root_dnf_fh;
+        is( $root_dnf_steps[0], 'install -y jq', '_install_skill_dnfile calls dnf install -y with only the missing Fedora packages' );
+    }
 }
 SKIP: {
     skip 'the alpha-skill ships no aptfile on Windows, so no apt log exists', 3 if $^O eq 'MSWin32';
@@ -715,16 +718,19 @@ SKIP: {
     is( $root_apk->{skip_reason}, 'all apkfile packages already installed', '_install_skill_apkfile returns an explicit skip reason for fully installed Alpine package manifests' );
     ok( !-f $apk_log, '_install_skill_apkfile does not invoke apk add when every Alpine package is already installed' );
 }
-{
-    local $ENV{DD_TEST_ALPINE} = 1;
-    unlink $apk_log;
-    my $root_apk = $manager->_install_skill_apkfile( $install->{path} );
-    ok( !$root_apk->{error}, '_install_skill_apkfile succeeds on Alpine hosts when an apkfile is present and packages are missing' )
-      or diag $root_apk->{error};
-    open my $root_apk_fh, '<', $apk_log or die "Unable to read $apk_log: $!";
-    my @root_apk_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$root_apk_fh>;
-    close $root_apk_fh;
-    is( $root_apk_steps[0], 'add --no-cache procps-dev', '_install_skill_apkfile calls apk add --no-cache with only the missing Alpine packages' );
+SKIP: {
+    skip 'the bare apk spawn dies on Windows, no apk.exe', 2 if $^O eq 'MSWin32';
+    {
+        local $ENV{DD_TEST_ALPINE} = 1;
+        unlink $apk_log;
+        my $root_apk = $manager->_install_skill_apkfile( $install->{path} );
+        ok( !$root_apk->{error}, '_install_skill_apkfile succeeds on Alpine hosts when an apkfile is present and packages are missing' )
+          or diag $root_apk->{error};
+        open my $root_apk_fh, '<', $apk_log or die "Unable to read $apk_log: $!";
+        my @root_apk_steps = grep { defined && $_ ne '' } map { chomp; $_ } <$root_apk_fh>;
+        close $root_apk_fh;
+        is( $root_apk_steps[0], 'add --no-cache procps-dev', '_install_skill_apkfile calls apk add --no-cache with only the missing Alpine packages' );
+    }
 }
 
 my $listed = $manager->list();
