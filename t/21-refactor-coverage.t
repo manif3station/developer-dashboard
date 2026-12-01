@@ -5652,7 +5652,11 @@ sub _dies {
         '_install_skill_makefile names the failing default target in its error message',
     );
 }
-{
+SKIP: {
+    # R278: the dep-skill ships no Makefile on Windows, so the makefile step
+    # is skipped and the named-target error is never produced.
+    skip 'the dep-skill ships no Makefile on Windows, so no make log exists', 2
+      if $^O eq 'MSWin32';
     my $install_target_make_failure;
     {
         no warnings 'redefine';
