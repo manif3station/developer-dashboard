@@ -5678,6 +5678,37 @@ SKIP: {
         '_install_skill_makefile names the failing non-default target in its error message',
     );
 }
+{
+    # R352: _install_skill_makefile resolves through plain command_in_path,
+    # which returns the bare path first, before the PATHEXT variants, so on
+    # Windows an extensionless make script on PATH is resolved instead of
+    # the make.bat twin and CreateProcessA fails with error 193. The
+    # resolver the product spawns must be the runnable one:
+    # command_in_path_direct.
+    my $r352_bin   = tempdir( CLEANUP => 1 );
+    my $r352_skill = _create_skill_repo( $test_repos, 'make-r352-twin', with_cpanfile => 0 );
+    _write_file( File::Spec->catfile( $r352_skill, 'Makefile' ), "install:\n\t\@true\n", 0644 );
+    _write_file( File::Spec->catfile( $r352_bin, 'make' ), "#!/bin/sh\nexit 0\n", 0755 );
+    _write_file( File::Spec->catfile( $r352_bin, 'make.bat' ), "\@echo off\nexit /b 0\n", 0644 );
+    my $r352_make_bat = File::Spec->catfile( $r352_bin, 'make.bat' );
+    my @r352_argv;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        local $ENV{PATH} = join $Config{path_sep}, $r352_bin, ( $ENV{PATH} || () );
+        no warnings 'redefine';
+        local *Developer::Dashboard::SkillManager::_run_streaming_command = sub {
+            my ( undef, %args ) = @_;
+            push @r352_argv, [ @{ $args{command} } ];
+            return { stdout => '', stderr => '', exit => 0 };
+        };
+        my $r352_result = $manager->_install_skill_makefile($r352_skill);
+        ok( !$r352_result->{error}, '_install_skill_makefile succeeds when the make resolver picks the runnable twin' ) or diag $r352_result->{error};
+    }
+    is( scalar @r352_argv, 2, 'makefile install spawns exactly two make commands (default, then install)' );
+    is( $r352_argv[0][0], $r352_make_bat, 'makefile default target spawns the runnable make.bat twin, not the extensionless make script (R352)' );
+    is( $r352_argv[1][0], $r352_make_bat, 'makefile install target spawns the runnable make.bat twin, not the extensionless make script (R352)' );
+}
+
 
 done_testing();
 
