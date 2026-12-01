@@ -7717,10 +7717,15 @@ SKIP: {
     like( $m7_out, qr/m7 log line/, 'section 13: the stubbed log command prints the log line' );
 }
 
-{
+SKIP: {
     # 13h2. B 291 true: a stubbed _read_log_sources returning new
     # content plus a localised $^O makes the follow loop hit its
     # STDOUT binmode; an alarm dies inside an eval to stop the loop.
+    # Skipped on Windows: the alarm stop does not reliably shut the
+    # follow loop down there, Perl defers signal delivery while
+    # blocked in I/O, so the loop never stops (proof 280).
+    skip 'the follow loop stop needs alarm, which does not reliably stop the loop on Windows', 2
+      if $^O eq 'MSWin32';
     local *Developer::Dashboard::CLI::RuntimeControl::_read_log_sources = sub {
         return { web => "m7 follow line\n" };
     };
