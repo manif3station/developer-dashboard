@@ -447,7 +447,7 @@ print "hook-alpha\n";
 PL
     ddfile_body => "dep-alpha\n",
     ddfile_local_body => "file://$dep_beta_repo\n",
-    aptfile_body => "git\ncurl\n",
+    aptfile_body => ( $^O eq 'MSWin32' ? undef : "git\ncurl\n" ),
     apkfile_body => "procps-dev\n",
     dnfile_body => "git-core\njq\n",
     wingetfile_body => "Git.Git\nMicrosoft.PowerShell\n",
