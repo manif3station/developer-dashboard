@@ -757,7 +757,15 @@ sub _wait_for_windows_web_shutdown {
     my @listener_pids = ref($listener_pids) eq 'ARRAY' ? @{$listener_pids} : ();
     return 1 if $pid && kill 0, $pid;
     return 1 if grep { kill 0, $_ } @listener_pids;
-    return 1 if $port && scalar $self->_listener_pids_for_port($port);
+    # R290: gate the PowerShell fallback on the port accepting, as the
+    # readiness waits already do. Without the flag every poll while the
+    # listener is gone pays the ~5s Get-NetTCPConnection fallback, and
+    # this 30-poll shutdown wait burns ~150s and trips the 3-minute
+    # fail-safe (proof 263 stalled here inside d2 restart, after test
+    # 204, with zero test failures). With it, a gone listener costs one
+    # fast netstat probe per poll; a live listener netstat cannot see is
+    # still found once the port accepts.
+    return 1 if $port && scalar $self->_listener_pids_for_port( $port, 1 );
     return 0;
 }
 
@@ -3884,9 +3892,10 @@ sub _listener_pids_for_port {
         # the fallback to find, and each pre-bind poll paid ~5-9s for it
         # (solo #351: Windows restarts took 112-151s). The fallback still
         # runs when the port accepts, so a live listener netstat cannot
-        # see (build #98) is still found. Callers that must be sure the
-        # port is free - the shutdown and port-release waits - do not pass
-        # the flag, so their fallback is ungated as before.
+        # see (build #98) is still found. The shutdown and port-release
+        # waits pass the flag too (R290): while the port is free there is
+        # no live listener for the fallback to find, so returning () is
+        # correct and saves the ~5s per poll that stalled proof 263.
         if ( $fallback_when_accepting && !$self->_port_accepting_connections($port) ) {
             return ();
         }
@@ -4082,11 +4091,19 @@ sub _process_fd_paths {
 sub _wait_for_port_release {
     my ( $self, $port ) = @_;
     return 1 if !$port;
+    # R290: gate the PowerShell fallback on the port accepting, as the
+    # readiness waits already do. Without the flag every poll while the
+    # port is free pays the ~5s Get-NetTCPConnection fallback, and this
+    # 50-poll wait burns ~250s and trips the 3-minute fail-safe (proof
+    # 263 stalled here inside d2 restart, after test 204, with zero test
+    # failures). With it, a free port costs one fast netstat probe per
+    # poll; a live listener netstat cannot see is still found once the
+    # port accepts.
     for ( 1 .. 50 ) {
-        return 1 if !scalar $self->_listener_pids_for_port($port);
+        return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
         sleep 0.1;
     }
-    return !scalar $self->_listener_pids_for_port($port);
+    return !scalar $self->_listener_pids_for_port( $port, 1 );
 }
 
 # _restart_web_with_retry(%args)
