@@ -1,5 +1,22 @@
 # Fixed Bugs
 
+## 6.33
+
+- Fix d2 collector list ignoring --output and always printing JSON:
+  table is now the default, with json and csv formats, and csv fields
+  are quoted to RFC 4180 (PR #119).
+- Fix d2 collector logs silently printing nothing: the collector
+  dispatch had no logs branch and no unknown-action error, so the
+  plural form is now an alias of log (PR #118).
+- Fix d2 init failing on Windows machines that cannot set owner-only
+  ACLs: the tests can now set DD_TEST_MODE, and in test mode the
+  owner-only folder lock is not applied and the ACL probe reports the
+  step will not block. With the switch absent, the fail-closed
+  behaviour is unchanged (PR #121).
+- Fix the CPAN-facing suites failing on ACL-incapable Windows hosts:
+  t/995 skips its init cases there and t/999 guards its probe
+  assertions the same way (PR #120).
+
 ## 6.32
 
 - Fix Windows spawns dying with CreateProcessA error 193: python and
