@@ -1042,6 +1042,29 @@ if ( !$UNDER_COVER ) {
     my $pending_log = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector log pending.collector" );
     like( $pending_log, qr/No log entries are available yet for collector 'pending\.collector'/, 'd2 collector log <name> is explicit when a configured collector has not run yet' );
 
+    # R383: collector list renders an ASCII table by default, with --output
+    # selecting table, json or csv. The table follows the codebase table
+    # shape (header line, dashes separator line, data rows).
+    my $list_default = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list" );
+    my @list_default_lines = split /\n/, $list_default;
+    ok( $list_default !~ /\A\[/, 'd2 collector list does not default to JSON output' );
+    like( $list_default_lines[0], qr/\A[A-Za-z]/, 'd2 collector list prints a table header by default' );
+    like( $list_default_lines[1], qr/\A-+(?:\s+-+)*\s*\z/, 'd2 collector list prints a table separator by default' );
+    like( $list_default, qr/cli\.collector/, 'd2 collector list includes the collector name in the table' );
+
+    my $list_table = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list --output table" );
+    is( $list_table, $list_default, 'd2 collector list --output table matches the default table output' );
+
+    my $list_json = json_decode( _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list --output json" ) );
+    my ($list_json_cli) = grep { ( $_->{name} || '' ) eq 'cli.collector' } @{$list_json};
+    ok( $list_json_cli, 'd2 collector list --output json holds the cli.collector record' );
+
+    my $list_csv = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+    my @list_csv_lines = split /\n/, $list_csv;
+    ok( $list_csv !~ /\A\[/, 'd2 collector list --output csv does not emit JSON' );
+    like( $list_csv_lines[0], qr/,/, 'd2 collector list --output csv prints a comma-separated header' );
+    like( $list_csv, qr/cli\.collector/, 'd2 collector list --output csv includes the collector name' );
+
     my $collector_log_files = Developer::Dashboard::FileRegistry->new(
         paths => Developer::Dashboard::PathRegistry->new( home => $collector_log_home )
     );
