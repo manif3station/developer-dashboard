@@ -1139,6 +1139,28 @@ if ( !$UNDER_COVER ) {
         'd2 collector stop reports unknown collector names explicitly',
     );
 
+    # R382: --help works for every collector subcommand, and the help
+    # command form reaches the same usage text.
+    my %collector_help_usage = (
+        'write-result' => 'd2 collector write-result <name> <exit-code>',
+        status         => 'd2 collector status <name>',
+        list           => 'd2 collector list',
+        job            => 'd2 collector job <name>',
+        output         => 'd2 collector output <name>',
+        inspect        => 'd2 collector inspect <name>',
+        log            => 'd2 collector log [name]',
+        run            => 'd2 collector run <name>',
+        start          => 'd2 collector start <name>',
+        stop           => 'd2 collector stop [name]',
+        restart        => 'd2 collector restart [name]',
+    );
+    for my $help_action ( sort keys %collector_help_usage ) {
+        my $help_text = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector $help_action --help" );
+        like( $help_text, qr/\AUsage: \Q$collector_help_usage{$help_action}\E/, "d2 collector $help_action --help prints the $help_action usage" );
+    }
+    my $collector_help_via_help = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' help collector list" );
+    like( $collector_help_via_help, qr/\AUsage: d2 collector list/, 'd2 help collector list prints the list usage' );
+
     my $collector_start_pid = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector start cli.collector" );
     like( $collector_start_pid, qr/\A\d+\n\z/, 'd2 collector start still starts one named collector loop directly' );
 
