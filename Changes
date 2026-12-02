@@ -1,3 +1,15 @@
+6.32  2026-12-02
+
+  - Close the M7 Windows coverage programme: proof 288 green, 55 of 55
+    runs across all five legs, and cover 23 green with coverage at or
+    above 98 percent on every Unix leg.
+  - Resolve python and make through command_in_path_direct so Windows
+    spawns the runnable .bat twin instead of dying with CreateProcessA
+    error 193.
+  - Fix the Windows restart stall with a 90 second wall-clock deadline,
+    and the t/19, t/1011 and t/43 Windows failures.
+  - Fix the Windows plain-prove failures so the cover runs go green.
+
 6.31  2026-11-18
 
   - Replace the GoRoutine perl_clone/ithreads engine with a fully
