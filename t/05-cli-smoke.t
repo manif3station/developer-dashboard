@@ -1035,9 +1035,20 @@ if ( !$UNDER_COVER ) {
     like( $named_log, qr/cli stdout/, 'd2 collector log <name> includes collector stdout' );
     like( $named_log, qr/cli stderr/, 'd2 collector log <name> includes collector stderr' );
 
+    # R381: the plural form must behave exactly like the singular form.
+    my $named_logs_plural = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector logs cli.collector" );
+    like( $named_logs_plural, qr/cli\.collector/, 'd2 collector logs <name> resolves the named collector log stream' );
+    like( $named_logs_plural, qr/cli stdout/, 'd2 collector logs <name> includes collector stdout' );
+    like( $named_logs_plural, qr/cli stderr/, 'd2 collector logs <name> includes collector stderr' );
+
     my $all_logs = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector log" );
     like( $all_logs, qr/cli\.collector/, 'd2 collector log without a name aggregates collector log output' );
     like( $all_logs, qr/cli stdout/, 'd2 collector log aggregate includes collector stdout' );
+
+    # R381: the plural form without a name must aggregate like the singular.
+    my $all_logs_plural = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector logs" );
+    like( $all_logs_plural, qr/cli\.collector/, 'd2 collector logs without a name aggregates collector log output' );
+    like( $all_logs_plural, qr/cli stdout/, 'd2 collector logs aggregate includes collector stdout' );
 
     my $pending_log = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector log pending.collector" );
     like( $pending_log, qr/No log entries are available yet for collector 'pending\.collector'/, 'd2 collector log <name> is explicit when a configured collector has not run yet' );
@@ -1121,6 +1132,15 @@ if ( !$UNDER_COVER ) {
         decode( 'UTF-8', $missing_stdout . $missing_stderr ),
         qr/Unknown collector 'missing\.collector'/,
         'd2 collector log reports unknown collector names explicitly',
+    );
+
+    # R381: the plural form must reject an unknown collector the same way.
+    my ( $missing_plural_stdout, $missing_plural_stderr, $missing_plural_exit ) = _sh_capture("$perl -I'$lib' '$dashboard' collector logs missing.collector");
+    ok( $missing_plural_exit != 0, 'd2 collector logs exits non-zero for an unknown collector name' );
+    like(
+        decode( 'UTF-8', $missing_plural_stdout . $missing_plural_stderr ),
+        qr/Unknown collector 'missing\.collector'/,
+        'd2 collector logs reports unknown collector names explicitly',
     );
 
     my ( $missing_restart_stdout, $missing_restart_stderr, $missing_restart_exit ) = _sh_capture("$perl -I'$lib' '$dashboard' collector restart missing.collector");
