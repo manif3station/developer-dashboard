@@ -617,7 +617,7 @@ elsif ( $cmd eq 'collector' ) {
         print json_encode( $collectors->inspect_collector($name) || {} );
         exit 0;
     }
-    elsif ( $action eq 'log' ) {
+    elsif ( $action eq 'log' || $action eq 'logs' ) {
         my $timestamps = 0;
         my $follow     = 0;
         my $tail;
