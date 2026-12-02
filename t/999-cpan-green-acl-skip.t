@@ -273,6 +273,8 @@ skip contract aligned with the ACL tests.
 
 =head1 EXPECTED STATE
 
-RED until Harry implements the probe: the exists-check fails, the probe
-calls are skipped, and the representative file dies at compile time
-instead of skipping.
+GREEN: the probe helper exists, the skip contract above holds, and
+this file passes on all five test legs (proof 294, 2026-12-02),
+including the R397 guards for ACL-incapable Windows. Update this
+section whenever the expected state changes, so a real regression is
+never read as intentional.
