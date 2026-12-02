@@ -12,6 +12,7 @@ use lib File::Spec->catdir( $FindBin::Bin, '..', 'lib' );
 
 use Capture::Tiny qw(capture);
 use Cwd qw(getcwd);
+use Developer::Dashboard::Platform ();
 use File::Temp qw(tempdir);
 use Test::More;
 
@@ -72,6 +73,13 @@ sub _module_loads_in_suite_env {
     return $exit == 0;
 }
 
+# The ACL capability verdict for this environment, asked once. On a
+# Windows environment that cannot set owner-only ACLs, init dies at the
+# ACL step while PathRegistry secures the runtime paths, so neither init
+# case below can run there and both skip with the probe's reason (R397).
+# Everywhere else the probe reports capable and nothing changes.
+my ( $acl_ok, $acl_reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
+
 # T2: d2 init works in a bare checkout with no PERL5LIB set. The staged
 # helper _dashboard-core does `use Capture::Tiny` before the BEGIN block
 # that bootstraps PERL5LIB, so in a bare checkout it dies with
@@ -92,6 +100,7 @@ sub _module_loads_in_suite_env {
   SKIP: {
         skip "bare-checkout deps are supplied only via PERL5LIB in this environment ($missing)", 3
           if $exit != 0 && defined $missing && _module_loads_in_suite_env($missing);
+        skip $acl_reason, 3 if !$acl_ok;
         is( $exit, 0, 'init: d2 init exits 0 in a bare checkout with no PERL5LIB set' );
         unlike( $output, qr/Can't locate Capture\/Tiny\.pm/, 'init: d2 init does not fail looking for Capture::Tiny in a bare checkout' );
         ok( -f File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
@@ -105,9 +114,12 @@ sub _module_loads_in_suite_env {
 {
     my $home = tempdir( CLEANUP => 1 );
     my ( $exit, $output ) = _run_init( $home, 1 );
-    is( $exit, 0, 'init: d2 init exits 0 with PERL5LIB set' );
-    ok( -f File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
-        'init: d2 init creates the config with PERL5LIB set' );
+  SKIP: {
+        skip $acl_reason, 2 if !$acl_ok;
+        is( $exit, 0, 'init: d2 init exits 0 with PERL5LIB set' );
+        ok( -f File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
+            'init: d2 init creates the config with PERL5LIB set' );
+    }
 }
 
 done_testing();
@@ -130,7 +142,9 @@ box's system perl does not have Capture::Tiny in site_perl, so the bare
 case passing proves the fix. Where the environment supplies the runtime
 deps only via PERL5LIB (for example a CPAN tester's local::lib, where
 the tarball ships no C<local/> tree), the bare scenario does not exist
-and the bare case is skipped rather than failed (R396).
+and the bare case is skipped rather than failed (R396). Where the
+environment cannot set owner-only ACLs (a Windows sandbox), init dies
+at the ACL step and both cases skip with the probe's reason (R397).
 
 =head1 WHY IT EXISTS
 
