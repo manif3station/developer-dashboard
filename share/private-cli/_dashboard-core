@@ -599,7 +599,32 @@ elsif ( $cmd eq 'collector' ) {
         exit 0;
     }
     elsif ( $action eq 'list' ) {
-        print json_encode( [ $collectors->list_collectors ] );
+        my $output = 'table';
+        GetOptionsFromArray( \@ARGV, 'o|output=s' => \$output );
+        die "Usage: d2 collector list [-o json|table|csv]\n"
+          if @ARGV || ( $output ne 'json' && $output ne 'table' && $output ne 'csv' );
+        my @records = $collectors->list_collectors;
+        if ( $output eq 'json' ) {
+            print json_encode( \@records );
+            exit 0;
+        }
+        require Developer::Dashboard::CLI::RuntimeControl;
+        my @columns = ( 'Name', 'Schedule', 'Running', 'Last exit', 'Last run', 'Timed out' );
+        my @rows = map {
+            [
+                $_->{name} || '-',
+                $_->{schedule} || '-',
+                $_->{running} ? 'yes' : 'no',
+                defined $_->{last_exit_code} ? $_->{last_exit_code} : '-',
+                $_->{last_run} || '-',
+                $_->{timed_out} ? 'yes' : 'no',
+            ]
+        } @records;
+        if ( $output eq 'csv' ) {
+            print Developer::Dashboard::CLI::RuntimeControl::_render_csv( \@columns, \@rows );
+            exit 0;
+        }
+        print Developer::Dashboard::CLI::RuntimeControl::_render_table( \@columns, \@rows );
         exit 0;
     }
     elsif ( $action eq 'job' ) {
