@@ -1096,6 +1096,138 @@ if ( !$UNDER_COVER ) {
     is( scalar @cron_csv_fields, 6, 'd2 collector list --output csv parses the comma schedule row to six fields' );
     is( $cron_csv_fields[1], '0,30 * * * *', 'd2 collector list --output csv reads the comma schedule as one field' );
 
+    # R419-R421 use an isolated home of their own, entered with the
+    # ambient HOME switched to it, so the in-process collector store
+    # and the CLI subprocesses resolve the same runtime state, and
+    # the fixtures cannot disturb the log assertions below.
+    {
+        my $collector_running_home = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $collector_running_home;
+        _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' init" );
+
+    # R419: collector list must keep reporting a collector as running
+    # while one of its runs is still active, even when a result is
+    # recorded through the write-result path mid-run. That path calls
+    # Collector::write_result with no status callback (the
+    # _dashboard-core write-result action passes only exit_code and
+    # stdout), and write_result defaults the running flag to 0 while
+    # leaving the active-run counter untouched, so the flag and the
+    # counter disagree and list reads "no" during a live run.
+    # Michael's report, 2 Dec 2026: a live money run process while
+    # list read no, with last_run current (write_result also stamps
+    # last_run mid-run).
+    my $running_collectors = Developer::Dashboard::Collector->new(
+        paths => Developer::Dashboard::PathRegistry->new_from_all_folders
+    );
+    $running_collectors->mark_run_started( 'running.collector', { enabled => 1 } );
+    $running_collectors->write_result(
+        'running.collector',
+        exit_code => 0,
+        stdout    => "mid-run result\n",
+        stderr    => '',
+    );
+    my $list_json_running = json_decode( _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output json" ) );
+    my ($running_row) = grep { $_->{name} eq 'running.collector' } @{$list_json_running};
+    ok( $running_row && $running_row->{running}, 'd2 collector list still reports a collector as running when a result is recorded mid-run' );
+    is( $running_collectors->read_status('running.collector')->{active_runs}, 1, 'the active-run counter still counts the live run after the mid-run result' );
+    $running_collectors->mark_run_finished( 'running.collector', exit_code => 0, stdout => "done\n", stderr => '' );
+    my $list_json_finished = json_decode( _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output json" ) );
+    my ($finished_row) = grep { $_->{name} eq 'running.collector' } @{$list_json_finished};
+    ok( $finished_row && !$finished_row->{running}, 'd2 collector list reports the collector as not running once its run finishes' );
+
+    # R420/R421: the list gains a Health column (ok when the last
+    # completed run exited 0, error when it exited non-zero or timed
+    # out - the old Last exit and Timed out columns fold into it and
+    # no longer appear), and the Schedule column shows the frequency
+    # in readable form instead of the bare mode word the runner
+    # stores in the status (interval / cron). Fixtures write the job
+    # and the run state exactly as production does: _schedule_mode
+    # stores 'interval' for an interval job and 'cron' for a job
+    # keyed by cron, and the frequency itself lives only in the job.
+    my %r420_fixtures = (
+        'interval.collector' => { job => { interval => 300 }, schedule => 'interval', exit_code => 0 },
+        'interval30.collector' => { job => { interval => 30 }, schedule => 'interval', exit_code => 0 },
+        'minute.collector'   => { job => { interval => 60 }, schedule => 'interval', exit_code => 0 },
+        'hourly.collector'   => { job => { interval => 3600 }, schedule => 'interval', exit_code => 0 },
+        'cronword.collector' => { job => { cron => '0,30 * * * *' }, schedule => 'cron', exit_code => 0 },
+        'stepcron.collector' => { job => { cron => '*/5 * * * *' }, schedule => 'cron', exit_code => 0 },
+        'schedkey.collector' => { job => { schedule => '0,30 * * * *' }, schedule => '0,30 * * * *', exit_code => 0 },
+        'failing.collector'  => { job => { interval => 300 }, schedule => 'interval', exit_code => 1 },
+        'timeout.collector'  => { job => { interval => 300 }, schedule => 'interval', exit_code => 0, timed_out => 1 },
+    );
+    for my $fixture_name ( sort keys %r420_fixtures ) {
+        my $fixture = $r420_fixtures{$fixture_name};
+        $running_collectors->write_job( $fixture_name,
+            { name => $fixture_name, command => q{perl -e "print qq(ok\n)"}, cwd => 'home', %{ $fixture->{job} } } );
+        $running_collectors->mark_run_started( $fixture_name, { enabled => 1, schedule => $fixture->{schedule} } );
+        $running_collectors->mark_run_finished( $fixture_name,
+            exit_code => $fixture->{exit_code}, stdout => "ok\n", stderr => '',
+            ( $fixture->{timed_out} ? ( timed_out => 1 ) : () ) );
+    }
+    my $list_csv_r420 = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+    my @list_csv_r420_lines = split /\n/, $list_csv_r420;
+    my @r420_header = parse_line( ',', 0, $list_csv_r420_lines[0] );
+    my ($health_col)   = grep { $r420_header[$_] eq 'Health' } 0 .. $#r420_header;
+    my ($schedule_col) = grep { $r420_header[$_] eq 'Schedule' } 0 .. $#r420_header;
+    my %r420_rows;
+    for my $line (@list_csv_r420_lines) {
+        next if $line !~ /\A([a-z0-9._-]+),/;
+        my $row_name = $1;
+        $r420_rows{$row_name} = [ parse_line( ',', 0, $line ) ];
+    }
+    ok( defined $health_col, 'd2 collector list has a Health column' );
+    ok( !grep { $_ eq 'Last exit' } @r420_header, 'd2 collector list no longer has a Last exit column (folded into Health)' );
+    ok( !grep { $_ eq 'Timed out' } @r420_header, 'd2 collector list no longer has a Timed out column (folded into Health)' );
+    is( $r420_rows{'interval.collector'}[$health_col], 'ok', 'd2 collector list health is ok when the last run exited 0' );
+    is( $r420_rows{'failing.collector'}[$health_col], 'error', 'd2 collector list health is error when the last run exited non-zero' );
+    is( $r420_rows{'timeout.collector'}[$health_col], 'error', 'd2 collector list health is error when the last run timed out' );
+    is( $r420_rows{'interval.collector'}[$schedule_col], 'each 5 minutes', 'd2 collector list schedule shows the frequency for a 300 second interval' );
+    is( $r420_rows{'interval30.collector'}[$schedule_col], 'each 30 seconds', 'd2 collector list schedule shows the frequency for a 30 second interval' );
+    is( $r420_rows{'minute.collector'}[$schedule_col], 'each minute', 'd2 collector list schedule shows the frequency for a 60 second interval' );
+    is( $r420_rows{'hourly.collector'}[$schedule_col], 'each hour', 'd2 collector list schedule shows the frequency for a 3600 second interval' );
+    is( $r420_rows{'cronword.collector'}[$schedule_col], 'each 30 minutes', 'd2 collector list schedule shows a readable form for a cron-keyed schedule' );
+    is( $r420_rows{'stepcron.collector'}[$schedule_col], 'each 5 minutes', 'd2 collector list schedule shows a readable form for a step cron schedule' );
+    is( $r420_rows{'schedkey.collector'}[$schedule_col], 'each 30 minutes', 'd2 collector list schedule shows the same readable form when the schedule is stored under the schedule key' );
+    my ($last_run_col) = grep { $r420_header[$_] eq 'Last run' } 0 .. $#r420_header;
+    like( $r420_rows{'interval.collector'}[$last_run_col], qr/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/, 'd2 collector list last run shows the timestamp of the last run' );
+
+    # R421: Working and Running are two separate facts. Working means
+    # the collector process (its loop) is alive; Running means a
+    # worker is on a run right now. A real loop with a long-running
+    # worker pins both, plus the Uptime of the collector process.
+    my $working_config_file = File::Spec->catfile( $collector_running_home, '.developer-dashboard', 'config', 'config.json' );
+    open my $working_config_wh, '>:raw', $working_config_file or die "Unable to write $working_config_file: $!";
+    my $working_config_json = json_encode(
+        { collectors => [ { name => 'working.collector', command => q{perl -e "sleep 45"}, cwd => 'home', interval => 300 } ] } );
+    $working_config_json = encode( 'UTF-8', $working_config_json ) if utf8::is_utf8($working_config_json);
+    print {$working_config_wh} $working_config_json;
+    close $working_config_wh;
+    my $working_started_pid = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector start working.collector" );
+    chomp $working_started_pid;
+    my $working_snapshot;
+    for my $attempt ( 1 .. 20 ) {
+        my $poll_csv = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+        my @poll_lines = split /\n/, $poll_csv;
+        my @poll_header = parse_line( ',', 0, $poll_lines[0] );
+        my %poll_col = map { $poll_header[$_] => $_ } 0 .. $#poll_header;
+        my ($working_line) = grep { /\Aworking\.collector,/ } @poll_lines;
+        if ($working_line) {
+            my @working_fields = parse_line( ',', 0, $working_line );
+            $working_snapshot = { map { $_ => ( defined $poll_col{$_} ? $working_fields[ $poll_col{$_} ] : undef ) } keys %poll_col };
+            $working_snapshot->{_header} = \@poll_header;
+            last if ( $working_snapshot->{Running} || '' ) eq 'yes';
+        }
+        sleep 1;
+    }
+    _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector stop working.collector" );
+    ok( $working_snapshot && grep { $_ eq 'Working' } @{ $working_snapshot->{_header} }, 'd2 collector list has a Working column' );
+    is( $working_snapshot->{Working}, 'yes', 'd2 collector list working is yes while the collector process is alive' );
+    is( $working_snapshot->{Running}, 'yes', 'd2 collector list running is yes while a worker is on a run' );
+    my ($working_col) = grep { $r420_header[$_] eq 'Working' } 0 .. $#r420_header;
+    is( defined $working_col ? $r420_rows{'interval.collector'}[$working_col] : undef, 'no', 'd2 collector list working is no when no collector process exists' );
+    ok( $working_snapshot && defined $working_snapshot->{Uptime} && $working_snapshot->{Uptime} ne '-' && $working_snapshot->{Uptime} =~ /\d/, 'd2 collector list uptime shows how long the collector process has been up' );
+    }
+
     my $collector_log_files = Developer::Dashboard::FileRegistry->new(
         paths => Developer::Dashboard::PathRegistry->new( home => $collector_log_home )
     );
