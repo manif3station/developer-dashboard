@@ -32,11 +32,23 @@ use warnings;
 # PathRegistry uses - with the DD_TEST_WINDOWS_ACL simulation hook
 # forcing the incapable verdict, plus two real bin/d2 init controls.
 #
-# The gate covers the probe too (R403): Michael's end state is tests
-# RUNNING on ACL-incapable machines in test mode, not skipping, so
-# with DD_TEST_MODE set windows_acl_can_set_owner_only() reports that
-# the ACL step will not block (ok true, with a reason that names test
-# mode). With the switch absent, its verdict is exactly as today.
+# This file pins the LOCK APPLICATION only, as first written; the
+# gate was then extended to the probe too (R403): Michael's end
+# state is tests RUNNING on ACL-incapable machines in test mode,
+# not skipping, so with DD_TEST_MODE set
+# windows_acl_can_set_owner_only() reports that the ACL step will
+# not block (ok true, with a reason that names test mode). With the
+# switch absent, its verdict is exactly as today.
+#
+# One limit of the seam, learned from proof 297 (R410): the hook
+# falsifies the probe verdict, but windows_acl_set_owner_only acts
+# on the real filesystem. On a real Windows host that can genuinely
+# set owner-only ACLs, icacls succeeds, so the switch-absent death
+# does not happen there - where the lock can be applied, applying
+# it is the correct outcome - and tests 3 and 4 skip on such a host,
+# measured by the probe's verdict with the hook cleared. Everywhere
+# else they stand, including on a genuinely incapable Windows box,
+# where they matter most.
 
 use FindBin qw($Bin);
 use lib "$Bin/../lib";
@@ -64,6 +76,19 @@ sub _secure_dir_like_init {
     return $path if Developer::Dashboard::Platform::windows_acl_is_owner_only($path);
     Developer::Dashboard::Platform::windows_acl_set_owner_only($path);
     return $path;
+}
+
+# _genuinely_acl_capable_windows()
+# True only on a real Windows host that can actually set owner-only
+# ACLs, measured with the simulation hook cleared: the probe's
+# verdict on the real environment. Everywhere else (Unix, simulated
+# Windows, genuinely incapable Windows) it is false, and the
+# fail-closed death assertions stand.
+sub _genuinely_acl_capable_windows {
+    return 0 if !Developer::Dashboard::Platform::is_real_windows();
+    delete local $ENV{DD_TEST_WINDOWS_ACL};
+    my ( $ok, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
+    return $ok ? 1 : 0;
 }
 
 # _run_init($home, $test_mode)
@@ -98,14 +123,23 @@ sub _run_init {
 }
 
 # Half (b): switch absent. Applying the lock dies, exactly as today -
-# the fail-closed behaviour the ruling says must not change.
+# the fail-closed behaviour the ruling says must not change. The
+# death happens only where the environment GENUINELY cannot set
+# owner-only ACLs: the setter acts on the real filesystem, which the
+# simulation hook cannot falsify. On a real Windows host that can
+# set them, icacls succeeds and there is no death to pin, so these
+# two assertions skip there (proof 297, R410).
 {
-    my $dir   = tempdir( CLEANUP => 1 );
-    my $lived = eval { _secure_dir_like_init($dir); 1 };
-    my $err   = $@;
-    ok( !$lived, 'test-mode: without DD_TEST_MODE, securing a runtime dir dies when ACLs cannot be set' );
-    like( $err, qr/^Unable to set owner-only ACL on /,
-        'test-mode: the death is the fail-closed ACL death, unchanged' );
+    my $dir = tempdir( CLEANUP => 1 );
+  SKIP: {
+        skip 'this Windows host can genuinely set owner-only ACLs, so the fail-closed death does not occur here', 2
+          if _genuinely_acl_capable_windows();
+        my $lived = eval { _secure_dir_like_init($dir); 1 };
+        my $err   = $@;
+        ok( !$lived, 'test-mode: without DD_TEST_MODE, securing a runtime dir dies when ACLs cannot be set' );
+        like( $err, qr/^Unable to set owner-only ACL on /,
+            'test-mode: the death is the fail-closed ACL death, unchanged' );
+    }
 }
 
 # Half (a): switch set. The lock is not applied, so securing the
@@ -235,11 +269,14 @@ DD_TEST_WINDOWS_ACL simulation hook to 0 (forcing the incapable
 verdict) for the whole run. It pins the probe in the incapable
 environment, then both switch halves at the lock application: with
 DD_TEST_MODE absent, securing a runtime directory dies with the
-fail-closed ACL death; with DD_TEST_MODE set to 1, the same call
-returns the path. It then pins the probe under the switch (ok true,
-a reason naming test mode, in list and scalar context) and runs two
-real bin/d2 init controls in temp HOMEs, with and without the
-switch, which must both exit 0 and create the config.
+fail-closed ACL death (on a real Windows host that can genuinely
+set owner-only ACLs those two assertions skip instead - icacls
+succeeds there, so there is no death to pin); with DD_TEST_MODE set
+to 1, the same call returns the path. It then pins the probe under
+the switch (ok true, a reason naming test mode, in list and scalar
+context) and runs two real bin/d2 init controls in temp HOMEs, with
+and without the switch, which must both exit 0 and create the
+config.
 
 =head1 WHAT USES IT
 
@@ -276,11 +313,13 @@ contract aligned with the ACL tests and the release metadata.
 
 =head1 EXPECTED STATE
 
-GREEN: Robin implemented both gates under R404 (branch head
-2b580c7ce), and this file passes 13 of 13 on that head, with t/15's
-documentation checks for this file green as well (R406). The
-re-proof is R407. The init-level behaviour on a real ACL-incapable
-Windows box remains unverifiable here, as the header states. Update
-this section whenever the expected state changes.
+GREEN, with one stated skip: both gates are in under R404, and this
+file passes 13 of 13 locally with tests 3 and 4 running. On a real
+Windows host that can genuinely set owner-only ACLs, tests 3 and 4
+skip with their stated reason (proof 297, fixed under R410),
+because the fail-closed death they pin does not occur where icacls
+succeeds. The init-level behaviour on a real ACL-incapable Windows
+box remains unverifiable here, as the header states. Update this
+section whenever the expected state changes.
 
 =cut
