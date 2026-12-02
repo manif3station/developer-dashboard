@@ -200,17 +200,87 @@ Windows ACL branch cannot be driven from a test on Linux. The death
 reproduced here is the CPAN 6.32 one, verbatim. Two real bin/d2 init
 controls pin that the switch does not disturb a normal init.
 
-=head1 RUNNING
+=head1 WHY IT EXISTS
+
+The CPAN report for 6.32 went red on a Windows tester whose sandbox
+cannot set owner-only ACLs: d2 init failed closed at the ACL step,
+and 167 of 337 test files died at setup. Skipping file by file (the
+R396 and R397 work) keeps the report honest, but the tests still do
+not RUN on such a machine. Michael's ruling (2 Dec 2026) closes that
+gap: in test mode the program does not apply the owner-only folder
+lock, so init succeeds and the tests run. This file is the contract
+that ruling is implemented against - it names the switch
+(DD_TEST_MODE), pins the gate at the lock application, and pins the
+probe's test-mode verdict, so the fail-closed behaviour everyone
+else gets cannot drift while the test-mode path is added.
+
+=head1 WHEN TO USE
+
+When changing the DD_TEST_MODE gate (the lock application in
+windows_acl_set_owner_only or the probe verdict in
+windows_acl_can_set_owner_only), when the ACL death is reported on
+a new tester or CI box, or when adding a test that needs an
+initialised home on an ACL-incapable machine and needs to know what
+the switch promises. Also when the CPAN report goes red on a
+Windows leg and the cause might be the environment rather than the
+code.
+
+=head1 HOW TO USE
 
   prove -Ilib t/1012-test-mode-acl-gate.t
 
+Run it directly while iterating on the gate, then keep it green
+under prove -lr t before release. The file sets the
+DD_TEST_WINDOWS_ACL simulation hook to 0 (forcing the incapable
+verdict) for the whole run. It pins the probe in the incapable
+environment, then both switch halves at the lock application: with
+DD_TEST_MODE absent, securing a runtime directory dies with the
+fail-closed ACL death; with DD_TEST_MODE set to 1, the same call
+returns the path. It then pins the probe under the switch (ok true,
+a reason naming test mode, in list and scalar context) and runs two
+real bin/d2 init controls in temp HOMEs, with and without the
+switch, which must both exit 0 and create the config.
+
+=head1 WHAT USES IT
+
+The DD_TEST_MODE gate in Developer::Dashboard::Platform (the lock
+application and the probe) is implemented against this file (R404),
+and PathRegistry's runtime securing is the call path it guards. The
+Jenkins proof sets include this file (R405, R407), and the
+probe-guarded test files (t/995, t/999) are the consumers whose
+tests run instead of skipping once the gate is in.
+
+=head1 EXAMPLES
+
+Example 1:
+
+  prove -lv t/1012-test-mode-acl-gate.t
+
+Run the gate contract by itself while changing the gate or the
+probe; all 13 tests pass where the gate is implemented.
+
+Example 2:
+
+  DD_TEST_MODE=1 DD_TEST_WINDOWS_ACL=0 prove -lv t/995-init-bare-checkout.t
+
+Show the consumer shape: a probe-guarded file in a simulated
+ACL-incapable environment with the switch set runs its init cases
+instead of skipping them.
+
+Example 3:
+
+  prove -lr t
+
+Run the whole suite after the focused check to keep the gate
+contract aligned with the ACL tests and the release metadata.
+
 =head1 EXPECTED STATE
 
-RED until Robin implements the DD_TEST_MODE gate (R400 step 2): the
-switch-set half fails because nothing reads the variable yet, so the
-lock application dies anyway, and the probe assertions (R403) fail
-because the probe ignores the variable too. The switch-absent half
-and the init controls pass, and must keep passing after the fix.
-Update this section whenever the expected state changes.
+GREEN: Robin implemented both gates under R404 (branch head
+2b580c7ce), and this file passes 13 of 13 on that head, with t/15's
+documentation checks for this file green as well (R406). The
+re-proof is R407. The init-level behaviour on a real ACL-incapable
+Windows box remains unverifiable here, as the header states. Update
+this section whenever the expected state changes.
 
 =cut
