@@ -32,10 +32,11 @@ use warnings;
 # PathRegistry uses - with the DD_TEST_WINDOWS_ACL simulation hook
 # forcing the incapable verdict, plus two real bin/d2 init controls.
 #
-# This file pins the LOCK APPLICATION only. It does not pin the
-# probe's verdict under DD_TEST_MODE; whether
-# windows_acl_can_set_owner_only() should also report capable in
-# test mode is a separate question for the implementation step.
+# The gate covers the probe too (R403): Michael's end state is tests
+# RUNNING on ACL-incapable machines in test mode, not skipping, so
+# with DD_TEST_MODE set windows_acl_can_set_owner_only() reports that
+# the ACL step will not block (ok true, with a reason that names test
+# mode). With the switch absent, its verdict is exactly as today.
 
 use FindBin qw($Bin);
 use lib "$Bin/../lib";
@@ -46,7 +47,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
-plan tests => 10;
+plan tests => 13;
 
 # The simulated ACL-incapable environment is in force for the whole
 # file, the way a test file on such a machine would set the switch
@@ -140,6 +141,23 @@ sub _run_init {
         'test-mode: d2 init creates the config without DD_TEST_MODE' );
 }
 
+# The probe half of the gate (R403): in the same incapable
+# environment, with the switch set the probe reports that the ACL
+# step will not block, so probe-guarded tests run instead of
+# skipping. The reason names test mode, so a skip or a log line built
+# on it never claims the environment can set ACLs when it cannot.
+{
+    my ( $ok, $reason );
+    {
+        local $ENV{DD_TEST_MODE} = '1';
+        ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
+        is( $ok, 1, 'test-mode: with DD_TEST_MODE set, the probe reports the ACL step will not block' );
+        like( $reason, qr/test mode/i, 'test-mode: the probe reason names test mode' );
+        is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 1,
+            'test-mode: the probe reports unblocked in scalar context too' );
+    }
+}
+
 __END__
 
 =head1 NAME
@@ -169,6 +187,10 @@ fail-closed ACL death, unchanged.
 =item * Switch set: the lock is not applied, and securing a runtime
 directory succeeds in the same incapable environment.
 
+=item * Switch set: the probe reports that the ACL step will not
+block (ok true, with a reason that names test mode), so
+probe-guarded tests run instead of skipping (R403).
+
 =back
 
 The pin sits at windows_acl_set_owner_only() - the exact call the
@@ -176,9 +198,7 @@ init path makes on Windows through PathRegistry - because
 is_real_windows() is simulation-proof by design, so the init path's
 Windows ACL branch cannot be driven from a test on Linux. The death
 reproduced here is the CPAN 6.32 one, verbatim. Two real bin/d2 init
-controls pin that the switch does not disturb a normal init. This
-file does not pin the probe's verdict under DD_TEST_MODE; that
-question belongs to the implementation step.
+controls pin that the switch does not disturb a normal init.
 
 =head1 RUNNING
 
@@ -188,8 +208,9 @@ question belongs to the implementation step.
 
 RED until Robin implements the DD_TEST_MODE gate (R400 step 2): the
 switch-set half fails because nothing reads the variable yet, so the
-lock application dies anyway. The switch-absent half and the init
-controls pass, and must keep passing after the fix. Update this
-section whenever the expected state changes.
+lock application dies anyway, and the probe assertions (R403) fail
+because the probe ignores the variable too. The switch-absent half
+and the init controls pass, and must keep passing after the fix.
+Update this section whenever the expected state changes.
 
 =cut
