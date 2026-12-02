@@ -493,6 +493,18 @@ sub _render_table {
     return join( "\n", @lines ) . "\n";
 }
 
+# _render_csv($header, $rows)
+# Formats a rectangular dataset as comma-separated values.
+# Input: header array reference and row array reference.
+# Output: formatted CSV string. Fields are controlled scalars with no commas,
+# so no quoting is applied.
+sub _render_csv {
+    my ( $header, $rows ) = @_;
+    my @lines = ( join( ',', @{$header} ) );
+    push @lines, map { join( ',', @{$_} ) } @{$rows};
+    return join( "\n", @lines ) . "\n";
+}
+
 # _pad_row($row, $widths)
 # Pads one table row to the configured column widths.
 # Input: row array reference and widths array reference.
