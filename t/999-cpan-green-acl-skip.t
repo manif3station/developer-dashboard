@@ -52,14 +52,21 @@ SKIP: {
     skip 'probe helper missing', 11 if !$can_probe;
 
     # AC 3 (capable branch): on this Linux host the owner-only mechanism
-    # is mode bits, which work, so the probe reports capable.
+    # is mode bits, which work, so the probe reports capable. On a real
+    # Windows host that cannot set owner-only ACLs the real probe
+    # reports incapable instead, so these assertions skip there (R397):
+    # they pin the capable verdict, and an incapable host has no capable
+    # verdict to pin.
     {
         delete local $ENV{DD_TEST_WINDOWS_ACL};
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
-        is( $ok, 1, 'probe reports capable on a Linux host (mode bits work)' );
-        is( $reason, undef, 'probe reason is undef when capable' );
-        is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 1,
-            'probe returns capable in scalar context too' );
+      SKIP: {
+            skip 'real probe reports incapable in this environment', 3 if !$ok;
+            is( $ok, 1, 'probe reports capable on a Linux host (mode bits work)' );
+            is( $reason, undef, 'probe reason is undef when capable' );
+            is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 1,
+                'probe returns capable in scalar context too' );
+        }
     }
 
     # AC 1 (incapable branch): the simulated tester sandbox cannot set
@@ -83,12 +90,18 @@ SKIP: {
     }
 
     # AC 6 (no 32-bit work, no 32-bit skips): the verdict does not depend
-    # on the CPU architecture. A 32-bit marker must not change it.
+    # on the CPU architecture. A 32-bit marker must not change it. The
+    # capable half runs the real probe, so it skips where that probe
+    # reports incapable (R397); the incapable half is hook-forced and
+    # always runs.
     {
         local $ENV{DD_TEST_ARCH} = 'i686';
         delete local $ENV{DD_TEST_WINDOWS_ACL};
         my ( $ok, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
-        is( $ok, 1, 'probe verdict ignores a 32-bit arch marker (capable stays capable)' );
+      SKIP: {
+            skip 'real probe reports incapable in this environment', 1 if !$ok;
+            is( $ok, 1, 'probe verdict ignores a 32-bit arch marker (capable stays capable)' );
+        }
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok_sandbox, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         is( $ok_sandbox, 0, 'probe verdict ignores a 32-bit arch marker (incapable stays incapable)' );
@@ -161,14 +174,20 @@ PERL
     }
 
     # AC 3: where the environment supports owner-only, the file RUNS its
-    # tests instead of skipping.
+    # tests instead of skipping. On an ACL-incapable host the file
+    # correctly skip_alls instead, so the two "tests ran" assertions
+    # skip there (R397); the exit-0 assertion holds either way.
     {
         delete local $ENV{DD_TEST_WINDOWS_ACL};
+        my ( $capable, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         my ( $out, $err, $exit ) = capture { system( $^X, $file ) };
         my $tap = $out . $err;
         is( $exit, 0, 'ACL-dependent file exits 0 where the environment supports owner-only' );
-        like( $tap, qr/^ok 1/m, 'ACL tests run (not skipped) where the environment supports owner-only' );
-        like( $tap, qr/owner-only mechanism works/, 'ACL tests ran their checks where the environment supports owner-only' );
+      SKIP: {
+            skip 'real probe reports incapable in this environment', 2 if !$capable;
+            like( $tap, qr/^ok 1/m, 'ACL tests run (not skipped) where the environment supports owner-only' );
+            like( $tap, qr/owner-only mechanism works/, 'ACL tests ran their checks where the environment supports owner-only' );
+        }
     }
 }
 
