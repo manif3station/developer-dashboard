@@ -1,0 +1,195 @@
+use strict;
+use warnings;
+
+# t/1012-test-mode-acl-gate.t
+#
+# The R400 test-mode switch contract (Michael's ruling, 2 Dec 2026):
+# when the test suite runs, an environment variable tells the program
+# this is a test; in test mode the program does not apply the
+# owner-only folder lock, so d2 init succeeds on Windows machines that
+# cannot set owner-only ACLs. The tests set the switch themselves
+# inside the test files. For everyone else the lock stays ON: with the
+# switch absent, the fail-closed behaviour is unchanged, byte for byte.
+#
+# The switch this contract names is DD_TEST_MODE (following the
+# existing DD_TEST_* pattern). Robin implements one gate point: the
+# variable read where the lock is applied.
+#
+# THE SEAM, AND WHY THE CONTRACT SITS WHERE IT SITS
+# On a real Windows box the lock is applied by PathRegistry
+# (_apply_dir_mode / _apply_file_mode), which call
+# windows_acl_set_owner_only() when is_real_windows() holds.
+# is_real_windows() is simulation-proof by design (it reads $^O, not
+# the localizable $OS_NAME), so on Linux no test can drive the init
+# path into its Windows ACL branch: the init-level death cannot be
+# reproduced here. What CAN be reproduced on Linux is the death
+# itself: windows_acl_set_owner_only() has no real-Windows gate, so
+# called directly it runs icacls, which does not exist here, and dies
+# with exactly the message the CPAN 6.32 Windows reports show ("Unable
+# to set owner-only ACL on ...: icacls exited ..."). The contract is
+# therefore pinned at that call - the exact call init makes on
+# Windows, driven through the same check-then-set sequence
+# PathRegistry uses - with the DD_TEST_WINDOWS_ACL simulation hook
+# forcing the incapable verdict, plus two real bin/d2 init controls.
+#
+# This file pins the LOCK APPLICATION only. It does not pin the
+# probe's verdict under DD_TEST_MODE; whether
+# windows_acl_can_set_owner_only() should also report capable in
+# test mode is a separate question for the implementation step.
+
+use FindBin qw($Bin);
+use lib "$Bin/../lib";
+
+use Capture::Tiny qw(capture);
+use Developer::Dashboard::Platform ();
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+plan tests => 10;
+
+# The simulated ACL-incapable environment is in force for the whole
+# file, the way a test file on such a machine would set the switch
+# itself: the hook forces the incapable verdict, and DD_TEST_MODE
+# starts absent.
+$ENV{DD_TEST_WINDOWS_ACL} = '0';
+delete $ENV{DD_TEST_MODE};
+
+# _secure_dir_like_init($path)
+# The Windows branch of PathRegistry's _apply_dir_mode, in order:
+# already owner-only means nothing to do, otherwise set the lock.
+sub _secure_dir_like_init {
+    my ($path) = @_;
+    return $path if Developer::Dashboard::Platform::windows_acl_is_owner_only($path);
+    Developer::Dashboard::Platform::windows_acl_set_owner_only($path);
+    return $path;
+}
+
+# _run_init($home, $test_mode)
+# Runs bin/d2 init in $home with the simulation hook forcing
+# incapable, and with DD_TEST_MODE set when $test_mode is true.
+# Returns the child exit code.
+sub _run_init {
+    my ( $home, $test_mode ) = @_;
+    my $d2 = File::Spec->catfile( $Bin, '..', 'bin', 'd2' );
+    my ( $stdout, $stderr, $exit ) = capture {
+        local $ENV{HOME}                = $home;
+        local $ENV{DD_TEST_WINDOWS_ACL} = '0';
+        if ($test_mode) {
+            local $ENV{DD_TEST_MODE} = '1';
+            system $^X, $d2, 'init';
+        }
+        else {
+            system $^X, $d2, 'init';
+        }
+        return $? >> 8;
+    };
+    return $exit;
+}
+
+# The simulated environment is in force: the probe reports incapable,
+# with the reason the CPAN reports show.
+{
+    my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
+    is( $ok, 0, 'test-mode: the simulation hook makes the probe report incapable' );
+    like( $reason, qr/cannot set owner-only ACLs/,
+        'test-mode: the probe names the missing ACL capability' );
+}
+
+# Half (b): switch absent. Applying the lock dies, exactly as today -
+# the fail-closed behaviour the ruling says must not change.
+{
+    my $dir   = tempdir( CLEANUP => 1 );
+    my $lived = eval { _secure_dir_like_init($dir); 1 };
+    my $err   = $@;
+    ok( !$lived, 'test-mode: without DD_TEST_MODE, securing a runtime dir dies when ACLs cannot be set' );
+    like( $err, qr/^Unable to set owner-only ACL on /,
+        'test-mode: the death is the fail-closed ACL death, unchanged' );
+}
+
+# Half (a): switch set. The lock is not applied, so securing the
+# runtime dir succeeds in the same incapable environment.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( $lived, $err, $returned );
+    {
+        local $ENV{DD_TEST_MODE} = '1';
+        $lived = eval { $returned = _secure_dir_like_init($dir); 1 };
+        $err   = $@;
+    }
+    ok( $lived, 'test-mode: with DD_TEST_MODE set, securing a runtime dir does not die when ACLs cannot be set' );
+    is( $returned, $dir, 'test-mode: with DD_TEST_MODE set, the runtime dir is secured with the lock not applied' );
+}
+
+# Init controls: a real bin/d2 init in a temp HOME, in the simulated
+# incapable environment, with and without the switch. On this
+# platform init never reaches the ACL branch, so both pass today and
+# must keep passing: the switch must not disturb a normal init.
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $exit = _run_init( $home, 1 );
+    is( $exit, 0, 'test-mode: d2 init exits 0 with DD_TEST_MODE set' );
+    ok( -f File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
+        'test-mode: d2 init creates the config with DD_TEST_MODE set' );
+}
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $exit = _run_init( $home, 0 );
+    is( $exit, 0, 'test-mode: d2 init exits 0 without DD_TEST_MODE' );
+    ok( -f File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
+        'test-mode: d2 init creates the config without DD_TEST_MODE' );
+}
+
+__END__
+
+=head1 NAME
+
+t/1012-test-mode-acl-gate.t - the test-mode switch contract for the
+owner-only ACL lock (R400).
+
+=head1 PURPOSE
+
+Michael's ruling (2 Dec 2026): when the test suite runs, an
+environment variable tells the program this is a test; in test mode
+the program does not apply the owner-only folder lock, so d2 init
+succeeds and the tests pass on Windows machines that cannot set
+owner-only ACLs. The tests set the switch themselves inside the test
+files. The lock stays ON for everyone else: with the switch absent,
+the fail-closed behaviour is unchanged.
+
+The switch is DD_TEST_MODE. This file pins both halves against the
+DD_TEST_WINDOWS_ACL simulation hook (which forces the incapable
+verdict, the CPAN tester sandbox shape):
+
+=over
+
+=item * Switch absent: applying the owner-only lock dies with the
+fail-closed ACL death, unchanged.
+
+=item * Switch set: the lock is not applied, and securing a runtime
+directory succeeds in the same incapable environment.
+
+=back
+
+The pin sits at windows_acl_set_owner_only() - the exact call the
+init path makes on Windows through PathRegistry - because
+is_real_windows() is simulation-proof by design, so the init path's
+Windows ACL branch cannot be driven from a test on Linux. The death
+reproduced here is the CPAN 6.32 one, verbatim. Two real bin/d2 init
+controls pin that the switch does not disturb a normal init. This
+file does not pin the probe's verdict under DD_TEST_MODE; that
+question belongs to the implementation step.
+
+=head1 RUNNING
+
+  prove -Ilib t/1012-test-mode-acl-gate.t
+
+=head1 EXPECTED STATE
+
+RED until Robin implements the DD_TEST_MODE gate (R400 step 2): the
+switch-set half fails because nothing reads the variable yet, so the
+lock application dies anyway. The switch-absent half and the init
+controls pass, and must keep passing after the fix. Update this
+section whenever the expected state changes.
+
+=cut
