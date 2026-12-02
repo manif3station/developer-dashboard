@@ -40,6 +40,7 @@ use IO::Socket::INET;
 use LWP::UserAgent;
 use Developer::Dashboard::Runtime::Result;
 use Test::More;
+use Text::ParseWords qw(parse_line);
 use Time::HiRes qw(sleep);
 use FindBin;
 
@@ -1020,6 +1021,12 @@ if ( !$UNDER_COVER ) {
                         lines => 4,
                     },
                 },
+                {
+                    name     => 'cron.collector',
+                    command  => q{perl -e "print qq(cron stdout\n)"},
+                    cwd      => 'home',
+                    schedule => '0,30 * * * *',
+                },
             ],
         }
     );
@@ -1064,6 +1071,19 @@ if ( !$UNDER_COVER ) {
     ok( $list_csv !~ /\A\[/, 'd2 collector list --output csv does not emit JSON' );
     like( $list_csv_lines[0], qr/,/, 'd2 collector list --output csv prints a comma-separated header' );
     like( $list_csv, qr/cli\.collector/, 'd2 collector list --output csv includes the collector name' );
+
+    # R392: a schedule containing a comma must be quoted in the CSV output
+    # (RFC 4180), so a standard CSV parser reads it as one field, not two.
+    # Q finding on PR #119: _render_csv does not quote fields.
+    my $cron_run = json_decode( _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector run cron.collector" ) );
+    is( $cron_run->{exit_code}, 0, 'd2 collector run cron.collector succeeds before CSV quoting inspection' );
+    my $list_csv_cron = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+    like( $list_csv_cron, qr/"0,30 \* \* \* \*"/, 'd2 collector list --output csv quotes a schedule containing a comma' );
+    my @list_csv_cron_lines = split /\n/, $list_csv_cron;
+    my ($cron_csv_row) = grep { /\Acron\.collector,/ } @list_csv_cron_lines;
+    my @cron_csv_fields = parse_line( ',', 0, $cron_csv_row );
+    is( scalar @cron_csv_fields, 6, 'd2 collector list --output csv parses the comma schedule row to six fields' );
+    is( $cron_csv_fields[1], '0,30 * * * *', 'd2 collector list --output csv reads the comma schedule as one field' );
 
     my $collector_log_files = Developer::Dashboard::FileRegistry->new(
         paths => Developer::Dashboard::PathRegistry->new( home => $collector_log_home )
