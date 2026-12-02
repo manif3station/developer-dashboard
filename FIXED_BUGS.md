@@ -1,5 +1,20 @@
 # Fixed Bugs
 
+## 6.32
+
+- Fix Windows spawns dying with CreateProcessA error 193: python and
+  make resolved to extensionless scripts on PATH, which Windows cannot
+  execute. Both now resolve through command_in_path_direct, so Windows
+  spawns the runnable .bat twin.
+- Fix the Windows restart stall: the restart retried up to 20 times with
+  no bound on total time, so a stalled web runtime hung the proof run.
+  The restart now runs under a 90 second wall-clock deadline.
+- Fix the Windows plain-prove failures: the t/19, t/1011 and t/43 suites
+  died or hung on Windows-only paths (unconditional manifest assertions,
+  bare cpanm, dnf, apk and npx spawns, and a signal-driven loop that Perl
+  on Windows cannot interrupt). The suites now skip the
+  Windows-inapplicable assertions and the bare spawns.
+
 ## 6.31
 
 - Fix the GoRoutine shutdown crash on Windows (t/240 access violation):
