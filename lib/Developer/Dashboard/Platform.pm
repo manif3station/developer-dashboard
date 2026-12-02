@@ -272,17 +272,31 @@ sub windows_acl_is_owner_only {
     return 1;
 }
 
+# _in_test_mode()
+# Michael's test-mode switch (R400): $ENV{DD_TEST_MODE} tells the program
+# it is running under the test suite. This helper is the single read of
+# that variable; both ACL gates below consult it, and nothing else does.
+# Input: none.
+# Output: 1 in test mode (the variable is defined and true), 0 otherwise.
+sub _in_test_mode {
+    return ( defined $ENV{DD_TEST_MODE} && $ENV{DD_TEST_MODE} ) ? 1 : 0;
+}
+
 # windows_acl_set_owner_only($path)
 # Replaces one path's Windows DACL with a single full-control ACE for the
 # current user and disables inheritance, so no other account keeps access
 # through an inherited entry. Directories get container/object inherit
 # flags so children created inside inherit the same owner-only DACL.
+# In test mode (R400) the lock is not applied: the path is returned
+# untouched, so securing a directory succeeds on a machine that cannot
+# set owner-only ACLs. With the switch absent nothing changes.
 # Input: file or directory path string.
 # Output: the path string. Dies when the user cannot be determined or
 # icacls fails, with the icacls output attached so the failure is diagnosable.
 sub windows_acl_set_owner_only {
     my ($path) = @_;
     die "Missing path for Windows owner-only ACL\n" if !defined $path || $path eq '';
+    return $path if _in_test_mode();
     my $user = _windows_current_user();
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
@@ -318,7 +332,17 @@ sub _acl_probe_result {
 # forces capable, anything else means a real check. The verdict never
 # consults the CPU architecture: 32-bit is out of scope entirely, so the
 # verdict is arch-independent.
+# Test mode (R400) is checked first and outranks the simulation hook:
+# with DD_TEST_MODE set the lock is not applied (see
+# windows_acl_set_owner_only), so the ACL step cannot block; the probe
+# reports ok true with a reason naming test mode, so probe-guarded tests
+# run instead of skipping on an ACL-incapable machine. The reason never
+# claims the environment itself can set ACLs.
 sub windows_acl_can_set_owner_only {
+    if ( _in_test_mode() ) {
+        my $reason = 'owner-only ACL step will not block in test mode: DD_TEST_MODE is set, so the owner-only lock is not applied';
+        return wantarray ? ( 1, $reason ) : 1;
+    }
     if ( defined $ENV{DD_TEST_WINDOWS_ACL} && $ENV{DD_TEST_WINDOWS_ACL} eq '0' ) {
         return _acl_probe_result(0);
     }
