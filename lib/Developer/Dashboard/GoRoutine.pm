@@ -6,7 +6,7 @@ use Exporter 'import';
 use Scalar::Util qw(reftype);
 use Filter::Simple;
 
-our $VERSION = '6.32';
+our $VERSION = '6.33';
 
 our @EXPORT = qw(
     go
