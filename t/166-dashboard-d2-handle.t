@@ -613,6 +613,102 @@ BAT
         'DD-810 AC-2/AC-6: Handle::run inherits the main gate through the real entrypoint - the hook fired exactly once with argv matching what the user typed' );
 }
 
+# ---------------------------------------------------------------------------
+# R501: A LAZY CHAIN ONTO A MULTI-WORD BUILT-IN MUST DISPATCH THE SPACED
+# FORM. The switchboard only resolves a dotted token as a skill command
+# (bin/d2 _skill_dotted_command_parts, via SkillManager->get_skill_path);
+# a dotted built-in name falls through to "Unknown d2 command
+# 'collector.list'", so d2()->collector->list->() dies against the real
+# CLI even though the same words succeed at the shell. The ruling: the
+# chain emits the spaced form the CLI accepts for multi-word built-ins
+# (d2 collector list); single-word chains stay exactly as they are; a
+# chain onto an installed skill keeps the dotted form, because dotted
+# dispatch exists for skills and works there. Same argv-recording stub
+# as the AC-1 block above: the stub answers anything, so the recorded
+# argv - not the exit - is what separates the forms.
+# ---------------------------------------------------------------------------
+{
+    my $bin_dir = tempdir( CLEANUP => 1 );
+    my $log     = File::Spec->catfile( $bin_dir, 'invocations' );
+    my $stub    = File::Spec->catfile( $bin_dir, 'd2' );
+    open my $sfh, '>', $stub or die "Unable to write $stub: $!";
+    print {$sfh} <<"STUB";
+#!/bin/sh
+printf '%s\\n' "\$*" >> '$log'
+echo 'stub-ran'
+STUB
+    close $sfh or die "Unable to close $stub: $!";
+    chmod 0755, $stub or die "Unable to chmod $stub: $!";
+    if ( $^O eq 'MSWin32' ) {
+        # Windows twin of the sh stub above - see the AC-6/AC-7 block.
+        my $bat = File::Spec->catfile( $bin_dir, 'd2.bat' );
+        open my $bfh, '>', $bat or die "Unable to write $bat: $!";
+        print {$bfh} <<"BAT";
+\@echo off
+>>"$log" echo %*
+echo stub-ran
+BAT
+        close $bfh or die "Unable to close $bat: $!";
+    }
+    local $ENV{PATH} = join $Config{path_sep}, $bin_dir, ( $ENV{PATH} // q{} );
+
+    my $invocations = sub {
+        return () if !-e $log;
+        open my $lfh, '<', $log or die "Unable to read $log: $!";
+        my @lines = <$lfh>;
+        close $lfh or die "Unable to close $log: $!";
+        chomp @lines;
+        return @lines;
+    };
+    my $reset = sub { unlink $log if -e $log; return; };
+
+    # An installed skill, in the only shape the switchboard's own dotted
+    # resolution recognises: a directory named for the skill under the
+    # home's skills root (SkillManager->get_skill_path over
+    # PathRegistry->installed_skill_roots).
+    require File::Path;
+    File::Path::make_path(
+        File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'example-skill' ) );
+
+    my $handle = Developer::Dashboard::Handle->new( cwd => $home );
+
+    # Multi-word built-ins: spaced argv, and the chain returns what ran.
+    for my $case ( [ [qw(collector list)], 'collector list' ],
+                   [ [qw(docker list)],    'docker list' ] )
+    {
+        my ( $words, $spaced ) = @{$case};
+        $reset->();
+        my $out = eval {
+            my $proxy = $handle;
+            $proxy = $proxy->$_ for @{$words};
+            $proxy->();
+        };
+        is( ( defined $out ? $out : '(the chain died)' ), 'stub-ran',
+            "R501: d2()->" . join( '->', @{$words} ) . "->() runs and returns the command output" );
+        is_deeply( [ $invocations->() ], [$spaced],
+            "R501: d2()->" . join( '->', @{$words} ) . "->() invokes exactly `d2 $spaced` (spaced form)" );
+    }
+
+    # Single-word chains are untouched by the ruling.
+    {
+        $reset->();
+        eval { $handle->doctor->(); 1 };
+        is_deeply( [ $invocations->() ], ['doctor'],
+            'R501: d2()->doctor->() still invokes exactly `d2 doctor`' );
+    }
+
+    # A chain onto an installed skill keeps the dotted form: dotted
+    # dispatch is the skill mechanism, and it works there.
+    {
+        $reset->();
+        my $out = eval { $handle->example_skill->hello->() };
+        is( ( defined $out ? $out : '(the chain died)' ), 'stub-ran',
+            'R501: d2()->example_skill->hello->() runs and returns the command output' );
+        is_deeply( [ $invocations->() ], ['example-skill.hello'],
+            'R501: d2()->example_skill->hello->() invokes exactly `d2 example-skill.hello` (dotted form kept for skills)' );
+    }
+}
+
 done_testing;
 
 __END__
