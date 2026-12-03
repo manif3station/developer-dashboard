@@ -1,5 +1,25 @@
 # Fixed Bugs
 
+## 6.34
+
+- Fix the collector list Running flag reporting the wrong state,
+  and add the Working, Health, Uptime and humanised Schedule
+  columns (PR #123).
+- Fix the CPAN tarball shipping non-POD documentation and extra
+  directory trees: script/, integration/, doc/, README.md,
+  SECURITY.md and the plain README are now excluded (PR #124).
+- Fix the collector status indicator showing one state for every
+  outcome: it is now orange while running, green on a good finish
+  and red on a bad one (PR #125).
+- Fix stop_web signalling whatever process held the recorded pid:
+  it now verifies the pid is the d2 web server before signalling
+  it (PR #126).
+- Fix the GoRoutine POD being incomplete: it now carries the full
+  package reference and examples (PR #127).
+- Fix d2 stop reporting failure when the collector had already
+  exited: the stop confirmation now counts a pid proven exited as
+  stopped (PR #128).
+
 ## 6.33
 
 - Fix d2 collector list ignoring --output and always printing JSON:
