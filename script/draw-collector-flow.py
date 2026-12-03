@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draw the collector flow infographic as a PNG.
 
-Usage: draw-collector-flow.py OUTPUT.png
+Usage: draw-collector-flow.py [OUTPUT.png]
 
 The diagram shows how a collector flows: a definition in config, the
 runner executing it on its interval, the store keeping the latest
@@ -21,6 +21,8 @@ BOX = (255, 255, 255)
 EDGE = (70, 90, 120)
 ACCENT = (30, 100, 160)
 SUB = (90, 98, 108)
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/collector-flow.png"
 
 img = Image.new("RGB", (W, H), BG)
 d = ImageDraw.Draw(img)
@@ -59,5 +61,5 @@ d.polygon([(1035, 384), (1027, 370), (1043, 370)], fill=EDGE)
 box(110, 386, 360, 120, "Browser pages", ["The result shows on your", "saved pages, next to your links."])
 box(855, 386, 360, 120, "Shell prompt", ["The status shows in your", "prompt, every time it draws."])
 
-img.save(sys.argv[1])
-print("wrote", sys.argv[1], img.size)
+img.save(OUT)
+print("wrote", OUT, img.size)
