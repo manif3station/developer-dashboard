@@ -25,7 +25,8 @@ def main():
         return 1
     src, out = sys.argv[1], sys.argv[2]
     title = sys.argv[3] if len(sys.argv) > 3 else "d2"
-    lines = open(src, encoding="utf-8").read().split("\n")
+    with open(src, encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
     while lines and lines[-1] == "":
         lines.pop()
     if not any(ln.strip() for ln in lines):
