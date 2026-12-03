@@ -138,6 +138,8 @@ sub _page_icon {
 
 done_testing();
 
+__END__
+
 =head1 NAME
 
 t/1013-collector-indicator-status.t - the collector status indicator
