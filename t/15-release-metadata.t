@@ -1106,7 +1106,16 @@ for my $file ( sort keys %image_reference ) {
     ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text" );
     ok( defined $ref->{title} && $ref->{title} ne '', "docs/images/$file reference carries a caption" );
     my ($stem) = $file =~ /\A(.+)\.[^.]+\z/;
-    my @sources = grep { -e $_ } map { _repo_path( 'docs', 'images', "$stem.$_" ) } qw(txt md pl py sh);
+    # The source conventions, as the visuals programme actually keeps them
+    # (R505): a screenshot's session text sits beside it as <stem>-session.txt,
+    # a diagram's draw script lives at script/draw-<stem>.py, and a bare
+    # <stem>.<ext> beside the image still counts. Anything else is source-less
+    # and fails, so the widened matcher keeps its bite.
+    my @sources = grep { -e $_ } (
+        ( map { _repo_path( 'docs', 'images', "$stem.$_" ) } qw(txt md pl py sh) ),
+        _repo_path( 'docs', 'images', "$stem-session.txt" ),
+        _repo_path( 'script', "draw-$stem.py" ),
+    );
     ok( scalar(@sources) >= 1, "docs/images/$file has its source beside it (session text or draw script)" );
 }
 
@@ -1135,7 +1144,6 @@ my @KNOWN_MISSING_PATHS = (
     'auth list-users',
     'collector inspect',
     'collector job',
-    'collector output',
     'collector start',
     'collector write-result',
     'config show',
