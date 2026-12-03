@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Render a captured terminal session text file as a terminal window PNG.
+
+Usage: render-terminal-image.py SESSION.txt OUTPUT.png [TITLE]
+
+The session file holds real command output, with the commands that
+produced it written as lines starting with "$ ". The rendering is a
+plain transcription: same text, monospace font, dark window. Anyone
+can regenerate the PNG from the session file with this script.
+"""
+import sys
+from PIL import Image, ImageDraw, ImageFont
+
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+SIZE = 17
+PAD = 22
+BAR = 40
+LINE_H = 25
+
+def main():
+    src, out = sys.argv[1], sys.argv[2]
+    title = sys.argv[3] if len(sys.argv) > 3 else "d2"
+    lines = open(src, encoding="utf-8").read().split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    font = ImageFont.truetype(FONT, SIZE)
+    fontb = ImageFont.truetype(FONT_B, SIZE)
+    probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    width = max(probe.textlength(ln, font=fontb) for ln in lines) + PAD * 2
+    height = BAR + PAD + LINE_H * len(lines) + PAD // 2
+    img = Image.new("RGB", (int(width), int(height)), (24, 24, 27))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, width, BAR], fill=(45, 45, 50))
+    for i, colour in enumerate(((237, 106, 94), (245, 191, 79), (98, 197, 84))):
+        cx = 22 + i * 26
+        d.ellipse([cx - 7, BAR // 2 - 7, cx + 7, BAR // 2 + 7], fill=colour)
+    d.text((width / 2, BAR / 2), title, font=font, fill=(200, 200, 205), anchor="mm")
+    y = BAR + PAD
+    for ln in lines:
+        if ln.startswith("$ "):
+            d.text((PAD, y), ln, font=fontb, fill=(140, 220, 140))
+        else:
+            d.text((PAD, y), ln, font=font, fill=(225, 225, 225))
+        y += LINE_H
+    img.save(out)
+    print("wrote", out, img.size)
+
+if __name__ == "__main__":
+    main()

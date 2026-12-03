@@ -10,6 +10,22 @@ Collectors are the scheduled checks whose results feed the browser pages and the
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/docs/r492-visuals-sample/docs/images/collector-flow.png" alt="How a collector flows: you define it in config, the runner runs it on its interval, the store keeps the result, and the result shows on browser pages and in the shell prompt" /></p>
+
+=end html
+
+The picture shows the collector flow in five steps: you define a collector in config, the runner runs it on its interval, the store keeps the latest result, and the result shows in two places, the browser pages and the shell prompt.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/docs/r492-visuals-sample/docs/images/collector-list.png" alt="A terminal session: d2 collector list shows two collectors, demo.clock and demo.disk, both healthy, and d2 collector output demo.disk prints its latest result" /></p>
+
+=end html
+
+The picture is a real terminal session. Two collectors are defined, both report ok health, and the second command prints the latest stored output of the disk collector.
+
 =head1 Working With Collectors
 
 Ensure the home config file exists without seeding collectors:
