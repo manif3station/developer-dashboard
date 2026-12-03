@@ -19,11 +19,19 @@ BAR = 40
 LINE_H = 25
 
 def main():
+    if len(sys.argv) < 3:
+        print("Usage: render-terminal-image.py SESSION.txt OUTPUT.png [TITLE]",
+              file=sys.stderr)
+        return 1
     src, out = sys.argv[1], sys.argv[2]
     title = sys.argv[3] if len(sys.argv) > 3 else "d2"
     lines = open(src, encoding="utf-8").read().split("\n")
     while lines and lines[-1] == "":
         lines.pop()
+    if not any(ln.strip() for ln in lines):
+        print(f"render-terminal-image.py: {src} holds no session text to render",
+              file=sys.stderr)
+        return 1
     font = ImageFont.truetype(FONT, SIZE)
     fontb = ImageFont.truetype(FONT_B, SIZE)
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
@@ -45,6 +53,7 @@ def main():
         y += LINE_H
     img.save(out)
     print("wrote", out, img.size)
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
