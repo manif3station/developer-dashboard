@@ -3805,7 +3805,7 @@ for my $trust_dir (@trust_state_dirs) {
     ( $trust_state_file, $trust_state ) = ( $candidate, $decoded );
     last;
 }
-die "Unable to locate the web state written for port $trust_port_first under $trust_state_base"
+BAIL_OUT("Unable to locate the web state written for port $trust_port_first under $trust_state_base")
   if !$trust_state_file;
 my $trust_real_pid = $trust_state->{pid};
 ok( $trust_real_pid && Developer::Dashboard::GoRoutine::process_running($trust_real_pid),
