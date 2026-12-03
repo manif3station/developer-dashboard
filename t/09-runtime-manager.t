@@ -779,6 +779,57 @@ ok( !-f $files->web_state, 'stop_web removes the web state file' );
 $manager->_cleanup_web_files;
 ok( !-f $files->web_pid, 'cleanup is idempotent for pid files' );
 
+# stop_web's bookkeeping can complete while the server itself survives:
+# when listener discovery misses the starman master, the stop takes a
+# worker and the master lives on with a replacement worker (this file
+# leaked a live master + worker on 7898 after passing before, and on
+# the Windows ARM64 sandbox the survivor holds dashboard.log open,
+# which silently falsifies the missing-file web_log assertion further
+# down). Verify the death here, and kill lingering server processes so
+# the state stop_web promised is the state later assertions see. The
+# server set is the recorded pid plus whatever still holds the port:
+# a pid holding this test's listen socket is this test's server by
+# construction, while the bare recorded pid is only signalled when it
+# still identifies as the managed web process, so a recycled pid
+# belonging to a stranger is never signalled. process_running alone is
+# existence only - a killed child can linger as a zombie - so gone
+# means not running or reported exited.
+my $web_server_pids = sub {
+    my %pids;
+    $pids{$pid} = 1 if $pid;
+    $pids{$_} = 1 for $manager->_listener_pids_for_port(7898);
+    return keys %pids;
+};
+my $process_gone = sub {
+    my ($candidate) = @_;
+    return !Developer::Dashboard::GoRoutine::process_running($candidate)
+      || Developer::Dashboard::GoRoutine::process_exited($candidate);
+};
+my $server_gone = sub {
+    for my $candidate ( $web_server_pids->() ) {
+        return 0 if !$process_gone->($candidate);
+    }
+    return 1;
+};
+for ( 1 .. 50 ) {
+    last if $server_gone->();
+    sleep 0.1;
+}
+for my $signal (qw(TERM KILL)) {
+    last if $server_gone->();
+    my %listeners = map { $_ => 1 } $manager->_listener_pids_for_port(7898);
+    for my $candidate ( $web_server_pids->() ) {
+        next if $process_gone->($candidate);
+        next if !$listeners{$candidate} && !$manager->_is_managed_web($candidate);
+        Developer::Dashboard::GoRoutine::terminate_process( $candidate, $signal );
+    }
+    for ( 1 .. 50 ) {
+        last if $server_gone->();
+        sleep 0.1;
+    }
+}
+ok( $server_gone->(), 'the started web server is gone after stop_web' );
+
 ok( $manager->start_web( foreground => 1, host => '0.0.0.0', port => 7900 ), 'foreground start returns successfully' );
 ok( -f $foreground_file, 'foreground start delegates to server run' );
 
@@ -1244,6 +1295,7 @@ is( $manager->_tail_text( "one\ntwo\nthree\n", 2 ), "two\nthree\n", '_tail_text 
 is( $manager->_tail_text( "one\ntwo\nthree", 2 ), "two\nthree", '_tail_text preserves non-terminated trailing log lines' );
 is( $manager->web_log( lines => 1 ), "Dancer2 line\n", 'web_log can return only the last requested number of lines' );
 $files->remove('dashboard_log');
+ok( !-f $files->dashboard_log, 'the d2 log file is actually gone after remove' );
 is( $manager->web_log, '', 'web_log returns an empty string when the d2 log file is missing' );
 {
     no warnings 'redefine';
