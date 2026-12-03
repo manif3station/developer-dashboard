@@ -10,6 +10,14 @@ The runtime lifecycle: how the dashboard services run day to day, and how runtim
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/runtime-lifecycle.png" alt="A diagram of the runtime lifecycle: four boxes in a row, Stopped, Starting, Running and Stopping, with d2 serve moving from Stopped to Starting, ready moving to Running, and d2 stop moving to Stopping, and a note that the supervisor restarts a worker that dies while Running." /></p>
+
+=end html
+
+The four states of the web runtime, and the commands that move it between them.
+
 =head1 Runtime Lifecycle
 
 The runtime manager follows the older local-service pattern:
@@ -303,6 +311,22 @@ root. When the requested modules include C<DBD::*>, the command also installs
 and records C<DBI> automatically so generic database driver requests work with
 a single command.
 per-database notes for that workspace.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve with the editor integrations off reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 0.0.0.0, port 7890 and one worker." /></p>
+
+=end html
+
+C<d2 serve> reports the running app: its process, its port, and the collectors it supervises.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok true, an issue count of zero, and one entry per runtime root it checked." /></p>
+
+=end html
+
+C<d2 doctor> audits the runtime and reports every root it checked; this run is clean.
 
 =head1 SEE ALSO
 

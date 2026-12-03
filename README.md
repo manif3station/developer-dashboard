@@ -89,6 +89,12 @@ workflows. Project-specific settings can sit alongside shared home settings,
 so one installation can support several codebases without forcing them to use
 the same pages or commands.
 
+<div>
+    <p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/init.png" alt="A terminal session: d2 init reports the runtime it created in the home directory, and d2 page list shows the two seeded starter pages, project-context and system-status." /></p>
+</div>
+
+First run: `d2 init` creates the runtime and reports where it lives, and a fresh install starts with two seeded pages.
+
 ## Start Here
 
 New users can follow the guide in this order:

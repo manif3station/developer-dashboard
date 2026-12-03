@@ -65,6 +65,14 @@ available, the same practical effect as C<d2>'s own export.
 See L<Developer::Dashboard::Guide::EnvFiles> for the C<.env>-file-native C<# include E<lt>skill.pathE<gt>>
 directive this method mirrors.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/embedding.png" alt="A terminal session: a short Perl program using Developer::Dashboard prints the runtime root resolved in-process, then the collector table returned by a d2 run call, showing demo.clock and demo.disk healthy." /></p>
+
+=end html
+
+The same runtime from Perl: paths resolve in-process, and a run call returns a command's output as data.
+
 =head1 Native concurrent work and shared Perl data
 
 C<Developer::Dashboard::GoRoutine> provides a distribution-owned XS API for
