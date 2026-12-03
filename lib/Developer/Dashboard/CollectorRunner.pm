@@ -141,6 +141,32 @@ sub run_once {
         }
     );
 
+    # Item 30: while the worker is on the run, the collector's indicator
+    # reads 'running' (the orange page circle), so write that state before
+    # the job executes. The post-run write below replaces it with ok or
+    # error. The write is best-effort: an indicator bookkeeping failure
+    # must never block or fake the run itself.
+    if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
+        my $existing_indicator = eval {
+            $self->{indicators}->get_indicator( $job->{indicator}{name} || $job->{name} );
+        } || {};
+        my $running_payload = eval {
+            $self->{indicators}->collector_indicator_candidate(
+                $job,
+                existing => $existing_indicator,
+                status   => 'running',
+            );
+        };
+        if ($running_payload) {
+            eval {
+                $self->{indicators}->set_indicator(
+                    $running_payload->{name},
+                    %{$running_payload},
+                );
+            };
+        }
+    }
+
     my $indicator_payload;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = ( '', '', 255, 0 );
     my $ok = eval {
