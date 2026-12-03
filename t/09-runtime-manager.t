@@ -2003,6 +2003,52 @@ END {
 }
 
 {
+    # R467 (item 33): the proof 312 flake. On the Windows x64 leg a
+    # collector loop that had already exited still read as running
+    # through the whole stop confirmation, so the confirmation died
+    # ("did not stop after TERM and KILL") and d2 stop exited 1 after
+    # its web stop had already completed. The exact Windows condition
+    # cannot be forced with real processes: on the ARM64 sandbox a
+    # dead foreign pid with a handle held open still reads as not
+    # running through the Win32 exit-code check, and the bare kill(0)
+    # fallback behind a failed API load cannot be forced because the
+    # API cache is lexical to ProcessSupervision. So this pin models
+    # the one suspect answer - the existence probe reporting a
+    # provably dead pid as still present - and pins the contract at
+    # the confirmation: a collector pid that has actually exited
+    # counts as stopped, even when the existence probe still answers
+    # yes. The signals, the polling and the die are the real code;
+    # only the probe's answer for the dead pid is modelled.
+    my $ghost_collector = _spawn_perl_fixture(
+        q{$0 = 'd2 collector: ghost.collector'; while (1) { sleep 0.1 }},
+    );
+    sleep 0.2;
+    Developer::Dashboard::GoRoutine::terminate_process( $ghost_collector, 'KILL' );
+    for ( 1 .. 50 ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($ghost_collector);
+        sleep 0.1;
+    }
+    ok( Developer::Dashboard::GoRoutine::process_exited($ghost_collector),
+        'R467: the ghost collector is provably dead before the confirmation runs' );
+    Developer::Dashboard::GoRoutine::wait_process($ghost_collector);
+    $runner->{loops} = [ { name => 'ghost.collector', pid => $ghost_collector } ];
+    my $real_process_exists = \&Developer::Dashboard::RuntimeManager::_process_exists;
+    my ( $ghost_died, $ghost_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_process_exists = sub {
+            my ( $self, $pid ) = @_;
+            return 1 if $pid == $ghost_collector;
+            return $self->$real_process_exists($pid);
+        };
+        $ghost_died  = !eval { $manager->stop_collectors; 1 };
+        $ghost_error = $@;
+    }
+    ok( !$ghost_died, 'R467: stop_collectors does not die for a collector pid that has already exited' )
+      or diag "stop_collectors died with: $ghost_error";
+}
+
+{
     # The hostile PATH simulates pkill being unavailable. On Windows
     # there is no pkill at all - _pkill_perl always takes the scan path
     # - but the Windows branch kills through taskkill, which the same
