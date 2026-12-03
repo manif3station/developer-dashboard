@@ -1089,12 +1089,12 @@ if ( !$UNDER_COVER ) {
     my $cron_run = json_decode( _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector run cron.collector" ) );
     is( $cron_run->{exit_code}, 0, 'd2 collector run cron.collector succeeds before CSV quoting inspection' );
     my $list_csv_cron = _run_in_home( $collector_log_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
-    like( $list_csv_cron, qr/"0,30 \* \* \* \*"/, 'd2 collector list --output csv quotes a schedule containing a comma' );
+    like( $list_csv_cron, qr/each 30 minutes/, 'd2 collector list --output csv shows the readable frequency for the comma schedule' );
     my @list_csv_cron_lines = split /\n/, $list_csv_cron;
     my ($cron_csv_row) = grep { /\Acron\.collector,/ } @list_csv_cron_lines;
     my @cron_csv_fields = parse_line( ',', 0, $cron_csv_row );
-    is( scalar @cron_csv_fields, 6, 'd2 collector list --output csv parses the comma schedule row to six fields' );
-    is( $cron_csv_fields[1], '0,30 * * * *', 'd2 collector list --output csv reads the comma schedule as one field' );
+    is( scalar @cron_csv_fields, 7, 'd2 collector list --output csv parses the comma schedule row to seven fields' );
+    is( $cron_csv_fields[6], 'each 30 minutes', 'd2 collector list --output csv reads the schedule as the last field in readable form' );
 
     # R419-R421 use an isolated home of their own, entered with the
     # ambient HOME switched to it, so the in-process collector store
@@ -1193,8 +1193,10 @@ if ( !$UNDER_COVER ) {
 
     # R424: the fallback rulings. A never-run collector shows Health
     # blank (neither ok nor error is earned yet); a manual collector
-    # shows Schedule as manual; a complex cron (here a day-of-week
-    # field, outside the readable set) shows the expression itself;
+    # shows Schedule as manual; a complex cron (here a minute list
+    # with an hour and a day-of-week field, outside the readable set)
+    # shows the expression itself - its commas also keep the CSV
+    # quoting pinned, since the row is read back through parse_line;
     # an orphaned status with no job file shows no frequency.
     $running_collectors->write_job( 'neverrun.collector',
         { name => 'neverrun.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home', interval => 300 } );
@@ -1204,7 +1206,7 @@ if ( !$UNDER_COVER ) {
     $running_collectors->mark_run_started( 'manual.collector', { enabled => 1, schedule => 'manual' } );
     $running_collectors->mark_run_finished( 'manual.collector', exit_code => 0, stdout => "ok\n", stderr => '' );
     $running_collectors->write_job( 'complexcron.collector',
-        { name => 'complexcron.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home', cron => '0 9 * * 1' } );
+        { name => 'complexcron.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home', cron => '0,30 9 * * 1' } );
     $running_collectors->mark_run_started( 'complexcron.collector', { enabled => 1, schedule => 'cron' } );
     $running_collectors->mark_run_finished( 'complexcron.collector', exit_code => 0, stdout => "ok\n", stderr => '' );
     $running_collectors->mark_run_started( 'orphan.collector', { enabled => 1, schedule => 'interval' } );
@@ -1222,7 +1224,7 @@ if ( !$UNDER_COVER ) {
     }
     is( $r424_rows{'neverrun.collector'}[$r424_health_col], '', 'd2 collector list health is blank when the collector has never run' );
     is( $r424_rows{'manual.collector'}[$r424_schedule_col], 'manual', 'd2 collector list schedule shows manual for a manual collector' );
-    is( $r424_rows{'complexcron.collector'}[$r424_schedule_col], '0 9 * * 1', 'd2 collector list schedule shows the expression itself for a complex cron' );
+    is( $r424_rows{'complexcron.collector'}[$r424_schedule_col], '0,30 9 * * 1', 'd2 collector list schedule shows the expression itself for a complex cron' );
     is( $r424_rows{'orphan.collector'}[$r424_schedule_col], '', 'd2 collector list schedule is blank when the collector has no job file' );
 
     # R421: Working and Running are two separate facts. Working means
