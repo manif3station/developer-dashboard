@@ -332,9 +332,12 @@ BAT
 
     # AC-1 ARBITRARY DEPTH. Depths 2, 3 and 4 - a fix handling one extra word
     # is a special case, and the owner asked for the general form.
-    for my $case ( [ [qw(collector list)], 'collector.list' ],
-                   [ [qw(foo bar zzz)],   'foo.bar.zzz' ],
-                   [ [qw(foo bar zzz yyy)], 'foo.bar.zzz.yyy' ] ) {
+    # RE-POINTED BY R507: these cases originally pinned the dotted form; the
+    # R501 ruling superseded it - a non-skill chain dispatches the SPACED form
+    # (the R501 block at the end of this file pins the ruled contract itself).
+    for my $case ( [ [qw(collector list)], 'collector list' ],
+                   [ [qw(foo bar zzz)],   'foo bar zzz' ],
+                   [ [qw(foo bar zzz yyy)], 'foo bar zzz yyy' ] ) {
         my ( $words, $dotted ) = @{$case};
         $reset->();
         # eval so a die at the first chained call does not hide the eight
@@ -356,7 +359,7 @@ BAT
     # exercised because translating only the terminal segment would pass a
     # single-word test and still fail the owner's own example.
     for my $case ( [ [qw(soemthing_executable)],           'soemthing-executable' ],
-                   [ [qw(foo bar soemthing_executable)],   'foo.bar.soemthing-executable' ],
+                   [ [qw(foo bar soemthing_executable)],   'foo bar soemthing-executable' ],
                    [ [qw(a_b_c)],                          'a-b-c' ] ) {
         my ( $words, $dotted ) = @{$case};
         $reset->();
@@ -486,15 +489,21 @@ BAT
     #
     # Two properties only run() provides are asserted here. If a refactor made
     # _execute shell out directly, both would break loudly.
+    #
+    # RE-POINTED BY R507: the stub originally keyed on the dotted tokens
+    # deep.json and deep.fail as $1; under the R501 spaced dispatch the chain
+    # arrives as the two argv words deep + json / deep + fail, so the stub
+    # keys on "$1 $2" (and "%1 %2" in its Windows twin). The mechanism under
+    # test - the terminator inheriting run()'s whole contract - is unchanged.
     {
         my $json_dir = tempdir( CLEANUP => 1 );
         my $js = File::Spec->catfile( $json_dir, 'd2' );
         open my $jfh, '>', $js or die "Unable to write $js: $!";
         print {$jfh} <<'JSTUB';
 #!/bin/sh
-case "$1" in
-  deep.json) echo '{"via":"proxy"}' ;;
-  deep.fail) echo 'proxy failure detail' 1>&2; exit 9 ;;
+case "$1 $2" in
+  "deep json") echo '{"via":"proxy"}' ;;
+  "deep fail") echo 'proxy failure detail' 1>&2; exit 9 ;;
 esac
 JSTUB
         close $jfh or die "Unable to close $js: $!";
@@ -505,9 +514,9 @@ JSTUB
             open my $bfh, '>', $bat or die "Unable to write $bat: $!";
             print {$bfh} <<'BAT';
 @echo off
-if "%1"=="deep.json" echo {"via":"proxy"}
-if "%1"=="deep.fail" echo proxy failure detail 1>&2
-if "%1"=="deep.fail" exit /b 9
+if "%1 %2"=="deep json" echo {"via":"proxy"}
+if "%1 %2"=="deep fail" echo proxy failure detail 1>&2
+if "%1 %2"=="deep fail" exit /b 9
 BAT
             close $bfh or die "Unable to close $bat: $!";
         }
