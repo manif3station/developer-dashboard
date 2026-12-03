@@ -1288,6 +1288,13 @@ if ( !$UNDER_COVER ) {
     # carry) must not take the whole list down with it. The loop
     # state's merge-on-write preserves started_at across ticks, so
     # corrupting the file on disk is stable while the loop runs.
+    # R431: the first version corrupted and listed at once, before the
+    # loop's first run had written a status.json - and list_collectors
+    # returns only collectors with a readable status, so the missing
+    # row was a timing miss on both heads and the red never isolated
+    # the crash. The pin now polls the list until the row exists
+    # BEFORE corrupting, then corrupts and lists again: on the broken
+    # head the second list dies; on the fixed head the row renders.
     {
         my $badts_config_file = File::Spec->catfile( $collector_running_home, '.developer-dashboard', 'config', 'config.json' );
         open my $badts_config_wh, '>:raw', $badts_config_file or die "Unable to write $badts_config_file: $!";
@@ -1309,6 +1316,13 @@ if ( !$UNDER_COVER ) {
             }
             sleep 1;
         }
+        my $badts_listed = 0;
+        for my $attempt ( 1 .. 20 ) {
+            my $pre_corrupt_csv = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+            if ( grep { /\Abadts\.collector,/ } split /\n/, $pre_corrupt_csv ) { $badts_listed = 1; last; }
+            sleep 1;
+        }
+        ok( $badts_listed, 'd2 collector list shows the loop collector once its first status is written' );
         $badts_state->{started_at} = '2026-13-32T10:00:00+00:00';
         open my $badts_state_wh, '>:raw', $badts_state_file or die "Unable to write $badts_state_file: $!";
         my $badts_state_json = json_encode($badts_state);
