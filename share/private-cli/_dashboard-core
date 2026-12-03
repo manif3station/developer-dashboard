@@ -325,12 +325,15 @@ sub _sync_configured_collector_indicators {
 # _collector_health($status)
 # Derives the collector list Health value from the last completed run: ok
 # when it exited 0, error when it exited non-zero or timed out. A collector
-# that has never completed a run earns neither value and shows blank.
+# that has never completed a run earns neither value and shows blank. A
+# completed run with no recorded exit code is an error: its outcome is
+# unknown, and unknown is never ok.
 # Input: collector status hash reference.
 # Output: 'ok', 'error', or an empty string.
 sub _collector_health {
     my ($status) = @_;
     return '' if !defined $status->{last_exit_code} && !defined $status->{last_completed_at};
+    return 'error' if defined $status->{last_completed_at} && !defined $status->{last_exit_code};
     return 'error' if $status->{timed_out};
     return ( $status->{last_exit_code} || 0 ) == 0 ? 'ok' : 'error';
 }
@@ -414,13 +417,16 @@ sub _collector_schedule_display {
 # The timestamps are written in machine-local time with a numeric offset,
 # so reading the components as local time reconstructs the instant.
 # Input: ISO-8601 timestamp string.
-# Output: epoch seconds or undef when the text does not parse.
+# Output: epoch seconds or undef when the text does not parse, including
+# when its components are out of range: a stored timestamp must never take
+# the caller down with it.
 sub _iso8601_local_epoch {
     my ($text) = @_;
     return if !defined $text;
     return if $text !~ /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)/;
     require Time::Local;
-    return Time::Local::timelocal( $6, $5, $4, $3, $2 - 1, $1 );
+    my $epoch = eval { Time::Local::timelocal( $6, $5, $4, $3, $2 - 1, $1 ) };
+    return $epoch;
 }
 
 # _loop_uptime($state)
