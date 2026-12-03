@@ -24,6 +24,17 @@ my %tracked_repo_paths = _tracked_repo_paths();
 my $pm = _slurp( _repo_path('lib', 'Developer', 'Dashboard.pm') );
 my $version_pm = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Version.pm' ) );
 my $readme = _slurp_optional( _repo_path('README.md') );
+
+# Item 36 Phase 1 (R489): the product manual is no longer one file. The
+# front door stays in Dashboard.pm and the deep topics live in the Guide
+# pods under lib/Developer/Dashboard/Guide/, so behaviour assertions that
+# used to run against README.md and Dashboard.pm - each of which held the
+# whole manual - now run against the manual set as a whole.
+my @guide_pod_paths   = _guide_pod_paths();
+my $collectors_guide  = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'Collectors.pod' ) );
+my $namespacing_guide = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'Namespacing.pod' ) );
+my $faq_guide         = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'FAQ.pod' ) );
+my $manual            = join( "\n", $pm, map { _slurp($_) } @guide_pod_paths );
 my $plain_readme = _slurp_optional( _repo_path('README') );
 my $skill_guide = _slurp_optional( _repo_path('SKILL.md') );
 my $release_doc = _slurp_optional( _repo_path( 'doc', 'update-and-release.md' ) );
@@ -148,14 +159,10 @@ like(
     qr/\A<!-- Generated from lib\/Developer\/Dashboard\.pm POD by script\/sync-readme-from-pod\. Do not edit manually\. -->\n\n#/,
     'README.md is generated from the canonical POD source',
 ) if $readme ne '';
-like( $pm, qr/once at the start of every hour.*0 \*\/1 \* \* \*/is,
-    'main POD gives the correct minute-zero expression for one run each hour' );
-like( $pm, qr/\* \*\/1 \* \* \*.*every minute/is,
-    'main POD explains that a wildcard minute field runs every minute' );
-like( $readme, qr/once at the start of every hour.*0 \*\/1 \* \* \*/is,
-    'generated README gives the correct minute-zero expression for one run each hour' );
-like( $readme, qr/\* \*\/1 \* \* \*.*every minute/is,
-    'generated README explains that a wildcard minute field runs every minute' );
+like( $collectors_guide, qr/once at the start of every hour.*0 \*\/1 \* \* \*/is,
+    'Guide::Collectors gives the correct minute-zero expression for one run each hour' );
+like( $collectors_guide, qr/\* \*\/1 \* \* \*.*every minute/is,
+    'Guide::Collectors explains that a wildcard minute field runs every minute' );
 like( $collector_cron_doc, qr/once at the start of every hour.*0 \*\/1 \* \* \*/is,
     'collector cron reference gives the correct minute-zero expression for one run each hour' );
 like( $collector_cron_doc, qr/\* \*\/1 \* \* \*.*every minute/is,
@@ -401,7 +408,7 @@ for my $module (
     )
   )
 {
-    like( $pm, qr/\Q$module\E/, "main POD documents $module" );
+    like( $namespacing_guide, qr/\Q$module\E/, "Guide::Namespacing documents $module" );
 }
 
 unlike( $makefile, qr/bin\/pjq|bin\/pyq|bin\/ptomq|bin\/pjp|bin\/jq|bin\/yq|bin\/tomq|bin\/propq|bin\/iniq|bin\/csvq|bin\/xmlq|bin\/of|bin\/open-file/, 'Makefile.PL does not install generic helper commands into the global PATH' );
@@ -760,7 +767,7 @@ SKIP: {
     unlike( $meta_content, qr/"Test::Pod"\s*:/, 'packaged metadata does not ship Test::Pod as an install prerequisite' );
 }
 
-for my $doc ( grep { defined && $_ ne '' } ( $readme, $pm ) ) {
+for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/~\/\.developer-dashboard\/cli/, 'docs describe private helper extraction under the runtime cli root' );
     like( $doc, qr/\bof\b.*~\/\.developer-dashboard\/cli|~\/\.developer-dashboard\/cli.*\bof\b/s, 'docs describe private of/open-file helper staging' );
     like( $doc, qr/\bworkspace\b.*~\/\.developer-dashboard\/cli|~\/\.developer-dashboard\/cli.*\bworkspace\b/s, 'docs describe private workspace helper staging' );
@@ -833,8 +840,7 @@ for my $doc ( grep { defined && $_ ne '' } ( $readme, $pm ) ) {
 }
 
 for my $doc (
-    [ 'README.md', $readme ],
-    [ 'lib/Developer/Dashboard.pm', $pm ],
+    [ 'lib/Developer/Dashboard/Guide/Collectors.pod', $collectors_guide ],
     [ 'doc/housekeeper-rotation.md', $housekeeper_rotation_doc ],
   )
 {
@@ -913,43 +919,43 @@ for my $path (@pod_paths) {
     like( $auth_hunt_body, qr/DNS-rebinding admin-trust/, 'auth regression test body still pins the DNS-rebinding admin-trust invariant' );
 }
 
-for my $doc ( grep { defined && $_ ne '' } ($readme) ) {
-    like( $doc, qr/install\.sh/, 'README documents the repo bootstrap installer' );
-    like( $doc, qr/cpanm --no-wget --notest Developer::Dashboard/, 'README documents the repo bootstrap installer cpanm contract' );
-    like( $doc, qr/aptfile.*apkfile.*brewfile|aptfile.*brewfile.*apkfile|apkfile.*aptfile.*brewfile|apkfile.*brewfile.*aptfile|brewfile.*aptfile.*apkfile|brewfile.*apkfile.*aptfile/is, 'README documents the repo bootstrap package manifests' );
-    like( $doc, qr/checkout-only.*install\.sh|install\.sh.*checkout-only/is, 'README documents install.sh as a checkout-only bootstrap script instead of an installed CPAN command' );
-    like( $doc, qr/checkout-only.*install\.ps|install\.ps.*checkout-only/is, 'README and POD document install.ps1 as a checkout-only bootstrap script instead of an installed CPAN command' );
-    like( $doc, qr/PowerShell.*install\.ps|install\.ps.*PowerShell/is, 'README and POD document install.ps1 as the Windows bootstrap entrypoint' );
-    like( $doc, qr/d2 skills install/, 'README documents skill installation' );
-    like( $doc, qr/d2 skills install browser foo\/bar git\@github\.com:user\/example-skill\.git/, 'README documents multi-source skill installation' );
-    like( $doc, qr/d2 skill list|`d2 skill`/, 'README documents the singular skill management alias' );
-    like( $doc, qr/\.gitignore.*skills\/<repo-name>\//s, 'README documents home gitignore skill tree registration' );
-    like( $doc, qr/d2 skills install \/absolute\/path\/to\/example-skill/, 'README documents direct local skill installation' );
-    like( $doc, qr/d2 skills uninstall/, 'README documents skill uninstallation' );
-    like( $doc, qr/Update registered skills.*d2 skills install/s, 'README documents bare install as the registered-skill update command' );
-    like( $doc, qr/-o json.*raw result payload|raw result payload.*-o json/s, 'README documents JSON output as an explicit skill install option' );
-    like( $doc, qr/d2 skills enable/, 'README documents skill enablement' );
-    like( $doc, qr/d2 skills disable/, 'README documents skill disablement' );
-    like( $doc, qr/d2 skills usage/, 'README documents skill usage inspection' );
-    like( $doc, qr/d2 skills list -o json|d2 skills usage example-skill -o json|default output is a readable multi-section summary|default output is a padded table/is, 'README documents the human-summary plus explicit JSON contract for skill inspection' );
-    like( $doc, qr/d2 skills list -o json/, 'README documents explicit JSON output for the skills list' );
-    like( $doc, qr/default output is a padded table|default output is a .*table/i, 'README documents table as the default skills list output' );
-    like( $doc, qr/d2 example-skill\.somecmd/, 'README documents dotted isolated skill command dispatch' );
-    like( $doc, qr/d2 example-skill\.foo\.bar\.baz|skills\/foo\/skills\/bar\/cli\/baz/, 'README documents dotted dispatch for multi-level nested skills/<repo>/cli commands' );
+for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
+    like( $doc, qr/install\.sh/, 'manual documents the repo bootstrap installer' );
+    like( $doc, qr/cpanm --no-wget --notest Developer::Dashboard/, 'manual documents the repo bootstrap installer cpanm contract' );
+    like( $doc, qr/aptfile.*apkfile.*brewfile|aptfile.*brewfile.*apkfile|apkfile.*aptfile.*brewfile|apkfile.*brewfile.*aptfile|brewfile.*aptfile.*apkfile|brewfile.*apkfile.*aptfile/is, 'manual documents the repo bootstrap package manifests' );
+    like( $doc, qr/checkout-only.*install\.sh|install\.sh.*checkout-only/is, 'manual documents install.sh as a checkout-only bootstrap script instead of an installed CPAN command' );
+    like( $doc, qr/checkout-only.*install\.ps|install\.ps.*checkout-only/is, 'manual documents install.ps1 as a checkout-only bootstrap script instead of an installed CPAN command' );
+    like( $doc, qr/PowerShell.*install\.ps|install\.ps.*PowerShell/is, 'manual documents install.ps1 as the Windows bootstrap entrypoint' );
+    like( $doc, qr/d2 skills install/, 'manual documents skill installation' );
+    like( $doc, qr/d2 skills install browser foo\/bar git\@github\.com:user\/example-skill\.git/, 'manual documents multi-source skill installation' );
+    like( $doc, qr/d2 skill list|`d2 skill`/, 'manual documents the singular skill management alias' );
+    like( $doc, qr/\.gitignore.*skills\/<repo-name>\//s, 'manual documents home gitignore skill tree registration' );
+    like( $doc, qr/d2 skills install \/absolute\/path\/to\/example-skill/, 'manual documents direct local skill installation' );
+    like( $doc, qr/d2 skills uninstall/, 'manual documents skill uninstallation' );
+    like( $doc, qr/Update registered skills.*d2 skills install/s, 'manual documents bare install as the registered-skill update command' );
+    like( $doc, qr/-o json.*raw result payload|raw result payload.*-o json/s, 'manual documents JSON output as an explicit skill install option' );
+    like( $doc, qr/d2 skills enable/, 'manual documents skill enablement' );
+    like( $doc, qr/d2 skills disable/, 'manual documents skill disablement' );
+    like( $doc, qr/d2 skills usage/, 'manual documents skill usage inspection' );
+    like( $doc, qr/d2 skills list -o json|d2 skills usage example-skill -o json|default output is a readable multi-section summary|default output is a padded table/is, 'manual documents the human-summary plus explicit JSON contract for skill inspection' );
+    like( $doc, qr/d2 skills list -o json/, 'manual documents explicit JSON output for the skills list' );
+    like( $doc, qr/default output is a padded table|default output is a .*table/i, 'manual documents table as the default skills list output' );
+    like( $doc, qr/d2 example-skill\.somecmd/, 'manual documents dotted isolated skill command dispatch' );
+    like( $doc, qr/d2 example-skill\.foo\.bar\.baz|skills\/foo\/skills\/bar\/cli\/baz/, 'manual documents dotted dispatch for multi-level nested skills/<repo>/cli commands' );
     unlike( $doc, qr/d2 skill example-skill/, 'README no longer documents the removed singular dispatcher' );
-    like( $doc, qr/aptfile/, 'README documents skill apt dependency bootstrap' );
-    like( $doc, qr/_example-skill|_<repo-name>/, 'README documents underscored skill config merge keys' );
-    like( $doc, qr{/app/<repo-name>|/app/<repo-name>/<page>}, 'README documents app-style skill routes' );
-    like( $doc, qr{/ajax/<repo-name>/|/js/<repo-name>/|/css/<repo-name>/|/others/<repo-name>/}, 'README documents skill-local ajax and public asset routes' );
-    like( $doc, qr/disabled skills.*re-enabled|re-enabled.*disabled skills/is, 'README documents disabled-skill runtime exclusion and restoration' );
-    like( $doc, qr/DD-OOP-LAYERS.*skills|skills.*DD-OOP-LAYERS/is, 'README documents layered skill lookup through DD-OOP-LAYERS' );
-    like( $doc, qr/deepest.*shadow|shadow.*deepest|deepest matching repo name/is, 'README documents deepest-layer skill shadowing' );
-    like( $doc, qr/fix -> test -> commit -> push -> rerun scorecard/, 'README documents the post-commit Scorecard enforcement loop explicitly' );
-    like( $doc, qr/git-push-mf|~\/bin\/git-push-mf/, 'README documents the authenticated push helper in the Scorecard timing flow' );
-    like( $doc, qr/Do not treat Scorecard as a pre-commit local gate/, 'README documents that live Scorecard runs happen after local gates and commit/push' );
-    like( $doc, qr/after the\s+normal\s+`prove -lr t`\s+test gate|after the\s+normal\s+C<prove -lr t>\s+test gate/is, 'README documents the explicit post-test numeric coverage QA gate ordering' );
-    like( $doc, qr/every change, not only releases|not only releases.*every change|every change.*not only releases/is, 'README documents the per-change numeric coverage QA gate scope' );
-    like( $doc, qr/target is 100\.0 on all four metrics/is, 'README documents numeric 100 percent library coverage as a completion gate on every metric' );
+    like( $doc, qr/aptfile/, 'manual documents skill apt dependency bootstrap' );
+    like( $doc, qr/_example-skill|_<repo-name>/, 'manual documents underscored skill config merge keys' );
+    like( $doc, qr{/app/<repo-name>|/app/<repo-name>/<page>}, 'manual documents app-style skill routes' );
+    like( $doc, qr{/ajax/<repo-name>/|/ajax/E<lt>repo-nameE<gt>/|/js/<repo-name>/|/css/<repo-name>/|/others/<repo-name>/}, 'manual documents skill-local ajax and public asset routes' );
+    like( $doc, qr/disabled skills.*re-enabled|re-enabled.*disabled skills/is, 'manual documents disabled-skill runtime exclusion and restoration' );
+    like( $doc, qr/DD-OOP-LAYERS.*skills|skills.*DD-OOP-LAYERS/is, 'manual documents layered skill lookup through DD-OOP-LAYERS' );
+    like( $doc, qr/deepest.*shadow|shadow.*deepest|deepest matching repo name/is, 'manual documents deepest-layer skill shadowing' );
+    like( $doc, qr/fix -> test -> commit -> push -> rerun scorecard/, 'manual documents the post-commit Scorecard enforcement loop explicitly' );
+    like( $doc, qr/git-push-mf|~\/bin\/git-push-mf/, 'manual documents the authenticated push helper in the Scorecard timing flow' );
+    like( $doc, qr/Do not treat Scorecard as a pre-commit local gate/, 'manual documents that live Scorecard runs happen after local gates and commit/push' );
+    like( $doc, qr/after the\s+normal\s+`prove -lr t`\s+test gate|after the\s+normal\s+C<prove -lr t>\s+test gate/is, 'manual documents the explicit post-test numeric coverage QA gate ordering' );
+    like( $doc, qr/every change, not only releases|not only releases.*every change|every change.*not only releases/is, 'manual documents the per-change numeric coverage QA gate scope' );
+    like( $doc, qr/target is 100\.0 on all four metrics/is, 'manual documents numeric 100 percent library coverage as a completion gate on every metric' );
 }
 like( $release_doc, qr/dzil build/, 'release doc still documents the dzil build step' ) if $release_doc ne '';
 like( $release_doc, qr/OWASP ASVS 5\.0|ASVS 5\.0/, 'release doc references the current OWASP ASVS gate version' ) if $release_doc ne '';
@@ -993,21 +999,19 @@ unlike( $readme, qr/real\s+inputs.*outputs|outputs.*real\s+inputs/is, 'README no
 unlike( $pm, qr/real\s+inputs.*outputs|outputs.*real\s+inputs/is, 'main module POD no longer carries file-level FULL-POD-DOC contributor guidance' );
 unlike( $readme, qr/common\s+path.*edge|edge.*common\s+path/is, 'README no longer carries the contributor example-bank wording' ) if $readme ne '';
 unlike( $pm, qr/common\s+path.*edge|edge.*common\s+path/is, 'main module POD no longer carries the contributor example-bank wording' );
-like( $readme, qr/How is the browser UI served\?|browser UI runs as the dashboard web service.*d2 serve/is, 'README explains the browser service entrypoint instead of framing it as a framework requirement' ) if $readme ne '';
-like( $pm, qr/How is the browser UI served\?|browser UI runs as the dashboard web service.*d2 serve/is, 'main module explains the browser service entrypoint instead of framing it as a framework requirement' );
+like( $faq_guide, qr/How is the browser UI served\?|browser UI runs as the dashboard web service.*d2 serve/is, 'Guide::FAQ explains the browser service entrypoint instead of framing it as a framework requirement' );
 unlike( $pm, qr/=head2 Does it require a web framework\?/m, 'main module no longer carries the misleading web framework FAQ heading' );
 unlike( $readme, qr/minimal HTTP layer implemented with core Perl-oriented modules/i, 'README no longer claims the web stack avoids a framework' ) if $readme ne '';
 unlike( $pm, qr/minimal HTTP layer implemented with core Perl-oriented modules/i, 'main module no longer claims the web stack avoids a framework' );
-like( $readme, qr/LWP::UserAgent.*open-file|open-file.*LWP::UserAgent/is, 'README describes active LWP::UserAgent usage' ) if $readme ne '';
-like( $pm, qr/LWP::UserAgent.*open-file|open-file.*LWP::UserAgent/is, 'main module POD describes active LWP::UserAgent usage' );
+like( $faq_guide, qr/LWP::UserAgent.*open-file|open-file.*LWP::UserAgent/is, 'Guide::FAQ describes active LWP::UserAgent usage' );
 unlike( $readme, qr/no outbound HTTP client in the core runtime/i, 'README no longer claims outbound HTTP is unused' ) if $readme ne '';
 unlike( $pm, qr/no outbound HTTP client in the core runtime/i, 'main module POD no longer claims outbound HTTP is unused' );
 
 my $main_see_also = _section_body( $pm, 'SEE ALSO' );
-like( $main_see_also, qr/L<\/Main Concepts>/, 'main module SEE ALSO links to the local Main Concepts section' );
-like( $main_see_also, qr/L<\/Working With Collectors>/, 'main module SEE ALSO links to the local collector guide section' );
-like( $main_see_also, qr/L<\/Runtime Lifecycle>/, 'main module SEE ALSO links to the local runtime lifecycle section' );
-like( $main_see_also, qr/L<\/Skills System>/, 'main module SEE ALSO links to the local skills guide section' );
+like( $main_see_also, qr/L<Developer::Dashboard::Guide::Namespacing>/, 'main module SEE ALSO links to the namespacing guide, home of Main Concepts' );
+like( $main_see_also, qr/L<Developer::Dashboard::Guide::Collectors>/, 'main module SEE ALSO links to the collectors guide' );
+like( $main_see_also, qr/L<Developer::Dashboard::Guide::Runtime>/, 'main module SEE ALSO links to the runtime guide' );
+like( $main_see_also, qr/L<Developer::Dashboard::Guide::Skills>/, 'main module SEE ALSO links to the skills guide' );
 unlike(
     $main_see_also,
     qr/L<Developer::Dashboard::PathRegistry>|L<Developer::Dashboard::PageStore>|L<Developer::Dashboard::CollectorRunner>|L<Developer::Dashboard::Prompt>/,
@@ -1015,8 +1019,8 @@ unlike(
 );
 unlike(
     $pm,
-    qr/L<Developer::Dashboard::[A-Za-z:]+>/,
-    'main module product manual avoids brittle private-module POD links and stays self-contained',
+    qr/L<Developer::Dashboard::(?!Guide::)[A-Za-z:]+>/,
+    'main module product manual avoids brittle private-module POD links and stays self-contained, the Guide pods aside',
 );
 
 for my $path ( _perl_doc_paths() ) {
@@ -1236,6 +1240,28 @@ sub _perl_doc_paths {
     return sort grep { !$seen{$_}++ } @paths;
 }
 
+# Purpose: list the Guide pods that make up the decomposed product manual
+# under lib/Developer/Dashboard/Guide/ (item 36 Phase 1).
+# Input: none. Output: sorted list of absolute, tracked .pod paths.
+sub _guide_pod_paths {
+    my @paths;
+    my $root = _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide' );
+    return @paths if !-d $root;
+    find(
+        {
+            no_chdir => 1,
+            wanted   => sub {
+                return if !-f $_;
+                return if !$tracked_repo_paths{ _tracked_key($File::Find::name) };
+                return if $_ !~ /\.pod\z/;
+                push @paths, $File::Find::name;
+            },
+        },
+        $root,
+    );
+    return sort @paths;
+}
+
 # Purpose: list every document whose test citations must resolve - markdown
 # under doc/ and docs/, README.md, and every Perl file _perl_doc_paths() walks.
 # Input: none. Output: sorted, de-duplicated list of absolute paths.
@@ -1262,6 +1288,11 @@ sub _test_citation_population {
         );
     }
     push @paths, _perl_doc_paths();
+
+    # Item 36 Phase 1 (R489): the Guide pods joined the manual in the POD
+    # decomposition, and the citations in the moved content stay guarded -
+    # they do not leave the checked set just because the content moved.
+    push @paths, _guide_pod_paths();
 
     my %seen;
     return sort grep { !$seen{$_}++ } @paths;
