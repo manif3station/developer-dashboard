@@ -1042,31 +1042,12 @@ my @STOCK_ABSTRACT_PATTERNS = (
     qr/\Aprivate open-file helper for Developer Dashboard\z/,
 );
 
-# The known-non-distinct register: the share/private-cli helpers all carry
-# the one stock abstract above today. An entry is valid only while the
-# file's abstract is unchanged and still shared, so the register can only
-# shrink as each helper gets its own abstract.
+# The known-non-distinct register: share/private-cli helpers that still
+# carry a shared stock abstract. Phase 2 (PR #130) burned the original 20
+# entries down; what remains is listed here. An entry is valid only while
+# the file's abstract is unchanged and still shared, so the register can
+# only shrink as each helper gets its own abstract.
 my %KNOWN_NON_DISTINCT_ABSTRACT = (
-    'share/private-cli/action' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/api' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/ask' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/auth' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/collector' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/config' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/cpan' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/decode' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/docker' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/doctor' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/encode' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/housekeeper' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/indicator' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/init' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/page' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/restart' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/serve' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/shell' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/skills' => 'private built-in command wrapper for Developer Dashboard',
-    'share/private-cli/stop' => 'private built-in command wrapper for Developer Dashboard',
     'share/private-cli/of' => 'private open-file helper for Developer Dashboard',
     'share/private-cli/open-file' => 'private open-file helper for Developer Dashboard',
 );
