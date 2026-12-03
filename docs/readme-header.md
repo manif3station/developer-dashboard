@@ -19,11 +19,11 @@ Developer Dashboard brings the everyday tools of local development into one plac
 | --- | --- |
 | Install it | [Installation](#installation) |
 | Open it for the first time | [First Run](#first-run) |
-| Save pages, links and actions | [Working With Pages](#working-with-pages) |
-| Run scheduled checks in the prompt and browser | [Working With Collectors](#working-with-collectors) |
-| Manage containers | [Docker Compose](#docker-compose) |
-| Add reusable commands and integrations | [Skills System](#skills-system) |
-| Contribute | [Maintainer Guide](#maintainer-guide) |
+| Save pages, links and actions | [Working With Pages](https://metacpan.org/pod/Developer::Dashboard::Guide::Pages) |
+| Run scheduled checks in the prompt and browser | [Working With Collectors](https://metacpan.org/pod/Developer::Dashboard::Guide::Collectors) |
+| Manage containers | [Docker Compose](https://metacpan.org/pod/Developer::Dashboard::Guide::Docker) |
+| Add reusable commands and integrations | [Skills System](https://metacpan.org/pod/Developer::Dashboard::Guide::Skills) |
+| Contribute | [Maintainer Guide](https://metacpan.org/pod/Developer::Dashboard::Guide::Maintainer) |
 
 ## Quick start
 
@@ -69,7 +69,7 @@ install.ps1  Windows bootstrap
 
 ## Contributing
 
-See the [Maintainer Guide](#maintainer-guide) for local development, testing and coverage. Open a pull request as a draft while work is in progress, and mark it ready only when it is done and verified.
+See the [Maintainer Guide](https://metacpan.org/pod/Developer::Dashboard::Guide::Maintainer) for local development, testing and coverage. Open a pull request as a draft while work is in progress, and mark it ready only when it is done and verified.
 
 ## Licence
 
