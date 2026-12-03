@@ -348,8 +348,7 @@ like(
     like( $dist, qr/^exclude_match = \^\\\.worktrees\/$/m, 'dist.ini excludes .worktrees so ticket worktrees do not leak into release tarballs' );
     like( $dist, qr/^exclude_match = \^\\\.developer-dashboard\/$/m, 'dist.ini excludes .developer-dashboard so operator runtime state does not leak into release tarballs' );
     like( $dist, qr/^exclude_match = \^_developer-dashboard\/$/m, 'dist.ini excludes _developer-dashboard so a non-dot rename of the runtime root does not leak into release tarballs (DD-432 class)' );
-    unlike( $dist, qr/^exclude_match = \^integration\/$/m, 'dist.ini keeps integration assets in the release tarball so install-time integration tests can read them' );
-    unlike( $dist, qr/^exclude_match = \\.md\$$/m, 'dist.ini keeps Markdown documentation in the release tarball so release tests can read the shipped docs' );
+    unlike( $dist, qr/^exclude_match = \\.md\$$/m, 'dist.ini excludes Markdown by path-specific patterns, never a blanket .md extension rule, so every exclusion stays sampled and no pattern can sweep up a .pod file' );
     like( $dist, qr/^\[ShareDir\]$/m, 'dist.ini installs the seeded share assets into the built distribution' );
     unlike( $dist, qr/^Test::Pod = 0$/m, 'dist.ini does not ship Test::Pod as a distribution test prerequisite' );
 }
@@ -586,6 +585,12 @@ my @operator_local_files = qw(
         test_by_michael/Dockerfile
         updates/2026-01-01-migrate.pl
         blogs/2026-release-notes.md
+        script/coverage-gate
+        integration/blank-env/run-integration.pl
+        doc/testing.md
+        README.md
+        SECURITY.md
+        README
     );
     ok( $excluded->($_), "dist.ini exclusions actually match $_ so it cannot be gathered" ) for @must_be_excluded;
 
@@ -614,8 +619,8 @@ my @operator_local_files = qw(
         bin/d2
         t/15-release-metadata.t
         share/public/js/jquery-4.0.0.min.js
-        integration/blank-env/run-integration.pl
-        doc/testing.md
+        CONTRIBUTING.pod
+        SECURITY.pod
         install.sh
     );
     ok( !$excluded->($_), "dist.ini exclusions leave $_ in the release tarball" ) for @must_be_shipped;
@@ -647,17 +652,7 @@ my @required_tarball_paths = (
     "Developer-Dashboard-$version/brewfile",
     "Developer-Dashboard-$version/share/public/js/jquery-4.0.0.min.js",
     "Developer-Dashboard-$version/share/public/others/favicon.ico",
-    "Developer-Dashboard-$version/doc/integration-test-plan.md",
-    "Developer-Dashboard-$version/doc/testing.md",
-    "Developer-Dashboard-$version/doc/windows-testing.md",
-    "Developer-Dashboard-$version/integration/blank-env/run-integration.pl",
-    "Developer-Dashboard-$version/integration/browser/run-bookmark-browser-smoke.pl",
-    "Developer-Dashboard-$version/integration/windows/run-qemu-windows-smoke.sh",
-    "Developer-Dashboard-$version/integration/windows/run-strawberry-smoke.ps1",
 );
-push @required_tarball_paths, "Developer-Dashboard-$version/doc/install-bootstrap.md"
-  if $tracked_repo_paths{'doc/install-bootstrap.md'};
-push @required_tarball_paths, "Developer-Dashboard-$version/doc/docker-hub-image.md";
 my $matching_tarball = _repo_path("Developer-Dashboard-$version.tar.gz");
 SKIP: {
     skip "matching release tarball $matching_tarball has not been built yet",
