@@ -32,14 +32,14 @@ use warnings;
 # - when the run finishes non-zero, or times out, the status is
 #   'error' and the page icon is the red circle.
 #
-# The running fixture forks a child that runs a 12-second job
-# through the real run_once path (the same entry the loop worker
-# uses) and polls the store from the parent, so the running state is
+# The running fixture starts the collector's loop through the
+# runner's own loop machinery (start_loop, the same launch the
+# supervisor uses) with a 12-second job on a long interval, and
+# polls the store from the parent, so the running state is
 # observed while the worker is genuinely mid-run, not simulated.
 
 use File::Spec;
 use File::Temp qw(tempdir);
-use POSIX ();
 use Test::More;
 
 use lib 'lib';
@@ -80,28 +80,38 @@ sub _page_icon {
 }
 
 # Fixture 1 and 2: one collector's lifecycle - orange while its
-# worker is running, green when the run finishes well.
+# worker is running, green when the run finishes well. The run is
+# launched through the runner's own loop machinery (start_loop,
+# the launch the supervisor uses; t/246 forbids a bare fork in a
+# test file), on a long interval so the loop runs the job once
+# and then idles until the fixture stops it.
 {
     my $job = {
         name      => 'worker.collector',
         command   => 'perl -e "sleep 12"',
         cwd       => $home,
+        interval  => 3600,
         indicator => { name => 'worker-ind' },
     };
-    my $pid = fork();
-    die "Unable to fork: $!" if !defined $pid;
-    if ( $pid == 0 ) {
-        eval { $runner->run_once($job) };
-        POSIX::_exit( $@ ? 1 : 0 );
-    }
+    $runner->start_loop($job);
     my $seen_running = 0;
-    for my $attempt ( 1 .. 10 ) {
-        if ( ( _stored_status('worker-ind') || '' ) eq 'running' ) { $seen_running = 1; last; }
+    my $icon_while_running;
+    for my $attempt ( 1 .. 30 ) {
+        if ( ( _stored_status('worker-ind') || '' ) eq 'running' ) {
+            $seen_running       = 1;
+            $icon_while_running = _page_icon('worker-ind');
+            last;
+        }
         sleep 1;
     }
     ok( $seen_running, 'collector indicator status is running while its worker is on a run' );
-    is( _page_icon('worker-ind'), '&#x1F7E0;', 'collector indicator shows the orange circle while its worker is running' );
-    waitpid( $pid, 0 );
+    is( $icon_while_running, '&#x1F7E0;', 'collector indicator shows the orange circle while its worker is running' );
+    my $finished = 0;
+    for my $attempt ( 1 .. 30 ) {
+        if ( ( _stored_status('worker-ind') || '' ) eq 'ok' ) { $finished = 1; last; }
+        sleep 1;
+    }
+    $runner->stop_loop('worker.collector');
     is( _stored_status('worker-ind'), 'ok', 'collector indicator status is ok after a run that exits 0' );
     is( _page_icon('worker-ind'), '&#x1F7E2;', 'collector indicator shows the green circle after a run that exits 0' );
 }
@@ -182,9 +192,10 @@ Run it like any other test file:
     prove -Ilib t/1013-collector-indicator-status.t
 
 The fixtures build an isolated home in a temporary directory, so
-the file is safe to run anywhere. The running fixture forks a child
-that runs a 12-second job; the parent polls the store once a second
-for up to 10 seconds, so the file takes roughly 15 seconds plus the
+the file is safe to run anywhere. The running fixture starts the
+collector's loop through the runner's own loop machinery with a
+12-second job; the parent polls the store once a second for up to
+30 seconds, so the file takes roughly 15 seconds plus the
 1-second timeout fixture.
 
 =head1 WHAT USES IT
