@@ -207,14 +207,37 @@ sub AUTOLOAD {
 }
 
 # _execute(@args)
-# Terminates the chain: joins the segments with '.' exactly as the CLI's dotted
-# dispatch expects and hands them to Handle::run, which shells out through the
-# real entrypoint and so gets layered hook execution for free.
+# Terminates the chain and hands it to Handle::run, which shells out through
+# the real entrypoint and so gets layered hook execution for free. The form
+# dispatched depends on the first segment (R501): the switchboard resolves a
+# dotted token as a skill command only, so a chain onto an installed skill
+# keeps the dotted form (`d2 example-skill.hello`), while any other chain
+# dispatches its segments as separate argv words, the spaced form the CLI
+# accepts for multi-word built-ins (`d2 collector list`). A single-segment
+# chain is the same under either form.
 # Input: any further arguments. Output: whatever run() returns.
 sub _execute {
     my ( $self, @args ) = @_;
-    return $self->{handle}
-      ->run( ( join '.', @{ $self->{segments} } ), _cli_args( @{ $self->{args} }, @args ) );
+    my @segments = @{ $self->{segments} };
+    my @cli_args = _cli_args( @{ $self->{args} }, @args );
+    return $self->{handle}->run( ( join '.', @segments ), @cli_args )
+      if @segments < 2 || $self->_first_segment_is_installed_skill;
+    return $self->{handle}->run( @segments, @cli_args );
+}
+
+# _first_segment_is_installed_skill()
+# Reports whether the chain's first segment names an installed skill, using
+# the switchboard's own source of truth: SkillManager->get_skill_path over
+# the handle's path registry, the same lookup bin/d2's
+# _skill_dotted_command_parts performs before it accepts a dotted token as
+# a skill command. A word that is neither a built-in nor an installed skill
+# does not resolve here, so its chain takes the spaced form too.
+# Input: none. Output: boolean.
+sub _first_segment_is_installed_skill {
+    my ($self) = @_;
+    require Developer::Dashboard::SkillManager;
+    my $manager = Developer::Dashboard::SkillManager->new( paths => $self->{handle}->_registry );
+    return $manager->get_skill_path( $self->{segments}[0], include_disabled => 1 ) ? 1 : 0;
 }
 
 # _cli_args(@args)
