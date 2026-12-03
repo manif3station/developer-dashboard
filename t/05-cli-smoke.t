@@ -1191,6 +1191,40 @@ if ( !$UNDER_COVER ) {
     my ($last_run_col) = grep { $r420_header[$_] eq 'Last run' } 0 .. $#r420_header;
     like( $r420_rows{'interval.collector'}[$last_run_col], qr/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/, 'd2 collector list last run shows the timestamp of the last run' );
 
+    # R424: the fallback rulings. A never-run collector shows Health
+    # blank (neither ok nor error is earned yet); a manual collector
+    # shows Schedule as manual; a complex cron (here a day-of-week
+    # field, outside the readable set) shows the expression itself;
+    # an orphaned status with no job file shows no frequency.
+    $running_collectors->write_job( 'neverrun.collector',
+        { name => 'neverrun.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home', interval => 300 } );
+    $running_collectors->write_status( 'neverrun.collector', { name => 'neverrun.collector', enabled => 1 } );
+    $running_collectors->write_job( 'manual.collector',
+        { name => 'manual.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home' } );
+    $running_collectors->mark_run_started( 'manual.collector', { enabled => 1, schedule => 'manual' } );
+    $running_collectors->mark_run_finished( 'manual.collector', exit_code => 0, stdout => "ok\n", stderr => '' );
+    $running_collectors->write_job( 'complexcron.collector',
+        { name => 'complexcron.collector', command => q{perl -e "print qq(ok\n)"}, cwd => 'home', cron => '0 9 * * 1' } );
+    $running_collectors->mark_run_started( 'complexcron.collector', { enabled => 1, schedule => 'cron' } );
+    $running_collectors->mark_run_finished( 'complexcron.collector', exit_code => 0, stdout => "ok\n", stderr => '' );
+    $running_collectors->mark_run_started( 'orphan.collector', { enabled => 1, schedule => 'interval' } );
+    $running_collectors->mark_run_finished( 'orphan.collector', exit_code => 0, stdout => "ok\n", stderr => '' );
+    my $list_csv_r424 = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+    my @list_csv_r424_lines = split /\n/, $list_csv_r424;
+    my @r424_header = parse_line( ',', 0, $list_csv_r424_lines[0] );
+    my ($r424_health_col)   = grep { $r424_header[$_] eq 'Health' } 0 .. $#r424_header;
+    my ($r424_schedule_col) = grep { $r424_header[$_] eq 'Schedule' } 0 .. $#r424_header;
+    my %r424_rows;
+    for my $line (@list_csv_r424_lines) {
+        next if $line !~ /\A([a-z0-9._-]+),/;
+        my $row_name = $1;
+        $r424_rows{$row_name} = [ parse_line( ',', 0, $line ) ];
+    }
+    is( $r424_rows{'neverrun.collector'}[$r424_health_col], '', 'd2 collector list health is blank when the collector has never run' );
+    is( $r424_rows{'manual.collector'}[$r424_schedule_col], 'manual', 'd2 collector list schedule shows manual for a manual collector' );
+    is( $r424_rows{'complexcron.collector'}[$r424_schedule_col], '0 9 * * 1', 'd2 collector list schedule shows the expression itself for a complex cron' );
+    is( $r424_rows{'orphan.collector'}[$r424_schedule_col], '', 'd2 collector list schedule is blank when the collector has no job file' );
+
     # R421: Working and Running are two separate facts. Working means
     # the collector process (its loop) is alive; Running means a
     # worker is on a run right now. A real loop with a long-running
