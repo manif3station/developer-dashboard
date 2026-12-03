@@ -3,7 +3,7 @@ package Developer::Dashboard::Collector;
 use strict;
 use warnings;
 
-our $VERSION = '6.33';
+our $VERSION = '6.34';
 
 use Exporter qw(import);
 our @EXPORT_OK = qw(readfile);
