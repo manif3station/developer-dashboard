@@ -1227,6 +1227,25 @@ if ( !$UNDER_COVER ) {
     is( $r424_rows{'complexcron.collector'}[$r424_schedule_col], '0,30 9 * * 1', 'd2 collector list schedule shows the expression itself for a complex cron' );
     is( $r424_rows{'orphan.collector'}[$r424_schedule_col], '', 'd2 collector list schedule is blank when the collector has no job file' );
 
+    # R429 (Q finding on PR #123): a completed run with no recorded
+    # outcome - last_completed_at set, last_exit_code undef, the shape
+    # a partial write or an old schema leaves - must not report Health
+    # ok. A collector cannot claim success for a run whose outcome was
+    # never recorded, so Health reads error.
+    $running_collectors->write_status( 'partial.collector',
+        { name => 'partial.collector', enabled => 1, last_run => '2026-12-02T10:00:00+00:00', last_completed_at => '2026-12-02T10:00:00+00:00' } );
+    my $list_csv_r429 = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+    my @list_csv_r429_lines = split /\n/, $list_csv_r429;
+    my @r429_header = parse_line( ',', 0, $list_csv_r429_lines[0] );
+    my ($r429_health_col) = grep { $r429_header[$_] eq 'Health' } 0 .. $#r429_header;
+    my %r429_rows;
+    for my $line (@list_csv_r429_lines) {
+        next if $line !~ /\A([a-z0-9._-]+),/;
+        my $row_name = $1;
+        $r429_rows{$row_name} = [ parse_line( ',', 0, $line ) ];
+    }
+    is( $r429_rows{'partial.collector'}[$r429_health_col], 'error', 'd2 collector list health is error when a completed run has no recorded exit code' );
+
     # R421: Working and Running are two separate facts. Working means
     # the collector process (its loop) is alive; Running means a
     # worker is on a run right now. A real loop with a long-running
@@ -1262,6 +1281,51 @@ if ( !$UNDER_COVER ) {
     my ($working_col) = grep { $r420_header[$_] eq 'Working' } 0 .. $#r420_header;
     is( defined $working_col ? $r420_rows{'interval.collector'}[$working_col] : undef, 'no', 'd2 collector list working is no when no collector process exists' );
     ok( $working_snapshot && defined $working_snapshot->{Uptime} && $working_snapshot->{Uptime} ne '-' && $working_snapshot->{Uptime} =~ /\d/, 'd2 collector list uptime shows how long the collector process has been up' );
+
+    # R429 (Q finding on PR #123): a loop state whose started_at is
+    # structurally fine but semantically out of range (month 13, day
+    # 32 - the shape a corrupted or hand-edited state file could
+    # carry) must not take the whole list down with it. The loop
+    # state's merge-on-write preserves started_at across ticks, so
+    # corrupting the file on disk is stable while the loop runs.
+    {
+        my $badts_config_file = File::Spec->catfile( $collector_running_home, '.developer-dashboard', 'config', 'config.json' );
+        open my $badts_config_wh, '>:raw', $badts_config_file or die "Unable to write $badts_config_file: $!";
+        my $badts_config_json = json_encode(
+            { collectors => [ { name => 'badts.collector', command => q{perl -e "sleep 45"}, cwd => 'home', interval => 300 } ] } );
+        $badts_config_json = encode( 'UTF-8', $badts_config_json ) if utf8::is_utf8($badts_config_json);
+        print {$badts_config_wh} $badts_config_json;
+        close $badts_config_wh;
+        $running_collectors->write_job( 'badts.collector',
+            { name => 'badts.collector', command => q{perl -e "sleep 45"}, cwd => 'home', interval => 300 } );
+        _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector start badts.collector" );
+        my $badts_state_file = File::Spec->catfile( $running_collectors->{paths}->collector_dir('badts.collector'), 'loop.json' );
+        my $badts_state;
+        for my $attempt ( 1 .. 20 ) {
+            if ( -f $badts_state_file ) {
+                my $raw = do { open my $fh, '<:raw', $badts_state_file or die "Unable to read $badts_state_file: $!"; local $/; <$fh> };
+                $badts_state = eval { json_decode($raw) };
+                last if $badts_state && $badts_state->{started_at};
+            }
+            sleep 1;
+        }
+        $badts_state->{started_at} = '2026-13-32T10:00:00+00:00';
+        open my $badts_state_wh, '>:raw', $badts_state_file or die "Unable to write $badts_state_file: $!";
+        my $badts_state_json = json_encode($badts_state);
+        $badts_state_json = encode( 'UTF-8', $badts_state_json ) if utf8::is_utf8($badts_state_json);
+        print {$badts_state_wh} $badts_state_json;
+        close $badts_state_wh;
+        my $list_csv_badts = _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector list --output csv" );
+        _run_in_home( $collector_running_home, "$perl -I'$lib' '$dashboard' collector stop badts.collector" );
+        my @badts_lines = split /\n/, $list_csv_badts;
+        my @badts_header = @badts_lines ? parse_line( ',', 0, $badts_lines[0] ) : ();
+        my ($badts_working_col) = grep { $badts_header[$_] eq 'Working' } 0 .. $#badts_header;
+        my ($badts_row_line) = grep { /\Abadts\.collector,/ } @badts_lines;
+        my $badts_row = defined $badts_row_line ? [ parse_line( ',', 0, $badts_row_line ) ] : undef;
+        ok( $badts_row, 'd2 collector list still renders a collector whose loop started_at is out of range' );
+        is( $badts_row ? $badts_row->[$badts_working_col] : undef, 'yes', 'd2 collector list renders the out-of-range collector with its loop working' );
+        unlike( $list_csv_badts, qr/out of range/, 'd2 collector list does not die on an out-of-range loop started_at' );
+    }
     }
 
     my $collector_log_files = Developer::Dashboard::FileRegistry->new(
