@@ -1082,10 +1082,11 @@ for my $key ( sort keys %KNOWN_NON_DISTINCT_ABSTRACT ) {
 }
 
 # Rule 2. A reference is an img tag or a docs/images/ path named in the POD.
-# The alt text is the descriptive carrier the standard checks (Michael's
-# caption ruling, R506): no separate caption is required, so there is no
-# title check; a bare path reference carries no alt text and fails the alt
-# check, by design.
+# The alt text is the caption carrier (Michael's caption ruling, R506): a
+# reference carrying a real alt text satisfies the caption requirement, and
+# a reference with missing or empty alt fails it, so the caption check keeps
+# its bite; a bare path reference carries no alt text and fails both checks,
+# by design.
 my %image_reference;
 for my $path ( _perl_doc_paths(), _guide_pod_paths() ) {
     my $pod = $path =~ /\.pod\z/ ? _slurp($path) : _extract_pod( _slurp($path) );
@@ -1106,6 +1107,7 @@ for my $file ( sort keys %image_reference ) {
     my $ref = $image_reference{$file};
     ok( -e _repo_path( 'docs', 'images', $file ), "referenced image docs/images/$file exists (referenced from $ref->{from})" );
     ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text" );
+    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries a caption" );
     my ($stem) = $file =~ /\A(.+)\.[^.]+\z/;
     # The source conventions, as the visuals programme actually keeps them
     # (R505): a screenshot's session text sits beside it as <stem>-session.txt,
