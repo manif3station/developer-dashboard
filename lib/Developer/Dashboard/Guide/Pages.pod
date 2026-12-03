@@ -10,6 +10,14 @@ Creating, saving and working with saved pages and the actions that attach to the
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/page.png" alt="A terminal session: a new page is written with d2 page new and stored with d2 page save, which prints the saved path, and d2 page list then shows reading-list alongside the two starter pages." /></p>
+
+=end html
+
+A new page is written with C<page new>, stored with C<page save>, and then shows in C<page list>.
+
 =head1 Working With Pages
 
 Create a starter page document:

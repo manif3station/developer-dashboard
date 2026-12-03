@@ -1,0 +1,9 @@
+$ d2 skills install /tmp/demo-skill
+Skill       Source           Before  After  Status   
+----------  ---------------  ------  -----  ---------
+demo-skill  /tmp/demo-skill  -       1.0    installed
+
+$ d2 skills list
+Repo        Enabled  CLI  Pages  Docker  Collectors  Indicators
+----------  -------  ---  -----  ------  ----------  ----------
+demo-skill  enabled  1    0      0       0           0         

@@ -13,6 +13,14 @@ This guide is part of the L<Developer::Dashboard> manual. The main page is the f
 
 Build, change, and verify the project using these contributor notes.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tests.png" alt="A terminal session: the POD syntax test file runs under prove and the tail of the output reports all tests successful, 476 tests, result PASS." /></p>
+
+=end html
+
+The POD syntax gate running over the whole library: every file passes.
+
 =head1 Local Development
 
 Follow C<CONTRIBUTING.pod> for the complete contributor workflow.

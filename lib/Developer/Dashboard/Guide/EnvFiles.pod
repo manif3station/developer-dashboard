@@ -10,6 +10,14 @@ Environment files and variables: layered .env and .env.pl loading, expansion for
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/env-layers.png" alt="A diagram of layered env files: three stacked boxes, the home runtime .env, the project .env and the subfolder .env, with arrows pointing down and a note that a name set in two layers takes the deeper value." /></p>
+
+=end html
+
+Env files layer from the home runtime down to the folder you are standing in; the deeper layer wins.
+
 =head1 Environment Customisation
 
 After installing with C<cpanm>, the runtime can be customised with these environment variables:

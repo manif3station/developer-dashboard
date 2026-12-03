@@ -12,7 +12,7 @@ This guide is part of the L<Developer::Dashboard> manual. The main page is the f
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/docs/r492-visuals-sample/docs/images/collector-flow.png" alt="How a collector flows: you define it in config, the runner runs it on its interval, the store keeps the result, and the result shows on browser pages and in the shell prompt" /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/collector-flow.png" alt="How a collector flows: you define it in config, the runner runs it on its interval, the store keeps the result, and the result shows on browser pages and in the shell prompt" /></p>
 
 =end html
 
@@ -20,7 +20,7 @@ The picture shows the collector flow in five steps: you define a collector in co
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/docs/r492-visuals-sample/docs/images/collector-list.png" alt="A terminal session: d2 collector list shows two collectors, demo.clock and demo.disk, both healthy, and d2 collector output demo.disk prints its latest result" /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/collector-list.png" alt="A terminal session: d2 collector list shows two collectors, demo.clock and demo.disk, both healthy, and d2 collector output demo.disk prints its latest result" /></p>
 
 =end html
 
