@@ -3770,6 +3770,95 @@ is( $progress_stop_exit, 0, 'd2 stop still succeeds when forced terminal progres
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
 like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop progress output marks the web shutdown task complete' );
 
+# R445: a restart must not kill a process that is not a d2 web
+# server just because the recorded web state names its pid (the
+# R441 root cause: the stop phase signals the recorded pid with no
+# identity check, so a recycled pid makes it kill an unrelated
+# process - or the restart's own tree). Seed the state with a
+# bystander's pid, as the R441 reproduction did on the Windows
+# ARM64 sandbox: the bystander must survive, and the restart must
+# still complete and print its table.
+my $trust_port_first = _find_free_port();
+my ( $trust_first_stdout, $trust_first_stderr, $trust_first_exit ) = _sh_capture(
+    "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $trust_port_first",
+    { env => \%restart_env },
+);
+is( $trust_first_exit, 0, 'd2 restart succeeds before the recorded-pid trust seed' );
+my $trust_files = Developer::Dashboard::FileRegistry->new(
+    paths => Developer::Dashboard::PathRegistry->new_from_all_folders
+);
+# The restart subprocess resolves its runtime layer from its own
+# working directory, which need not match the layer this test
+# process resolves, so find the state file the restart actually
+# wrote by its content: the one recorded for the first trust port.
+my $trust_state_base = dirname( dirname( $trust_files->web_state ) );
+my ( $trust_state_file, $trust_state );
+opendir my $trust_base_dh, $trust_state_base or die "Unable to open $trust_state_base: $!";
+my @trust_state_dirs = grep { $_ ne '.' && $_ ne '..' } readdir $trust_base_dh;
+closedir $trust_base_dh;
+for my $trust_dir (@trust_state_dirs) {
+    my $candidate = File::Spec->catfile( $trust_state_base, $trust_dir, 'web.json' );
+    open my $candidate_fh, '<:raw', $candidate or next;
+    my $decoded = eval { json_decode( do { local $/; <$candidate_fh> } ) };
+    close $candidate_fh;
+    next if !$decoded || !defined $decoded->{port} || $decoded->{port} != $trust_port_first;
+    ( $trust_state_file, $trust_state ) = ( $candidate, $decoded );
+    last;
+}
+BAIL_OUT("Unable to locate the web state written for port $trust_port_first under $trust_state_base")
+  if !$trust_state_file;
+my $trust_real_pid = $trust_state->{pid};
+ok( $trust_real_pid && Developer::Dashboard::GoRoutine::process_running($trust_real_pid),
+    'the genuine web server is running before the recorded-pid trust seed' );
+ok( Developer::Dashboard::GoRoutine::terminate_process( $trust_real_pid, 'KILL' ),
+    'the genuine web server is killed out from under its recorded state' );
+my $trust_deadline = time + 30;
+while ( Developer::Dashboard::GoRoutine::process_running($trust_real_pid) && time < $trust_deadline ) {
+    sleep 1;
+}
+ok( !Developer::Dashboard::GoRoutine::process_running($trust_real_pid),
+    'the genuine web server is gone while its recorded state survives' );
+my $trust_bystander = Developer::Dashboard::GoRoutine::spawn(
+    [ $^X, '-e', 'sleep 600' ],
+    {},
+);
+ok( Developer::Dashboard::GoRoutine::process_running($trust_bystander)
+      && !Developer::Dashboard::GoRoutine::process_exited($trust_bystander),
+    'the bystander process is running before its pid is seeded into the web state' );
+$trust_state->{pid} = $trust_bystander;
+open my $trust_seed_fh, '>:raw', $trust_state_file or die "Unable to seed $trust_state_file: $!";
+print {$trust_seed_fh} json_encode($trust_state);
+close $trust_seed_fh or die "Unable to close $trust_state_file: $!";
+my $trust_pid_file = File::Spec->catfile( dirname($trust_state_file), 'web.pid' );
+open my $trust_pid_fh, '>:raw', $trust_pid_file or die "Unable to seed $trust_pid_file: $!";
+print {$trust_pid_fh} "$trust_bystander\n";
+close $trust_pid_fh or die "Unable to close $trust_pid_file: $!";
+my $trust_port_second = _find_free_port();
+my ( $trust_restart_stdout, $trust_restart_stderr, $trust_restart_exit ) = _sh_capture(
+    "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $trust_port_second",
+    { env => \%restart_env },
+);
+is( $trust_restart_exit, 0, 'd2 restart still succeeds when the recorded web pid names a bystander process' );
+like( $trust_restart_stdout, qr/Component\s+Target\s+Status/, 'd2 restart prints a table summary when the recorded web pid names a bystander process' );
+like( $trust_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the web row when the recorded web pid names a bystander process' );
+# process_exited, not process_running: process_running reports
+# existence, and a killed child of this test process still exists
+# as an unreaped zombie, so only the completion state separates a
+# killed bystander from a live one.
+ok( !Developer::Dashboard::GoRoutine::process_exited($trust_bystander),
+    'd2 restart does not kill the bystander process named by the recorded web pid' );
+my ( $trust_stop_stdout, $trust_stop_stderr, $trust_stop_exit ) = capture {
+    local $ENV{PERL5OPT} if _coverage_requested();
+    local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
+    system $perl, '-I' . $lib, $dashboard, 'stop';
+    return $? >> 8;
+};
+is( $trust_stop_exit, 0, 'd2 stop succeeds after the recorded-pid trust restart check' );
+if ( Developer::Dashboard::GoRoutine::process_running($trust_bystander) ) {
+    Developer::Dashboard::GoRoutine::terminate_process( $trust_bystander, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($trust_bystander);
+}
+
 my $project_root = File::Spec->catdir( $ENV{HOME}, 'projects', 'local-cli-project' );
 make_path( File::Spec->catdir( $project_root, '.git' ) );
 my $project_cli_root = File::Spec->catdir( $project_root, '.developer-dashboard', 'cli' );
