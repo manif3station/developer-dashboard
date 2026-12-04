@@ -1027,10 +1027,10 @@ unlike(
 # change cannot drift from it silently. Rule 1: every shipped module and
 # helper carries a distinct, non-stock NAME abstract. Rule 2: every image
 # referenced from any POD file exists in docs/images/ at the path its
-# reference names, carries alt text and a caption, and has its source
-# beside it. Rule 3: a built-in command or a public option named in the
-# code must appear in the manual set, with a shrink-only known-missing
-# register for the pre-existing gaps.
+# reference names, carries alt text (the caption carrier, per Michael's
+# ruling), and has its source beside it. Rule 3: a built-in command or a
+# public option named in the code must appear in the manual set, with a
+# shrink-only known-missing register for the pre-existing gaps.
 
 # The stock patterns are data: when a documentation phase names a line it
 # removes as stock, the pattern joins this list and any file still carrying
@@ -1082,11 +1082,10 @@ for my $key ( sort keys %KNOWN_NON_DISTINCT_ABSTRACT ) {
 }
 
 # Rule 2. A reference is an img tag or a docs/images/ path named in the POD.
-# The alt text is the caption carrier (Michael's caption ruling, R506): a
-# reference carrying a real alt text satisfies the caption requirement, and
-# a reference with missing or empty alt fails it, so the caption check keeps
-# its bite; a bare path reference carries no alt text and fails both checks,
-# by design.
+# Michael's ruling: alt text alone satisfies the standard - the alt text is
+# the caption carrier (R506, collapsed to a single check by R520), so a
+# reference with missing or empty alt fails the one alt text check; a bare
+# path reference carries no alt text and fails it, by design.
 my %image_reference;
 for my $path ( _perl_doc_paths(), _guide_pod_paths() ) {
     my $pod = $path =~ /\.pod\z/ ? _slurp($path) : _extract_pod( _slurp($path) );
@@ -1106,8 +1105,8 @@ is(
 for my $file ( sort keys %image_reference ) {
     my $ref = $image_reference{$file};
     ok( -e _repo_path( 'docs', 'images', $file ), "referenced image docs/images/$file exists (referenced from $ref->{from})" );
-    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text" );
-    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries a caption" );
+    # Michael's ruling: alt text alone satisfies the standard.
+    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text (the caption, per Michael's ruling)" );
     my ($stem) = $file =~ /\A(.+)\.[^.]+\z/;
     # The source conventions, as the visuals programme actually keeps them
     # (R505): a screenshot's session text sits beside it as <stem>-session.txt,
