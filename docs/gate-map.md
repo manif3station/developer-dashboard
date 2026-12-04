@@ -54,17 +54,22 @@ Tira collapses publishing into G13; DD splits it across two levels, and the spli
   accidents only** (a bad reset, a deleted branch, a botched rebase); the bundles
   sit on the same disk, so it is not equivalent to an off-machine push and must not
   be read as one. This records the current state, not a decision that it should
-  stay so — whether that repository gets a remote is open on
-  `docs/open-decisions.md` row 24, and if one is added these cards rejoin the
-  ordinary rule above.
+  stay so. Whether that repository gets a remote is an open decision for the
+  owner, tracked as question Q-001 on card DD-504. Until it is answered the
+  bundle arrangement above stands, and if a remote is added these cards rejoin
+  the ordinary rule above.
 
 - **`done-not-released` is where finished ticket work rests.** A ticket that is
   committed, pushed and gated has passed everything an agent can gate it against,
   but it is not released until the owner says so. Without a column for that state
   finished cards queued at `git-gate` and read as stalled, so the board could not
   distinguish "waiting at a gate" from "through every gate, waiting on a person".
-  Added 2026-08-09 against open-decisions row 26, which the owner had not answered;
-  removable with `d2 tira.column.remove --type ticket --name done-not-released`.
+  Added 2026-08-09 without an answer from the owner: finished cards were
+  queuing at git-gate with no column that described them, so the column was
+  added and the cards moved here. Whether the finished work should then be
+  released, and whether that permission stands for future releases or is asked
+  each time, stays open with the owner. The column is removable with
+  d2 tira.column.remove --type ticket --name done-not-released.
   **The move from `git-gate` is not direct.** Tira's own column sequencing
   requires passing through `admin-done` first — `tira.ticket.move` rejects a
   direct `git-gate` → `done-not-released` move with `Cannot move ... - the next
