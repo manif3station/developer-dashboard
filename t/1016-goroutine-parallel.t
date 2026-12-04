@@ -288,6 +288,8 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
 
 done_testing();
 
+__END__
+
 =head1 NAME
 
 t/1016-goroutine-parallel.t - go() routines run in parallel, pinned
