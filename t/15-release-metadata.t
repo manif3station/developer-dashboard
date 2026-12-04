@@ -1079,7 +1079,7 @@ for my $path (@shipped_doc_paths) {
     }
 }
 for my $key ( sort keys %KNOWN_NON_DISTINCT_ABSTRACT ) {
-    my ($path) = grep { _tracked_key($_) eq $key } _shipped_perl_doc_paths();
+    my ($path) = grep { _tracked_key($_) eq $key } @shipped_doc_paths;
     ok( defined $path, "known-non-distinct entry '$key' still names a shipped file (register must shrink)" );
 }
 
@@ -1268,7 +1268,7 @@ my @forbidden_full_pod_boilerplate = (
     qr/That example is only a quick load check\./,
 );
 
-for my $path ( _shipped_perl_doc_paths() ) {
+for my $path (@shipped_doc_paths) {
     my $content = _slurp($path);
     for my $pattern (@forbidden_full_pod_boilerplate) {
         unlike( $content, $pattern, "$path no longer uses the generic FULL-POD-DOC boilerplate" );
@@ -1601,7 +1601,7 @@ sub _unresolved_test_citations {
 
 sub _shipped_perl_doc_paths {
     my @paths;
-    push @paths, grep { -f $_ } (
+    push @paths, grep { -f $_ && $tracked_repo_paths{ _tracked_key($_) } } (
         _repo_path('app.psgi'),
         _repo_path('bin', 'd2'),
     );
