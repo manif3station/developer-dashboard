@@ -283,6 +283,14 @@ _is_same_as_sh( 'gate-run shape', qq{cd '$tmp' && HOME='$tmp' '$perl' -I'$tmp' -
     $chain_got =~ s{\A/private(?=/)}{};
     my $chain_expected = "$tmp\n";
     $chain_expected =~ s{\A/private(?=/)}{};
+    # Windows spells the same directory two ways: Cwd::getcwd in the
+    # child returns the forward-slash form, File::Temp's $tmp carries
+    # backslashes (proof 332, test 133 on both Windows legs - got and
+    # expected were character for character the same directory).
+    # Compare both sides in the forward-slash form: the assertion is
+    # about the directory, not the spelling of its path.
+    $chain_got =~ s{\\}{/}g;
+    $chain_expected =~ s{\\}{/}g;
     is( $chain_got, $chain_expected, 'bounded Windows-path cd chain runs in the directory' );
     is( $chain_timed_out, 0, 'bounded Windows-path cd chain is not a timeout' );
     my ( $redir_out, undef, undef, $redir_timed_out ) = run_shell_command( qq{'$perl' -e 'local \$/; print <STDIN>' < '$json'}, { force_windows => 1, timeout => 30 } );
