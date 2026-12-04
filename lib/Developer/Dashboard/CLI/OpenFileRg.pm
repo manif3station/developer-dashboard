@@ -25,9 +25,11 @@ sub rg_not_installed_message {
 # rg_matching_files(%args)
 # Runs rg with the caller's argument vector and extracts unique
 # matching paths from its line-numbered output, mirroring
-# grep_matching_files. The arguments pass to rg untouched: rg prints
-# "path:line:content" for a directory search by itself, and adding
-# adapter flags would change the command the user asked for.
+# grep_matching_files. The caller's arguments pass to rg untouched
+# after two adapter flags, --with-filename and --line-number, which
+# make rg output parseable even when searching one file (rg omits
+# the file name for a single-file search otherwise) - the same role
+# -H and -n play in the grep adapter (item 47, R553).
 # Input: hash containing an array reference of rg arguments (excluding argv[0]).
 # Output: ordered list of matching file path strings; no-match returns an empty list.
 sub rg_matching_files {
@@ -38,7 +40,7 @@ sub rg_matching_files {
     die rg_not_installed_message() if !command_in_path('rg');
 
     my ( $stdout, $stderr, $exit_code ) = capture {
-        my $status = system 'rg', @$argv;
+        my $status = system 'rg', '--with-filename', '--line-number', @$argv;
         return $status == -1 ? -1 : ( $status >> 8 );
     };
 
@@ -91,8 +93,11 @@ Developer::Dashboard::CLI::OpenFileRg - ripgrep adapter for d2 of
 Runs the C<rg> executable for the C<d2 of rg> mode and returns the
 unique files containing matches, mirroring the C<d2 of grep> adapter.
 Arguments remain an array rather than shell text, so patterns and
-paths are passed literally to the child process, and no adapter flags
-are added: the arguments reach rg exactly as the user gave them.
+paths are passed literally to the child process. Two adapter flags,
+C<--with-filename> and C<--line-number>, go ahead of the user's
+arguments so the output is parseable for a single-file search too,
+exactly as the grep adapter adds C<-H> and C<-n>; the user's own
+arguments follow untouched.
 
 Unlike grep, rg has no Perl-native fallback. When no rg binary exists
 on the machine, the adapter dies with a clear message that ripgrep is
