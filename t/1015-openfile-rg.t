@@ -47,10 +47,16 @@ if ( grep { $_ eq '--help' } @ARGV ) {
     print "FAKE RG HELP\n";
     exit 0;
 }
-my ( $pattern, $dir ) = @ARGV;
-exit 1 if !defined $pattern || !defined $dir;
+my ( $pattern, $target ) = @ARGV[ $#ARGV - 1, $#ARGV ];
+exit 1 if !defined $pattern || !defined $target;
+my $with_filename = grep { $_ eq '--with-filename' } @ARGV;
 my @files;
-find( { no_chdir => 1, wanted => sub { push @files, $_ if -f $_ } }, $dir );
+if ( -f $target ) {
+    @files = ($target);
+}
+else {
+    find( { no_chdir => 1, wanted => sub { push @files, $_ if -f $_ } }, $target );
+}
 my $matched = 0;
 for my $file ( sort @files ) {
     open my $fh, '<', $file or next;
@@ -59,7 +65,15 @@ for my $file ( sort @files ) {
         $line_no++;
         $line =~ s/\r?\n\z//;
         next if index( $line, $pattern ) < 0;
-        print "$file:$line_no:$line\n";
+        # Like the real tool: a single-file search prints no filename
+        # unless --with-filename was given; a directory search always
+        # prints it.
+        if ( -f $target && !$with_filename ) {
+            print "$line_no:$line\n";
+        }
+        else {
+            print "$file:$line_no:$line\n";
+        }
         $matched = 1;
     }
     close $fh;
@@ -159,6 +173,42 @@ _spew( catfile( $rg_root, 'miss.txt' ), "other text\n" );
     eval { run_open_file_command( paths => $paths, args => ['rg'] ); 1 };
     $usage_error = $@;
     like( $usage_error, qr/^Usage: d2 of rg/, 'd2 of rg with no arguments dies with its usage line (R549)' );
+}
+
+# The single-file shape (R552): searching ONE file, ripgrep prints
+# no filename unless --with-filename is forced, and a parser reading
+# path:line:content dies on the bare lines. The adapter may add
+# --with-filename --line-number ahead of the user's arguments (Ryan's
+# ruling), so the single-file search works end to end.
+{
+    my $print_error;
+    my ($printed) = capture {
+        local *Developer::Dashboard::CLI::OpenFile::_command_exit = sub { die "EXIT:$_[0]\n" };
+        eval { run_open_file_command( paths => $paths, args => [ '--print', 'rg', 'needle', $match_b ] ) };
+        $print_error = $@;
+    };
+    like( $print_error, qr/^EXIT:0/, 'd2 of --print rg on one file exits successfully after printing the match (R552)' );
+    is( $printed, "$match_b\n", 'd2 of --print rg on one file prints that file (R552)' );
+
+    my @editor_command;
+    my $editor_error;
+    capture {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CLI::OpenFile::_select_open_file_matches = sub {
+            return ($match_b);
+        };
+        local *Developer::Dashboard::CLI::OpenFile::_default_editor = sub { return 'vim'; };
+        local *Developer::Dashboard::CLI::OpenFile::_editor_supports_tabs = sub { return 1; };
+        local *Developer::Dashboard::CLI::OpenFile::_command_exec = sub {
+            @editor_command = @_;
+            die "EDITOR EXECUTED\n";
+        };
+        eval { run_open_file_command( paths => $paths, args => [ 'rg', 'needle', $match_b ] ) };
+        $editor_error = $@;
+    };
+    like( $editor_error, qr/^EDITOR EXECUTED/, 'd2 of rg on one file reaches the editor launch (R552)' );
+    is_deeply( \@editor_command, [ 'vim', '-p', $match_b ],
+        'd2 of rg on one file opens that file in the editor (R552)' );
 }
 
 # No rg binary anywhere on PATH: there is no native fallback for rg
