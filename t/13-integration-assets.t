@@ -10,19 +10,26 @@ use Test::More;
 
 my $has_source_tree_docs = -f 'dist.ini';
 my $has_integration_assets = -d 'integration';
+# The doc/ tree gets its own guard (R573): dist.ini ships in the release
+# tarball while doc/ is excluded from it, so keying the doc assertions on
+# dist.ini made them fail on CPAN tester machines where the bootstrap
+# files they sit beside are present and only doc/ is absent.
+my $has_doc_tree = -d 'doc';
 
 # -e, not -d: a linked git worktree carries .git as a regular file holding a
 # "gitdir:" pointer, and a directory test silently dropped these tracking
 # assertions in every per-ticket worktree.
-if ( $has_source_tree_docs && -e '.git' ) {
+if ( $has_doc_tree && -e '.git' ) {
     ok( _path_is_git_tracked('doc/integration-test-plan.md'), 'integration test plan document is tracked by git' );
     ok( _path_is_git_tracked('doc/testing.md'), 'testing workflow document is tracked by git' );
     ok( _path_is_git_tracked('doc/windows-testing.md'), 'Windows verification document is tracked by git' );
+}
+if ( $has_source_tree_docs && -e '.git' ) {
     ok( _path_is_git_tracked('integration/browser/run-bookmark-browser-smoke.pl'), 'bookmark browser smoke script is tracked by git' );
 }
 
-ok( -f 'doc/integration-test-plan.md', 'integration test plan document exists' ) if $has_source_tree_docs;
-ok( -f 'doc/testing.md', 'testing workflow document exists' ) if $has_source_tree_docs;
+ok( -f 'doc/integration-test-plan.md', 'integration test plan document exists' ) if $has_doc_tree;
+ok( -f 'doc/testing.md', 'testing workflow document exists' ) if $has_doc_tree;
 ok( -f 'install.sh', 'repo bootstrap installer exists at the checkout root' ) if $has_source_tree_docs;
 ok( -f 'install.ps1', 'repo Windows bootstrap installer exists at the checkout root' ) if $has_source_tree_docs;
 ok( -f 'aptfile', 'repo bootstrap apt manifest exists at the checkout root' ) if $has_source_tree_docs;
@@ -33,7 +40,7 @@ ok( -f 'integration/blank-env/docker-compose.yml', 'blank-environment docker com
 ok( -f 'integration/blank-env/run-integration.pl', 'blank-environment integration runner exists' ) if $has_integration_assets;
 ok( -f 'integration/blank-env/run-host-integration.sh', 'host-side blank-environment integration launcher exists' ) if $has_integration_assets;
 ok( -f 'integration/browser/run-bookmark-browser-smoke.pl', 'bookmark browser smoke script exists' ) if $has_integration_assets;
-ok( -f 'doc/windows-testing.md', 'Windows verification document exists' ) if $has_source_tree_docs;
+ok( -f 'doc/windows-testing.md', 'Windows verification document exists' ) if $has_doc_tree;
 ok( -f 'integration/windows/run-strawberry-smoke.ps1', 'Windows Strawberry Perl smoke script exists' ) if $has_integration_assets;
 ok( -f 'integration/windows/run-qemu-windows-smoke.sh', 'Windows QEMU smoke launcher exists' ) if $has_integration_assets;
 ok( -f 'integration/windows/run-host-windows-smoke.sh', 'Windows host rerun helper exists' ) if $has_integration_assets;
@@ -62,7 +69,7 @@ if ($has_integration_assets) {
     }
 }
 
-if ($has_source_tree_docs) {
+if ($has_doc_tree) {
     open my $plan_fh, '<', 'doc/integration-test-plan.md' or die $!;
     my $plan = do { local $/; <$plan_fh> };
     close $plan_fh;
@@ -87,7 +94,9 @@ if ($has_source_tree_docs) {
     close $testing_fh;
     like( $testing, qr/run-bookmark-browser-smoke\.pl/, 'testing doc documents the bookmark browser smoke runner' );
     like( $testing, qr/headless\s+Chromium/s, 'testing doc explains that the bookmark smoke runner uses headless Chromium' );
+}
 
+if ($has_source_tree_docs) {
     open my $install_fh, '<', 'install.sh' or die $!;
     my $install = do { local $/; <$install_fh> };
     close $install_fh;
@@ -108,7 +117,9 @@ if ($has_source_tree_docs) {
     like( $install_ps, qr/\bshell ps\b/, 'Windows bootstrap installer activates the PowerShell shell bootstrap' );
     like( $install_ps, qr/Get-WindowsBootstrapArchitecture/, 'Windows bootstrap installer detects the active Windows architecture before choosing fallback assets' );
     like( $install_ps, qr/win-arm64-zip|arm64/i, 'Windows bootstrap installer includes an ARM-aware fallback path for Windows bootstrap dependencies' );
+}
 
+if ($has_doc_tree) {
     open my $windows_doc_fh, '<', 'doc/windows-testing.md' or die $!;
     my $windows_doc = do { local $/; <$windows_doc_fh> };
     close $windows_doc_fh;
