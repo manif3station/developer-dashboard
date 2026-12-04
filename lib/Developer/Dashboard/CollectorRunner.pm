@@ -107,6 +107,21 @@ sub run_once {
 
     die "Collector cwd '$cwd' does not exist" if !-d $cwd;
 
+    # Item 56: a job may declare its variables in an 'environment' block
+    # (the config.json shape) instead of the older 'env' field. The two
+    # merge into one effective environment for the command, the block
+    # winning on a clash because it is the entry's own declaration; the
+    # merged hash is what is persisted and what _run_job applies, so a
+    # reloaded job keeps its block and the runner's own environment is
+    # never touched.
+    my $effective_env;
+    if ( ref( $job->{env} ) eq 'HASH' || ref( $job->{environment} ) eq 'HASH' ) {
+        $effective_env = {
+            %{ $job->{env}         || {} },
+            %{ $job->{environment} || {} },
+        };
+    }
+
     my $started_at = _now_iso8601( tz => "local" );
     # Normalize the timeout to milliseconds once and persist it under its own
     # field. Storing a millisecond value under the seconds-keyed 'timeout' field
@@ -127,7 +142,8 @@ sub run_once {
             schedule   => $job->{schedule},
             timeout    => $job->{timeout},
             timeout_ms => $timeout_ms,
-            env        => $job->{env},
+            env        => $effective_env,
+            environment => $job->{environment},
             output_format => $job->{output_format},
             updated_at => $started_at,
         }
@@ -174,7 +190,7 @@ sub run_once {
             mode       => $mode,
             source     => $source,
             cwd        => $cwd,
-            env        => $job->{env},
+            env        => $effective_env,
             timeout_ms => $timeout_ms,
         );
 
@@ -2305,6 +2321,13 @@ then configured aliases from merged d2 config, then a qualified skill
 C<Folder.pm> method (for example C<collectorpaths.workspace>). If no alias
 applies, an existing relative directory remains valid. Config aliases win over
 skill methods with the same name; skill aliases are read-only.
+
+A job may declare the variables for its command in an C<environment> block
+(the C<config.json> entry shape) instead of prefixing the command string.
+C<run_once> merges the block over the older C<env> field into one effective
+environment, applies it to that command's run only, and persists both the
+merged environment and the block itself, so a reloaded job keeps its
+declared pairs. The runner process's own environment is never modified.
 
 =head1 WHAT USES IT
 
