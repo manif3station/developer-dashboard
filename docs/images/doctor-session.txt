@@ -1,0 +1,21 @@
+$ d2 doctor
+{
+   "fix_applied" : 0,
+   "helper_issues" : [],
+   "hook_failures" : "0",
+   "hooks" : {},
+   "issue_count" : "0",
+   "issues" : [],
+   "ok" : 1,
+   "roots" : [
+      {
+         "exists" : 1,
+         "issue_count" : "0",
+         "issues" : [],
+         "label" : "home_runtime",
+         "path" : "/home/hatch/d2demo-home/.developer-dashboard"
+      },
+      {
+         "exists" : 0,
+         "issue_count" : 0,
+         "issues" : [],
