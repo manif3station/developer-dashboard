@@ -82,7 +82,7 @@ Developer Dashboard - a home for day-to-day development
 
 =head1 VERSION
 
-6.34
+6.35
 
 =head1 INTRODUCTION
 

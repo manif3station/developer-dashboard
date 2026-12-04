@@ -1,5 +1,10 @@
 # Fixed Bugs
 
+## 6.35
+
+- Fix FileRegistry::remove reporting success when the unlink
+  failed: the failure is now surfaced to the caller (PR #137).
+
 ## 6.34
 
 - Fix the collector list Running flag reporting the wrong state,
