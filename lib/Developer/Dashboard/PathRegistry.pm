@@ -2098,17 +2098,20 @@ sub _ensure_state_dir {
         # make_path mode is a Unix truth: on Windows it sets no DACL, so
         # harden explicitly here rather than leaving the directory open
         # until a later access takes the existing-directory branch below.
-        $self->_apply_dir_mode($dir);
+        # The degrading form (item 59): where the lock cannot be set on
+        # a real Windows machine, init warns and carries on instead of
+        # dying on the state path.
+        $self->_apply_dir_mode_degrading($dir);
     }
     else {
         # The stat reuses the _ buffer the -d test above populated, and its
         # failure message names the state directory: t/620 pins both.
         # The mode pre-check is a Unix truth; on Windows stat always reads
-        # 0777, so _apply_dir_mode is always entered there and its own
-        # DACL check decides whether anything needs setting.
+        # 0777, so the degrading lock call is always entered there and its
+        # own DACL check decides whether anything needs setting.
         my @dir_stat = stat _;
         die "Unable to inspect state directory $dir: $!" if !@dir_stat;
-        $self->_apply_dir_mode($dir) if ( $dir_stat[2] & 07777 ) != 0700;
+        $self->_apply_dir_mode_degrading($dir) if ( $dir_stat[2] & 07777 ) != 0700;
     }
     return $dir;
 }
