@@ -16,7 +16,12 @@ my $security_checks = _slurp_repo('SECURITY_CHECKS.md');
 my $security_doc    = _slurp_repo( File::Spec->catfile( 'doc', 'security.md' ) );
 my $release_doc     = _slurp_repo( File::Spec->catfile( 'doc', 'update-and-release.md' ) );
 my $owasp_sow_doc   = _slurp_repo( File::Spec->catfile( 'doc', 'owasp-compliance-sow.md' ) );
-my $readme = _slurp_repo('README.md');
+# README.md stays out of the CPAN release (R562), so a tarball tree has
+# no README.md and _slurp_repo would die on it; read it only when it is
+# present, as in the repo, and let the README pair below skip cleanly
+# when it is absent (R563).
+my $readme_path = File::Spec->catfile( $ROOT, 'README.md' );
+my $readme = -f $readme_path ? _slurp_repo('README.md') : '';
 
 # Item 36's POD decomposition moved the deep topics out of Dashboard.pm
 # into the Guide pods under lib/Developer/Dashboard/Guide/ - the OWASP
@@ -83,8 +88,12 @@ for my $pattern (
     like( $security_checks, $pattern, "SECURITY_CHECKS.md carries required OWASP audit evidence: $pattern" );
 }
 
-like( $readme, qr/OWASP ASVS 5\.0|ASVS 5\.0/, 'README exposes the full OWASP verification gate' );
-like( $readme, qr/OWASP Top 10/i, 'README exposes the Top 10 cross-check requirement' );
+SKIP: {
+    skip 'README.md is absent from this tree (release tarballs exclude it)', 2
+        if !-f $readme_path;
+    like( $readme, qr/OWASP ASVS 5\.0|ASVS 5\.0/, 'README exposes the full OWASP verification gate' );
+    like( $readme, qr/OWASP Top 10/i, 'README exposes the Top 10 cross-check requirement' );
+}
 like( $main_pod, qr/OWASP ASVS 5\.0|ASVS 5\.0/, 'main POD exposes the full OWASP verification gate' );
 like( $main_pod, qr/OWASP Top 10/i, 'main POD exposes the Top 10 cross-check requirement' );
 
