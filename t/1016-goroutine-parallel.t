@@ -28,19 +28,29 @@ use Developer::Dashboard;
 #   G7 channels synchronise the two sides
 #   G8 wait_all collects all, imposes no order, returns neither
 #      early nor late
-#   C1 to C7 the channel semantics (capacities, blocking at the
-#      bounds, send order, close behaviour)
+#   C1 to C7 the channel semantics, re-pinned by R626 to Michael's
+#      named-channel contract: channel(send => 'name', value) and
+#      my $v = channel(receive => 'name'), a channel existing by
+#      its name when first used, nothing passed or captured. C2
+#      (the handover) and C4 (send order) are pinned in that shape
+#      below; C1 and C3 (capacity) and C5, C6 and C7 (close) are
+#      HELD in place as trace comments - where capacity lives and
+#      whether close exists as a verb are open questions for
+#      Michael under R626, mapped not invented.
 #   X1 to X4 choose (the specification's select requirements, the
 #      function named choose by Michael's ruling), on the confirmed
 #      shape (descriptors, into, default, exported like go)
 #   W1 to W3 the wait mechanism (W2 is pinned by the G4 block)
-#   H1 and H3 the shared-variable story (H2 is a design question
-#      for Michael to rule on, not a test, and is not pinned)
+#   H1 and H3 RETIRED by R626: share is eliminated entirely by
+#      Michael's ruling, so the shared-variable pins are superseded
+#      and remain below as trace comments only (H2 went with them,
+#      unruled, as part of the same elimination).
 # The R589 classification established that the current engine
 # dispatches the callbacks one at a time on the main thread, so
-# G2, G3, G4, G5 and the C2 handover fail on it, and every X test
-# fails because no choose exists yet; the rest pin behaviour the
-# design must preserve.
+# G2, G3, G4 and G5 fail on it, every X test fails because no
+# choose exists yet, and the re-pinned C2 value assertion and C4
+# fail because the named channel API does not exist yet; the rest
+# pin behaviour the design must preserve.
 #
 # Callbacks record observations to files (numbers, drawn sleeps,
 # timestamps) instead of printing: prints from parallel workers
@@ -305,9 +315,14 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
     );
 }
 
-# --- C1: channel capacities ------------------------------------------
-is( channel()->capacity, 0, 'C1: channel() is unbuffered' );
-is( channel(3)->capacity, 3, 'C1: channel(N) is buffered at capacity N' );
+# --- C1: channel capacities - HELD under R626 -------------------------
+# The old C1 pinned channel() as unbuffered and channel(N) as
+# buffered at capacity N, both on the channel OBJECT. Under
+# Michael's named contract there is no create step to carry a
+# capacity, and where capacity lives is an open question for
+# Michael (he is taking Go's buffer design as the reference).
+# Held, not invented: when the capacity ruling lands, C1 is
+# re-pinned here in the named shape.
 
 # --- C2 with G3: a channel handover is not frozen by a sleeper -------
 # The specification's own instruction: pin channel behaviour with a
@@ -315,20 +330,22 @@ is( channel(3)->capacity, 3, 'C1: channel(N) is buffered at capacity N' );
 # first blocks for 2 seconds; the sender and receiver launched after
 # it must still meet at once. On the pump engine the sleeper holds
 # the main thread, so the handover lands only after it wakes.
+# R626 shape: the two sides name the channel, 'c2'; no channel
+# variable exists anywhere. The ruled API carries no capacity, so
+# the meeting is a rendezvous: send waits for the receive.
 {
-    my $chan = channel();
-    my $t0   = time();
+    my $t0 = time();
     go sub {
         sleep 2;
         _record( 'c2-sleeper.txt', sprintf( '%.3f', time() - $t0 ) );
         exit;
     };
     go sub {
-        $chan->send('handed');
+        channel( send => 'c2', 'handed' );
         exit;
     };
     go sub {
-        my $value = $chan->receive;
+        my $value = channel( receive => 'c2' );
         _record( 'c2-handover.txt',
             "$value " . sprintf( '%.3f', time() - $t0 ) );
         exit;
@@ -336,113 +353,51 @@ is( channel(3)->capacity, 3, 'C1: channel(N) is buffered at capacity N' );
     wait_all;
     my ( $value, $handover_at ) = split /\s+/, _read_record('c2-handover.txt');
     my $sleeper_at = _read_record('c2-sleeper.txt');
-    is( $value, 'handed', 'C2: the unbuffered handover delivers the value' );
+    is( $value, 'handed', 'C2: the named handover delivers the value' );
     cmp_ok( $handover_at, '<', 1.0,
         'C2: the handover completes at once, not after an unrelated sleep' );
     cmp_ok( $handover_at, '<', $sleeper_at,
         'C2: channel blocking never stalls unrelated routines (with G3)' );
 }
 
-# --- C3: a buffered channel blocks only at its bounds -----------------
-# A sender fills a capacity-2 channel and attempts a third send; a
-# receiver waits 0.4 seconds before taking one value. The first two
-# sends complete at once; the third completes only after the receive.
-{
-    my $chan = channel(2);
-    my $t0   = time();
-    go sub {
-        $chan->send(1);
-        $chan->send(2);
-        _record( 'c3-two.txt', sprintf( '%.3f', time() - $t0 ) );
-        $chan->send(3);
-        _record( 'c3-three.txt', sprintf( '%.3f', time() - $t0 ) );
-        exit;
-    };
-    go sub {
-        # The delay is a wall-bounded spin, not a sleep: this block
-        # measures the channel's blocking, and a callback sleep on
-        # the current engine can be cut short by the engine tick,
-        # which is a different question (see the G4 block).
-        my $until = time() + 0.4;
-        my $x     = 0;
-        while ( time() < $until ) {
-            $x += sqrt($_) foreach 1 .. 2000;
-        }
-        my $value = $chan->receive;
-        _record( 'c3-recv.txt', "$value " . sprintf( '%.3f', time() - $t0 ) );
-        exit;
-    };
-    wait_all;
-    my $two_at   = _read_record('c3-two.txt');
-    my $three_at = _read_record('c3-three.txt');
-    cmp_ok( $two_at, '<', 0.3,
-        'C3: buffered sends complete while the buffer has room' );
-    cmp_ok( $three_at, '>=', 0.35,
-        'C3: a buffered send blocks while the buffer is full' );
-}
+# --- C3: a buffered channel blocks only at its bounds - HELD ----------
+# The old C3 filled a capacity-2 channel object and pinned the
+# third send blocking until a receive. It depends on the same
+# capacity question as C1, held under R626 on the same basis: when
+# the capacity ruling lands, C3 is re-pinned here in the named
+# shape.
 
 # --- C4: values arrive in send order ----------------------------------
+# R626 shape: a rendezvous chain on the name 'c4' - the sender's
+# five sends each wait for the receiver, so no capacity is assumed
+# anywhere, and the order the values arrive is still observable.
 {
-    my $chan = channel(5);
     go sub {
-        $chan->send($_) foreach 1 .. 5;
+        channel( send => 'c4', $_ ) foreach 1 .. 5;
+        exit;
+    };
+    go sub {
+        my @got;
+        foreach ( 1 .. 5 ) {
+            my $value = channel( receive => 'c4' );
+            push @got, $value;
+        }
+        _record( 'c4.txt', join( ',', @got ) );
         exit;
     };
     wait_all;
-    my @got;
-    foreach ( 1 .. 5 ) {
-        my $value = $chan->receive;
-        push @got, $value;
-    }
-    is( join( ',', @got ), '1,2,3,4,5', 'C4: values arrive in send order' );
+    is( _read_record('c4.txt'), '1,2,3,4,5', 'C4: values arrive in send order' );
 }
 
-# --- C5: send on a closed channel dies clearly -------------------------
-{
-    my $chan = channel();
-    $chan->close;
-    my $died = eval { $chan->send(1); 1 } ? 0 : 1;
-    my $err  = $@;
-    ok( $died && $err =~ /closed/, 'C5: send on a closed channel dies clearly' );
-}
-
-# --- C6: receive on a closed channel drains, then reports the end -----
-{
-    my $chan = channel(3);
-    $chan->send('a');
-    $chan->send('b');
-    $chan->close;
-    my ( $first, $first_ok )   = $chan->receive;
-    my $second                 = $chan->receive;
-    my $third                  = $chan->receive;
-    my ( $fourth, $fourth_ok ) = $chan->receive;
-    is( "$first $first_ok", 'a 1',
-        'C6: a good receive returns (value, 1) in list context' );
-    is( $second, 'b', 'C6: a closed channel drains its queued values first' );
-    ok( !defined $third && !defined $fourth && $fourth_ok == 0,
-        'C6: a drained closed channel returns undef, or (undef, 0) in list context' );
-}
-
-# --- C7: close wakes every waiting receiver ----------------------------
-{
-    my $chan = channel();
-    foreach my $i ( 1 .. 2 ) {
-        go sub {
-            my $value = $chan->receive;
-            _record( "c7-$i.txt", defined $value ? $value : 'UNDEF' );
-            exit;
-        };
-    }
-    Developer::Dashboard::GoRoutine::pump(0.3);
-    $chan->close;
-    wait_all;
-    my $woke = 0;
-    foreach my $i ( 1 .. 2 ) {
-        my $seen = _read_record("c7-$i.txt");
-        $woke++ if defined $seen && $seen eq 'UNDEF';
-    }
-    is( $woke, 2, 'C7: close wakes every routine waiting in receive' );
-}
+# --- C5, C6, C7: close behaviour - HELD under R626 ---------------------
+# The old C5 pinned send on a closed channel dying; C6 pinned
+# receive on a closed channel draining, then reporting the end
+# (in the old list-context return shape, which the ruled scalar
+# return also supersedes); C7 pinned close waking every waiting
+# receiver. All three depend on whether close exists as a verb in
+# the named contract - an open question for Michael under R626,
+# mapped not invented. When the close ruling lands, C5 to C7 are
+# re-pinned here in the named shape.
 
 # --- X1 to X4: choose ---------------------------------------------------
 # The confirmed shape (specification, as ruled): choose() takes case
@@ -610,45 +565,16 @@ else {
         'W3: a later wait_all collects the later routine' );
 }
 
-# --- H1: share is one variable, visible to every routine ----------------
-{
-    share my $shared = 0;
-    go sub {
-        $shared = 41;
-        exit;
-    };
-    wait_all;
-    is( $shared, 41, 'H1: a write by one routine is visible after it' );
-    go sub {
-        $shared++;
-        exit;
-    };
-    wait_all;
-    is( $shared, 42, 'H1: a second routine sees and extends the same variable' );
-}
-
-# --- H3: a channel handover synchronises shared writes -------------------
-# One routine writes a shared variable and then sends; the receiver
-# must see the write once it has received. H2 (what unsynchronised
-# concurrent writes promise) is a design question for Michael to
-# rule on, not a test, and is deliberately not pinned here.
-{
-    share my $payload = 'before';
-    my $chan = channel();
-    go sub {
-        $payload = 'written-before-send';
-        $chan->send(1);
-        exit;
-    };
-    go sub {
-        my $ticket = $chan->receive;
-        _record( 'h3.txt', $payload );
-        exit;
-    };
-    wait_all;
-    is( _read_record('h3.txt'), 'written-before-send',
-        'H3: what was written before a send is visible to the receiver' );
-}
+# --- H1 and H3: RETIRED by R626 ----------------------------------------
+# H1 pinned share as one variable visible to every routine; H3
+# pinned a channel handover synchronising shared writes. Michael
+# ruled share ELIMINATED entirely (R626): channels are the
+# communication mechanism, nothing is shared user-side at all,
+# and Go has no share because shared state makes routines
+# interfere with each other. Both pins are superseded by that
+# ruling and are retired, not rewritten; H2 (what unsynchronised
+# concurrent writes promise) went unruled with the same
+# elimination. These lines are the trace of the retirement.
 
 done_testing();
 
@@ -735,12 +661,16 @@ longest single sleep.
 
 =head1 EXPECTED STATE
 
-On the sequential engine this file fails at G2, G3, G4, G5 and the
-C2 handover (a channel meeting frozen behind an unrelated sleep),
-and every X test fails because no choose exists yet. It passes at
-G1, G6, G7, G8, the rest of the C list, the W list and H1 and H3.
-Once go() is genuinely parallel and choose is built to the
-confirmed shape, it passes in full, and it must keep passing on
-every leg.
+On the sequential engine this file fails at G2, G3, G4, G5, every
+X test (no choose exists yet), the C2 value assertion and C4 (the
+named channel API of R626 does not exist yet, so no value crosses
+by name; C2's two timing assertions pass vacuously today because
+the unimplemented named receive returns at once). It passes at
+G1, G6, G7, G8 and the W list. C1 and C3 (capacity) and C5 to C7
+(close) are held for Michael's rulings under R626, and H1 and H3
+are retired with share's elimination. Once go() is genuinely
+parallel, channels are built to the named contract and choose is
+built to the confirmed shape, it passes in full, and it must keep
+passing on every leg.
 
 =cut
