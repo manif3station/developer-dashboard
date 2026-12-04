@@ -33,10 +33,11 @@ use Developer::Dashboard;
 #      my $v = channel(receive => 'name'), a channel existing by
 #      its name when first used, nothing passed or captured. C2
 #      (the handover) and C4 (send order) are pinned in that shape
-#      below; C1 and C3 (capacity) and C5, C6 and C7 (close) are
-#      HELD in place as trace comments - where capacity lives and
-#      whether close exists as a verb are open questions for
-#      Michael under R626, mapped not invented.
+#      below; C1 and C3 are pinned to the slot verb of Michael's
+#      buffer ruling (channel(slot => 'name', number), dynamic,
+#      never negative); C5, C6 and C7 (close) are HELD in place as
+#      trace comments - whether close exists as a verb is still an
+#      open question for Michael, mapped not invented.
 #   X1 to X4 choose (the specification's select requirements, the
 #      function named choose by Michael's ruling), on the confirmed
 #      shape (descriptors, into, default, exported like go)
@@ -77,6 +78,20 @@ sub _read_record {
     my $text = do { local $/; <$fh> };
     close $fh;
     return $text;
+}
+
+# A sub-second beat that really lasts: stock sleep truncates
+# fractional arguments to whole seconds on this Perl (the R594
+# measurement), in the main process as much as in a callback, so
+# the beats in the channel blocks spin on the HiRes clock instead.
+sub _spin {
+    my ($seconds) = @_;
+    my $until = time() + $seconds;
+    my $x     = 0;
+    while ( time() < $until ) {
+        $x += sqrt($_) foreach 1 .. 2000;
+    }
+    return $x;
 }
 
 # --- G1: launch returns immediately --------------------------------
@@ -315,14 +330,129 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
     );
 }
 
-# --- C1: channel capacities - HELD under R626 -------------------------
-# The old C1 pinned channel() as unbuffered and channel(N) as
-# buffered at capacity N, both on the channel OBJECT. Under
-# Michael's named contract there is no create step to carry a
-# capacity, and where capacity lives is an open question for
-# Michael (he is taking Go's buffer design as the reference).
-# Held, not invented: when the capacity ruling lands, C1 is
-# re-pinned here in the named shape.
+# --- C1: the slot verb sets the queue size ----------------------------
+# Michael's buffer ruling (R625 as amended): channel(slot =>
+# 'name', number) declares the queue size for a name - Go's
+# make-time capacity, under the name slot. The slot is DYNAMIC, a
+# deliberate difference from Go: it can be set at any time, even
+# mid-flight, raised or lowered, with one rule only, never
+# negative. No slot call at all means zero slots, the rendezvous
+# C2 and C4 pin. C1 pins the behaviour, not an object: what a send
+# does at, past, and after a change of the bounds.
+#
+# The slot and receive calls made on the main thread are wrapped
+# in eval, here and in C3: on the current engine the named API
+# does not exist and channel() dies on the verb word as an invalid
+# capacity, and the eval keeps that death as the failed assertions
+# below instead of killing the whole file; on the built engine
+# the eval is a no-op. Calls inside routines need no wrap - a
+# death there ends the routine before its record is written, and
+# the assertions on the missing record fail, which is the same
+# red. (The same is true of C2 and C4: their named calls die
+# inside the routines today, so no value crosses by name.)
+{
+    eval { channel( slot => 'c1', 3 ) };
+    go sub {
+        channel( send => 'c1', $_ ) foreach 1 .. 3;
+        _record( 'c1-three.txt', 'done' );
+        channel( send => 'c1', 4 );
+        _record( 'c1-four.txt', 'done' );
+        exit;
+    };
+    _spin(0.4);
+    ok( defined _read_record('c1-three.txt'),
+        'C1: slot N lets N sends complete with no receiver waiting' );
+    ok( !defined _read_record('c1-four.txt'),
+        'C1: the send past the slot waits' );
+    my $first = eval { channel( receive => 'c1' ) };
+    is( $first, 1, 'C1: the first queued value is the first sent' );
+    wait_all;
+    ok( defined _read_record('c1-four.txt'),
+        'C1: a receive frees the waiting send' );
+    my @rest;
+    foreach ( 1 .. 3 ) {
+        my $value = eval { channel( receive => 'c1' ) };
+        push @rest, $value;
+    }
+    is( join( ',', @rest ), '2,3,4',
+        'C1: the queued values and the freed send arrive in order' );
+}
+{
+    # A mid-flight raise frees a waiting send with no receive.
+    eval { channel( slot => 'c1-raise', 1 ) };
+    go sub {
+        channel( send => 'c1-raise', 'a' );
+        channel( send => 'c1-raise', 'b' );
+        _record( 'c1-raise-b.txt', 'done' );
+        exit;
+    };
+    _spin(0.4);
+    ok( !defined _read_record('c1-raise-b.txt'),
+        'C1: a send waits while the queue holds the slot number' );
+    eval { channel( slot => 'c1-raise', 2 ) };
+    wait_all;
+    ok( defined _read_record('c1-raise-b.txt'),
+        'C1: raising the slot mid-flight frees the waiting send' );
+}
+{
+    # A decrease below the queue keeps the queued values; the new
+    # number governs new sends, so a send waits while the queue
+    # holds at least the new slot, until it drains below it.
+    eval { channel( slot => 'c1-drop', 3 ) };
+    go sub {
+        channel( send => 'c1-drop', $_ ) foreach 1 .. 3;
+        exit;
+    };
+    wait_all;
+    eval { channel( slot => 'c1-drop', 1 ) };
+    go sub {
+        channel( send => 'c1-drop', 4 );
+        _record( 'c1-drop-four.txt', 'done' );
+        exit;
+    };
+    _spin(0.4);
+    ok( !defined _read_record('c1-drop-four.txt'),
+        'C1: after a decrease, a send waits while the queue holds the new slot' );
+    my @kept;
+    foreach ( 1 .. 3 ) {
+        my $value = eval { channel( receive => 'c1-drop' ) };
+        push @kept, $value;
+    }
+    is( join( ',', @kept ), '1,2,3',
+        'C1: a decrease below the queue keeps the queued values in order' );
+    wait_all;
+    ok( defined _read_record('c1-drop-four.txt'),
+        'C1: the waiting send completes once the queue drains below the new slot' );
+    my $last = eval { channel( receive => 'c1-drop' ) };
+    is( $last, 4, 'C1: the freed send delivers its value last' );
+}
+{
+    my $died = eval { channel( slot => 'c1-neg', -1 ); 1 } ? 0 : 1;
+    my $err  = $@;
+    ok( $died && $err =~ /negat|slot/i, 'C1: a negative slot is refused clearly' );
+}
+{
+    # Competing receivers: each queued value is taken by exactly
+    # one receiver - the union of what they took is the queue,
+    # with no value delivered twice and none lost.
+    eval { channel( slot => 'c1-many', 3 ) };
+    go sub {
+        channel( send => 'c1-many', $_ ) foreach 1 .. 3;
+        exit;
+    };
+    wait_all;
+    foreach my $i ( 1 .. 3 ) {
+        go sub {
+            my $value = channel( receive => 'c1-many' );
+            _record( "c1-many-$i.txt", $value );
+            exit;
+        };
+    }
+    wait_all;
+    my @taken = sort map { _read_record("c1-many-$_.txt") } 1 .. 3;
+    is( join( ',', @taken ), '1,2,3',
+        'C1: competing receivers each take exactly one queued value' );
+}
 
 # --- C2 with G3: a channel handover is not frozen by a sleeper -------
 # The specification's own instruction: pin channel behaviour with a
@@ -360,12 +490,36 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
         'C2: channel blocking never stalls unrelated routines (with G3)' );
 }
 
-# --- C3: a buffered channel blocks only at its bounds - HELD ----------
-# The old C3 filled a capacity-2 channel object and pinned the
-# third send blocking until a receive. It depends on the same
-# capacity question as C1, held under R626 on the same basis: when
-# the capacity ruling lands, C3 is re-pinned here in the named
-# shape.
+# --- C3: a buffered channel blocks only at its bounds -----------------
+# The old C3 shape on the name: slot 2 on 'c3', a sender fills the
+# queue and attempts a third send; a receiver waits before taking
+# one value. The first two sends complete at once; the third
+# completes only after the receive.
+{
+    eval { channel( slot => 'c3', 2 ) };
+    my $t0 = time();
+    go sub {
+        channel( send => 'c3', 1 );
+        channel( send => 'c3', 2 );
+        _record( 'c3-two.txt', sprintf( '%.3f', time() - $t0 ) );
+        channel( send => 'c3', 3 );
+        _record( 'c3-three.txt', sprintf( '%.3f', time() - $t0 ) );
+        exit;
+    };
+    go sub {
+        _spin(0.4);
+        my $value = channel( receive => 'c3' );
+        _record( 'c3-recv.txt', "$value " . sprintf( '%.3f', time() - $t0 ) );
+        exit;
+    };
+    wait_all;
+    my $two_at   = _read_record('c3-two.txt');
+    my $three_at = _read_record('c3-three.txt');
+    cmp_ok( $two_at, '<', 0.3,
+        'C3: buffered sends complete while the queue has room' );
+    cmp_ok( $three_at, '>=', 0.35,
+        'C3: a buffered send blocks while the queue is full' );
+}
 
 # --- C4: values arrive in send order ----------------------------------
 # R626 shape: a rendezvous chain on the name 'c4' - the sender's
@@ -457,7 +611,7 @@ if ($has_choose) {
             _record( 'x1-send.txt', $value );
             exit;
         };
-        sleep 0.2;
+        _spin(0.2);
         my $got;
         my $fired = $choose_fn->(
             { receive => 'x1-empty', into => \$got },
@@ -486,7 +640,7 @@ if ($has_choose) {
                 channel( send => 'x2-b', 'b' );
                 exit;
             };
-            sleep 0.05;
+            _spin(0.05);
             my ( $got_a, $got_b );
             my $fired = $choose_fn->(
                 { receive => 'x2-a', into => \$got_a },
@@ -678,10 +832,13 @@ On the sequential engine this file fails at G2, G3, G4, G5, every
 X test (no choose exists yet), the C2 value assertion and C4 (the
 named channel API of R626 does not exist yet, so no value crosses
 by name; C2's two timing assertions pass vacuously today because
-the unimplemented named receive returns at once). It passes at
-G1, G6, G7, G8 and the W list. C1 and C3 (capacity) and C5 to C7
-(close) are held for Michael's rulings under R626, and H1 and H3
-are retired with share's elimination. Once go() is genuinely
+the unimplemented named calls die inside the routines as an
+invalid capacity, so no handover record is ever written). It
+passes at
+G1, G6, G7, G8 and the W list. C1 and C3 are pinned to the slot
+verb of Michael's buffer ruling; C5 to C7 (close) are held for
+Michael's close ruling, and H1 and H3 are retired with share's
+elimination. Once go() is genuinely
 parallel, channels are built to the named contract and choose is
 built to the confirmed shape, it passes in full, and it must keep
 passing on every leg.
