@@ -175,9 +175,21 @@ include root and does not touch dashboard user state.
 
 =head1 HOW TO USE
 
-  perl script/problem48-template-service-benchmark
-  perl script/problem48-template-service-benchmark --iterations 500 --runs 21 --workload repeated
-  perl script/problem48-template-service-benchmark --iterations 500 --runs 21 --workload distinct
+  use Local::Problem48::TemplateServiceBenchmark ();
+  my $exit = Local::Problem48::TemplateServiceBenchmark::run();
+  my $exit = Local::Problem48::TemplateServiceBenchmark::run( '--iterations', 500, '--runs', 21, '--workload', 'repeated' );
+  my $exit = Local::Problem48::TemplateServiceBenchmark::run( '--iterations', 500, '--runs', 21, '--workload', 'distinct' );
+
+=head1 WHAT USES IT
+
+C<t/663-problem48-template-service-benchmark.t>, its regression test,
+which calls run() in-process.
+
+=head1 EXAMPLES
+
+The regression test's small parity run:
+
+  Local::Problem48::TemplateServiceBenchmark::run( '--iterations', 3, '--runs', 3, '--workload', 'distinct' )
 
 =head1 OUTPUT
 
