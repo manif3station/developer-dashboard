@@ -1054,12 +1054,13 @@ my %KNOWN_NON_DISTINCT_ABSTRACT = (
 
 my %abstract_owner;
 my %abstract_by_path;
-for my $path ( _shipped_perl_doc_paths() ) {
+my @shipped_doc_paths = _shipped_perl_doc_paths();
+for my $path (@shipped_doc_paths) {
     my $abstract = _name_abstract( _extract_pod( _slurp($path) ) );
     $abstract_by_path{$path} = $abstract;
     $abstract_owner{$abstract}++ if defined $abstract && $abstract ne '';
 }
-for my $path ( _shipped_perl_doc_paths() ) {
+for my $path (@shipped_doc_paths) {
     my $abstract = $abstract_by_path{$path};
     ok( defined $abstract && $abstract ne '', "$path carries a NAME abstract" );
     next if !defined $abstract || $abstract eq '';
@@ -1226,6 +1227,9 @@ for my $path (@KNOWN_MISSING_PATHS) {
         "known-missing command path '$path' is still missing and still in the registry (register must shrink)",
     );
 }
+# The option match is a full token, never a prefix (R522 assessment): the
+# lookahead rejects a following letter, digit or hyphen, so --no-edit does
+# not match the manual's --no-editor.
 for my $option ( sort keys %registry_option ) {
     next if $known_missing_option{$option};
     ok( $manual =~ /\Q$option\E(?![a-z0-9-])/, "manual documents the public option '$option'" );
@@ -1523,6 +1527,10 @@ sub _manual_documents_path {
     my ( $manual, $path ) = @_;
     return 1 if $manual =~ /\bd2\s+\Q$path\E\b/;
     return 1 if $path =~ / / && $manual =~ /\b\Q$path\E\b/;
+    # A single-token path counts only in its "d2 <cmd>" form (R522
+    # assessment): the bare words are ordinary prose in the manual - "ask"
+    # is a verb, "decode" and "encode" appear for the page subcommands -
+    # so a bare-word match would pass commands the manual never documents.
     return 0;
 }
 
