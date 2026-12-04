@@ -187,19 +187,14 @@ sub _slurp {
 # The refusal is only half the fix. What produced DD-499 was an operator
 # following the documentation, and the documentation named the invocation the
 # gate now rejects. Docs that instruct a refused command reproduce the original
-# failure with an extra step, so they are pinned here rather than left to drift
-# away from the script they describe.
+# failure with an extra step, so the gate map is pinned here rather than left
+# to drift away from the script it describes. (doc/security.md carried two
+# further pins from this block until the repo tidy-up moved it to the
+# Documentation tab; the gate map is the documentation that stays in the
+# repo, so it is the one pinned here now.)
 {
-    my $security  = _slurp( File::Spec->catfile( $ROOT, 'doc',  'security.md' ) );
     my $gate_map  = _slurp( File::Spec->catfile( $ROOT, 'docs', 'gate-map.md' ) );
     my ($cve_row) = $gate_map =~ /^(.*100% CVE FREE.*)$/m;
-
-    like( $security, qr/\bexit status 3\b/, 'security doc states the distinct refusal status the gate returns' );
-    like(
-        $security,
-        qr/DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT/,
-        'security doc records the explicit opt-in, so the escape hatch is discoverable without reading the script'
-    );
 
     ok( defined $cve_row, 'gate map still carries a CVE FREE row to check' );
     like(
@@ -268,8 +263,7 @@ It runs with the suite. Extend it when the isolation precondition changes -
 particularly if the definition of an isolated root is tightened, since the
 in-tree case below is what stops such a change from red-lining CI. A change to
 the gate's exit statuses or its opt-in variable must be made here and in the
-project's security documentation together, because the last block asserts that
-the two agree.
+gate map together, because the last block asserts that the two agree.
 
 =head1 HOW TO USE
 
