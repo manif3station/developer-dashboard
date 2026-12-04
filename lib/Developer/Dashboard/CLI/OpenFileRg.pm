@@ -51,9 +51,22 @@ sub rg_matching_files {
     }
     return if $exit_code == 1;
 
+    # The parse contract for exit-0 output (R567): blank lines carry
+    # nothing and are skipped; a line resolves by the numbered parse,
+    # or by the binary-match shape - "<path>: binary file matches"
+    # naming an existing file counts as a match for that file, since
+    # rg reports a binary hit without a line number; any other
+    # unresolvable line is skipped. Only a total failure is fatal:
+    # non-blank output where not one line resolved still dies with
+    # the Unable-to-identify message, so a genuinely foreign output
+    # shape is never mistaken for no matches.
     my @files;
     my %seen;
+    my $saw_content_line;
+    my $first_unresolved;
     for my $line ( split /\n/, $stdout ) {
+        next if $line =~ /\A\s*\z/;
+        $saw_content_line = 1;
         my $file;
         while ( $line =~ /:(\d+):/g ) {
             my $candidate = substr( $line, 0, $-[0] );
@@ -62,13 +75,21 @@ sub rg_matching_files {
                 last;
             }
         }
-        die "Unable to identify file in rg output: $line\n" if !defined $file;
+        if ( !defined $file && $line =~ /\A(.*): binary file matches\z/ && -f $1 ) {
+            $file = $1;
+        }
+        if ( !defined $file ) {
+            $first_unresolved = $line if !defined $first_unresolved;
+            next;
+        }
         # rg joins the directory and file name with '/' even on
         # Windows, but the returned paths must use the native separator
         # so callers see the same form File::Spec builds.
         $file =~ s{/}{\\}g if is_real_windows();
         push @files, $file if !$seen{$file}++;
     }
+    die "Unable to identify file in rg output: $first_unresolved\n"
+      if !@files && $saw_content_line;
 
     return @files;
 }
