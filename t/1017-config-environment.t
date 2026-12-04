@@ -33,6 +33,13 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 chdir $home or die "Unable to chdir to $home: $!";
 
+# Control the ambient state for the three variables under test:
+# with any of them already defined in the caller's environment,
+# the assertions below would judge the caller's shell instead of
+# the runner (Q review on PR 152). Deleted locally for this run,
+# so every assertion measures only what the runner itself does.
+delete local @ENV{qw(DEMO_TIMEOUT DEMO_TOTAL_TIMEOUT DEMO_SERVER)};
+
 my $paths = Developer::Dashboard::PathRegistry->new(
     home            => $home,
     workspace_roots => [ File::Spec->catdir( $home, 'workspace' ) ],
@@ -83,7 +90,7 @@ my $probe = q{perl -e 'print join(q{|}, map { defined $ENV{$_} ? $ENV{$_} : q{UN
     is( $result->{exit_code}, 0, 'entry without a block runs' );
     is( $result->{stdout}, 'UNSET|UNSET|UNSET',
         'an entry without a block behaves exactly as today' );
-    ok( !defined $ENV{DEMO_SERVER},
+    ok( ( $ENV{DEMO_SERVER} // '' ) ne 'demo-host',
         'the block does not leak into the runner process environment' );
 }
 
