@@ -99,10 +99,17 @@ sub _run_fuzz_with_progress {
       or die "Unable to enter $RealBin to run the fast-check suite: $!";
     my $started = open my $out_fh, '-|', $npm_bin, 'run', 'fuzz:scorecard';
     my $start_error = $!;
-    chdir $origin
-      or die "Unable to return to $origin after starting the fast-check suite: $!";
+    # STDERR is restored FIRST, before anything else that can die: the
+    # chdir back and the start guard both die, and a die taken while
+    # STDERR still points at the temp file would take the test's whole
+    # diagnostic stream with it. (Q review 6189593600 asked for the
+    # restoration above the die guard; it already was, but the chdir
+    # die sat above it - now every die after the redirect leaves
+    # STDERR restored.)
     open STDERR, '>&', $saved_stderr or die "Unable to restore STDERR: $!";
     close $saved_stderr or die "Unable to close the saved STDERR handle: $!";
+    chdir $origin
+      or die "Unable to return to $origin after starting the fast-check suite: $!";
     die "Unable to start $npm_bin run fuzz:scorecard: $start_error" if !$started;
 
     note('fast-check fuzz run started; one progress line follows per property run');
