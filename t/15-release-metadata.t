@@ -71,7 +71,6 @@ my @doc_paths = grep {
     _repo_path('CONTRIBUTING.md'),
     _repo_path('CONTRIBUTING.pod'),
     _repo_path('SECURITY.pod'),
-    _repo_path( 'doc', 'architecture.md' ),
     _repo_path( 'doc', 'command-suggestions.md' ),
     _repo_path( 'doc', 'docker-cli.md' ),
     _repo_path( 'doc', 'docker-service-toggle.md' ),
@@ -94,6 +93,10 @@ my @doc_paths = grep {
 my @pod_paths = (
     _repo_path( 'lib', 'Developer', 'Dashboard.pm' ),
     _repo_path( 'lib', 'Developer', 'Dashboard', 'SKILLS.pm' ),
+    # Ask.pm carries the architecture documentation moved out of
+    # doc/architecture.md (tidy-up, PR 155), so its POD takes the
+    # hygiene checks the doc file used to take.
+    _repo_path( 'lib', 'Developer', 'Dashboard', 'CLI', 'Ask.pm' ),
     _repo_path( 'lib', 'Developer', 'Dashboard', 'CLI', 'Query.pm' ),
     _repo_path( 'lib', 'Developer', 'Dashboard', 'DataHelper.pm' ),
     _repo_path( 'lib', 'Developer', 'Dashboard', 'Doctor.pm' ),
