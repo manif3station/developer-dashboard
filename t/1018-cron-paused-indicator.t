@@ -57,9 +57,11 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 my $outside_minute = ( ( localtime() )[1] + 30 ) % 60;
 
 sub _synced_status {
-    my ($job) = @_;
-    $ind->sync_collectors( [$job] );
-    my $indicator = $ind->get_indicator( $job->{name} );
+    my ( $job, $store ) = @_;
+    $store ||= $ind;
+    $store->sync_collectors( [$job] );
+    my $indicator = $store->get_indicator( $job->{name} );
+    return if !defined $indicator;
     return $indicator->{status};
 }
 
@@ -120,6 +122,39 @@ sub _synced_status {
     };
     isnt( _synced_status($job), 'paused',
         'non-cron collector is never forced to paused by this rule' );
+}
+
+# R624 (Q review 6195688081 on PR 153): the helper guards a
+# missing indicator explicitly. A disabled collector gets no
+# indicator record from a sync, so get_indicator returns undef
+# for it (measured directly against the store), and the helper
+# returns undef for it by its guard, so an assertion on the case
+# fails cleanly naming what is absent. Measured honestly: on this
+# Perl the unguarded read already returned undef for the missing
+# record - reading a key of an undefined value is not fatal - so
+# this case is a regression guard for the contract, not a
+# red-first pin; the guard makes the behaviour deliberate instead
+# of a side effect of the dereference. The case runs against its
+# own fresh store: on the shared store above, earlier syncs leave
+# the name resolvable, and the absence this case pins is only
+# real where nothing has ever been recorded for the name.
+{
+    my $fresh_home = tempdir( CLEANUP => 1 );
+    my $fresh_paths = Developer::Dashboard::PathRegistry->new(
+        home            => $fresh_home,
+        workspace_roots => [ File::Spec->catdir( $fresh_home, 'workspace' ) ],
+    );
+    my $fresh_ind = Developer::Dashboard::IndicatorStore->new( paths => $fresh_paths );
+    my $job = {
+        name      => 'disabled.collector',
+        command   => q{perl -e 'print 1'},
+        cwd       => 'home',
+        cron      => '* * * * *',
+        indicator => {},
+        disable   => 1,
+    };
+    is( _synced_status( $job, $fresh_ind ), undef,
+        'a collector with no indicator recorded reads as undef through the guard' );
 }
 
 done_testing();
