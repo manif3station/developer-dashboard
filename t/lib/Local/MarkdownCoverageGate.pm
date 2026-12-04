@@ -148,7 +148,7 @@ edited.
 
 Explicit files may be supplied for focused checks:
 
-    my $exit = Local::MarkdownCoverageGate::main( 'README.md', 'docs/testing.md' );
+    my $exit = Local::MarkdownCoverageGate::main( 'first-markdown-file', 'second-markdown-file' );
 
 =head1 WHAT USES IT
 

@@ -599,7 +599,7 @@ metadata cpanm writes next to each installed distribution, and reports any
 distribution whose lowest still-permitted release falls inside a published CPAN
 security advisory range.
 
-=head1 WHAT IT IS FOR
+=head1 PURPOSE
 
 It answers the question an installer answers, which is not the question an
 installed-distribution scan answers. A scan of what happens to be installed
