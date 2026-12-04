@@ -50,12 +50,12 @@ EDGE = (70, 90, 120)
 ACCENT = (30, 100, 160)
 SUB = (90, 98, 108)
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/collector-flow.png"
 
 def main():
     global REG, BOLD
     REG = find_font(REG)
     BOLD = find_font(BOLD)
+    OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/collector-flow.png"
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     title = ImageFont.truetype(BOLD, 34)

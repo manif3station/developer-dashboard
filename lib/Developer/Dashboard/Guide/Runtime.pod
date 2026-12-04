@@ -310,7 +310,6 @@ same runtime-local C<local/lib/perl5> path directly from the active runtime
 root. When the requested modules include C<DBD::*>, the command also installs
 and records C<DBI> automatically so generic database driver requests work with
 a single command.
-per-database notes for that workspace.
 
 =begin html
 
