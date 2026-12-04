@@ -452,7 +452,7 @@ echoes it so the operator still sees the table, and turns it into one of five
 verdicts, each with its own exit status. Devel::Cover warning diagnostics make
 the report unreadable for release purposes, even when its Total row says 100.0.
 
-=head1 WHAT IT IS FOR
+=head1 PURPOSE
 
 It is the enforcing half of the repository coverage gate. The collecting half is
 C<Local::CoverageGate>, which runs the whole chain and hands its report here.

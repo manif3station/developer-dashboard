@@ -906,7 +906,7 @@ ithread tests separately without that unsupported hook, collects the C<lib/>
 report for statement, branch, condition and subroutine coverage, and enforces
 100.0 on all four through C<script/check-all-metric-coverage>.
 
-=head1 WHAT IT IS FOR
+=head1 PURPOSE
 
 It is the one command a developer, an automated round, or a continuous
 integration job runs to answer "does C<lib/> still measure 100.0 on every
