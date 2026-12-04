@@ -157,6 +157,51 @@ sub _synced_status {
         'a collector with no indicator recorded reads as undef through the guard' );
 }
 
+# Two-cycle guards (R636). Q's re-review 6196961618 claimed the
+# $started predicate in _collector_sync_plan makes 'paused'
+# self-perpetuating across a window reopen, because a 'paused'
+# record satisfies the predicate. The mechanism is real and the
+# consequence does not reproduce, verified by probe before these
+# guards were written: a never-run collector's retained 'paused'
+# is the contract-correct value (it has not actually started),
+# and a run-produced status is protected from the forced-paused
+# override by the write path's preserve machinery. These cycles
+# lock both behaviours; they pass today and are guards, not
+# red-first pins.
+{
+    my $job = {
+        name      => 'reopen.collector',
+        command   => q{perl -e 'print 1'},
+        cwd       => 'home',
+        cron      => "$outside_minute * * * *",
+        indicator => {},
+    };
+    is( _synced_status($job), 'paused',
+        'never-run collector is paused outside its window (cycle one)' );
+    $job->{cron} = '* * * * *';
+    is( _synced_status($job), 'paused',
+        'never-run collector stays paused when its window reopens - it still has not started' );
+}
+{
+    my $job = {
+        name      => 'ranbefore.collector',
+        command   => q{perl -e 'print 1'},
+        cwd       => 'home',
+        cron      => '* * * * *',
+        indicator => {},
+    };
+    my $result = $runner->run_once($job);
+    is( $result->{exit_code}, 0, 'ran-before collector job runs' );
+    is( _synced_status($job), 'ok',
+        'ran-before collector keeps ok inside its window' );
+    $job->{cron} = "$outside_minute * * * *";
+    is( _synced_status($job), 'ok',
+        'ran-before collector keeps its run-produced ok through a closed window - the forced pause does not displace it' );
+    $job->{cron} = '* * * * *';
+    is( _synced_status($job), 'ok',
+        'ran-before collector still shows ok when its window reopens' );
+}
+
 done_testing();
 
 __END__
