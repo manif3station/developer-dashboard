@@ -9,12 +9,12 @@ print "runtime root: $paths->{runtime}\n";
 my $table = d2->run( 'collector', 'list' );
 my @lines = split /\n/, $table;
 print "collectors:\n";
-print "$_\n" for @lines[0 .. 3];
+print "$_\n" for @lines[0 .. ($#lines < 3 ? $#lines : 3)];
 
 $ perl embed-demo.pl
 runtime root: /home/hatch/d2demo-home/.developer-dashboard
 collectors:
-Name         Working  Running  Health  Last run                  Uptime  Schedule       
------------  -------  -------  ------  ------------------------  ------  ---------------
-demo.clock   no       no       ok      2026-12-03T23:12:11+0000  -       each 30 seconds
-demo.disk    no       no       ok      2026-12-03T23:11:43+0000  -       each 5 minutes 
+Name        Working  Running  Health  Last run                  Uptime  Schedule       
+----------  -------  -------  ------  ------------------------  ------  ---------------
+demo.clock  no       no       ok      2026-12-04T01:17:39+0000  -       each 30 seconds
+demo.disk   no       no       ok      2026-12-04T01:17:41+0000  -       each 5 minutes
