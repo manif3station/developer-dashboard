@@ -1,0 +1,14 @@
+$ d2 init
+{
+   "config_file" : "/home/hatch/d2demo-home/.developer-dashboard/config/config.json",
+   "internal_cli" : [],
+   "migrated_pages" : [],
+   "pages" : [],
+   "runtime_root" : "/home/hatch/d2demo-home/.developer-dashboard"
+}
+
+$ d2 page list
+[
+   "project-context",
+   "system-status"
+]
