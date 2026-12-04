@@ -1432,7 +1432,7 @@ sub _perl_doc_paths {
         _repo_path('updates'),
         _repo_path('integration'),
     );
-    push @paths, grep { -f $_ } (
+    push @paths, grep { -f $_ && $tracked_repo_paths{ _tracked_key($_) } } (
         _repo_path('app.psgi'),
         _repo_path('bin', 'd2'),
     );
