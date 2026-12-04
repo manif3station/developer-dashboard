@@ -47,6 +47,14 @@ The shared JSON wrapper lazily reuses its fixed-configuration canonical
 encoder and UTF-8 decoder within each Perl interpreter; calls requiring
 different encoder options construct their own configured encoder.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/namespacing-map.png" alt="A diagram of the Developer::Dashboard namespace: one root box for Developer::Dashboard above four family boxes, Engines, Web layer, CLI helpers and the Guide pods." /></p>
+
+=end html
+
+One root module, and the four families that live beneath it.
+
 =head1 Main Concepts
 
 The runtime has a few shared parts:
@@ -576,6 +584,14 @@ arrays, attributes live under C<_attributes>, and mixed text lives under
 C<_text>. That means C<printf '<root><value>demo</value></root>' | dashboard
 xmlq root.value> prints C<demo>, while C<d2 xmlq feed.xml '$d'> prints
 the full decoded XML tree as canonical JSON.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/csvq.png" alt="A terminal session: a small CSV file of three products is shown, then d2 csvq returns its first row as JSON, and the price of the second row by its path, 4.25." /></p>
+
+=end html
+
+C<csvq> reads a CSV file as data: a row comes back as JSON, and a single cell by its path.
 
 =head1 SEE ALSO
 

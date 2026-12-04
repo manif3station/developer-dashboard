@@ -1,0 +1,16 @@
+$ cat products.csv
+name,price,stock
+Tea,3.50,12
+Coffee,4.25,7
+Biscuits,2.10,20
+
+$ d2 csvq 1 products.csv
+[
+   "Tea",
+   "3.50",
+   "12"
+]
+
+
+$ d2 csvq 2.1 products.csv
+4.25

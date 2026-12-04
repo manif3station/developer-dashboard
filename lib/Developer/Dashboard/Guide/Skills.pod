@@ -10,6 +10,14 @@ The skills system: installing, managing and authoring skill packages that extend
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/skills-flow.png" alt="A diagram of a skill being installed: four boxes, the skill source, d2 skills install, Registered, and the dotted command d2 skill.command, with a note that a skill's dependencies are installed for the skill, never into the core." /></p>
+
+=end html
+
+A skill travels from its source into the runtime's own skill root, and then answers to its dotted command.
+
 =head1 Skills System
 
 Extend dashboard with isolated skill packages:
@@ -824,6 +832,14 @@ C<d2 skills disable E<lt>repo-nameE<gt>>, and
 C<d2 skills enable E<lt>repo-nameE<gt>> are the supported controls for
 inventorying and toggling installed skills without deleting their isolated
 runtime trees.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/skills.png" alt="A terminal session: d2 skills install of a local checkout reports the demo skill installed at version 1.0, and d2 skills list shows it enabled with one CLI command." /></p>
+
+=end html
+
+Installing a skill from a local checkout, then listing what the runtime now has.
 
 =head1 SEE ALSO
 
