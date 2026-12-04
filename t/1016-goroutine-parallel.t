@@ -406,10 +406,12 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
 # part of the choose itself; a default descriptor makes it
 # non-blocking, returning at once with a distinguished result (not a
 # case index); and choose is exported by use Developer::Dashboard
-# alone, like go and channel. The X names keep the specification's
-# select trace; the function itself is named choose by Michael's
-# ruling - no CORE clash anywhere, so the compile trap a bare
-# select(...) call carried (it compiled against CORE::select's
+# alone, like go and channel. Under R626 the descriptors carry the
+# channel NAME, never an object: { receive => 'name', into => \$v }
+# and { send => ['name', value] }. The X names keep the
+# specification's select trace; the function itself is named choose
+# by Michael's ruling - no CORE clash anywhere, so the compile trap
+# a bare select(...) call carried (it compiled against CORE::select's
 # prototype while the export did not exist) does not arise. The
 # calls still go through the coderef can() returns, so while no
 # choose exists each X test fails under its own requirement name
@@ -426,18 +428,16 @@ if ($has_choose) {
 
     # X1: blocked until one is ready, then the first ready proceeds.
     {
-        my $chan_a = channel();
-        my $chan_b = channel();
         go sub {
             sleep 1;
-            $chan_b->send('for-b');
+            channel( send => 'x1-b', 'for-b' );
             exit;
         };
         my ( $got_a, $got_b );
         my $t0    = time();
         my $fired = $choose_fn->(
-            { recv => $chan_a, into => \$got_a },
-            { recv => $chan_b, into => \$got_b },
+            { receive => 'x1-a', into => \$got_a },
+            { receive => 'x1-b', into => \$got_b },
         );
         my $elapsed = time() - $t0;
         is( $fired, 1, 'X1: choose proceeds with the first case that becomes ready' );
@@ -448,40 +448,55 @@ if ($has_choose) {
     }
 
     # X1, send case: a choose whose send case is the ready one fires
-    # it and the value lands in the channel.
+    # it and the value lands with the waiting receiver. Under the
+    # named contract a send case is ready when a receiver waits on
+    # the name, so a receiver routine waits on 'x1-room' first.
     {
-        my $empty = channel();
-        my $room  = channel(1);
+        go sub {
+            my $value = channel( receive => 'x1-room' );
+            _record( 'x1-send.txt', $value );
+            exit;
+        };
+        sleep 0.2;
         my $got;
         my $fired = $choose_fn->(
-            { recv => $empty, into => \$got },
-            { send => [ $room, 'sent-by-choose' ] },
+            { receive => 'x1-empty', into => \$got },
+            { send => [ 'x1-room', 'sent-by-choose' ] },
         );
         is( $fired, 1, 'X1: a ready send case fires like a receive case' );
-        is( scalar $room->receive, 'sent-by-choose',
-            'X1: the fired send delivers its value to the channel' );
+        wait_all;
+        is( _read_record('x1-send.txt'), 'sent-by-choose',
+            'X1: the fired send delivers its value to the waiting receiver' );
     }
 
-    # X2: several ready together - no fixed bias. Both channels are
-    # refilled before every call; over 40 calls each case must fire
-    # a fair share. A fixed-bias choice fires one case 40 times.
+    # X2: several ready together - no fixed bias. Each round a
+    # sender routine waits on each name, so both receive cases are
+    # ready together; over 40 calls each case must fire a fair
+    # share. A fixed-bias choice fires one case 40 times. The
+    # sender whose case did not fire is drained by a direct receive
+    # before the next round, so no sender is left waiting.
     {
-        my $chan_a = channel(1);
-        my $chan_b = channel(1);
         my %counts;
         foreach ( 1 .. 40 ) {
-            $chan_a->send('a');
-            $chan_b->send('b');
+            go sub {
+                channel( send => 'x2-a', 'a' );
+                exit;
+            };
+            go sub {
+                channel( send => 'x2-b', 'b' );
+                exit;
+            };
+            sleep 0.05;
             my ( $got_a, $got_b );
             my $fired = $choose_fn->(
-                { recv => $chan_a, into => \$got_a },
-                { recv => $chan_b, into => \$got_b },
+                { receive => 'x2-a', into => \$got_a },
+                { receive => 'x2-b', into => \$got_b },
             );
             $counts{$fired}++;
-            # Drain whichever case did not fire, to refill cleanly.
-            if ( $fired == 0 ) { my $drain = $chan_b->receive; }
-            else              { my $drain = $chan_a->receive; }
+            if ( $fired == 0 ) { my $drain = channel( receive => 'x2-b' ); }
+            else              { my $drain = channel( receive => 'x2-a' ); }
         }
+        wait_all;
         ok( $counts{0} >= 5 && $counts{1} >= 5,
             "X2: no fixed bias between ready cases (case 0 fired $counts{0} of 40, case 1 fired $counts{1})"
         );
@@ -490,13 +505,11 @@ if ($has_choose) {
     # X3: the default form proceeds at once when nothing is ready,
     # with a distinguished result that is not a case index.
     {
-        my $chan_a = channel();
-        my $chan_b = channel();
         my ( $got_a, $got_b );
         my $t0    = time();
         my $fired = $choose_fn->(
-            { recv => $chan_a, into => \$got_a },
-            { recv => $chan_b, into => \$got_b },
+            { receive => 'x3-a', into => \$got_a },
+            { receive => 'x3-b', into => \$got_b },
             { default => 1 },
         );
         my $elapsed = time() - $t0;
