@@ -155,10 +155,20 @@ my ( $g4_elapsed, $g4_max_slept, @g4_records );
     my $started = time();
     foreach my $i ( 1 .. 10 ) {
         go sub {
-            my $slept = rand 2;
-            sleep $slept;
+            # The sleep is MEASURED inside the callback and the
+            # measurement is what gets recorded (R594): stock sleep
+            # in this product truncates to whole seconds, so the
+            # drawn fraction is not the sleep that happens, and
+            # asserting order against the draw counts violations no
+            # parallel mechanism could avoid. The draw stays
+            # Michael's (rand 2); the assertions judge the measured
+            # sleep, which is what governed the completion.
+            my $drawn = rand 2;
+            my $s0    = time();
+            sleep $drawn;
+            my $measured = time() - $s0;
             _record( "g4-$i.txt",
-                "$slept " . sprintf( '%.3f', time() - $started ) );
+                "$measured " . sprintf( '%.3f', time() - $started ) );
             exit;
         };
     }
@@ -176,18 +186,17 @@ my ( $g4_elapsed, $g4_max_slept, @g4_records );
         $g4_max_slept = $rec->{slept} if $rec->{slept} > $g4_max_slept;
     }
 
-    # The wall clock is bounded by the longest single sleep plus
-    # scheduling slack - never by the sum of sleeps. The 2.5 second
+    # The wall clock is bounded by the longest single measured
+    # sleep plus scheduling slack - never by the sum. The 2.5 second
     # slack is for worker startup on a slow leg; a serial dispatch
-    # lands far outside this bound (6.0 seconds against a 4.4 bound
-    # on the first red run, with a drawn sum of 11.9).
+    # lands far outside this bound.
     cmp_ok( $g4_elapsed, '<=', $g4_max_slept + 2.5,
-        "G4: elapsed $g4_elapsed tracks the longest sleep $g4_max_slept, not the sum $sum_slept"
+        "G4: elapsed $g4_elapsed tracks the longest measured sleep $g4_max_slept, not the sum $sum_slept"
     );
 
     # Completion order follows the sleeps: sorted by finish time,
-    # the drawn sleeps are non-decreasing, up to a 0.35 second
-    # tolerance for scheduling jitter between close draws.
+    # the measured sleeps are non-decreasing, up to a 0.35 second
+    # tolerance for scheduling jitter between close sleeps.
     my @by_finish = sort { $a->{finished} <=> $b->{finished} } @g4_records;
     my $order_violations = 0;
     foreach my $k ( 1 .. $#by_finish ) {
