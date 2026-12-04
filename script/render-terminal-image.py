@@ -67,7 +67,9 @@ def main():
     font = ImageFont.truetype(FONT, SIZE)
     fontb = ImageFont.truetype(FONT_B, SIZE)
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    width = max(probe.textlength(ln, font=fontb) for ln in lines) + PAD * 2
+    def drawn_width(ln):
+        return probe.textlength(ln, font=fontb if ln.startswith("$ ") else font)
+    width = max(drawn_width(ln) for ln in lines) + PAD * 2
     height = BAR + PAD + LINE_H * len(lines) + PAD // 2
     img = Image.new("RGB", (int(width), int(height)), (24, 24, 27))
     d = ImageDraw.Draw(img)
