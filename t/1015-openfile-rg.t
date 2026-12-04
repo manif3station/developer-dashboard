@@ -161,6 +161,27 @@ _spew( catfile( $rg_root, 'miss.txt' ), "other text\n" );
     like( $usage_error, qr/^Usage: d2 of rg/, 'd2 of rg with no arguments dies with its usage line (R549)' );
 }
 
+# No rg binary anywhere on PATH: there is no native fallback for rg
+# (Ryan's ruling on the R549 pin). The command dies with a clear
+# message that ripgrep is not installed, on both the --print shape
+# and the plain shape.
+{
+    my $empty_bin = tempdir( CLEANUP => 1 );
+    local $ENV{PATH} = $empty_bin;
+
+    my $print_error;
+    eval { run_open_file_command( paths => $paths, args => [ '--print', 'rg', 'needle', $rg_root ] ); 1 };
+    $print_error = $@;
+    like( $print_error, qr/ripgrep[^.]*not installed/i,
+        'd2 of --print rg with no rg binary dies saying ripgrep is not installed (R549)' );
+
+    my $plain_error;
+    eval { run_open_file_command( paths => $paths, args => [ 'rg', 'needle', $rg_root ] ); 1 };
+    $plain_error = $@;
+    like( $plain_error, qr/ripgrep[^.]*not installed/i,
+        'd2 of rg with no rg binary dies saying ripgrep is not installed (R549)' );
+}
+
 done_testing();
 
 __END__
