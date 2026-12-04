@@ -985,7 +985,7 @@ sub web_workers {
 # the browser, and telling an operator only that the 398 limit does not apply to
 # them is true, reassuring, and would leave them puzzled. The 825 figure is
 # somebody else's measurement, not a published limit, and is not reproduced here.
-# See docs/https-and-certificates.md.
+# See the HTTPS AND CERTIFICATES section of this module's POD.
 sub ssl_validity_days {
     my ($self) = @_;
     my $cfg  = $self->merged;

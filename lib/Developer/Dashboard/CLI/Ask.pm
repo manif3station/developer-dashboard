@@ -350,7 +350,8 @@ sub _ask_claude {
 # Answers via Amazon Nova's own standalone REST endpoint (DD-952) -
 # api.nova.amazon.com/v1/chat/completions, bearer-token auth. This is
 # architecturally identical to _ask_claude's direct-API path (see
-# docs/dashboard-ask-backend-architecture.md), never AWS Bedrock/SigV4 -
+# the BACKEND ARCHITECTURE section of this module's POD), never AWS
+# Bedrock/SigV4 -
 # NOVA_API_KEY is a plain bearer token, not an AWS credential.
 # Input: same payload as _dispatch_backend.
 # Output: answer text string; dies when no NOVA_API_KEY is set or images
@@ -614,7 +615,7 @@ sub _inline_text_files {
 # Posts a Messages request to the Anthropic API, running a tool_use
 # round-trip loop (DD-946) when the model asks to read_file/grep_repo this
 # project before answering - see
-# docs/dashboard-ask-backend-architecture.md for the full request/
+# the BACKEND ARCHITECTURE section of this module's POD for the full request/
 # response shape. A plain question that never triggers a tool_use block
 # returns after exactly one request, unchanged from the pre-DD-946
 # behavior (AC-3).
@@ -673,7 +674,8 @@ sub _call_claude_api {
 # The two read-only tools offered on the direct-API tool_use loop
 # (DD-946), each scoped to the current project root by
 # _execute_claude_tool/_scoped_tool_path. No write or exec tool exists on
-# this path (see docs/dashboard-ask-backend-architecture.md's scope note).
+# this path (see the scope note in the BACKEND ARCHITECTURE section of
+# this module's POD).
 # Input: none.
 # Output: tools array ref, in Anthropic Messages API tool shape.
 sub _claude_tools {
