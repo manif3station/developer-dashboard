@@ -586,7 +586,6 @@ my @operator_local_files = qw(
         CODE/src/main.cpp
         test_by_michael/Dockerfile
         updates/2026-01-01-migrate.pl
-        blogs/2026-release-notes.md
         script/coverage-gate
         integration/blank-env/run-integration.pl
         doc/testing.md
