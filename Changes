@@ -1,3 +1,14 @@
+6.35  2026-12-04
+
+  - Surface an unlink failure from FileRegistry::remove instead of
+    reporting success when the file could not be removed
+    (PR #137).
+  - Pin the documentation standard rules in the t/15 release
+    metadata tests (PR #135).
+  - Stub the R445 trust gate in the t/100 Windows stop_web block
+    so the runtime manager coverage test runs clean on Windows
+    (PR #136).
+
 6.34  2026-12-03
 
   - Fix the collector list Running flag, and add Working, Health,
