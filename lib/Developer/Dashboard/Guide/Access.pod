@@ -10,6 +10,14 @@ The browser access model, and the API keys that guard saved Ajax routes.
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/api.png" alt="A terminal session: d2 api add creates a group called demo-bot for the /ajax/health route, and d2 api ls lists it with its secret shown as a long hash, never the raw secret." /></p>
+
+=end html
+
+An API group is created with a raw secret, stored hashed, and listed with the routes it may call.
+
 =head1 Managing API Keys For Saved Ajax Routes
 
 List the effective machine-auth API registry:

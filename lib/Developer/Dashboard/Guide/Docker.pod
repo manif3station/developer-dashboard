@@ -10,6 +10,14 @@ The Docker Compose workflows: the dashboard Compose commands, the service toggle
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/docker-compose.png" alt="A diagram of the compose stack being assembled: the base stack, the development overlay that loads only when develop.yml is present, and disabled markers, combining into the running services." /></p>
+
+=end html
+
+The base stack, the development overlay and the disabled markers combine into the services that run.
+
 =head1 Docker Compose
 
 Show the Docker command reference without starting or inspecting containers:
@@ -224,6 +232,14 @@ For example, pull the moving tag or a pinned version:
 
 The container entrypoint is C<d2>. The versioned tag is intended for selecting
 a known image build; C<latest> follows successful master builds.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/docker.png" alt="A terminal session: d2 docker list reports two services, db and web, each enabled, with the path of its disabled marker file." /></p>
+
+=end html
+
+C<d2 docker list> shows every service folder the resolver found, and whether each one is enabled.
 
 =head1 SEE ALSO
 

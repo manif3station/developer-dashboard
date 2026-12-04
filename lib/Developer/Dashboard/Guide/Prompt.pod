@@ -10,6 +10,14 @@ Prompt integration: how dashboard status is rendered into the shell prompt.
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is the front door for the whole set.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/ps1.png" alt="A terminal window showing d2 ps1 printing the prompt: the time in brackets, the Home layer path, and the prompt character on the next line." /></p>
+
+=end html
+
+C<d2 ps1> prints the prompt the shell integration draws: the time, the place, and collector status when there is status to show.
+
 =head1 Prompt Integration
 
 Render prompt text directly:

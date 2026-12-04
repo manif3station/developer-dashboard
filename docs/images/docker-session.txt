@@ -1,0 +1,17 @@
+$ d2 docker list
+[
+   {
+      "disabled" : 0,
+      "enabled" : 1,
+      "marker" : "/home/hatch/d2demo-home/.developer-dashboard/config/docker/db/disabled.yml",
+      "service" : "db",
+      "status" : "enabled"
+   },
+   {
+      "disabled" : 0,
+      "enabled" : 1,
+      "marker" : "/home/hatch/d2demo-home/.developer-dashboard/config/docker/web/disabled.yml",
+      "service" : "web",
+      "status" : "enabled"
+   }
+]
