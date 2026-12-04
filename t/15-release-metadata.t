@@ -246,7 +246,7 @@ if ( $dist ne '' ) {
             _repo_path( 'lib', 'Developer', 'Dashboard', 'Version.pm' ),
             File::Spec->catfile( $fixture, 'lib', 'Developer', 'Dashboard', 'Version.pm' ),
           ) or die "Unable to copy Developer::Dashboard::Version into $fixture: $!";
-        copy( _repo_path('HtmlEscape.xs'), File::Spec->catfile( $fixture, 'HtmlEscape.xs' ) )
+        copy( _repo_path( 'xlib', 'HtmlEscape.xs' ), File::Spec->catfile( $fixture, 'HtmlEscape.xs' ) )
           or die "Unable to copy HtmlEscape.xs into $fixture: $!";
         make_path( File::Spec->catdir( $fixture, 'share' ) );
         my $fake_bin = File::Spec->catdir( $fixture, 'fake-bin' );
