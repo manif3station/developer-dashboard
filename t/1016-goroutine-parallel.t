@@ -975,6 +975,59 @@ else {
         'K13: calling the stop handle before the context is done prevents the run' );
 }
 
+# --- K14: the done channel watched directly (R630 follow-on) -----------
+# Section 5D's name rule, spelled by Robin: the done channel of
+# the context named N is the channel named 'N:done', and the
+# ':done' suffix is reserved - refused at first use for ordinary
+# channels, so a done channel can never collide with or be forged
+# by a user channel. Cancellation closes the done channel, and a
+# receive on a closed channel returns undef (section 5A).
+{
+    eval { context( with_cancel => 'kwatch2', parent => 'kroot' ) };
+    go sub {
+        my $value = channel( receive => 'kwatch2:done' );
+        _record( 'k-done-watch.txt', defined $value ? "value:$value" : 'undef' );
+        exit;
+    };
+    _spin(0.3);
+    ok( !defined _read_record('k-done-watch.txt'),
+        'K14: a receive on the done channel waits while the context is live' );
+    eval { context( cancel => 'kwatch2' ) };
+    wait_all;
+    my $watch = _read_record('k-done-watch.txt');
+    is( $watch, 'undef',
+        'K14: at the cancel the done channel closes and the waiting receive returns undef' );
+}
+{
+    eval { context( with_cancel => 'kchoose', parent => 'kroot' ) };
+    if ($has_choose) {
+        go sub {
+            my ( $done_value, $other_value );
+            my $fired = $choose_fn->(
+                { receive => 'kchoose:done', into => \$done_value },
+                { receive => 'kchoose-never', into => \$other_value },
+            );
+            _record( 'k-choose.txt', "fired:$fired" );
+            exit;
+        };
+        _spin(0.3);
+        eval { context( cancel => 'kchoose' ) };
+        wait_all;
+        my $choose_watch = _read_record('k-choose.txt');
+        is( $choose_watch, 'fired:0',
+            'K14: a choose case on the done channel fires at the cancel' );
+    }
+    else {
+        ok( 0, 'K14: a choose case on the done channel fires at the cancel' );
+    }
+}
+{
+    my $slot_died = eval { channel( slot => 'kforge:done', 1 ); 1 } ? 0 : 1;
+    ok( $slot_died, 'K14: a :done name is refused at first use as an ordinary channel (slot)' );
+    my $send_died = eval { channel( send => 'kforge:done', 'forged' ); 1 } ? 0 : 1;
+    ok( $send_died, 'K14: a :done name is refused at first use as an ordinary channel (send)' );
+}
+
 # --- W3: a routine started after wait_all returned is not its concern --
 {
     go sub {
