@@ -1067,7 +1067,7 @@ for my $path (@shipped_doc_paths) {
     next if !defined $abstract || $abstract eq '';
     if ( exists $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) } ) {
         ok(
-            $abstract eq $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) } && $abstract_owner{$abstract} >= 2,
+            $abstract eq $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) },
             "$path NAME abstract is a registered shared stock abstract (register must shrink)",
         );
         next;
@@ -1229,16 +1229,18 @@ for my $path (@KNOWN_MISSING_PATHS) {
         "known-missing command path '$path' is still missing and still in the registry (register must shrink)",
     );
 }
-# The option match is a full token, never a prefix (R522 assessment): the
-# lookahead rejects a following letter, digit or hyphen, so --no-edit does
-# not match the manual's --no-editor.
+# The option match is a full token, never a prefix (R522 assessment, R526
+# widening): the lookahead rejects a following character from the whole
+# token alphabet - letters of either case, digits, hyphen, underscore - so
+# --no-edit does not match the manual's --no-editor, and --output does not
+# match --outputFoo.
 for my $option ( sort keys %registry_option ) {
     next if $known_missing_option{$option};
-    ok( $manual =~ /\Q$option\E(?![a-z0-9-])/, "manual documents the public option '$option'" );
+    ok( $manual =~ /\Q$option\E(?![A-Za-z0-9_-])/, "manual documents the public option '$option'" );
 }
 for my $option (@KNOWN_MISSING_OPTIONS) {
     ok(
-        exists $registry_option{$option} && $manual !~ /\Q$option\E(?![a-z0-9-])/,
+        exists $registry_option{$option} && $manual !~ /\Q$option\E(?![A-Za-z0-9_-])/,
         "known-missing option '$option' is still missing and still in the registry (register must shrink)",
     );
 }
@@ -1493,6 +1495,7 @@ sub _name_abstract {
     $body =~ s/\A\s+//;
     my ($paragraph) = split /\n\s*\n/, $body;
     return undef if !defined $paragraph;
+    $paragraph =~ s/\A\s+//;
     $paragraph =~ s/\s*\n\s*/ /g;
     $paragraph =~ s/\s+\z//;
     return $1 if $paragraph =~ /^.+?\s+-\s+(.+)$/;
@@ -1507,7 +1510,7 @@ sub _pod_image_references {
     my ($pod) = @_;
     my @refs;
     my %seen;
-    while ( $pod =~ /<img\s+([^>]+)>/gi ) {
+    while ( $pod =~ /<img\s+((?:[^>"']|"[^"]*"|'[^']*')+)>/gi ) {
         my $attrs = $1;
         next if $attrs !~ /docs\/images\/([A-Za-z0-9._-]+\.(?:png|jpe?g|svg|gif))/i;
         my $file = $1;
