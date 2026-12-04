@@ -41,7 +41,10 @@ use Developer::Dashboard;
 #   X1 to X4 choose (the specification's select requirements, the
 #      function named choose by Michael's ruling), on the confirmed
 #      shape (descriptors, into, default, exported like go)
-#   W1 to W3 the wait mechanism (W2 is pinned by the G4 block)
+#   W1 to W3 the wait mechanism (W2 is pinned by the G4 block);
+#      W4 to W6 pin Michael's waiting ruling (R629): go returns
+#      nothing waitable, one routine is waited on by its channel,
+#      a set is waited on by the named waitgroup counter
 #   H1 and H3 RETIRED by R626: share is eliminated entirely by
 #      Michael's ruling, so the shared-variable pins are superseded
 #      and remain below as trace comments only (H2 went with them,
@@ -712,6 +715,82 @@ else {
 # --- W2 is pinned by the G4 block: wait_all collects routines that
 # finished out of launch order, so the wait imposes no order. --------
 
+# --- W4 to W6: Michael's waiting ruling (R629) -------------------------
+# Follow Go's standard and invent nothing. go returns nothing you
+# can wait on - no PID, no name, no handle for waiting. Waiting
+# for ONE routine is receiving on a channel it sends on when it
+# finishes: the routine is identified by the channel it sends on,
+# which is the whole of Go's answer to which one. GROUP waiting
+# over a set is a shared counter in the WaitGroup shape, on
+# Robin's designed surface (specification section 5C): waitgroup
+# with the verbs add, done and wait, named like the channels,
+# first use of a name creates the counter, a counter driven below
+# zero dies loudly, a wait at zero returns at once. wait_all
+# stays separately as the wait-for-everything case (W1 and W3
+# above). The main-thread waitgroup calls are eval-wrapped for
+# the same reason as the C1 slot calls: the surface does not
+# exist on the current engine, and the wrap keeps its absence as
+# failed assertions instead of a killed file.
+{
+    my $handle = go sub {
+        _record( 'w4.txt', 'done' );
+        exit;
+    };
+    ok( !defined $handle, 'W4: go returns nothing waitable - no handle, no PID, no name' );
+    wait_all;
+}
+{
+    go sub {
+        _spin(0.3);
+        _record( 'w5-work.txt', 'done' );
+        channel( send => 'w5-done', 'finished' );
+        exit;
+    };
+    my $value = eval { channel( receive => 'w5-done' ) };
+    is( $value, 'finished',
+        'W5: waiting for one routine is the receive on the channel it sends on when finished' );
+    ok( defined _read_record('w5-work.txt'),
+        'W5: the receive unblocks only after the routine has done its work' );
+    wait_all;
+}
+{
+    eval { waitgroup( add => 'w6' ) };
+    eval { waitgroup( add => 'w6' ) };
+    foreach my $i ( 1 .. 2 ) {
+        go sub {
+            _spin(0.3);
+            _record( "w6-$i.txt", 'done' );
+            waitgroup( done => 'w6' );
+            exit;
+        };
+    }
+    go sub {
+        _spin(1.2);
+        _record( 'w6-other.txt', 'done' );
+        exit;
+    };
+    my $t0 = time();
+    eval { waitgroup( wait => 'w6' ) };
+    my $elapsed = time() - $t0;
+    my $done = 0;
+    foreach my $i ( 1 .. 2 ) {
+        $done++ if defined _read_record("w6-$i.txt");
+    }
+    is( $done, 2, 'W6: wait returns only after every routine in its set marked done' );
+    cmp_ok( $elapsed, '>=', 0.25, 'W6: wait blocks while the counter is above zero' );
+    ok( !defined _read_record('w6-other.txt'),
+        'W6: wait collects only its own named set, not every routine' );
+    wait_all;
+}
+{
+    my $t0 = time();
+    eval { waitgroup( wait => 'w6-zero' ) };
+    my $elapsed = time() - $t0;
+    cmp_ok( $elapsed, '<', 0.2, 'W6: a wait at zero returns at once' );
+    my $died = eval { waitgroup( done => 'w6-neg' ); 1 } ? 0 : 1;
+    ok( $died, 'W6: a counter driven below zero dies loudly' );
+}
+
 # --- W3: a routine started after wait_all returned is not its concern --
 {
     go sub {
@@ -835,7 +914,8 @@ by name; C2's two timing assertions pass vacuously today because
 the unimplemented named calls die inside the routines as an
 invalid capacity, so no handover record is ever written). It
 passes at
-G1, G6, G7, G8 and the W list. C1 and C3 are pinned to the slot
+G1, G6, G7, G8, W1, W3 and the vacuous parts of W4 to W6. C1 and
+C3 are pinned to the slot
 verb of Michael's buffer ruling; C5 to C7 (close) are held for
 Michael's close ruling, and H1 and H3 are retired with share's
 elimination. Once go() is genuinely
