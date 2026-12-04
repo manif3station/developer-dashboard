@@ -272,7 +272,18 @@ _is_same_as_sh( 'gate-run shape', qq{cd '$tmp' && HOME='$tmp' '$perl' -I'$tmp' -
     is( $pipe_out, "x\n", 'bounded Windows-path pipe delivers the producer output' );
     is( $pipe_timed_out, 0, 'bounded Windows-path pipe is not a timeout' );
     my ( $chain_out, undef, undef, $chain_timed_out ) = run_shell_command( qq{cd '$tmp' && '$perl' -e 'use Cwd; print getcwd(), "\\n"'}, { force_windows => 1, timeout => 30 } );
-    is( $chain_out, "$tmp\n", 'bounded Windows-path cd chain runs in the directory' );
+    # macOS resolves the tempdir's /var symlink in getcwd, so the child
+    # reports /private/var/folders/... where $tmp says /var/folders/...
+    # (proof 330, test 133 - the neighbouring comparisons never meet
+    # this because they compare two live outputs, both resolved).
+    # Normalise the /private prefix away on both sides, the
+    # _portable_path discipline, before comparing: the assertion is
+    # about the directory, not the spelling of its path.
+    my $chain_got = $chain_out;
+    $chain_got =~ s{\A/private(?=/)}{};
+    my $chain_expected = "$tmp\n";
+    $chain_expected =~ s{\A/private(?=/)}{};
+    is( $chain_got, $chain_expected, 'bounded Windows-path cd chain runs in the directory' );
     is( $chain_timed_out, 0, 'bounded Windows-path cd chain is not a timeout' );
     my ( $redir_out, undef, undef, $redir_timed_out ) = run_shell_command( qq{'$perl' -e 'local \$/; print <STDIN>' < '$json'}, { force_windows => 1, timeout => 30 } );
     is( $redir_out, "{\"alpha\":{\"beta\":2}}\n", 'bounded Windows-path input redirect feeds stdin' );

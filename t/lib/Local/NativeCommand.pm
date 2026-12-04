@@ -807,6 +807,19 @@ sub _run_bounded_argv {
     my $stderr = _slurp_file($err_file);
     unlink $out_file;
     unlink $err_file;
+    if ( $^O eq 'MSWin32' ) {
+        # GoRoutine hands the child a text-mode output handle on
+        # Windows, so every LF the child prints lands in the capture
+        # file as CRLF (box probe, R588: print "hi\n" arrived as
+        # hi\r\n, and an explicit CRLF arrived as \r\r\n, while a
+        # binmode or syswrite child arrived clean). The unbounded
+        # path's capture handles are binary and return the child's
+        # bytes as printed. The translation inserts a CR before
+        # every LF, so removing a CR before an LF is its exact
+        # inverse and restores the child's bytes in both cases.
+        if ( defined $stdout ) { $stdout =~ s/\r\n/\n/g; }
+        if ( defined $stderr ) { $stderr =~ s/\r\n/\n/g; }
+    }
     return ( $stdout, $stderr, $exit, $timed_out );
 }
 
