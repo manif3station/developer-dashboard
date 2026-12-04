@@ -1063,7 +1063,8 @@ for my $path (@shipped_doc_paths) {
 }
 for my $path (@shipped_doc_paths) {
     my $abstract = $abstract_by_path{$path};
-    ok( defined $abstract && $abstract ne '', "$path carries a NAME abstract" );
+    ok( defined $abstract && $abstract ne '', "$path carries a NAME abstract" )
+        or diag( "$path: " . _name_abstract_problem( _extract_pod( _slurp($path) ) ) );
     next if !defined $abstract || $abstract eq '';
     if ( exists $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) } ) {
         ok(
@@ -1088,11 +1089,11 @@ for my $key ( sort keys %KNOWN_NON_DISTINCT_ABSTRACT ) {
 # the caption carrier (R506, collapsed to a single check by R520), so a
 # reference with missing or empty alt fails the one alt text check; a bare
 # path reference carries no alt text and fails it, by design.
-my %image_reference;
+my @image_references;
 for my $path ( _perl_doc_paths(), _guide_pod_paths() ) {
     my $pod = $path =~ /\.pod\z/ ? _slurp($path) : _extract_pod( _slurp($path) );
     for my $ref ( _pod_image_references($pod) ) {
-        $image_reference{ $ref->{file} } //= { %{$ref}, from => $path };
+        push @image_references, { %{$ref}, from => $path };
     }
 }
 
@@ -1121,11 +1122,11 @@ is(
     'image reference extractor finds a known bare-path reference (population guard)',
 );
 
-for my $file ( sort keys %image_reference ) {
-    my $ref = $image_reference{$file};
+for my $ref ( sort { $a->{file} cmp $b->{file} || $a->{from} cmp $b->{from} } @image_references ) {
+    my $file = $ref->{file};
     ok( -e _repo_path( 'docs', 'images', $file ), "referenced image docs/images/$file exists (referenced from $ref->{from})" );
     # Michael's ruling: alt text alone satisfies the standard.
-    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text (the caption, per Michael's ruling)" );
+    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text (the caption, per Michael's ruling) (referenced from $ref->{from})" );
     my ($stem) = $file =~ /\A(.+)\.[^.]+\z/;
     # The source conventions, as the visuals programme actually keeps them
     # (R505): a screenshot's session text sits beside it as <stem>-session.txt,
@@ -1502,6 +1503,24 @@ sub _name_abstract {
     return undef;
 }
 
+# _name_abstract_problem($pod)
+# Names why _name_abstract found no abstract, for the failure diagnostic
+# (R536): the undef modes - no NAME paragraph at all, and a paragraph with
+# no separator - must be distinguishable in the test output.
+# Input: POD text.
+# Output: a short problem string.
+sub _name_abstract_problem {
+    my ($pod) = @_;
+    my $abstract = _name_abstract($pod);
+    return 'NAME abstract is empty' if defined $abstract;
+    my $body = _section_body( $pod, 'NAME' );
+    return 'no NAME paragraph' if !defined $body || $body eq '';
+    $body =~ s/\A\s+//;
+    my ($paragraph) = split /\n\s*\n/, $body;
+    return 'no NAME paragraph' if !defined $paragraph || $paragraph eq '';
+    return 'NAME paragraph carries no " - " separator';
+}
+
 # Purpose: find image references in POD text - img tags and docs/images/
 # paths named in prose or links.
 # Input: POD text. Output: list of hashrefs with file (the docs/images/
@@ -1509,18 +1528,26 @@ sub _name_abstract {
 sub _pod_image_references {
     my ($pod) = @_;
     my @refs;
-    my %seen;
+    my @img_spans;
     while ( $pod =~ /<img\s+((?:[^>"']|"[^"]*"|'[^']*')+)>/gi ) {
+        push @img_spans, [ $-[0], $+[0] ];
         my $attrs = $1;
         next if $attrs !~ /docs\/images\/([A-Za-z0-9._-]+\.(?:png|jpe?g|svg|gif))/i;
         my $file = $1;
         my ($alt)   = $attrs =~ /alt="([^"]*)"/;
         my ($title) = $attrs =~ /title="([^"]*)"/;
-        push @refs, { file => $file, alt => $alt, title => $title } if !$seen{$file}++;
+        push @refs, { file => $file, alt => $alt, title => $title };
     }
     while ( $pod =~ /docs\/images\/([A-Za-z0-9._-]+\.(?:png|jpe?g|svg|gif))/gi ) {
-        my $file = $1;
-        push @refs, { file => $file, alt => undef, title => undef } if !$seen{$file}++;
+        my $file  = $1;
+        my $start = $-[0];
+        # A bare-path hit inside an img tag's own span is that tag's src,
+        # already returned by the img loop above - not a second reference.
+        # Every other hit is a reference of its own (R536): references are
+        # kept per occurrence, never deduplicated by filename, so a second
+        # reference to an image is checked like the first.
+        next if grep { $start >= $_->[0] && $start < $_->[1] } @img_spans;
+        push @refs, { file => $file, alt => undef, title => undef };
     }
     return @refs;
 }
