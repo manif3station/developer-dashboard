@@ -779,6 +779,26 @@ ok( !-f $files->web_state, 'stop_web removes the web state file' );
 $manager->_cleanup_web_files;
 ok( !-f $files->web_pid, 'cleanup is idempotent for pid files' );
 
+# R531 (item 44, Option B): when a web file cannot be removed - a
+# directory at the web.pid path makes the unlink fail - the cleanup
+# reports the failure loudly and carries on: it completes, and the
+# remaining web file is still removed, so the stop or start proceeds.
+{
+    my $pid_path = $files->web_pid;
+    mkdir $pid_path or die "Unable to create $pid_path: $!";
+    $files->write( 'web_state', '{"status":"running"}' );
+    my @warnings;
+    my $completed = eval {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        $manager->_cleanup_web_files;
+        1;
+    };
+    ok( $completed, '_cleanup_web_files completes when a web file cannot be removed' );
+    ok( ( grep { /web\.pid|web_pid/ } @warnings ), '_cleanup_web_files reports the failed web file removal loudly' );
+    ok( !-e $files->web_state, '_cleanup_web_files still removes the remaining web file after a failure' );
+    rmdir $pid_path or die "Unable to remove $pid_path: $!";
+}
+
 # stop_web's bookkeeping can complete while the server itself survives:
 # when listener discovery misses the starman master, the stop takes a
 # worker and the master lives on with a replacement worker (this file
