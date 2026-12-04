@@ -45,6 +45,9 @@ use Developer::Dashboard;
 #      W4 to W6 pin Michael's waiting ruling (R629): go returns
 #      nothing waitable, one routine is waited on by its channel,
 #      a set is waited on by the named waitgroup counter
+#   K the context contract (R630, specification section 5D):
+#      named contexts carrying cancellation, deadlines and values
+#      down a derivation chain, cancellation cooperative
 #   H1 and H3 RETIRED by R626: share is eliminated entirely by
 #      Michael's ruling, so the shared-variable pins are superseded
 #      and remain below as trace comments only (H2 went with them,
@@ -791,6 +794,107 @@ else {
     ok( $died, 'W6: a counter driven below zero dies loudly' );
 }
 
+# --- K: context (R630, specification section 5D) -----------------------
+# Go's full context specification in the family style: named
+# contexts, verb first. A context carries cancellation, deadlines
+# and request-scoped values down a derivation chain; cancellation
+# is cooperative, exactly as in Go - a routine watches its context
+# and stops itself, and a routine that never looks is never
+# forced. The done signal is a channel in the named registry
+# (section 5D); these pins watch through err, which is set exactly
+# when the done channel closes, and the done channel's reserved
+# name is Robin's to spell in the design before the receive watch
+# is pinned. Every context call is eval-wrapped on the main
+# thread, as with the slot and waitgroup calls: the surface does
+# not exist on the current engine, and the wrap keeps its absence
+# as failed assertions instead of a killed file.
+{
+    eval { context( background => 'kroot' ) };
+    my $err = eval { context( err => 'kroot' ) };
+    ok( !defined $err, 'K1: a background context is never done - err is undef' );
+    my $missing = eval { context( get => 'kroot', 'user' ) };
+    ok( !defined $missing, 'K1: a background context carries no values' );
+    my ( $deadline, $has_deadline ) = eval { context( deadline => 'kroot' ) };
+    ok( !$has_deadline, 'K1: a background context has no deadline' );
+}
+{
+    eval { context( with_cancel => 'kjob', parent => 'kroot' ) };
+    my $before = eval { context( err => 'kjob' ) };
+    ok( !defined $before, 'K2: a derived context is live before its cancel' );
+    eval { context( cancel => 'kjob' ) };
+    my $after = eval { context( err => 'kjob' ) };
+    is( $after, 'cancelled', 'K2: after cancel, err reports cancelled' );
+}
+{
+    eval { context( with_cancel => 'kparent', parent => 'kroot' ) };
+    eval { context( with_cancel => 'kchild',  parent => 'kparent' ) };
+    eval { context( cancel => 'kparent' ) };
+    my $child_err = eval { context( err => 'kchild' ) };
+    is( $child_err, 'cancelled',
+        'K3: cancelling a parent cancels the contexts derived from it' );
+    my $root_err = eval { context( err => 'kroot' ) };
+    ok( !defined $root_err, 'K3: the cascade runs down the chain, never up' );
+}
+{
+    # Watched and acted on: the routine checks its context as it
+    # works and stops itself at the signal, long before its work
+    # would have finished.
+    eval { context( with_cancel => 'kwatch', parent => 'kroot' ) };
+    go sub {
+        foreach my $beat ( 1 .. 40 ) {
+            _spin(0.1);
+            my $err = context( err => 'kwatch' );
+            if ( defined $err ) {
+                _record( 'k-watch-stopped.txt', $err );
+                exit;
+            }
+        }
+        _record( 'k-watch-full.txt', 'done' );
+        exit;
+    };
+    _spin(0.3);
+    eval { context( cancel => 'kwatch' ) };
+    wait_all;
+    my $stopped = _read_record('k-watch-stopped.txt');
+    is( $stopped, 'cancelled',
+        'K4: a routine watching its context stops at the cancellation' );
+    ok( !defined _read_record('k-watch-full.txt'),
+        'K4: the watching routine stops early - its full work never completes' );
+}
+{
+    # Never forced: a routine that never looks at its context runs
+    # on to completion after the cancel, exactly as in Go.
+    eval { context( with_cancel => 'kignore', parent => 'kroot' ) };
+    go sub {
+        _spin(0.5);
+        _record( 'k-ignore.txt', 'done' );
+        exit;
+    };
+    eval { context( cancel => 'kignore' ) };
+    wait_all;
+    ok( defined _read_record('k-ignore.txt'),
+        'K5: a routine that never looks at its context is never forced - it runs on' );
+}
+{
+    eval { context( with_timeout => 'ktime', parent => 'kroot', seconds => 1 ) };
+    my $before = eval { context( err => 'ktime' ) };
+    ok( !defined $before, 'K6: a timeout context is live before its deadline' );
+    _spin(1.3);
+    my $after = eval { context( err => 'ktime' ) };
+    is( $after, 'deadline', 'K6: past its deadline, err reports deadline' );
+}
+{
+    eval { context( set => 'kroot', user => 'sam' ) };
+    eval { context( with_cancel => 'kvals', parent => 'kroot' ) };
+    my $through = eval { context( get => 'kvals', 'user' ) };
+    is( $through, 'sam', 'K7: a child reads a value set on its parent, through the chain' );
+    eval { context( set => 'kvals', user => 'max' ) };
+    my $shadowed = eval { context( get => 'kvals', 'user' ) };
+    is( $shadowed, 'max', 'K7: a nearer derivation shadows the parent value for itself' );
+    my $parent_still = eval { context( get => 'kroot', 'user' ) };
+    is( $parent_still, 'sam', 'K7: the shadowing set leaves the parent value untouched' );
+}
+
 # --- W3: a routine started after wait_all returned is not its concern --
 {
     go sub {
@@ -914,8 +1018,8 @@ by name; C2's two timing assertions pass vacuously today because
 the unimplemented named calls die inside the routines as an
 invalid capacity, so no handover record is ever written). It
 passes at
-G1, G6, G7, G8, W1, W3 and the vacuous parts of W4 to W6. C1 and
-C3 are pinned to the slot
+G1, G6, G7, G8, W1, W3, K5 and the vacuous parts of W4 to W6 and
+K. C1 and C3 are pinned to the slot
 verb of Michael's buffer ruling; C5 to C7 (close) are held for
 Michael's close ruling, and H1 and H3 are retired with share's
 elimination. Once go() is genuinely
