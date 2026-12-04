@@ -174,8 +174,20 @@ entire dashboard or the Problem 48 50x target.
 
 =head1 HOW TO USE
 
-  d2 docker compose -p dd-problem48-bench -f /tmp/d2-problem48-bench.yml -f /tmp/d2-problem48-init-gate.yml run --rm bench perl script/problem48-skill-layer-inventory-benchmark
-  d2 docker compose -p dd-problem48-bench -f /tmp/d2-problem48-bench.yml -f /tmp/d2-problem48-init-gate.yml run --rm bench perl script/problem48-skill-layer-inventory-benchmark --skills 250 --runs 31
+  use Local::Problem48::SkillLayerInventoryBenchmark ();
+  my $exit = Local::Problem48::SkillLayerInventoryBenchmark::run();
+  my $exit = Local::Problem48::SkillLayerInventoryBenchmark::run( '--skills', 250, '--runs', 31 );
+
+=head1 WHAT USES IT
+
+C<t/666-problem48-skill-layer-inventory-benchmark.t>, its regression test,
+which calls run() in-process.
+
+=head1 EXAMPLES
+
+The regression test's own run, three skills over three runs:
+
+  Local::Problem48::SkillLayerInventoryBenchmark::run( '--skills', 3, '--runs', 3 )
 
 =head1 OUTPUT
 
