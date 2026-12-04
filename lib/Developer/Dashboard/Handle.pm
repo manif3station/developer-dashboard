@@ -98,10 +98,10 @@ sub _registry {
 }
 
 # AUTOLOAD($name, @args)
-# Begins a lazy command chain. Returns a proxy that accumulates dotted segments
+# Begins a lazy command chain. Returns a proxy that accumulates segments
 # as each bareword method is called and shells out ONLY when the chain is
 # terminated with a call - d2()->collector->list->() runs `dashboard
-# collector.list`. Nothing executes here: an un-terminated chain is inert in
+# collector list`. Nothing executes here: an un-terminated chain is inert in
 # boolean, numeric and string context (owner decision Q-100), and there is no
 # depth-1 special case, so a bare d2()->doctor is a proxy too (Q-101).
 # Input: the method name Perl could not resolve, plus any arguments.
@@ -123,9 +123,10 @@ use strict;
 use warnings;
 
 # A deferred command chain. It exists so that d2()->foo->bar->() can mirror the
-# CLI's own dotted dispatch (`d2 foo.bar`) at arbitrary depth: the first method
-# call cannot know whether another is coming, so it must return something
-# chainable rather than a value.
+# CLI's own dispatch at arbitrary depth - the spaced form (`d2 foo bar`) for
+# ordinary commands, the dotted form (`d2 foo.bar`) for a chain onto an
+# installed skill: the first method call cannot know whether another is
+# coming, so it must return something chainable rather than a value.
 #
 # THE THREE VALUE CONTEXTS ARE ALL DECLARED EXPLICITLY. Perl autogenerates a
 # missing stringify from numify, so leaving q{""} out would silently replace the
