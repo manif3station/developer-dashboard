@@ -287,14 +287,26 @@ sub touch {
 # Output: removed file path string, or undef when the file exists and
 #         its unlink fails. An absent file is a success and returns
 #         the path. Never dies on an unlink failure (item 44, Option B):
-#         the caller decides what a failed removal means.
+#         the caller decides what a failed removal means. On a failed
+#         unlink the OS error is captured immediately, before anything
+#         can clobber $!, and is available from last_remove_error().
 sub remove {
     my ( $self, $name ) = @_;
     my $file = $self->resolve_file($name);
+    $self->{last_remove_error} = undef;
     return $file if !-e $file;
     return $file if unlink $file;
+    $self->{last_remove_error} = "$!";
     return undef;
 }
+
+# last_remove_error()
+# Returns the OS error captured by the most recent remove() call whose
+# unlink failed, or undef when that call removed the file or the file
+# was absent.
+# Input: none.
+# Output: error string or undef.
+sub last_remove_error { $_[0]->{last_remove_error} }
 
 # prompt_log()
 # Returns the prompt log file path.
