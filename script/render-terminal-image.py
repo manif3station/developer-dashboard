@@ -8,11 +8,39 @@ produced it written as lines starting with "$ ". The rendering is a
 plain transcription: same text, monospace font, dark window. Anyone
 can regenerate the PNG from the session file with this script.
 """
+import os
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
-FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+FONT = "DejaVuSansMono.ttf"
+FONT_B = "DejaVuSansMono-Bold.ttf"
+
+FONT_DIRS = [
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/dejavu-sans-fonts",
+    "/usr/local/share/fonts",
+    "/Library/Fonts",
+    os.path.expanduser("~/Library/Fonts"),
+    "/opt/local/share/fonts/dejavu",
+    "/Applications/LibreOffice.app/Contents/Resources/fonts/truetype",
+    "C:\\Windows\\Fonts",
+]
+
+def find_font(filename):
+    tried = []
+    override = os.environ.get("D2_FONT_DIR")
+    dirs = ([override] if override else []) + FONT_DIRS
+    for directory in dirs:
+        path = os.path.join(directory, filename)
+        tried.append(path)
+        if os.path.exists(path):
+            return path
+    raise SystemExit(
+        "no usable font found for " + filename + "; tried: "
+        + ", ".join(tried)
+        + ". Set D2_FONT_DIR to a directory holding the DejaVu fonts.")
+
 SIZE = 17
 PAD = 22
 BAR = 40
@@ -33,6 +61,9 @@ def main():
         print(f"render-terminal-image.py: {src} holds no session text to render",
               file=sys.stderr)
         return 1
+    global FONT, FONT_B
+    FONT = find_font(FONT)
+    FONT_B = find_font(FONT_B)
     font = ImageFont.truetype(FONT, SIZE)
     fontb = ImageFont.truetype(FONT_B, SIZE)
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))

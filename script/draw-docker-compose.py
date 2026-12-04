@@ -7,14 +7,45 @@ The base stack plus the optional overlays: develop.yml opts the
 project into the development overlay, disabled.yml markers take
 single services out.
 """
+import os
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/docker-compose.png"
-REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+REG = "DejaVuSans.ttf"
+BOLD = "DejaVuSans-Bold.ttf"
+
+FONT_DIRS = [
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/dejavu-sans-fonts",
+    "/usr/local/share/fonts",
+    "/Library/Fonts",
+    os.path.expanduser("~/Library/Fonts"),
+    "/opt/local/share/fonts/dejavu",
+    "/Applications/LibreOffice.app/Contents/Resources/fonts/truetype",
+    "C:\\Windows\\Fonts",
+]
+
+def find_font(filename):
+    tried = []
+    override = os.environ.get("D2_FONT_DIR")
+    dirs = ([override] if override else []) + FONT_DIRS
+    for directory in dirs:
+        path = os.path.join(directory, filename)
+        tried.append(path)
+        if os.path.exists(path):
+            return path
+    raise SystemExit(
+        "no usable font found for " + filename + "; tried: "
+        + ", ".join(tried)
+        + ". Set D2_FONT_DIR to a directory holding the DejaVu fonts.")
+
 W, H = 1240, 430
 def main():
+    global REG, BOLD
+    REG = find_font(REG)
+    BOLD = find_font(BOLD)
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
     f_title = ImageFont.truetype(BOLD, 34)
