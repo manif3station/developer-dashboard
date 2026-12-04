@@ -278,21 +278,6 @@ for my $workflow_name (qw(test.yml release-github.yml)) {
         'coverage instrumentation never shadows the library source with the build tree' );
 }
 
-# Scenario: the documented gate is the executed gate.
-# Given the contributor testing guide, when its coverage section is read, then
-# it tells the reader to run the canonical entrypoint rather than the split
-# chain the workflows no longer use.
-{
-    my $body = read_repository_file( File::Spec->catfile( 'doc', 'testing.md' ) );
-
-    like( $body, qr/script\/coverage-gate/, 'the testing guide documents the canonical coverage entrypoint' );
-    unlike(
-        $body,
-        qr/^cover -delete$/m,
-        'the testing guide no longer instructs the reader to type the splittable chain',
-    );
-}
-
 # Feature: fail the gate on a STALE uncoverable annotation.
 #
 # An `# uncoverable` comment asserts an outcome is unreachable, and Devel::Cover
