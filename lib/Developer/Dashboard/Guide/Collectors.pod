@@ -207,6 +207,20 @@ Example collector definitions:
     ]
   }
 
+The smallest useful config is the standalone example that ships as
+F<examples/config.json>: one collector that prints a line every minute.
+
+  {
+    "collectors": [
+      {
+        "command": "printf 'example collector output\\n'",
+        "cwd": "home",
+        "interval": 60,
+        "name": "example.collector"
+      }
+    ]
+  }
+
 Collector concurrency defaults are explicit:
 
 =over 4
