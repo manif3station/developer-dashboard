@@ -320,7 +320,7 @@ parsing its output itself.
     # A bareword method starts a LAZY chain. Nothing runs until the chain is
     # terminated with a call - the trailing ->().
     my $out = d2->doctor->();                # shells to `d2 doctor`
-    my $lst = d2->collector->list->();       # shells to `d2 collector.list`
+    my $lst = d2->collector->list->();       # shells to `d2 collector list`
 
     # Un-terminated, a chain is inert and says so if you print it:
     print d2->collector->list;               # "d2 proxy: collector.list"
@@ -336,7 +336,7 @@ parsing its output itself.
     # complete pairs, so it passes through unchanged as a positional
     # argument instead - Perl cannot itself tell ('a' => 'b') apart from
     # ('a', 'b') at runtime, so arity is the only question this can answer.
-    my $del = d2->path->del('myalias')->(); # shells to `d2 path.del myalias`
+    my $del = d2->path->del('myalias')->(); # shells to `d2 path del myalias`
 
 C<d2()> (exported by L<Developer::Dashboard>) memoizes one handle per working
 directory, so repeated calls from the same directory reuse the same
@@ -359,7 +359,7 @@ build their own registries directly, unchanged by this module.
     # UNDERSCORES BECOME HYPHENS in every segment, because a Perl method name
     # cannot contain a hyphen and hyphenated commands are the shell's normal
     # spelling. Without the rewrite that half of the CLI is unreachable here.
-    my $out = d2->foo->bar->soemthing_executable->();  # `dashboard foo.bar.soemthing-executable`
+    my $out = d2->foo->bar->soemthing_executable->();  # `dashboard foo bar soemthing-executable`
 
     # The cost of that rewrite: a command genuinely spelled with an underscore
     # cannot be named through the chain. Use run() for those - it is verbatim.
@@ -368,7 +368,7 @@ build their own registries directly, unchanged by this module.
     # Anything else the CLI can do - remember the terminating ->():
     my $version_text = d2->version->();
 
-    # Arbitrary depth, mirroring the CLI's own dotted dispatch:
-    my $out = d2->foo->bar->zzz->();  # `dashboard foo.bar.zzz`
+    # Arbitrary depth, dispatched as separate words like the CLI itself:
+    my $out = d2->foo->bar->zzz->();  # `dashboard foo bar zzz`
 
 =cut
