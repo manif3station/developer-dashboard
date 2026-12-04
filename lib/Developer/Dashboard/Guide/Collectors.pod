@@ -207,8 +207,8 @@ Example collector definitions:
     ]
   }
 
-The smallest useful config is the standalone example that ships as
-F<examples/config.json>: one collector that prints a line every minute.
+The smallest useful config is this standalone example: one collector
+that prints a line every minute.
 
   {
     "collectors": [
