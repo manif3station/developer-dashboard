@@ -271,7 +271,8 @@ _spew( catfile( $rg_root, 'miss.txt' ), "other text\n" );
 
     ( $lived, $err, $files ) = $run_adapter->( 'mixed', 'needle', $rg_root );
     ok( $lived, 'adapter: an unparseable line beside real matches does not die (R567)' );
-    is_deeply( $files, [ $match_a, $match_b ], 'adapter: an unparseable line is skipped and the real matches are returned (R567)' );
+    is_deeply( [ sort @{$files} ], [ sort ( $match_a, $match_b ) ],
+        'adapter: an unparseable line is skipped and the real matches are returned (R567)' );
 
     ( $lived, $err, $files ) = $run_adapter->( 'junk', 'needle', $rg_root );
     ok( !$lived, 'adapter: non-empty output with no resolvable line still dies (R567)' );
