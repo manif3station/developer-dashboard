@@ -3439,11 +3439,18 @@ sub _replace_path_via_powershell {
 # _cleanup_web_files()
 # Removes persisted web pid and state files.
 # Input: none.
-# Output: true value.
+# Output: true value. A file that cannot be removed is reported by a
+#         warning naming it, and the cleanup carries on with the next
+#         file (item 44, Option B): a stale file left behind must never
+#         be silent, and a failed removal must never abort the stop or
+#         start that called the cleanup.
 sub _cleanup_web_files {
     my ($self) = @_;
-    $self->{files}->remove('web_pid');
-    $self->{files}->remove('web_state');
+    for my $name (qw(web_pid web_state)) {
+        next if defined $self->{files}->remove($name);
+        my $file = $self->{files}->resolve_file($name);
+        warn "Unable to remove $file: the file could not be deleted\n";
+    }
     return 1;
 }
 

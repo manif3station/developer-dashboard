@@ -284,12 +284,16 @@ sub touch {
 # remove($name)
 # Deletes a resolved file if it exists.
 # Input: logical file name.
-# Output: removed file path string.
+# Output: removed file path string, or undef when the file exists and
+#         its unlink fails. An absent file is a success and returns
+#         the path. Never dies on an unlink failure (item 44, Option B):
+#         the caller decides what a failed removal means.
 sub remove {
     my ( $self, $name ) = @_;
     my $file = $self->resolve_file($name);
-    unlink $file if -e $file;
-    return $file;
+    return $file if !-e $file;
+    return $file if unlink $file;
+    return undef;
 }
 
 # prompt_log()
