@@ -1905,10 +1905,10 @@ sub _apply_file_mode {
 # Output: directory path string.
 sub _apply_dir_mode_degrading {
     my ( $self, $path ) = @_;
+    _load_platform_helpers();
     my $ok = eval { $self->_apply_dir_mode($path); 1 };
     return $path if $ok;
     my $error = $@;
-    _load_platform_helpers();
     die $error if !is_real_windows();
     chomp $error;
     warn "Warning: folder could not be locked to owner-only: $path ($error)\n";
