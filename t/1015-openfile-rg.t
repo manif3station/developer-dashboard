@@ -49,6 +49,30 @@ if ( grep { $_ eq '--help' } @ARGV ) {
 }
 my ( $pattern, $target ) = @ARGV[ $#ARGV - 1, $#ARGV ];
 exit 1 if !defined $pattern || !defined $target;
+if ( defined $ENV{FAKE_RG_EMIT} ) {
+    # R567 emit modes: canned output shapes for the adapter-level
+    # pins, all exiting 0 like a successful rg run.
+    my $mode = $ENV{FAKE_RG_EMIT};
+    if ( $mode eq 'empty' ) {
+        exit 0;
+    }
+    if ( $mode eq 'blank' ) {
+        print "\n\n";
+        exit 0;
+    }
+    if ( $mode eq 'binary' ) {
+        print "$target: binary file matches\n";
+        exit 0;
+    }
+    if ( $mode eq 'junk' ) {
+        print "totally unparseable line\n";
+        exit 0;
+    }
+    if ( $mode eq 'mixed' ) {
+        print "totally unparseable line\n";
+        # fall through to the normal search for the real matches
+    }
+}
 my $with_filename = grep { $_ eq '--with-filename' } @ARGV;
 my @files;
 if ( -f $target ) {
@@ -209,6 +233,49 @@ _spew( catfile( $rg_root, 'miss.txt' ), "other text\n" );
     like( $editor_error, qr/^EDITOR EXECUTED/, 'd2 of rg on one file reaches the editor launch (R552)' );
     is_deeply( \@editor_command, [ 'vim', '-p', $match_b ],
         'd2 of rg on one file opens that file in the editor (R552)' );
+}
+
+# R567 (Q review 6186501460 on PR 140, re-ruled by Ryan on the
+# evidence): the adapter's parse contract for exit-0 output. Empty or
+# blank-only output returns an empty list with no death (a labelled
+# regression guard for Q's scenario as stated - on this Perl the
+# empty-output death does not reproduce, because split of an empty
+# string yields an empty list). A "<path>: binary file matches" line
+# naming an existing file counts as a match for that file. Any other
+# unresolvable line is skipped, not fatal. But when the output was
+# non-empty and not one line resolved to a file, the adapter still
+# dies with the existing "Unable to identify file in rg output"
+# message - the diagnostic survives a total parse failure.
+{
+    require Developer::Dashboard::CLI::OpenFileRg;
+    my $run_adapter = sub {
+        my ( $mode, @args ) = @_;
+        local $ENV{FAKE_RG_EMIT} = $mode;
+        my @files;
+        my $lived = eval { @files = Developer::Dashboard::CLI::OpenFileRg::rg_matching_files( args => \@args ); 1 };
+        my $err   = $@;
+        return ( $lived, $err, \@files );
+    };
+
+    my ( $lived, $err, $files ) = $run_adapter->( 'empty', 'needle', $rg_root );
+    ok( $lived, 'adapter: exit-0 with empty output does not die (R567 guard)' );
+    is_deeply( $files, [], 'adapter: exit-0 with empty output returns an empty list (R567 guard)' );
+
+    ( $lived, $err, $files ) = $run_adapter->( 'blank', 'needle', $rg_root );
+    ok( $lived, 'adapter: exit-0 with only blank lines does not die (R567)' );
+    is_deeply( $files, [], 'adapter: exit-0 with only blank lines returns an empty list (R567)' );
+
+    ( $lived, $err, $files ) = $run_adapter->( 'binary', 'needle', $match_a );
+    ok( $lived, 'adapter: a binary-file-matches line does not die (R567)' );
+    is_deeply( $files, [$match_a], 'adapter: a binary-file-matches line counts as a match for that file (R567)' );
+
+    ( $lived, $err, $files ) = $run_adapter->( 'mixed', 'needle', $rg_root );
+    ok( $lived, 'adapter: an unparseable line beside real matches does not die (R567)' );
+    is_deeply( $files, [ $match_a, $match_b ], 'adapter: an unparseable line is skipped and the real matches are returned (R567)' );
+
+    ( $lived, $err, $files ) = $run_adapter->( 'junk', 'needle', $rg_root );
+    ok( !$lived, 'adapter: non-empty output with no resolvable line still dies (R567)' );
+    like( $err, qr/^Unable to identify file in rg output/, 'adapter: the total-parse-failure death keeps the existing message (R567)' );
 }
 
 # No rg binary anywhere on PATH: there is no native fallback for rg
