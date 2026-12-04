@@ -30,14 +30,16 @@ use Developer::Dashboard;
 #      early nor late
 #   C1 to C7 the channel semantics (capacities, blocking at the
 #      bounds, send order, close behaviour)
-#   X1 to X3 select - pinned as the gap it is (see its block)
+#   X1 to X4 select, on the confirmed shape (descriptors, into,
+#      default, exported like go)
 #   W1 to W3 the wait mechanism (W2 is pinned by the G4 block)
 #   H1 and H3 the shared-variable story (H2 is a design question
 #      for Michael to rule on, not a test, and is not pinned)
 # The R589 classification established that the current engine
 # dispatches the callbacks one at a time on the main thread, so
-# G2, G3, G4, G5 and the C2 handover fail on it; the rest pin
-# behaviour the design must preserve.
+# G2, G3, G4, G5 and the C2 handover fail on it, and every X test
+# fails because no select exists yet; the rest pin behaviour the
+# design must preserve.
 #
 # Callbacks record observations to files (numbers, drawn sleeps,
 # timestamps) instead of printing: prints from parallel workers
@@ -441,17 +443,118 @@ is( channel(3)->capacity, 3, 'C1: channel(N) is buffered at capacity N' );
     is( $woke, 2, 'C7: close wakes every routine waiting in receive' );
 }
 
-# --- X1 to X3: select - the named gap ----------------------------------
-# Our side has no select: nothing exported waits on several channels
-# at once. This test pins the gap as it stands - it asserts the
-# absence, and the day the design answers X1 to X3 it fails, which
-# is the signal to replace it with the behavioural pins (first
-# ready wins; no fixed bias between ready cases; a non-blocking
-# default form). Until then X2 and X3 cannot be pinned at all:
-# there is no API to write them against.
-ok( !Developer::Dashboard::GoRoutine->can('select'),
-    'X1: GAP - no select equivalent exists yet; the design must answer X1 to X3'
-);
+# --- X1 to X4: select ---------------------------------------------------
+# The confirmed shape (specification, as ruled): select() takes case
+# descriptors and returns the index of the case that fired; a receive
+# case delivers its value through the descriptor's into reference as
+# part of the select itself; a default descriptor makes it
+# non-blocking, returning at once with a distinguished result (not a
+# case index); and select is exported by use Developer::Dashboard
+# alone, like go and channel. While no select exists, each X test
+# fails under its own requirement name - a can() guard, not a
+# compile death. The calls go through the coderef can() returns:
+# a bare select(...) call would compile against CORE::select's
+# prototype while the export does not exist and die at compile
+# time, taking the whole file with it.
+my $select_fn  = __PACKAGE__->can('select');
+my $has_select = $select_fn && $select_fn != \&CORE::select;
+if ($has_select) {
+
+    # X4: the bare name in this package, imported by
+    # use Developer::Dashboard with no list, is the export - which
+    # every call below also demonstrates by using it.
+    ok( $has_select,
+        'X4: select is available after use Developer::Dashboard alone' );
+
+    # X1: blocked until one is ready, then the first ready proceeds.
+    {
+        my $chan_a = channel();
+        my $chan_b = channel();
+        go sub {
+            sleep 1;
+            $chan_b->send('for-b');
+            exit;
+        };
+        my ( $got_a, $got_b );
+        my $t0    = time();
+        my $fired = $select_fn->(
+            { recv => $chan_a, into => \$got_a },
+            { recv => $chan_b, into => \$got_b },
+        );
+        my $elapsed = time() - $t0;
+        is( $fired, 1, 'X1: select proceeds with the first case that becomes ready' );
+        is( $got_b, 'for-b', 'X1: the fired receive delivers its value through into' );
+        cmp_ok( $elapsed, '>=', 0.8,
+            'X1: select blocked until a case became ready' );
+        wait_all;
+    }
+
+    # X1, send case: a select whose send case is the ready one fires
+    # it and the value lands in the channel.
+    {
+        my $empty = channel();
+        my $room  = channel(1);
+        my $got;
+        my $fired = $select_fn->(
+            { recv => $empty, into => \$got },
+            { send => [ $room, 'sent-by-select' ] },
+        );
+        is( $fired, 1, 'X1: a ready send case fires like a receive case' );
+        is( scalar $room->receive, 'sent-by-select',
+            'X1: the fired send delivers its value to the channel' );
+    }
+
+    # X2: several ready together - no fixed bias. Both channels are
+    # refilled before every call; over 40 calls each case must fire
+    # a fair share. A fixed-bias choice fires one case 40 times.
+    {
+        my $chan_a = channel(1);
+        my $chan_b = channel(1);
+        my %counts;
+        foreach ( 1 .. 40 ) {
+            $chan_a->send('a');
+            $chan_b->send('b');
+            my ( $got_a, $got_b );
+            my $fired = $select_fn->(
+                { recv => $chan_a, into => \$got_a },
+                { recv => $chan_b, into => \$got_b },
+            );
+            $counts{$fired}++;
+            # Drain whichever case did not fire, to refill cleanly.
+            if ( $fired == 0 ) { my $drain = $chan_b->receive; }
+            else              { my $drain = $chan_a->receive; }
+        }
+        ok( $counts{0} >= 5 && $counts{1} >= 5,
+            "X2: no fixed bias between ready cases (case 0 fired $counts{0} of 40, case 1 fired $counts{1})"
+        );
+    }
+
+    # X3: the default form proceeds at once when nothing is ready,
+    # with a distinguished result that is not a case index.
+    {
+        my $chan_a = channel();
+        my $chan_b = channel();
+        my ( $got_a, $got_b );
+        my $t0    = time();
+        my $fired = $select_fn->(
+            { recv => $chan_a, into => \$got_a },
+            { recv => $chan_b, into => \$got_b },
+            { default => 1 },
+        );
+        my $elapsed = time() - $t0;
+        ok( ( !defined $fired || $fired < 0 ) && $elapsed < 0.3,
+            'X3: the default form returns at once, with a distinguished result' );
+    }
+}
+else {
+    ok( 0, 'X4: select is available after use Developer::Dashboard alone' );
+    ok( 0, 'X1: select proceeds with the first case that becomes ready' );
+    ok( 0, 'X1: the fired receive delivers its value through into' );
+    ok( 0, 'X1: select blocked until a case became ready' );
+    ok( 0, 'X1: a ready send case fires like a receive case' );
+    ok( 0, 'X2: no fixed bias between ready cases' );
+    ok( 0, 'X3: the default form returns at once, with a distinguished result' );
+}
 
 # --- W1: wait_all waits for every routine started before it ------------
 {
@@ -631,12 +734,10 @@ longest single sleep.
 
 On the sequential engine this file fails at G2, G3, G4, G5 and the
 C2 handover (a channel meeting frozen behind an unrelated sleep),
-and passes at G1, G6, G7, G8, the rest of the C list, the X1 gap
-marker, the W list and H1 and H3. Once go() is genuinely parallel
-it passes in full, and it must keep passing on every leg. The X1
-test is the one deliberate exception to "passes in full": it
-asserts the absence of select, so it fails the day the design
-answers X1 to X3, which is the signal to replace it with the
-behavioural select pins.
+and every X test fails because no select exists yet. It passes at
+G1, G6, G7, G8, the rest of the C list, the W list and H1 and H3.
+Once go() is genuinely parallel and select is built to the
+confirmed shape, it passes in full, and it must keep passing on
+every leg.
 
 =cut
