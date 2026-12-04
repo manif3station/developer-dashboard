@@ -203,4 +203,70 @@ fields into match sets, with the standard month and weekday names.
 Match a parsed expression, or a raw expression, against the current
 local minute. A missing or malformed expression never matches.
 
+=head1 PURPOSE
+
+Parses five-field crontab expressions into per-field match sets and
+matches them against the wall clock, as pure functions with no
+state. It is the one cron parser and matcher for collector
+schedules, shared by the firing loop and the indicator sync.
+
+=head1 WHY IT EXISTS
+
+Extracted from lib/Developer/Dashboard/CollectorRunner.pm (in the
+DD-947 forwarder pattern, itself part of DD-641's oversized-module
+finding): the parser cluster was confirmed to have zero dependency
+on CollectorRunner's instance state before the move. The move was
+needed because IndicatorStore must answer the display question -
+is this cron collector inside its running window now - with the
+same parser the firing loop uses. A second parser in
+IndicatorStore would drift from the firing one; a shared module
+cannot. CollectorRunner keeps thin one-line forwarders at every
+original call site, so nothing outside this module changed, and
+the firing de-duplication (the per-minute last_cron_slot state)
+stays in CollectorRunner, because it belongs to firing, not to
+matching.
+
+=head1 WHEN TO USE
+
+Use this module directly (as plain function calls, no object)
+whenever a cron expression needs parsing or matching: the firing
+decision in CollectorRunner, the paused-indicator window question
+in IndicatorStore, and any future schedule display. Do not copy
+the parser elsewhere and do not add firing state here.
+
+=head1 HOW TO USE
+
+Call C<parse_cron_expression($expr)> to validate an expression and
+expand it into its five match sets; it returns the fields array
+reference and an empty error string, or undef and a visible
+validation message, so a malformed expression is rejected loudly
+instead of becoming an every-second schedule. Call
+C<cron_expression_matches_now($expr)> for the whole question in one
+step - parse plus match against the current local minute - or keep
+the parsed fields and call C<cron_fields_match_now($fields)> when
+matching repeatedly. The remaining functions are the parser's own
+building blocks: C<parse_cron_field> expands one field,
+C<cron_value> resolves a number or name, C<cron_wday_normalize>
+aliases weekday 7 to 0 in lists, and C<cron_match> matches one
+field specification against one value.
+
+=head1 WHAT USES IT
+
+lib/Developer/Dashboard/CollectorRunner.pm's forwarder functions
+and its C<_cron_due> firing check, lib/Developer/Dashboard/
+IndicatorStore.pm's sync plan for the cron paused indicator, and
+the cron coverage tests (t/103, t/11, t/14, t/53, t/1018).
+
+=head1 EXAMPLES
+
+Example 1:
+
+  my ( $fields, $error ) = Developer::Dashboard::CronSchedule::parse_cron_expression('0 9 * * MON');
+  die $error if $error;
+  my $inside = Developer::Dashboard::CronSchedule::cron_fields_match_now($fields);
+
+Example 2:
+
+  my $paused_outside = !Developer::Dashboard::CronSchedule::cron_expression_matches_now( $job->{cron} );
+
 =cut
