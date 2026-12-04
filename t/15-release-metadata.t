@@ -14,6 +14,7 @@ use JSON::XS ();
 use Test::More;
 use version ();
 use Archive::Tar;
+use Developer::Dashboard::CLI::Help ();
 
 plan skip_all => 'source-tree release metadata/citation gate; installed tarballs omit checkout-only files'
     if !-e '.git';
@@ -1023,6 +1024,233 @@ unlike(
     'main module product manual avoids brittle private-module POD links and stays self-contained, the Guide pods aside',
 );
 
+# R497 (item 38): the documentation standard as standing rules, so a future
+# change cannot drift from it silently. Rule 1: every shipped module and
+# helper carries a distinct, non-stock NAME abstract. Rule 2: every image
+# referenced from any POD file exists in docs/images/ at the path its
+# reference names, carries alt text (the caption carrier, per Michael's
+# ruling), and has its source beside it. Rule 3: a built-in command or a
+# public option named in the code must appear in the manual set, with a
+# shrink-only known-missing register for the pre-existing gaps.
+
+# The stock patterns are data: when a documentation phase names a line it
+# removes as stock, the pattern joins this list and any file still carrying
+# it fails. Seeded with the pure-filler template - an abstract that says
+# nothing beyond "module for the Developer Dashboard".
+my @STOCK_ABSTRACT_PATTERNS = (
+    qr/\A(?:perl\s+)?(?:module|helper|utility|utilities)\s+for\s+(?:the\s+)?(?:developer\s+dashboard|d2)\z/i,
+    qr/\Aprivate built-in command wrapper for Developer Dashboard\z/,
+    qr/\Aprivate open-file helper for Developer Dashboard\z/,
+);
+
+# The known-non-distinct register: share/private-cli helpers that still
+# carry a shared stock abstract. Phase 2 (PR #130) burned the original 20
+# entries down; what remains is listed here. An entry is valid only while
+# the file's abstract is unchanged and still shared, so the register can
+# only shrink as each helper gets its own abstract.
+my %KNOWN_NON_DISTINCT_ABSTRACT = (
+    'share/private-cli/of' => 'private open-file helper for Developer Dashboard',
+    'share/private-cli/open-file' => 'private open-file helper for Developer Dashboard',
+);
+
+my %abstract_owner;
+my %abstract_by_path;
+my @shipped_doc_paths = _shipped_perl_doc_paths();
+for my $path (@shipped_doc_paths) {
+    my $abstract = _name_abstract( _extract_pod( _slurp($path) ) );
+    $abstract_by_path{$path} = $abstract;
+    # The owner tally governs the distinctness check, which registered
+    # files never face - so registered paths stay out of the tally and
+    # the count reflects only the unregistered population (R537).
+    $abstract_owner{$abstract}++
+        if defined $abstract && $abstract ne ''
+        && !exists $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) };
+}
+for my $path (@shipped_doc_paths) {
+    my $abstract = $abstract_by_path{$path};
+    ok( defined $abstract && $abstract ne '', "$path carries a NAME abstract" )
+        or diag( "$path: " . _name_abstract_problem( _extract_pod( _slurp($path) ) ) );
+    next if !defined $abstract || $abstract eq '';
+    if ( exists $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) } ) {
+        ok(
+            $abstract eq $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) },
+            "$path NAME abstract is a registered shared stock abstract (register must shrink)",
+        );
+        next;
+    }
+    ok( $abstract_owner{$abstract} == 1, "$path NAME abstract is distinct" )
+        or diag "abstract shared by $abstract_owner{$abstract} files: $abstract";
+    for my $pattern (@STOCK_ABSTRACT_PATTERNS) {
+        unlike( $abstract, $pattern, "$path NAME abstract is not a stock line" );
+    }
+}
+for my $key ( sort keys %KNOWN_NON_DISTINCT_ABSTRACT ) {
+    my ($path) = grep { _tracked_key($_) eq $key } @shipped_doc_paths;
+    ok( defined $path, "known-non-distinct entry '$key' still names a shipped file (register must shrink)" );
+}
+
+# Rule 2. A reference is an img tag or a docs/images/ path named in the POD.
+# Michael's ruling: alt text alone satisfies the standard - the alt text is
+# the caption carrier (R506, collapsed to a single check by R520), so a
+# reference with missing or empty alt fails the one alt text check; a bare
+# path reference carries no alt text and fails it, by design.
+my @image_references;
+for my $path ( _perl_doc_paths(), _guide_pod_paths() ) {
+    my $pod = $path =~ /\.pod\z/ ? _slurp($path) : _extract_pod( _slurp($path) );
+    for my $ref ( _pod_image_references($pod) ) {
+        push @image_references, { %{$ref}, from => $path };
+    }
+}
+
+# Population guard: the extractor must find a reference in a known string,
+# so an empty real population cannot pass silently because extraction broke.
+# The extractor has two paths - the img-tag path and the bare docs/images/
+# prose path - and each is guarded separately (R521), so one path breaking
+# cannot hide behind the other still working. A count alone cannot tell the
+# paths apart (a broken img-tag path still yields one reference, found by
+# the bare path with no alt text), so the img-tag guard also asserts the
+# alt text, which only the img-tag path captures.
+my @img_guard_refs = _pod_image_references('<img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/guard.png" alt="guard" title="guard caption">');
+is(
+    scalar(@img_guard_refs),
+    1,
+    'image reference extractor finds a known img-tag reference (population guard)',
+);
+is(
+    $img_guard_refs[0]{alt} // '',
+    'guard',
+    'and reads its alt text, which only the img-tag path captures (population guard)',
+);
+is(
+    scalar( _pod_image_references('The flow is drawn in docs/images/guard-bare.png beside the text.') ),
+    1,
+    'image reference extractor finds a known bare-path reference (population guard)',
+);
+
+for my $ref ( sort { $a->{file} cmp $b->{file} || $a->{from} cmp $b->{from} } @image_references ) {
+    my $file = $ref->{file};
+    ok( -e _repo_path( 'docs', 'images', $file ), "referenced image docs/images/$file exists (referenced from $ref->{from})" );
+    # Michael's ruling: alt text alone satisfies the standard.
+    ok( defined $ref->{alt} && $ref->{alt} ne '', "docs/images/$file reference carries alt text (the caption, per Michael's ruling) (referenced from $ref->{from})" );
+    my ($stem) = $file =~ /\A(.+)\.[^.]+\z/;
+    # The source conventions, as the visuals programme actually keeps them
+    # (R505): a screenshot's session text sits beside it as <stem>-session.txt,
+    # a diagram's draw script lives at script/draw-<stem>.py, and a bare
+    # <stem>.<ext> beside the image still counts. Anything else is source-less
+    # and fails, so the widened matcher keeps its bite.
+    my @sources = grep { -e $_ } (
+        ( map { _repo_path( 'docs', 'images', "$stem.$_" ) } qw(txt md pl py sh) ),
+        _repo_path( 'docs', 'images', "$stem-session.txt" ),
+        _repo_path( 'script', "draw-$stem.py" ),
+    );
+    ok( scalar(@sources) >= 1, "docs/images/$file has its source beside it (session text or draw script)" );
+}
+
+# Rule 3. The code side is the CLI::Help registry itself: command_names,
+# actions_for and the rendered help text carry every built-in command path
+# and every public option the code names. The module is loaded with the use
+# declarations at the top of this file (R523), so a load failure is a
+# compile-time error, never a die mid-test-stream.
+my %registry_path;
+my %registry_option;
+for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
+    $registry_path{$command} = 1;
+    for my $action ( Developer::Dashboard::CLI::Help::actions_for($command) ) {
+        $registry_path{"$command $action"} = 1;
+    }
+    my $help = Developer::Dashboard::CLI::Help::help_text($command);
+    while ( $help =~ /(--[A-Za-z][A-Za-z0-9_-]*)/g ) {
+        $registry_option{$1} = 1;
+    }
+}
+
+# The known-missing register: pre-existing manual gaps, triaged by hand at
+# R497. An entry fails the moment it stops being missing or stops existing
+# in the registry, so the register can only shrink and never goes stale.
+my @KNOWN_MISSING_PATHS = (
+    'ask',
+    'auth list-users',
+    'collector inspect',
+    'collector job',
+    'collector start',
+    'collector write-result',
+    'config show',
+    'decode',
+    'encode',
+    'file locate',
+    'indicator refresh-core',
+    'indicator set',
+    'page source',
+    'page urls',
+    'path cdr',
+    'path complete-cdr',
+    'path locate',
+    'shell powershell',
+    'shell pwsh',
+    'upgrade',
+);
+
+my @KNOWN_MISSING_OPTIONS = (
+    '--claude',
+    '--codex',
+    '--color',
+    '--copilot',
+    '--cwd',
+    '--docker',
+    '--docs',
+    '--endit',
+    '--file',
+    '--gemini',
+    '--indicator',
+    '--max-age',
+    '--model',
+    '--new',
+    '--no-color',
+    '--no-dry-run',
+    '--no-edit',
+    '--no-fix',
+    '--no-foreground',
+    '--no-memory',
+    '--no-no-indicators',
+    '--no-online',
+    '--no-print',
+    '--no-ssl',
+    '--nova',
+    '--online',
+    '--output',
+    '--reset',
+    '--width',
+);
+
+my %known_missing_path   = map { $_ => 1 } @KNOWN_MISSING_PATHS;
+my %known_missing_option = map { $_ => 1 } @KNOWN_MISSING_OPTIONS;
+
+for my $path ( sort keys %registry_path ) {
+    next if $known_missing_path{$path};
+    ok( _manual_documents_path( $manual, $path ), "manual documents the built-in command path '$path'" );
+}
+for my $path (@KNOWN_MISSING_PATHS) {
+    ok(
+        exists $registry_path{$path} && !_manual_documents_path( $manual, $path ),
+        "known-missing command path '$path' is still missing and still in the registry (register must shrink)",
+    );
+}
+# The option match is a full token, never a prefix (R522 assessment, R526
+# widening): the lookahead rejects a following character from the whole
+# token alphabet - letters of either case, digits, hyphen, underscore - so
+# --no-edit does not match the manual's --no-editor, and --output does not
+# match --outputFoo.
+for my $option ( sort keys %registry_option ) {
+    next if $known_missing_option{$option};
+    ok( $manual =~ /\Q$option\E(?![A-Za-z0-9_-])/, "manual documents the public option '$option'" );
+}
+for my $option (@KNOWN_MISSING_OPTIONS) {
+    ok(
+        exists $registry_option{$option} && $manual !~ /\Q$option\E(?![A-Za-z0-9_-])/,
+        "known-missing option '$option' is still missing and still in the registry (register must shrink)",
+    );
+}
+
 for my $path ( _perl_doc_paths() ) {
     my $content = _slurp($path);
     like( $content, qr/^__END__$/m, "$path keeps Perl POD after __END__" );
@@ -1048,7 +1276,7 @@ my @forbidden_full_pod_boilerplate = (
     qr/That example is only a quick load check\./,
 );
 
-for my $path ( _shipped_perl_doc_paths() ) {
+for my $path (@shipped_doc_paths) {
     my $content = _slurp($path);
     for my $pattern (@forbidden_full_pod_boilerplate) {
         unlike( $content, $pattern, "$path no longer uses the generic FULL-POD-DOC boilerplate" );
@@ -1212,7 +1440,7 @@ sub _perl_doc_paths {
         _repo_path('updates'),
         _repo_path('integration'),
     );
-    push @paths, grep { -f $_ } (
+    push @paths, grep { -f $_ && $tracked_repo_paths{ _tracked_key($_) } } (
         _repo_path('app.psgi'),
         _repo_path('bin', 'd2'),
     );
@@ -1260,6 +1488,86 @@ sub _guide_pod_paths {
         $root,
     );
     return sort @paths;
+}
+
+# Purpose: extract the NAME abstract (the text after "Module::Name - ") from
+# extracted POD, joining a wrapped abstract onto one line.
+# Input: POD text. Output: the abstract, or undef when the NAME section does
+# not carry one in the standard form.
+sub _name_abstract {
+    my ($pod) = @_;
+    my $body = _section_body( $pod, 'NAME' );
+    return undef if !defined $body || $body eq '';
+    $body =~ s/\A\s+//;
+    my ($paragraph) = split /\n\s*\n/, $body;
+    return undef if !defined $paragraph;
+    $paragraph =~ s/\A\s+//;
+    $paragraph =~ s/\s*\n\s*/ /g;
+    $paragraph =~ s/\s+\z//;
+    return $1 if $paragraph =~ /^.+?\s+-\s+(.+)$/;
+    return undef;
+}
+
+# _name_abstract_problem($pod)
+# Names why _name_abstract found no abstract, for the failure diagnostic
+# (R536): the undef modes - no NAME paragraph at all, and a paragraph with
+# no separator - must be distinguishable in the test output.
+# Input: POD text.
+# Output: a short problem string.
+sub _name_abstract_problem {
+    my ($pod) = @_;
+    return undef if defined _name_abstract($pod);
+    my $body = _section_body( $pod, 'NAME' );
+    return 'no NAME paragraph' if !defined $body || $body eq '';
+    $body =~ s/\A\s+//;
+    my ($paragraph) = split /\n\s*\n/, $body;
+    return 'no NAME paragraph' if !defined $paragraph || $paragraph eq '';
+    return 'NAME paragraph carries no " - " separator';
+}
+
+# Purpose: find image references in POD text - img tags and docs/images/
+# paths named in prose or links.
+# Input: POD text. Output: list of hashrefs with file (the docs/images/
+# basename), alt and title (from the img tag when the reference is one).
+sub _pod_image_references {
+    my ($pod) = @_;
+    my @refs;
+    my @img_spans;
+    while ( $pod =~ /<img\s+((?:[^>"']|"[^"]*"|'[^']*')+)>/gi ) {
+        push @img_spans, [ $-[0], $+[0] ];
+        my $attrs = $1;
+        next if $attrs !~ /docs\/images\/([A-Za-z0-9._-]+\.(?:png|jpe?g|svg|gif))/i;
+        my $file = $1;
+        my ($alt)   = $attrs =~ /alt="([^"]*)"/;
+        my ($title) = $attrs =~ /title="([^"]*)"/;
+        push @refs, { file => $file, alt => $alt, title => $title };
+    }
+    while ( $pod =~ /docs\/images\/([A-Za-z0-9._-]+\.(?:png|jpe?g|svg|gif))/gi ) {
+        my $file  = $1;
+        my $start = $-[0];
+        # A bare-path hit inside an img tag's own span is that tag's src,
+        # already returned by the img loop above - not a second reference.
+        # Every other hit is a reference of its own (R536): references are
+        # kept per occurrence, never deduplicated by filename, so a second
+        # reference to an image is checked like the first.
+        next if grep { $start >= $_->[0] && $start < $_->[1] } @img_spans;
+        push @refs, { file => $file, alt => undef, title => undef };
+    }
+    return @refs;
+}
+
+# Purpose: decide whether the manual set documents a built-in command path -
+# in its "d2 <path>" form, or, for an action path, as the bare phrase.
+# Input: manual corpus text, command path. Output: true or false.
+sub _manual_documents_path {
+    my ( $manual, $path ) = @_;
+    return 1 if $manual =~ /\bd2\s+\Q$path\E\b/;
+    return 1 if $path =~ / / && $manual =~ /\b\Q$path\E\b/;
+    # A single-token path counts only in its "d2 <cmd>" form (R522
+    # assessment): the bare words are ordinary prose in the manual - "ask"
+    # is a verb, "decode" and "encode" appear for the page subcommands -
+    # so a bare-word match would pass commands the manual never documents.
+    return 0;
 }
 
 # Purpose: list every document whose test citations must resolve - markdown
@@ -1327,7 +1635,7 @@ sub _unresolved_test_citations {
 
 sub _shipped_perl_doc_paths {
     my @paths;
-    push @paths, grep { -f $_ } (
+    push @paths, grep { -f $_ && $tracked_repo_paths{ _tracked_key($_) } } (
         _repo_path('app.psgi'),
         _repo_path('bin', 'd2'),
     );
@@ -1339,6 +1647,12 @@ sub _shipped_perl_doc_paths {
                 no_chdir => 1,
                 wanted   => sub {
                     return if !-f $_;
+                    # Same tracked filter as _perl_doc_paths (R523): an
+                    # untracked on-disk file is not shipped documentation,
+                    # and sweeping it in would fail rule 1 on files the
+                    # distribution does not carry - or silently satisfy
+                    # the register with a file that is not really there.
+                    return if !$tracked_repo_paths{ _tracked_key($File::Find::name) };
                     return if $_ =~ m{/OLD_CODE/};
                     return if $_ !~ /\.(?:pm|pl)\z/ && $_ !~ m{/share/private-cli/[^/]+\z};
                     push @paths, $File::Find::name;
