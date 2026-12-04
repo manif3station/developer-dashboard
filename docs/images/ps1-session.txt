@@ -1,3 +1,0 @@
-$ d2 ps1
-(2026-12-03 23:11:20) [Home: /home/hatch/d2demo-home]
-> 

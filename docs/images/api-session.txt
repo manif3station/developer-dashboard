@@ -1,9 +1,0 @@
-$ d2 api add --key demo-bot --secret demo-secret --route /ajax/health
-Key       Secret                                                            Route       
---------  ----------------------------------------------------------------  ------------
-demo-bot  cd577fe2561ebff23505db0bb006300c7cdecbd46bc0e03c449afafaca2c25bf  /ajax/health
-
-$ d2 api ls
-Key       Secret                                                            Route       
---------  ----------------------------------------------------------------  ------------
-demo-bot  cd577fe2561ebff23505db0bb006300c7cdecbd46bc0e03c449afafaca2c25bf  /ajax/health
