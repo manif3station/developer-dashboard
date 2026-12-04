@@ -31,8 +31,6 @@ use Test::More;
 
 my $GATE = File::Spec->catfile( $FindBin::Bin, File::Spec->updir, 'script', 'coverage-gate' );
 
-plan skip_all => "coverage gate not found at $GATE" if !-f $GATE;
-
 # Devel::Cover is an optional development tool, not a declared runtime dependency.
 # Without it the gate takes a different and correct path - it reports that
 # Devel::Cover::DB::IO could not be loaded - so this file's subject cannot be
@@ -42,8 +40,16 @@ plan skip_all => "coverage gate not found at $GATE" if !-f $GATE;
 # reader which assertions were unmet and which were never attempted. Gated by
 # t/170-optional-tooling-skips.t, because CI carries Devel::Cover and would never
 # notice this guard being removed.
+# This guard runs FIRST, before the gate-presence guard below: a tree can lack
+# both at once (a release tarball ships no script/coverage-gate, and a minimal
+# host has no Devel::Cover), and the skip reason must name Devel::Cover
+# whenever it is the missing piece, because that is the gap a reader can act
+# on. The gate-presence guard runs second and names the gate when
+# Devel::Cover is present but the gate itself is not.
 plan skip_all => 'Devel::Cover is not installed, so the coverage gate cannot be exercised'
   if !eval { require Devel::Cover::DB::IO; 1 };
+
+plan skip_all => "coverage gate not found at $GATE" if !-f $GATE;
 
 plan tests => 9;
 
