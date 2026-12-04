@@ -14,6 +14,7 @@ use JSON::XS ();
 use Test::More;
 use version ();
 use Archive::Tar;
+use Developer::Dashboard::CLI::Help ();
 
 plan skip_all => 'source-tree release metadata/citation gate; installed tarballs omit checkout-only files'
     if !-e '.git';
@@ -1141,8 +1142,9 @@ for my $file ( sort keys %image_reference ) {
 
 # Rule 3. The code side is the CLI::Help registry itself: command_names,
 # actions_for and the rendered help text carry every built-in command path
-# and every public option the code names.
-require Developer::Dashboard::CLI::Help;
+# and every public option the code names. The module is loaded with the use
+# declarations at the top of this file (R523), so a load failure is a
+# compile-time error, never a die mid-test-stream.
 my %registry_path;
 my %registry_option;
 for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
@@ -1611,6 +1613,12 @@ sub _shipped_perl_doc_paths {
                 no_chdir => 1,
                 wanted   => sub {
                     return if !-f $_;
+                    # Same tracked filter as _perl_doc_paths (R523): an
+                    # untracked on-disk file is not shipped documentation,
+                    # and sweeping it in would fail rule 1 on files the
+                    # distribution does not carry - or silently satisfy
+                    # the register with a file that is not really there.
+                    return if !$tracked_repo_paths{ _tracked_key($File::Find::name) };
                     return if $_ =~ m{/OLD_CODE/};
                     return if $_ !~ /\.(?:pm|pl)\z/ && $_ !~ m{/share/private-cli/[^/]+\z};
                     push @paths, $File::Find::name;
