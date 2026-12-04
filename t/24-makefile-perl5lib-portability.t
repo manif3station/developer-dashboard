@@ -14,7 +14,7 @@ use Test::More;
 
 my $repo_root = File::Spec->rel2abs( File::Spec->catdir( File::Spec->curdir ) );
 my $source_makefile_pl = File::Spec->catfile( $repo_root, 'Makefile.PL' );
-my $source_xs = File::Spec->catfile( $repo_root, 'HtmlEscape.xs' );
+my $source_xs = File::Spec->catfile( $repo_root, 'xlib', 'HtmlEscape.xs' );
 my $source_version = File::Spec->catfile( $repo_root, 'lib', 'Developer', 'Dashboard', 'Version.pm' );
 my $fixture = tempdir( CLEANUP => 1 );
 my $home = File::Spec->catdir( $fixture, 'absolute-home' );

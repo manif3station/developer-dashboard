@@ -17,8 +17,8 @@ use Developer::Dashboard::GoRoutine;
 # here, so the assertion targets the call form, perl_clone(, which would
 # be a real use of the interpreter-cloning API.
 my @engine_files = (
-    File::Spec->catfile( $FindBin::Bin, '..', 'GoRoutine012.xs' ),
-    File::Spec->catfile( $FindBin::Bin, '..', 'GoRoutineEvent.h' ),
+    File::Spec->catfile( $FindBin::Bin, '..', 'xlib', 'GoRoutine012.xs' ),
+    File::Spec->catfile( $FindBin::Bin, '..', 'xlib', 'GoRoutineEvent.h' ),
 );
 for my $engine_file (@engine_files) {
     open my $engine_fh, '<', $engine_file
