@@ -895,6 +895,86 @@ else {
     is( $parent_still, 'sam', 'K7: the shadowing set leaves the parent value untouched' );
 }
 
+# --- K8 to K13: the rest of section 5D (R630 at the full price) --------
+{
+    eval { context( todo => 'ktodo' ) };
+    my $err = eval { context( err => 'ktodo' ) };
+    ok( !defined $err, 'K8: a TODO context behaves as background - never done' );
+    my $missing = eval { context( get => 'ktodo', 'user' ) };
+    ok( !defined $missing, 'K8: a TODO context carries no values' );
+}
+{
+    eval { context( with_cancel_cause => 'kcause', parent => 'kroot' ) };
+    eval { context( cancel => 'kcause', cause => 'db gone' ) };
+    my $cause = eval { context( cause => 'kcause' ) };
+    is( $cause, 'db gone', 'K9: the cancellation cause reads back on the context' );
+    my $err = eval { context( err => 'kcause' ) };
+    is( $err, 'cancelled', 'K9: a caused cancel still reports err cancelled' );
+    eval { context( with_cancel => 'kplain', parent => 'kroot' ) };
+    eval { context( cancel => 'kplain' ) };
+    my $plain_cause = eval { context( cause => 'kplain' ) };
+    ok( defined $plain_cause,
+        'K9: a plain cancel carries the plain cancellation reason as its cause' );
+}
+{
+    eval { context( cancel => 'kjob' ) };
+    my $err = eval { context( err => 'kjob' ) };
+    is( $err, 'cancelled',
+        'K10: cancelling twice is idempotent - the second cancel changes nothing' );
+}
+{
+    eval { context( with_timeout => 'kearly', parent => 'kroot', seconds => 30 ) };
+    eval { context( with_timeout => 'klate',  parent => 'kearly', seconds => 60 ) };
+    my ( $parent_dl, $parent_has ) = eval { context( deadline => 'kearly' ) };
+    my ( $child_dl,  $child_has )  = eval { context( deadline => 'klate' ) };
+    ok( $child_has, 'K11: a derived context under a deadline reports a deadline' );
+    ok( defined $child_dl && defined $parent_dl && abs( $child_dl - $parent_dl ) < 2,
+        'K11: the reported deadline is the earlier of the parents - the parent wins' );
+    eval { context( with_deadline => 'kpast', parent => 'kroot', at => time() - 1 ) };
+    my $past_err = eval { context( err => 'kpast' ) };
+    is( $past_err, 'deadline', 'K11: a deadline in the past cancels at once' );
+}
+{
+    eval { context( set => 'kroot', tenant => 'acme' ) };
+    eval { context( with_cancel => 'kdoomed', parent => 'kroot' ) };
+    eval { context( without_cancel => 'ksafe', parent => 'kdoomed' ) };
+    eval { context( cancel => 'kdoomed' ) };
+    my $err = eval { context( err => 'ksafe' ) };
+    ok( !defined $err,
+        'K12: without_cancel - the derived context is not done when its parent cancels' );
+    my $value = eval { context( get => 'ksafe', 'tenant' ) };
+    is( $value, 'acme', 'K12: without_cancel keeps the parent chain values' );
+    my ( $dl, $has ) = eval { context( deadline => 'ksafe' ) };
+    ok( !$has, 'K12: without_cancel carries no deadline' );
+}
+{
+    eval { context( with_cancel => 'kafter', parent => 'kroot' ) };
+    eval {
+        context(
+            after => 'kafter',
+            sub { _record( 'k-after.txt', 'ran' ); }
+        );
+    };
+    eval { context( cancel => 'kafter' ) };
+    wait_all;
+    _spin(0.3);
+    ok( defined _read_record('k-after.txt'),
+        'K13: after runs its code when the context is done' );
+    eval { context( with_cancel => 'kstopped', parent => 'kroot' ) };
+    my $stop = eval {
+        context(
+            after => 'kstopped',
+            sub { _record( 'k-after-stopped.txt', 'ran' ); }
+        );
+    };
+    if ( ref $stop eq 'CODE' ) { $stop->(); }
+    eval { context( cancel => 'kstopped' ) };
+    wait_all;
+    _spin(0.3);
+    ok( !defined _read_record('k-after-stopped.txt'),
+        'K13: calling the stop handle before the context is done prevents the run' );
+}
+
 # --- W3: a routine started after wait_all returned is not its concern --
 {
     go sub {
