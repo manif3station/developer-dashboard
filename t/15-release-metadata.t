@@ -1059,7 +1059,12 @@ my @shipped_doc_paths = _shipped_perl_doc_paths();
 for my $path (@shipped_doc_paths) {
     my $abstract = _name_abstract( _extract_pod( _slurp($path) ) );
     $abstract_by_path{$path} = $abstract;
-    $abstract_owner{$abstract}++ if defined $abstract && $abstract ne '';
+    # The owner tally governs the distinctness check, which registered
+    # files never face - so registered paths stay out of the tally and
+    # the count reflects only the unregistered population (R537).
+    $abstract_owner{$abstract}++
+        if defined $abstract && $abstract ne ''
+        && !exists $KNOWN_NON_DISTINCT_ABSTRACT{ _tracked_key($path) };
 }
 for my $path (@shipped_doc_paths) {
     my $abstract = $abstract_by_path{$path};
@@ -1154,7 +1159,7 @@ for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
         $registry_path{"$command $action"} = 1;
     }
     my $help = Developer::Dashboard::CLI::Help::help_text($command);
-    while ( $help =~ /(--[a-z][a-z0-9]*(?:-[a-z0-9]+)*)/g ) {
+    while ( $help =~ /(--[A-Za-z][A-Za-z0-9_-]*)/g ) {
         $registry_option{$1} = 1;
     }
 }
@@ -1511,8 +1516,7 @@ sub _name_abstract {
 # Output: a short problem string.
 sub _name_abstract_problem {
     my ($pod) = @_;
-    my $abstract = _name_abstract($pod);
-    return 'NAME abstract is empty' if defined $abstract;
+    return undef if defined _name_abstract($pod);
     my $body = _section_body( $pod, 'NAME' );
     return 'no NAME paragraph' if !defined $body || $body eq '';
     $body =~ s/\A\s+//;
