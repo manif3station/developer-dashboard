@@ -1096,10 +1096,27 @@ for my $path ( _perl_doc_paths(), _guide_pod_paths() ) {
 
 # Population guard: the extractor must find a reference in a known string,
 # so an empty real population cannot pass silently because extraction broke.
+# The extractor has two paths - the img-tag path and the bare docs/images/
+# prose path - and each is guarded separately (R521), so one path breaking
+# cannot hide behind the other still working. A count alone cannot tell the
+# paths apart (a broken img-tag path still yields one reference, found by
+# the bare path with no alt text), so the img-tag guard also asserts the
+# alt text, which only the img-tag path captures.
+my @img_guard_refs = _pod_image_references('<img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/guard.png" alt="guard" title="guard caption">');
 is(
-    scalar( _pod_image_references('<img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/guard.png" alt="guard" title="guard caption">') ),
+    scalar(@img_guard_refs),
     1,
-    'image reference extractor finds a known reference (population guard)',
+    'image reference extractor finds a known img-tag reference (population guard)',
+);
+is(
+    $img_guard_refs[0]{alt} // '',
+    'guard',
+    'and reads its alt text, which only the img-tag path captures (population guard)',
+);
+is(
+    scalar( _pod_image_references('The flow is drawn in docs/images/guard-bare.png beside the text.') ),
+    1,
+    'image reference extractor finds a known bare-path reference (population guard)',
 );
 
 for my $file ( sort keys %image_reference ) {
