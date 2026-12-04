@@ -12,7 +12,6 @@ import os
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/runtime-lifecycle.png"
 REG = "DejaVuSans.ttf"
 BOLD = "DejaVuSans-Bold.ttf"
 
@@ -47,6 +46,7 @@ def main():
     global REG, BOLD
     REG = find_font(REG)
     BOLD = find_font(BOLD)
+    OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/runtime-lifecycle.png"
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
     f_title = ImageFont.truetype(BOLD, 34)
