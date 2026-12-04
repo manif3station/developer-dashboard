@@ -71,8 +71,6 @@ my @doc_paths = grep {
     _repo_path('CONTRIBUTING.md'),
     _repo_path('CONTRIBUTING.pod'),
     _repo_path('SECURITY.pod'),
-    _repo_path('SOFTWARE_SPEC.md'),
-    _repo_path('TEST_PLAN.md'),
     _repo_path( 'doc', 'architecture.md' ),
     _repo_path( 'doc', 'command-suggestions.md' ),
     _repo_path( 'doc', 'docker-cli.md' ),
@@ -518,13 +516,9 @@ my @operator_local_files = qw(
     FIX.md
     FIXED_BUGS.md
     MISTAKE.md
-    SCORECARD_ACTIONS.md
     SECURITY_CHECKS.md
     SKILL.md
     SKILLS.md
-    SOFTWARE_SPEC.md
-    TEST_PLAN.md
-    TEST_PLAN_RESULTS.md
 );
 {
     my $dist = _slurp( _repo_path('dist.ini') );
