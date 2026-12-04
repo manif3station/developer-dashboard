@@ -8,11 +8,39 @@ runner executing it on its interval, the store keeping the latest
 result, and the two places the result shows up - the browser pages and
 the shell prompt. Regenerate the PNG by running this script.
 """
+import os
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+REG = "DejaVuSans.ttf"
+BOLD = "DejaVuSans-Bold.ttf"
+
+FONT_DIRS = [
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/dejavu-sans-fonts",
+    "/usr/local/share/fonts",
+    "/Library/Fonts",
+    os.path.expanduser("~/Library/Fonts"),
+    "/opt/local/share/fonts/dejavu",
+    "/Applications/LibreOffice.app/Contents/Resources/fonts/truetype",
+    "C:\\Windows\\Fonts",
+]
+
+def find_font(filename):
+    tried = []
+    override = os.environ.get("D2_FONT_DIR")
+    dirs = ([override] if override else []) + FONT_DIRS
+    for directory in dirs:
+        path = os.path.join(directory, filename)
+        tried.append(path)
+        if os.path.exists(path):
+            return path
+    raise SystemExit(
+        "no usable font found for " + filename + "; tried: "
+        + ", ".join(tried)
+        + ". Set D2_FONT_DIR to a directory holding the DejaVu fonts.")
+
 
 W, H = 1240, 560
 BG = (250, 250, 248)
@@ -25,6 +53,9 @@ SUB = (90, 98, 108)
 OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/images/collector-flow.png"
 
 def main():
+    global REG, BOLD
+    REG = find_font(REG)
+    BOLD = find_font(BOLD)
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     title = ImageFont.truetype(BOLD, 34)
