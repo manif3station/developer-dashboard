@@ -1,5 +1,0 @@
-$ prove -l t/37-pod-syntax.t 2>&1 | tail -4
-t/37-pod-syntax.t .. ok
-All tests successful.
-Files=1, Tests=476,  4 wallclock secs ( 0.09 usr  0.02 sys +  1.89 cusr  0.10 csys =  2.10 CPU)
-Result: PASS

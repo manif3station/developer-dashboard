@@ -1,9 +1,0 @@
-$ d2 page new reading-list "Reading List" | d2 page save reading-list
-/home/hatch/d2demo-home/.developer-dashboard/dashboards/reading-list
-
-$ d2 page list
-[
-   "project-context",
-   "reading-list",
-   "system-status"
-]
