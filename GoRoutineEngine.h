@@ -794,6 +794,7 @@ typedef struct eng_routine {
     eng_thread_t          thread;
     PerlInterpreter      *interp;
     int                   joined;
+    int                   finished;
     struct eng_routine   *next;
 } eng_routine_t;
 
@@ -844,6 +845,17 @@ static void *eng_worker_entry(void *arg)
         }
         perl_free(interp);
     }
+    /* Mark this routine finished: wait_all services the dispatch
+     * while routines are active and joins only once none are, so
+     * finished must be distinct from joined. */
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    {
+        eng_routine_t *rec;
+        for (rec = eng_routines; rec; rec = rec->next) {
+            if (rec->interp == interp) { rec->finished = 1; break; }
+        }
+    }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
 #ifdef _WIN32
     return 0;
 #else
@@ -877,6 +889,7 @@ static int eng_go(pTHX)
     }
     rec->interp = clone;
     rec->joined = 0;
+    rec->finished = 0;
 #ifdef _WIN32
     rec->thread = CreateThread(NULL, 0, eng_worker_entry, clone, 0, NULL);
 #else
@@ -916,6 +929,22 @@ static long eng_join_all(pTHX)
         }
     }
     return joined;
+}
+
+/* eng_active: how many engine threads have started and not yet
+ * finished (callback and teardown complete). Distinct from
+ * eng_running, which counts unjoined threads. */
+static long eng_active(pTHX)
+{
+    eng_routine_t *rec;
+    long n = 0;
+    if (!eng_main_interp || aTHX != eng_main_interp) return 0;
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    for (rec = eng_routines; rec; rec = rec->next) {
+        if (!rec->finished) n++;
+    }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    return n;
 }
 
 /* eng_running: how many engine threads are still unjoined. */

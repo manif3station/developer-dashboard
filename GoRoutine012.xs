@@ -289,6 +289,15 @@ _eng_running()
   OUTPUT:
     RETVAL
 
+# _eng_active()
+# How many engine threads have started and not yet finished.
+IV
+_eng_active()
+  CODE:
+    RETVAL = eng_active(aTHX);
+  OUTPUT:
+    RETVAL
+
 # _eng_chan_try_send(name, bytes)
 # The non-blocking send choose() fires with: ENG_OK when the
 # value was queued, ENG_WOULD_BLOCK when it cannot complete now,

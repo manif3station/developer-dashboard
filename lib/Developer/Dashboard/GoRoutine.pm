@@ -754,6 +754,13 @@ sub pump {
 # callback) is not waited for either, or it would wait for itself.
 sub wait_all {
     return if $_ENG_WORKER;
+    # Service the dispatch while engine routines are outstanding:
+    # an engine routine can be blocked on a channel that only a
+    # triggered (timer) routine on this thread will close, so
+    # joining first would park the one thread that can release it.
+    while ( _eng_active() > 0 ) {
+        pump(0.005);
+    }
     while (1) {
         _eng_join_all();
         my @pending = grep { $_->{state} eq 'pending' && !$_->{repeating} }
@@ -835,10 +842,23 @@ sub _channel_send {
         . "belongs to a context's done channel"
         if $name =~ /:done\z/;
     my $bytes = Storable::freeze( \$value );
-    my $rc    = _eng_chan_send( $name, $bytes );
-    die "send on closed channel" if $rc == -1;
-    die "channel() send failed for channel '$name'" if $rc != 0;
-    return;
+    if ($_ENG_WORKER) {
+        my $rc = _eng_chan_send( $name, $bytes );
+        die "send on closed channel" if $rc == -1;
+        die "channel() send failed for channel '$name'" if $rc != 0;
+        return;
+    }
+    # On the main interpreter a blocking wait must service the
+    # dispatch while it waits (the wait-composition contract): the
+    # receiver that frees a slot, or the close that ends the wait,
+    # can belong to a triggered routine only this thread can run.
+    while (1) {
+        my $rc = _eng_chan_try_send( $name, $bytes );
+        return if $rc == 0;
+        die "send on closed channel" if $rc == -1;
+        die "channel() send failed for channel '$name'" if $rc != -4;
+        pump(0.005);
+    }
 }
 
 # _channel_receive_raw($name)
@@ -848,11 +868,42 @@ sub _channel_send {
 sub _channel_receive_raw {
     my ($name) = @_;
     die "channel(receive) needs a channel name" unless defined $name;
-    my ( $rc, $bytes ) = _eng_chan_receive($name);
-    die "channel() receive failed for channel '$name'" if $rc != 0;
-    return ( 0, undef ) unless defined $bytes;
-    my $ref = Storable::thaw($bytes);
-    return ( 1, $$ref );
+    if ($_ENG_WORKER) {
+        my ( $rc, $bytes ) = _eng_chan_receive($name);
+        die "channel() receive failed for channel '$name'" if $rc != 0;
+        return ( 0, undef ) unless defined $bytes;
+        my $ref = Storable::thaw($bytes);
+        return ( 1, $$ref );
+    }
+    # Main interpreter: the wait-composition loop, as in send.
+    # The receive stands as a waiting receiver while it waits, so
+    # a rendezvous sender can hand its value into the queue (the
+    # blocking form's registration, which the try form omits).
+    _eng_chan_recv_waiter( $name, 1 );
+    my $result;
+    my $ok = eval {
+        while (1) {
+            my ( $rc, $bytes ) = _eng_chan_try_receive($name);
+            die "channel() receive failed for channel '$name'"
+                if $rc != 0 && $rc != -4;
+            if ( $rc == 0 ) {
+                if ( defined $bytes ) {
+                    my $ref = Storable::thaw($bytes);
+                    $result = [ 1, $$ref ];
+                }
+                else {
+                    $result = [ 0, undef ];
+                }
+                last;
+            }
+            pump(0.005);
+        }
+        1;
+    };
+    my $err = $@;
+    _eng_chan_recv_waiter( $name, -1 );
+    die $err if !$ok;
+    return @$result;
 }
 
 # _channel_receive($name)
@@ -985,6 +1036,10 @@ sub choose {
             }
             my $case = $work[ $wait_turn++ % scalar(@work) ];
             _eng_chan_wait_change( $case->{name}, $case->{gen} // 0, 5 );
+            # Service the dispatch while choosing (a no-op in a
+            # worker interpreter): the case that wakes this choose
+            # can belong to a triggered routine on this thread.
+            pump(0);
         }
         1;
     };
@@ -1174,9 +1229,19 @@ sub waitgroup {
         return $count;
     }
     if ( $verb eq 'wait' ) {
-        my $rc = _eng_wg_wait($name);
-        die "waitgroup(wait) failed for counter '$name'" if $rc != 0;
-        return;
+        if ($_ENG_WORKER) {
+            my $rc = _eng_wg_wait($name);
+            die "waitgroup(wait) failed for counter '$name'" if $rc != 0;
+            return;
+        }
+        # Main interpreter: the wait-composition loop - the last
+        # done can belong to a triggered routine on this thread.
+        while (1) {
+            my ( $rc, $count ) = _eng_wg_add( $name, 0 );
+            die "waitgroup(wait) failed for counter '$name'" if $rc != 0;
+            return if $count <= 0;
+            pump(0.005);
+        }
     }
     die "waitgroup() unknown verb '$verb'";
 }
