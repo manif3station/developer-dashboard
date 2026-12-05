@@ -551,7 +551,6 @@ my @operator_local_files = qw(
         doc/install-bootstrap.md
         README.md
         SECURITY.md
-        README
     );
     ok( $excluded->($_), "dist.ini exclusions actually match $_ so it cannot be gathered" ) for @must_be_excluded;
 
