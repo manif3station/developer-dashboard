@@ -46,6 +46,11 @@ on 'test' => sub {
     # Windows CI explicitly installs Devel::Cover and fails if unavailable.
     # This keeps the production dependency tree independent of instrumentation.
     requires 'Devel::Cover' if $^O ne 'MSWin32';
+    # R647: the channel type pins (t/1019) exercise a live database
+    # handle crossing a channel, so DBI and DBD::SQLite are test
+    # requirements, not optional develop recommendations.
+    requires 'DBI';
+    requires 'DBD::SQLite';
     requires 'Test::Harness', '3.48';
     requires 'TAP::Harness::Env', '3.29';
     requires 'CPAN::Audit';
