@@ -82,7 +82,7 @@ static eng_chan_t *eng_channels = NULL;
 static eng_mutex_t eng_registry_mutex;
 static int         eng_registry_ready = 0;
 
-static void eng_ensure_registry(pTHX)
+static void eng_ensure_registry(void)
 {
     if (!eng_registry_ready) {
         ENG_MUTEX_INIT(&eng_registry_mutex);
@@ -92,10 +92,10 @@ static void eng_ensure_registry(pTHX)
 
 /* Find the channel for a name, creating it on first use. The
  * returned channel is NOT locked; callers lock its own mutex. */
-static eng_chan_t *eng_chan_find(pTHX_ const char *name)
+static eng_chan_t *eng_chan_find(const char *name)
 {
     eng_chan_t *ch;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     for (ch = eng_channels; ch; ch = ch->next) {
         if (strcmp(ch->name, name) == 0) {
@@ -131,7 +131,7 @@ static eng_chan_t *eng_chan_find(pTHX_ const char *name)
  * receiver is waiting, then hands over through the queue head. */
 static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     eng_blob_t *blob;
     if (!ch) return ENG_NOMEM;
     blob = (eng_blob_t *)malloc(sizeof(eng_blob_t));
@@ -172,7 +172,7 @@ static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
  * undef). The caller frees *out_data. */
 static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out_len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     for (;;) {
@@ -207,7 +207,7 @@ static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out
  * blocked senders re-check against the new number at once. */
 static int eng_chan_slot(pTHX_ const char *name, long slot)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     ch->slot = slot;
@@ -220,9 +220,9 @@ static int eng_chan_slot(pTHX_ const char *name, long slot)
 /* eng_chan_close: close the channel and wake every waiter.
  * Receivers drain what is queued and then take the undef rule;
  * senders waiting or arriving later take ENG_CLOSED_SEND. */
-static int eng_chan_close(pTHX_ const char *name)
+static int eng_chan_close(const char *name)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     if (ch->closed) {
@@ -246,7 +246,7 @@ static void eng_chan_snapshot(pTHX_ const char *name,
                               long *waiting_senders,
                               long *slot)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) {
         *qlen = 0; *closed = 0; *gen = 0;
         *waiting_receivers = 0; *waiting_senders = 0; *slot = 0;
@@ -270,7 +270,7 @@ static void eng_chan_snapshot(pTHX_ const char *name,
 static int eng_chan_wait_change(pTHX_ const char *name,
                                 unsigned long gen, long timeout_ms)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     int changed;
     if (!ch) return 0;
     ENG_MUTEX_LOCK(&ch->mutex);
@@ -299,7 +299,7 @@ static int eng_chan_wait_change(pTHX_ const char *name,
 
 static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     eng_blob_t *blob;
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
@@ -330,7 +330,7 @@ static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t le
 
 static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t *out_len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     if (ch->qlen > 0) {
@@ -363,7 +363,7 @@ static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t 
  * the choose, exactly as it would for a blocked receive. */
 static void eng_chan_recv_waiter(pTHX_ const char *name, long delta)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX_ name);
+    eng_chan_t *ch = eng_chan_find(name);
     if (!ch) return;
     ENG_MUTEX_LOCK(&ch->mutex);
     ch->waiting_receivers += delta;
@@ -394,7 +394,7 @@ static eng_wg_t *eng_waitgroups = NULL;
 static eng_wg_t *eng_wg_find(pTHX_ const char *name)
 {
     eng_wg_t *wg;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     for (wg = eng_waitgroups; wg; wg = wg->next) {
         if (strcmp(wg->name, name) == 0) {
@@ -481,7 +481,7 @@ static long eng_handle_register(pTHX_ int fd, const char *class_name, const char
 {
     eng_handle_t *h;
     int held;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
 #ifdef _WIN32
     held = _dup(fd);
 #else
@@ -534,7 +534,7 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
 {
     eng_handle_t *h;
     int fd;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     h = eng_handle_take(token);
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
@@ -596,7 +596,7 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
 static int eng_handle_drop(pTHX_ long token)
 {
     eng_handle_t *h;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     h = eng_handle_take(token);
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
@@ -615,7 +615,7 @@ static long eng_handle_count(pTHX)
 {
     eng_handle_t *h;
     long n = 0;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     for (h = eng_handles; h; h = h->next) n++;
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
@@ -676,7 +676,7 @@ static double eng_now_epoch(void)
 #endif
 }
 
-static void eng_ctx_ensure(pTHX)
+static void eng_ctx_ensure(void)
 {
     if (!eng_ctx_ready) {
         ENG_MUTEX_INIT(&eng_ctx_mutex);
@@ -756,7 +756,7 @@ static DWORD WINAPI eng_sweeper_entry_win(void *unused)
 }
 #endif
 
-static void eng_sweeper_start(pTHX)
+static void eng_sweeper_start(void)
 {
     if (eng_sweeper_started) return;
     eng_sweeper_started = 1;
@@ -808,7 +808,7 @@ static void *eng_sweeper_entry(void *unused)
                     memcpy(done_name, ctx->name, nl);
                     memcpy(done_name + nl, ":done", 6);
                     ctx->signalled = 1;
-                    eng_chan_close(NULL, done_name);
+                    eng_chan_close(done_name);
                 }
             }
         }
@@ -823,7 +823,7 @@ static int eng_ctx_create(pTHX_ const char *name, const char *parent,
                           int detached, double deadline)
 {
     eng_ctx_t *ctx;
-    eng_ctx_ensure(aTHX);
+    eng_ctx_ensure();
     ENG_MUTEX_LOCK(&eng_ctx_mutex);
     ctx = eng_ctx_get_locked(name);
     if (!ctx) {
@@ -835,7 +835,7 @@ static int eng_ctx_create(pTHX_ const char *name, const char *parent,
     ctx->detached = detached;
     if (deadline > 0) ctx->deadline = deadline;
     ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
-    eng_sweeper_start(aTHX);
+    eng_sweeper_start();
     return ENG_OK;
 }
 
@@ -844,7 +844,7 @@ static int eng_ctx_create(pTHX_ const char *name, const char *parent,
 static int eng_ctx_cancel(pTHX_ const char *name, const char *cause)
 {
     eng_ctx_t *ctx;
-    eng_ctx_ensure(aTHX);
+    eng_ctx_ensure();
     ENG_MUTEX_LOCK(&eng_ctx_mutex);
     ctx = eng_ctx_get_locked(name);
     if (!ctx) {
@@ -870,7 +870,7 @@ static int eng_ctx_err(pTHX_ const char *name, char **cause_out,
     eng_ctx_t *ctx;
     const char *cause = NULL;
     int state;
-    eng_ctx_ensure(aTHX);
+    eng_ctx_ensure();
     *cause_out = NULL;
     ENG_MUTEX_LOCK(&eng_ctx_mutex);
     ctx = eng_ctx_get_locked(name);
@@ -891,7 +891,7 @@ static int eng_ctx_set(pTHX_ const char *name, const char *key,
 {
     eng_ctx_t *ctx;
     eng_kv_t *kv;
-    eng_ctx_ensure(aTHX);
+    eng_ctx_ensure();
     ENG_MUTEX_LOCK(&eng_ctx_mutex);
     ctx = eng_ctx_get_locked(name);
     if (!ctx) {
@@ -931,7 +931,7 @@ static int eng_ctx_get(pTHX_ const char *name, const char *key,
 {
     eng_ctx_t *node;
     int guard = 0;
-    eng_ctx_ensure(aTHX);
+    eng_ctx_ensure();
     ENG_MUTEX_LOCK(&eng_ctx_mutex);
     node = eng_ctx_get_locked(name);
     while (node && guard++ < 10000) {
@@ -972,6 +972,17 @@ typedef struct eng_routine {
 
 static eng_routine_t   *eng_routines = NULL;
 static PerlInterpreter *eng_main_interp = NULL;
+
+/* ENG_ON_MAIN_INTERP: whether the calling interpreter is the one
+ * that started the engine. Under multiplicity it compares the
+ * caller's interpreter against the recorded main one; without
+ * multiplicity there is exactly one interpreter, so it is always
+ * the main one and the test is trivially true. */
+#ifdef MULTIPLICITY
+#define ENG_ON_MAIN_INTERP (eng_main_interp && aTHX == eng_main_interp)
+#else
+#define ENG_ON_MAIN_INTERP 1
+#endif
 
 #ifdef _WIN32
 static DWORD WINAPI eng_worker_entry(void *arg)
@@ -1045,7 +1056,7 @@ static int eng_go(pTHX)
     PerlInterpreter *me = aTHX;
     PerlInterpreter *clone;
     eng_routine_t *rec;
-    eng_ensure_registry(aTHX);
+    eng_ensure_registry();
     if (!eng_main_interp) eng_main_interp = aTHX;
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     clone = perl_clone(me, CLONEf_KEEP_PTR_TABLE | CLONEf_CLONE_HOST);
@@ -1084,7 +1095,7 @@ static long eng_join_all(pTHX)
 {
     eng_routine_t *rec;
     long joined = 0;
-    if (!eng_main_interp || aTHX != eng_main_interp) return 0;
+    if (!ENG_ON_MAIN_INTERP) return 0;
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     rec = eng_routines;
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
@@ -1110,7 +1121,7 @@ static long eng_active(pTHX)
 {
     eng_routine_t *rec;
     long n = 0;
-    if (!eng_main_interp || aTHX != eng_main_interp) return 0;
+    if (!ENG_ON_MAIN_INTERP) return 0;
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     for (rec = eng_routines; rec; rec = rec->next) {
         if (!rec->finished) n++;
@@ -1124,7 +1135,7 @@ static long eng_running(pTHX)
 {
     eng_routine_t *rec;
     long n = 0;
-    if (!eng_main_interp || aTHX != eng_main_interp) return 0;
+    if (!ENG_ON_MAIN_INTERP) return 0;
     for (rec = eng_routines; rec; rec = rec->next) {
         if (!rec->joined) n++;
     }
