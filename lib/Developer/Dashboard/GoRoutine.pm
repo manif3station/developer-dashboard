@@ -299,56 +299,6 @@ sub _matching_delim {
     return;
 }
 
-sub _statement_end {
-    my ($src, $pos) = @_;
-    my %close = ('(' => ')', '[' => ']', '{' => '}');
-    my @stack;
-    my $len = length $src;
-
-    for (my $i = $pos; $i < $len; $i++) {
-        my $ch = substr($src, $i, 1);
-        if (exists $close{$ch}) {
-            push @stack, $close{$ch};
-            next;
-        }
-        if (@stack && $ch eq $stack[-1]) {
-            pop @stack;
-            next;
-        }
-        return $i if $ch eq ';' && !@stack;
-    }
-    return;
-}
-
-sub _variable_refs {
-    my ($text) = @_;
-    my @vars;
-    pos($text) = 0;
-
-    while (1) {
-        $text =~ /\G\s*/gc;
-        last if pos($text) >= length($text);
-
-        $text =~ /\G([\$\@\%]\s*(?:[A-Za-z_]\w*(?:::\w+)*))/gc
-            or die "share() expects simple scalar, array, or hash variables";
-
-        my $v = $1;
-        $v =~ s/\s+//g;
-        push @vars, $v;
-
-        $text =~ /\G\s*/gc;
-        last if pos($text) >= length($text);
-        $text =~ /\G,/gc
-            or die "share() expects a comma-separated variable list";
-    }
-
-    return @vars;
-}
-
-sub _refs_expr {
-    return join(', ', map { '\\' . $_ } @_);
-}
-
 
 sub _rewrite_go_at {
     my ($src, $start) = @_;
