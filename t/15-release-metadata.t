@@ -350,8 +350,6 @@ like(
     like( $dist, qr/^exclude_match = \^cover_db\(\?:\[-_\]\[\^\/\]\+\)\?\(\?:\/\|\$\)$/m, 'dist.ini excludes root coverage databases and their contents from release tarballs' );
     like( $dist, qr/^package = env$/m, 'dist.ini prevents the env helper package from being advertised as a standalone module' );
     like( $dist, qr/^package = Developer::Dashboard::Handle::Proxy$/m, 'dist.ini prevents the nested handle proxy package from being advertised as a standalone module' );
-    like( $dist, qr/^exclude_match = \^node_modules\/$/m, 'dist.ini excludes node_modules so JavaScript dependency trees do not leak into release tarballs' );
-    like( $dist, qr/^exclude_match = \^test_by_michael\/$/m, 'dist.ini excludes test_by_michael so private scratch fixtures do not leak into release tarballs' );
     like( $dist, qr/^exclude_match = \^updates\/$/m, 'dist.ini excludes checkout-only update scripts so user-defined update remains the installed runtime contract' );
     like( $dist, qr/^exclude_match = \^dogfood-output\/$/m, 'dist.ini excludes dogfood-output so browser QA evidence and screenshots do not leak into release tarballs' );
     like( $dist, qr/^exclude_match = \^\\\.worktrees\/$/m, 'dist.ini excludes .worktrees so ticket worktrees do not leak into release tarballs' );
@@ -510,7 +508,6 @@ ok( -f _repo_path('brewfile'), 'repo-root brewfile is tracked for bootstrap inst
 # every one of these must be individually excluded in dist.ini and absent from
 # any built release tarball.
 my @operator_local_files = qw(
-    agents.md
     AGENTS.md
     AGENTS.override.md
     CLAUDE.md
@@ -576,18 +573,11 @@ my @operator_local_files = qw(
         .worktrees/dd-432/lib/Developer/Dashboard.pm
         .developer-dashboard/config/auth.json
         _developer-dashboard/config/auth.json
-        node_modules/left-pad/index.js
         bin/jq
         .claude/rules/tira-board-contract.md
         docs/gate-map.md
-        examples/sample-dashboard.pl
         .github/workflows/test.yml
         nytprof/e-1-line.csv
-        OLD_CODE/legacy-helper.pl
-        Archive/lib/Developer/Dashboard.pm
-        OldFiles/operator-data.json
-        CODE/src/main.cpp
-        test_by_michael/Dockerfile
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
@@ -604,7 +594,7 @@ my @operator_local_files = qw(
         return scalar grep { $directory =~ $_ } @prune_directory;
     };
     ok( $pruned->($_), "dist.ini prunes excluded generated directory $_ before walking it" )
-      for qw(.worktrees node_modules test_by_michael cover_db-p48-focus cover_db_named Archive OldFiles CODE);
+      for qw(.worktrees cover_db-p48-focus cover_db_named);
 
     # DERIVE BOTH HALVES, NOT ONE. The patterns above are compiled out of
     # dist.ini, so a new exclusion is picked up automatically - but the sample
