@@ -21,6 +21,8 @@ our @EXPORT = qw(
     wait_all
     share
     channel
+    choose
+    waitgroup
     spawn
     process_running
     process_exited
@@ -1087,6 +1089,163 @@ sub _channel_close {
     die "close of closed channel" if $rc == -2;
     die "channel() close failed for channel '$name'" if $rc != 0;
     return 1;
+}
+
+# choose(@cases)
+# Go's select in the family shape (Michael's ruling: the function
+# is named choose). Each case is a descriptor: { receive => 'name',
+# into => \$v } or { send => ['name', $value] }, plus at most one
+# { default => 1 }. Blocks until one case can proceed, fires it,
+# and returns its index in the argument list. With a default case
+# and nothing ready, returns -1 at once. When several cases are
+# ready together the choice among them is random, as in Go - no
+# fixed bias. Readiness is read from the registry snapshots and
+# the firing itself uses the engine's non-blocking operations, so
+# a case raced by another receiver or sender simply re-enters the
+# wait instead of blocking the choose.
+sub choose {
+    my @cases = @_;
+    my @work;
+    my $has_default = 0;
+    for my $i ( 0 .. $#cases ) {
+        my $case = $cases[$i];
+        die "choose() cases must be hash references"
+            unless ref $case eq 'HASH';
+        if ( $case->{default} ) {
+            $has_default = 1;
+            next;
+        }
+        if ( defined $case->{receive} ) {
+            die "choose() receive case needs an into scalar reference"
+                unless ref $case->{into} eq 'SCALAR';
+            push @work,
+                { kind => 'receive', name => $case->{receive},
+                  into => $case->{into}, index => $i };
+        }
+        elsif ( defined $case->{send} ) {
+            die "choose() send case must be [name, value]"
+                unless ref $case->{send} eq 'ARRAY'
+                && @{ $case->{send} } == 2;
+            push @work,
+                { kind => 'send', name => $case->{send}[0],
+                  value => $case->{send}[1], index => $i };
+        }
+        else {
+            die "choose() case needs a receive, send or default key";
+        }
+    }
+    return -1 if !@work && $has_default;
+    die "choose() needs at least one case" unless @work;
+
+    my $wait_turn = 0;
+    my $stood     = 0;
+    my $result;
+    my $ok = eval {
+        while (1) {
+            my @ready;
+            for my $case (@work) {
+                my ( $qlen, $closed, $gen, $wr, undef, $slot )
+                    = _eng_chan_snapshot( $case->{name} );
+                $case->{gen} = $gen;
+                if ( $case->{kind} eq 'receive' ) {
+                    push @ready, $case if $qlen > 0 || $closed;
+                }
+                else {
+                    push @ready, $case
+                        if $closed || $qlen < $slot
+                        || ( $qlen == 0 && $wr > 0 );
+                }
+            }
+            if (@ready) {
+                my $case = $ready[ int( rand( scalar @ready ) ) ];
+                if ( $case->{kind} eq 'receive' ) {
+                    my ( $rc, $bytes )
+                        = _eng_chan_try_receive( $case->{name} );
+                    if ( $rc == 0 ) {
+                        ${ $case->{into} }
+                            = defined $bytes
+                            ? ${ Storable::thaw($bytes) }
+                            : undef;
+                        $result = $case->{index};
+                        last;
+                    }
+                }
+                else {
+                    my $bytes = Storable::freeze( \$case->{value} );
+                    my $rc = _eng_chan_try_send( $case->{name}, $bytes );
+                    if ( $rc == 0 ) {
+                        $result = $case->{index};
+                        last;
+                    }
+                    die "send on closed channel" if $rc == -1;
+                }
+                next;
+            }
+            if ($has_default) { $result = -1; last; }
+            # Nothing ready and no default: stand as a waiting
+            # receiver on every receive-case channel, so a
+            # rendezvous sender can hand its value into the queue
+            # and wake this choose, then wait a short beat on one
+            # channel's generation in rotation.
+            if ( !$stood ) {
+                for my $case (@work) {
+                    next unless $case->{kind} eq 'receive';
+                    _eng_chan_recv_waiter( $case->{name}, 1 );
+                }
+                $stood = 1;
+                next;
+            }
+            my $case = $work[ $wait_turn++ % scalar(@work) ];
+            _eng_chan_wait_change( $case->{name}, $case->{gen} // 0, 5 );
+        }
+        1;
+    };
+    my $err = $@;
+    if ($stood) {
+        for my $case (@work) {
+            next unless $case->{kind} eq 'receive';
+            _eng_chan_recv_waiter( $case->{name}, -1 );
+        }
+    }
+    die $err if !$ok;
+    return $result;
+}
+
+# waitgroup(verb => 'name', ...)
+# The WaitGroup shape (section 5C): waitgroup(add => 'name')
+# adds one (or waitgroup(add => 'name', $n) adds n),
+# waitgroup(done => 'name') marks one done, and
+# waitgroup(wait => 'name') blocks while the counter is above
+# zero, returning at once at zero. First use of a name creates
+# the counter, in the C registry like the channels, so routines
+# on engine threads mark done from their own interpreters. A
+# counter driven below zero dies loudly at the call site.
+sub waitgroup {
+    my ( $verb, $name, $n ) = @_;
+    die "waitgroup() needs a verb (add, done or wait)"
+        unless defined $verb;
+    die "waitgroup() needs a counter name" unless defined $name;
+    if ( $verb eq 'add' ) {
+        $n = 1 unless defined $n;
+        die "waitgroup(add) count must be an integer"
+            unless $n =~ /\A-?\d+\z/;
+        my ( $rc, $count ) = _eng_wg_add( $name, 0 + $n );
+        die "waitgroup counter '$name' went below zero" if $rc == -5;
+        die "waitgroup(add) failed for counter '$name'" if $rc != 0;
+        return $count;
+    }
+    if ( $verb eq 'done' ) {
+        my ( $rc, $count ) = _eng_wg_add( $name, -1 );
+        die "waitgroup counter '$name' went below zero" if $rc == -5;
+        die "waitgroup(done) failed for counter '$name'" if $rc != 0;
+        return $count;
+    }
+    if ( $verb eq 'wait' ) {
+        my $rc = _eng_wg_wait($name);
+        die "waitgroup(wait) failed for counter '$name'" if $rc != 0;
+        return;
+    }
+    die "waitgroup() unknown verb '$verb'";
 }
 
 # Shutdown drain. The C atexit drain ran after global destruction, when
