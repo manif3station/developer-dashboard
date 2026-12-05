@@ -209,7 +209,7 @@ sub _slurp {
     );
     like(
         $cve_row // '',
-        qr/cpan-audit-project.*refuses anything else with exit 3/,
+        qr/cpan-audit-project.*refuses anything else with exit 3\b/,
         'gate map documents exit 3 as the refusal status for a non-isolated root'
     );
 }
