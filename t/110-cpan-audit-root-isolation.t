@@ -212,6 +212,11 @@ sub _slurp {
         qr/cpan-audit-project.*refuses anything else with exit 3\b/,
         'gate map documents exit 3 as the refusal status for a non-isolated root'
     );
+    like(
+        $cve_row // '',
+        qr/DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1.*explicit opt-in/,
+        'gate map documents the external-root opt-in variable and what it confirms'
+    );
 }
 
 done_testing();
@@ -270,8 +275,9 @@ in-tree case below is what stops such a change from red-lining CI. The last
 block pins the gate map's CVE FREE row: that it exists, that it sends a
 shared tree to cpan-audit-declared-chain, that it no longer instructs the
 refused invocation, and that it documents exit 3 as the refusal status. The
-opt-in variable is exercised in this file but is not yet named in the gate
-map; when its gate-map wording lands, a pin for it joins the same block.
+opt-in variable is exercised in this file, and the same block pins the
+gate map's naming of it as the explicit opt-in for an isolated root that
+lives outside the checkout.
 
 =head1 HOW TO USE
 
