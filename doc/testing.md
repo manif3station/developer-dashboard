@@ -646,10 +646,15 @@ The release gather rules also exclude local `cover_db` output so a covered
 host run does not contaminate the tarball under test.
 The package standard is one, and the exclusion list in dist.ini and the
 release metadata tests speak to the same standard: what ships on CPAN is
-only what a downloader needs - the test files, the .pl files, the .pm
-files and the POD. Everything else stays out of the tarball, whether or
-not it is in the tree today, and a file that is none of those four kinds
-does not need to be named in an exclusion for that to hold. So the release
+only what CPAN testers and installers need to build, install and test -
+the test files, the .pl files, the .pm files, the POD, and the native
+build sources the XS code needs, the .xs and .c files and their headers
+and companions (.h, .cpp, .hpp, .m, as the language in use requires). The
+ship set is defined by that need, not by a fixed list of extensions:
+whatever the build requires to compile and install ships, and anything
+else does not. Everything else stays out of the tarball, whether or not
+it is in the tree today, and a file that serves none of that need does
+not need to be named in an exclusion for that to hold. So the release
 gather rules must also exclude local scratch and dependency trees such as
 `node_modules/` and `test_by_michael/`. Those paths are source-tree
 implementation details, not distributable runtime assets, so release
