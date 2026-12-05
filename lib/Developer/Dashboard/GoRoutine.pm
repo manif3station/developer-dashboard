@@ -1676,7 +1676,7 @@ parallel routines, channels, or subprocess lifecycle control.
 
 C<go> starts a Perl callback as a routine, and routines run genuinely
 in parallel. The engine is written in C and reached through the XS
-bundle: each finite routine runs on its own engine thread, carrying an
+bundle: each plain routine runs on its own engine thread, carrying an
 interpreter the engine owns, so ten routines that each sleep for up to
 two seconds finish in about the longest single sleep, not the sum of
 the sleeps, and a routine that blocks stalls nothing but itself. No
@@ -2128,15 +2128,18 @@ creates the scope, before the routines that read it start.
 Not exported: call it as C<Developer::Dashboard::GoRoutine::pump>.
 Runs one engine iteration on the main thread: waits for the next
 trigger, then dispatches every main-thread routine that is due.
-Timer work is applied here, including the timers that fire context
-deadlines. Most code never calls C<pump> directly, because
+Timer work for the main-thread routines is applied here, including
+their timeouts. Context deadlines are not pump timers: a context
+past its deadline reads as done from the registry at once, and its
+done channel is closed by the engine itself, whether or not pump
+runs. Most code never calls C<pump> directly, because
 C<wait_all> and the engine's own waiting cover the ordinary cases;
 it is public for event-loop style code and for supervisors that
 interleave routine work with other polling.
 
 Takes: an optional timeout in seconds. With no argument, or an
 undefined one, it waits until the next trigger fires. The wait is
-also bounded by the nearest pending timer, so a context deadline
+also bounded by the nearest pending timer, so a routine timeout
 fires promptly even when the next trigger is far away.
 
 Returns: how many due routines and timers were processed. Zero
