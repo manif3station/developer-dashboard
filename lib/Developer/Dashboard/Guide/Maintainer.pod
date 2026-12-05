@@ -37,7 +37,7 @@ Run the checkout's command line interface:
 
 When documentation changes, regenerate this README from the main POD:
 
-  script/sync-readme-from-pod
+  bin/sync-readme-from-pod
 
 =head1 Testing And Coverage
 
