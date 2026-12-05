@@ -2066,31 +2066,11 @@ send on a closed channel throws an exception. A routine waiting
 on a channel stalls nothing but itself.
 
 What a channel carries is decided by the value's kind. Plain
-data (scalars, references, nested structures, and objects built
-from them) crosses by value: the receiver gets a copy, and
-later changes on either side do not cross. A code reference
-crosses as a snapshot: it is rebuilt at the receiver from its
-deparsed body with the values its closed-over variables held at
-send time, so it runs with those values whatever the sender did
-with the variables afterwards. A snapshot is exact for ordinary
-closures; a code reference with no Perl body (an XSUB) cannot
-cross, and the snapshot machinery reads the closure pad through
-core B, whose layout is specific to the Perl version in use. A
-handle (a filehandle, a glob, a socket) crosses as the same
-open stream: the receiver works on the sender's stream itself,
-with position and connection shared, the sender's handle stays
-open and usable, and a crossed handle materialises exactly
-once. A File::Temp crosses as a stream without its ownership
-class, so receiving one never unlinks the sender's file. A
-database handle crosses as a proxy on the handle that stayed in
-its owning interpreter: each method call is executed by the
-owner, so the receiver works on the sender's connection itself.
-The owner services calls while it waits; a call on a handle
-owned by a worker routine is serviced when that routine next
-waits. Only method calls cross, not attribute access, proxy
-registrations live for the rest of the process, and a call
-chain that would wait on an interpreter already blocked in the
-same chain throws a deadlock exception instead of hanging.
+data crosses by value, a code reference crosses as a snapshot
+taken at send time, a handle crosses as the same open stream,
+and a database handle crosses as a proxy on the handle that
+stayed in its owning interpreter. Each kind has its limits;
+they are set out in full under L</channel>.
 
 C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It waits until no finite
@@ -2276,9 +2256,82 @@ receive an undefined value; a receive on a closed channel that has
 been drained returns an undefined value at once and never waits.
 Closing wakes every routine waiting on the channel.
 
+What a channel carries is decided by the value's kind. Every
+value sent on a channel crosses by the transport described
+here; the kinds are told apart in a fixed order, so a database
+handle is never mistaken for a plain handle.
+
+Plain data - scalars, references, nested structures, and
+objects built from them - crosses by value. The transport
+copies the value node by node, never changing the sender's
+copy, and keeps the value's blessing; shared references and
+cycles keep their identity, so two places that held the same
+reference still hold one shared reference at the receiver.
+Later changes on either side do not cross. A value of a type
+the transport does not carry dies at the send.
+
+A code reference crosses as a snapshot. It is rebuilt at the
+receiver from its deparsed body, with the values its
+closed-over variables held at send time bound in: it runs
+with those values whatever the sender did with the variables
+afterwards. The captured values cross by the same transport,
+so a closure over a handle carries the handle by the handle
+rule below. The sub's own lexicals are not carried. A
+snapshot is exact for ordinary closures, and its limits are
+these: a code reference with no Perl body (an XSUB) cannot
+cross and dies at the send; a code reference that cannot be
+deparsed dies at the send; and the snapshot machinery reads
+the closure pad through core C<B>, whose layout is specific
+to the Perl version in use, so a snapshot is a same-version
+affair. A snapshot that cannot be rebuilt dies at the
+receive.
+
+A handle - a filehandle, a glob, a socket - crosses as the
+same open stream, never a copy of it. The stream's descriptor
+is duplicated into the engine's registry at the send, so the
+stream stays alive even if the sender closes its own handle
+while the value is still queued; the sender's handle itself
+is never closed, moved or touched. Any data the sender has
+buffered is flushed to the descriptor at the send, so the
+receiver sees the stream at the position the sender's handle
+reports; an unseekable stream, such as a socket or a pipe,
+crosses as it stands. The receiver's handle shares the
+stream's position and connection, and carries the sender's
+class where there was one, so a socket crosses as the same
+connection in its own class. A C<File::Temp> is the one
+exception: its stream crosses but its ownership class does
+not, because a second owner would unlink the sender's file
+when it died, so receiving one never unlinks anything. A
+crossed handle materialises exactly once: the registry token
+is consumed by the receive, and a second materialisation of
+the same sent value dies. A handle with no descriptor to
+register cannot cross and dies at the send.
+
+A database handle never crosses itself. It stays in the
+interpreter that opened it, under a registration that lives
+for the rest of the process, and the receiver gets a proxy.
+A method call on the proxy is marshalled back to the owner
+and executed against the live handle, so the receiver works
+on the sender's connection itself; the call's arguments and
+results ride the same transport as any channel value, so a
+C<prepare> through the proxy returns a statement-handle proxy
+in its turn. A database handle received back by its own
+interpreter is the live handle itself, not a proxy. Only
+method calls cross: attribute access does not. The owner
+services calls while it waits, and a call on a handle owned
+by a worker routine is serviced when that routine next waits;
+that wait is the limit of the arrangement. A call chain that
+would wait on an interpreter already blocked in the same
+chain dies as a deadlock instead of hanging.
+
 Throws: a send on a closed channel dies at the call site, as does
 a second close of the same channel, and a negative C<slot> is
-refused.
+refused. The transport adds its own deaths: a send of a value
+the transport cannot carry - an XSUB code reference, a code
+reference that cannot be deparsed, a handle with no descriptor,
+or a value of an unsupported type - dies at the call site, and a
+crossed handle or code snapshot that cannot be materialised or
+rebuilt dies at the receive.
 
 =head2 choose
 
