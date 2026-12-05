@@ -2001,14 +2001,75 @@ addition to the shared handle error above.
 
 =head1 EXAMPLES
 
-Share a counter between a routine and the main program, then wait for the
-routine to finish:
+Run ten routines at the same time. Each sleeps for a random time
+up to two seconds; because they run in parallel, the whole program
+takes about as long as the longest single sleep, not the sum of
+all ten. Lines printed by parallel routines may arrive in any
+order:
 
-  use Developer::Dashboard::GoRoutine qw(go share wait_all);
-  share my $count = 0;
-  go sub { $count++ };
+  use Developer::Dashboard;
+  foreach my $i (1 .. 10) {
+      go sub { sleep rand 2; print "done $i\n" };
+  }
   wait_all();
-  print "count=$count\n";
+
+Pass values from a producer routine to a consumer through a named
+channel. The slot lets the producer run ahead; the close tells the
+consumer the stream is finished, because a receive on a drained,
+closed channel returns an undefined value:
+
+  use Developer::Dashboard;
+  channel(slot => 'lines', 2);
+  go sub {
+      channel(send => 'lines', $_) foreach qw(one two three);
+      channel(close => 'lines');
+  };
+  while (defined(my $line = channel(receive => 'lines'))) {
+      print "$line\n";
+  }
+
+Wait on whichever of two channels is ready first, with C<choose>.
+The fired case delivers its value through its C<into> reference,
+and C<choose> returns the index of the case that fired:
+
+  use Developer::Dashboard;
+  go sub { sleep 1; channel(send => 'slow', 'tock') };
+  my ($fast, $slow);
+  my $fired = choose(
+      { receive => 'fast', into => \$fast },
+      { receive => 'slow', into => \$slow },
+  );
+  print "case $fired fired\n";    # case 1, after about a second
+
+Wait for one set of routines with a C<waitgroup>. Each routine in
+the set marks itself done as it finishes, and the wait returns
+when every one of them has:
+
+  use Developer::Dashboard;
+  waitgroup(add => 'jobs');
+  waitgroup(add => 'jobs');
+  go sub { sleep 1; waitgroup(done => 'jobs') };
+  go sub { sleep 2; waitgroup(done => 'jobs') };
+  waitgroup(wait => 'jobs');
+  print "both finished\n";
+
+Give a routine a context and cancel it. The routine checks its
+context as it works and stops itself when the cancellation lands;
+a routine that never looked would never be forced:
+
+  use Developer::Dashboard;
+  context(background => 'root');
+  context(with_cancel => 'job', parent => 'root');
+  go sub {
+      while (1) {
+          sleep 1;
+          last if defined context(err => 'job');
+      }
+      print "stopped\n";
+  };
+  sleep 3;
+  context(cancel => 'job');
+  wait_all();
 
 Start and collect a child process using literal arguments, without a shell:
 
@@ -2028,16 +2089,6 @@ until it is killed:
   my $ticker = go sub { print "tick\n" }, { every => 1 };
   Developer::Dashboard::GoRoutine::pump(1.5);   # lets the ticker fire
   $ticker->kill;    # a service runs until it is killed
-
-Use a buffered channel so a sender can run ahead of its receiver.
-Two sends fit the buffer at once, so neither blocks:
-
-  use Developer::Dashboard::GoRoutine qw(channel);
-  my $chan = channel(2);
-  $chan->send('first');
-  $chan->send('second');
-  print $chan->receive;    # first
-  print $chan->receive;    # second
 
 Give a routine a timeout. The routine below would fire after a
 minute, but its timeout ends it after a fifth of a second:
