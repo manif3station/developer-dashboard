@@ -744,6 +744,8 @@ sub pump {
         }
     }
 
+    _dbi_service_pending();
+
     return $progress;
 }
 
@@ -852,8 +854,9 @@ sub _channel_slot {
 # (Part B) plugs in through _transport_pack_handle and
 # _transport_unpack_handle when those functions exist; until they
 # do, a handle dies at send with a plain message. Kind 'dbi'
-# (Part C) is detected here and dies at send until the owner
-# proxy lands, so it can never be mistaken for a handle.
+# (Part C) is the owner proxy below: the handle never leaves its
+# interpreter, and the receiver's proxy marshals each method call
+# back to the owner, which services it while it waits.
 # ----------------------------------------------------------------------
 
 sub _transport_marker {
@@ -883,8 +886,9 @@ sub _transport_pack_node {
     return $seen->{$addr} if exists $seen->{$addr};
 
     if ( _transport_is_dbi($node) ) {
-        die "channel transport: a database handle cannot cross yet "
-            . "(the DBI owner proxy is not built)";
+        my $marker = _dbi_register($node);
+        $seen->{$addr} = $marker;
+        return $marker;
     }
     if ( $type eq 'CODE' ) {
         my $marker = _transport_pack_code( $node, $seen );
@@ -998,6 +1002,7 @@ sub _transport_unpack_node {
     {
         my $kind = $node->{kind};
         return _transport_unpack_code($node) if $kind eq 'code';
+        return _dbi_materialise($node)        if $kind eq 'dbi';
         if ( $kind eq 'handle' ) {
             die "channel transport: a crossed handle cannot be "
                 . "materialised in this build"
@@ -1054,6 +1059,128 @@ sub _transport_unpack_code {
     die "channel transport: a crossed code snapshot does not rebuild: $@"
         if $@ || !defined $maker;
     return $maker->( \%vals );
+}
+
+# ----------------------------------------------------------------------
+# The DBI owner proxy (R647 Part C). A database handle's state
+# lives in the interpreter that opened it, so the handle itself
+# never crosses: _dbi_register keeps the live handle in this
+# interpreter's %DBI_OWNED under a token that names its owner,
+# and the receiver materialises a proxy object. A method call on
+# the proxy is marshalled as a request on the token's request
+# channel; the owner executes it against the live handle and
+# answers on the response channel, arguments and results riding
+# the same transport as any channel value (so a prepare through
+# the proxy yields a statement-handle proxy in return). The owner
+# services requests from pump - every main-thread wait pumps
+# after the wait-composition fix - and from its own proxy
+# response waits, which is what lets a routine call back into a
+# handle whose owner is itself blocked waiting for that routine.
+# A call whose owner is already blocked upstream in the same
+# call chain dies loudly as a deadlock instead of hanging: the
+# chain of blocked interpreter ids travels with each request.
+# A handle received back by its own interpreter collapses to the
+# live handle itself. Registrations live for the process; a
+# worker-owned handle is serviced when its owner next waits or
+# proxy-waits, which is the stated limit of this part.
+# ----------------------------------------------------------------------
+
+our %DBI_OWNED;
+our $_DBI_NEXT_TOKEN = 0;
+our $_DBI_CHAIN;
+
+sub _dbi_interp_id {
+    return refaddr( \%DBI_OWNED );
+}
+
+sub _dbi_register {
+    my ($handle) = @_;
+    my $kind  = $handle->isa('DBI::st') ? 'st' : 'db';
+    my $token = _dbi_interp_id() . ':' . ++$_DBI_NEXT_TOKEN;
+    $DBI_OWNED{$token} = { handle => $handle, kind => $kind };
+    channel( slot => "dbi-req-$token", 16 );
+    channel( slot => "dbi-rsp-$token", 16 );
+    return _transport_marker( 'dbi', token => $token, dbkind => $kind );
+}
+
+sub _dbi_materialise {
+    my ($marker) = @_;
+    my $token = $marker->{token};
+    if ( $DBI_OWNED{$token} ) {
+        return $DBI_OWNED{$token}{handle};
+    }
+    return bless { token => $token, kind => $marker->{dbkind} },
+        'Developer::Dashboard::GoRoutine::Transport::DBIProxy';
+}
+
+sub _dbi_service_pending {
+    return unless %DBI_OWNED;
+    for my $token ( keys %DBI_OWNED ) {
+        while (1) {
+            my ( $rc, $bytes ) = _eng_chan_try_receive("dbi-req-$token");
+            last if $rc != 0 || !defined $bytes;
+            my $req = _transport_unpack($bytes);
+            _dbi_serve_one( $token, $req );
+        }
+    }
+    return;
+}
+
+sub _dbi_serve_one {
+    my ( $token, $req ) = @_;
+    my $entry  = $DBI_OWNED{$token} or return;
+    my $handle = $entry->{handle};
+    my $method = $req->{method};
+    my @args   = @{ $req->{args} || [] };
+    local $_DBI_CHAIN = $req->{chain};
+    my @ret;
+    my $err;
+    if ( $req->{wantarray} ) {
+        @ret = eval { $handle->$method(@args) };
+        $err = $@;
+    }
+    elsif ( defined $req->{wantarray} ) {
+        $ret[0] = eval { $handle->$method(@args) };
+        $err = $@;
+    }
+    else {
+        eval { $handle->$method(@args) };
+        $err = $@;
+    }
+    my $rsp = $err
+        ? { ok => 0, err => "$err" }
+        : { ok => 1, ret => \@ret };
+    channel( send => "dbi-rsp-$token", $rsp );
+    return;
+}
+
+sub _dbi_call {
+    my ( $token, $method, $wantarray, @args ) = @_;
+    my @chain = $_DBI_CHAIN ? @$_DBI_CHAIN : ( _dbi_interp_id() );
+    my ($owner) = split /:/, $token;
+    if ( grep { $_ eq $owner } @chain ) {
+        die "channel transport: DBI proxy deadlock - $method on "
+            . "handle $token would wait on an interpreter already "
+            . "blocked in this call chain";
+    }
+    channel( send => "dbi-req-$token",
+        { method => $method, wantarray => $wantarray,
+          args => \@args, chain => \@chain } );
+    while (1) {
+        my ( $rc, $bytes ) = _eng_chan_try_receive("dbi-rsp-$token");
+        if ( $rc == 0 && defined $bytes ) {
+            my $rsp = _transport_unpack($bytes);
+            die $rsp->{err} if !$rsp->{ok};
+            return $wantarray ? @{ $rsp->{ret} } : $rsp->{ret}[0];
+        }
+        _dbi_service_pending();
+        if ($_ENG_WORKER) {
+            Time::HiRes::sleep(0.005);
+        }
+        else {
+            pump(0.005);
+        }
+    }
 }
 
 # _channel_send($name, $value)
@@ -1676,6 +1803,34 @@ sub DESTROY {
 }
 
 package Developer::Dashboard::GoRoutine;
+
+1;
+
+# ----------------------------------------------------------------------
+# The receiver-side DBI proxy object. Every method call is
+# marshalled to the owning interpreter by _dbi_call; the object
+# itself holds nothing but the token and the handle kind.
+# DESTROY is local on purpose: destroying a proxy never touches
+# the owner's live handle.
+# ----------------------------------------------------------------------
+
+package Developer::Dashboard::GoRoutine::Transport::DBIProxy;
+
+use strict;
+use warnings;
+
+our $AUTOLOAD;
+
+sub AUTOLOAD {
+    my $self   = shift;
+    my $method = $AUTOLOAD;
+    $method =~ s/.*:://;
+    return if $method eq 'DESTROY';
+    return Developer::Dashboard::GoRoutine::_dbi_call(
+        $self->{token}, $method, wantarray, @_ );
+}
+
+sub DESTROY { return; }
 
 1;
 
