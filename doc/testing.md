@@ -644,10 +644,17 @@ tree. Its purpose is packaged dependency resolution and installed-runtime
 verification, not rerunning the full tarball test suite a second time.
 The release gather rules also exclude local `cover_db` output so a covered
 host run does not contaminate the tarball under test.
-The release gather rules must also exclude local scratch and dependency trees
-such as `node_modules/` and `test_by_michael/`. Those paths are source-tree
-implementation details, not distributable runtime assets, so release metadata
-must fail before build or release if they are gathered into the tarball.
+The package standard is one, and the exclusion list in dist.ini and the
+release metadata tests speak to the same standard: what ships on CPAN is
+only what a downloader needs - the test files, the .pl files, the .pm
+files and the POD. Everything else stays out of the tarball, whether or
+not it is in the tree today, and a file that is none of those four kinds
+does not need to be named in an exclusion for that to hold. So the release
+gather rules must also exclude local scratch and dependency trees such as
+`node_modules/` and `test_by_michael/`. Those paths are source-tree
+implementation details, not distributable runtime assets, so release
+metadata must fail before build or release if they are gathered into the
+tarball.
 
 The shipped runtime-manager lifecycle checks now also fall back to `/proc`
 socket ownership scans when that prebuilt image does not include `ss`, and
