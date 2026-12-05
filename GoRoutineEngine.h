@@ -467,6 +467,7 @@ typedef struct eng_handle {
     long                token;
     int                 fd;
     char               *class_name;
+    char                mode_hint[4];
     struct eng_handle  *next;
 } eng_handle_t;
 
@@ -476,7 +477,7 @@ static long          eng_next_handle_token = 0;
 #define ENG_NOENT  -6
 #define ENG_IOERR  -7   /* a descriptor operation failed */
 
-static long eng_handle_register(pTHX_ int fd, const char *class_name)
+static long eng_handle_register(pTHX_ int fd, const char *class_name, const char *mode_hint)
 {
     eng_handle_t *h;
     int held;
@@ -498,6 +499,12 @@ static long eng_handle_register(pTHX_ int fd, const char *class_name)
     }
     h->fd = held;
     h->class_name = strdup(class_name ? class_name : "");
+    /* The register-time mode hint (Ryan's ruling): stored, and
+     * used only by the Windows arm of materialise, which has no
+     * descriptor-flag query; POSIX derives the mode and never
+     * reads this. */
+    strncpy(h->mode_hint, mode_hint ? mode_hint : "", sizeof(h->mode_hint) - 1);
+    h->mode_hint[sizeof(h->mode_hint) - 1] = '\0';
     ENG_MUTEX_LOCK(&eng_registry_mutex);
     h->token = ++eng_next_handle_token;
     h->next = eng_handles;
@@ -553,12 +560,14 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
     }
     if (mode_buf && mode_cap) {
         /* The mode is derived from the held descriptor's flags at
-         * this moment, never stored: POSIX reads them with fcntl.
-         * The Windows CRT exposes no public query for a
-         * descriptor's access mode, so the Windows arm reports
-         * read-write; see the note in the XS below. */
+         * this moment on POSIX (fcntl). The Windows CRT exposes
+         * no public query for a descriptor's access mode, so the
+         * Windows arm uses the mode hint stored at register time
+         * (Ryan's ruling), falling back to read-write when the
+         * hint is empty. */
 #ifdef _WIN32
-        strncpy(mode_buf, "rw", mode_cap);
+        strncpy(mode_buf,
+            h->mode_hint[0] ? h->mode_hint : "rw", mode_cap);
 #else
         int flags = fcntl(h->fd, F_GETFL);
         const char *m = "rw";
