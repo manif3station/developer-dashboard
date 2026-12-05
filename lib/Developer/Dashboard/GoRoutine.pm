@@ -5,8 +5,16 @@ use warnings;
 use Exporter 'import';
 use Scalar::Util qw(reftype);
 use Filter::Simple;
+use Storable ();
 
 our $VERSION = '6.35';
+
+# Engine handoff state (see GoRoutineEngine.h): _ENG_CB carries the
+# callback into a freshly cloned interpreter, and _ENG_WORKER marks a
+# worker interpreter so pump() and wait_all() stay out of its way.
+our $_ENG_CB;
+our $_ENG_WORKER = 0;
+our $_AUTO_CHAN_ID = 0;
 
 our @EXPORT = qw(
     go
@@ -729,6 +737,22 @@ sub go (&;$) {
             unless defined($fd) && $fd =~ /\A\d+\z/;
     }
 
+    # A plain finite routine (no triggers) runs on the engine: it is
+    # dispatched to an engine thread, and go() returns nothing
+    # waitable - no handle, no PID, no name (Michael's waiting
+    # ruling). Triggered routines (after, every, readable, writable,
+    # pid) are services: they keep the main-thread dispatch below,
+    # which is also what the product's one go() call site uses.
+    if ( !$opts->{repeat}
+        && !grep { defined $opts->{$_} } qw(after every readable writable pid) )
+    {
+        my $rc = _eng_go($code);
+        die "go() could not start an engine thread "
+            . "(this perl may have been built without interpreter threads)"
+            if $rc != 0;
+        return;
+    }
+
     my $id = ++$NEXT_ROUTINE_ID;
     my $now = _ev_now();
     my $rec = {
@@ -827,6 +851,10 @@ sub _dispatch_routine {
 # registered at all.
 sub pump {
     my ($timeout) = @_;
+    # A worker interpreter never pumps: its %ROUTINES is a clone-time
+    # copy, and dispatching from it would run the parent's pending
+    # callbacks a second time.
+    return 0 if $_ENG_WORKER;
     # Bound the nesting: a callback that pumps re-entrantly without
     # returning (a channel send waiting for a receiver that never runs
     # while new senders keep arriving) would otherwise recurse until
@@ -944,7 +972,9 @@ sub pump {
 # forever. A routine that is running (this was called from inside a
 # callback) is not waited for either, or it would wait for itself.
 sub wait_all {
+    return if $_ENG_WORKER;
     while (1) {
+        _eng_join_all();
         my @pending = grep { $_->{state} eq 'pending' && !$_->{repeating} }
             values %ROUTINES;
         last unless @pending;
@@ -964,18 +994,99 @@ sub wait_all {
 # an unbuffered Go channel. channel(N) creates a buffered channel of
 # capacity N.
 sub channel {
+    # Verb form (Michael's named-channel contract, R626/R643):
+    # channel(slot => 'name', n), channel(send => 'name', value),
+    # my $v = channel(receive => 'name'), channel(close => 'name').
+    # The first use of a name, by any verb, creates the channel in
+    # the C engine registry; no channel variable is passed around.
+    if ( @_ && defined $_[0] && !ref $_[0]
+        && $_[0] =~ /\A(?:slot|send|receive|close)\z/ )
+    {
+        my ( $verb, @rest ) = @_;
+        return _channel_slot(@rest)    if $verb eq 'slot';
+        return _channel_send(@rest)    if $verb eq 'send';
+        return _channel_receive(@rest) if $verb eq 'receive';
+        return _channel_close(@rest)   if $verb eq 'close';
+    }
+
+    # Object form: channel() or channel(N) returns a handle backed
+    # by an automatically named registry entry, so a handle captured
+    # in a routine's closure reaches the same channel from any
+    # interpreter (the G7 treatment).
     my ($capacity) = @_;
     $capacity = 0 unless defined $capacity;
     die "channel() capacity must be a non-negative integer"
         unless $capacity =~ /\A\d+\z/;
-    return bless {
-        queue            => [],
-        closed           => 0,
-        capacity         => 0 + $capacity,
-        sender_queue     => [],
-        receiver_waiting => 0,
-        waiting_routines => [],
-    }, 'Developer::Dashboard::GoRoutine::Channel';
+    my $name = 'auto:' . ++$_AUTO_CHAN_ID . ':' . $$ . ':'
+        . int( _ev_now() * 1_000_000 );
+    _eng_chan_slot( $name, 0 + $capacity ) if $capacity > 0;
+    return bless { name => $name },
+        'Developer::Dashboard::GoRoutine::Channel';
+}
+
+
+# _channel_slot($name, $n)
+# Sets the named channel's dynamic queue size. A negative size is
+# refused loudly; the size may be raised or lowered at any time.
+sub _channel_slot {
+    my ( $name, $n ) = @_;
+    die "channel(slot) needs a channel name" unless defined $name;
+    die "channel() slot must not be negative"
+        if defined $n && $n =~ /\A-\d+\z/;
+    die "channel() slot must be a non-negative integer"
+        unless defined $n && $n =~ /\A\d+\z/;
+    my $rc = _eng_chan_slot( $name, 0 + $n );
+    die "channel() slot failed for channel '$name'" if $rc != 0;
+    return;
+}
+
+# _channel_send($name, $value)
+# Freezes the value and queues the bytes on the named channel,
+# waiting while the queue is at the slot bound. A send on a closed
+# channel dies.
+sub _channel_send {
+    my ( $name, $value ) = @_;
+    die "channel(send) needs a channel name" unless defined $name;
+    my $bytes = Storable::freeze( \$value );
+    my $rc    = _eng_chan_send( $name, $bytes );
+    die "send on closed channel" if $rc == -1;
+    die "channel() send failed for channel '$name'" if $rc != 0;
+    return;
+}
+
+# _channel_receive_raw($name)
+# Takes the head value of the named channel, waiting while it is
+# empty and open. Returns (1, $value) for a delivered value and
+# (0, undef) for a closed, drained channel.
+sub _channel_receive_raw {
+    my ($name) = @_;
+    die "channel(receive) needs a channel name" unless defined $name;
+    my ( $rc, $bytes ) = _eng_chan_receive($name);
+    die "channel() receive failed for channel '$name'" if $rc != 0;
+    return ( 0, undef ) unless defined $bytes;
+    my $ref = Storable::thaw($bytes);
+    return ( 1, $$ref );
+}
+
+# _channel_receive($name)
+# The verb form: returns the value, or undef on a closed, drained
+# channel.
+sub _channel_receive {
+    my ($name) = @_;
+    my ( $has, $value ) = _channel_receive_raw($name);
+    return $value;
+}
+
+# _channel_close($name)
+# Closes the named channel (Go shape): receivers drain the queue
+# and then receive undef; closing an already-closed channel dies.
+sub _channel_close {
+    my ($name) = @_;
+    die "channel(close) needs a channel name" unless defined $name;
+    my $rc = _eng_chan_close($name);
+    die "close of closed channel" if $rc == -2;
+    die "channel() close failed for channel '$name'" if $rc != 0;
+    return 1;
 }
 
 # Shutdown drain. The C atexit drain ran after global destruction, when
@@ -1024,173 +1135,81 @@ package Developer::Dashboard::GoRoutine::Channel;
 use strict;
 use warnings;
 
+# A channel handle backed by a named entry in the C engine
+# registry (see GoRoutine.pm's channel()): the handle carries only
+# the entry's name, so a handle captured in a routine's closure
+# reaches the same channel from any interpreter. Every operation
+# drops into the engine registry; values cross as frozen bytes.
+
 sub _check {
     my ($self) = @_;
-    die "invalid channel handle" unless ref($self) && exists $self->{queue};
+    die "invalid channel handle" unless ref($self) && exists $self->{name};
     return $self;
 }
 
 # send($value)
-# Sends a value. Buffered: blocks (by pumping) only while the buffer is
-# full. Unbuffered: blocks (by pumping) until a receiver takes the value.
+# Queues a value on the channel, waiting while the queue is at
+# its slot bound (or, with no slots, until a receiver takes it).
 # Sending on a closed channel throws an exception.
 sub send {
-    my ($self, $value) = @_;
+    my ( $self, $value ) = @_;
     $self->_check;
-    die "send on closed channel" if $self->{closed};
-    if ($self->{capacity} > 0) {
-        while (@{ $self->{queue} } >= $self->{capacity}) {
-            die "send on closed channel" if $self->{closed};
-            Developer::Dashboard::GoRoutine::pump(0.05);
-            die "send on closed channel" if $self->{closed};
-        }
-        push @{ $self->{queue} }, $value;
-        $self->_wake_waiter;
-        return $self;
-    }
-    if ($self->{receiver_waiting}) {
-        push @{ $self->{queue} }, $value;
-        $self->_wake_waiter;
-        return $self;
-    }
-    # No receiver is waiting: join the queue of pending senders. Each
-    # sender waits for its own entry to be taken, so a second concurrent
-    # send cannot overwrite the first sender's value.
-    my $entry = [$value];
-    push @{ $self->{sender_queue} }, $entry;
-    while (grep { $_ == $entry } @{ $self->{sender_queue} }) {
-        die "send on closed channel" if $self->{closed};
-        Developer::Dashboard::GoRoutine::pump(0.05);
-        die "send on closed channel" if $self->{closed};
-    }
+    Developer::Dashboard::GoRoutine::_channel_send( $self->{name}, $value );
     return $self;
 }
 
-# _wake_waiter()
-# A value is now available for a routine that yielded in receive().
-# Queue the first waiting routine for dispatch and pump once so it
-# runs before this send returns. Returns true when a routine was
-# queued. A routine killed while it waited is skipped, not queued.
-sub _wake_waiter {
-    my ($self) = @_;
-    # Loop over the waiting routines, skipping any that were killed
-    # while they waited, and wake the first live one. Returning 0 on
-    # the first dead entry would strand the live waiters behind it
-    # until the channel closes or another send arrives.
-    while (my $rid = shift @{ $self->{waiting_routines} }) {
-        my $rec = Developer::Dashboard::GoRoutine::_routine_record($rid);
-        next unless $rec && $rec->{state} eq 'pending';
-        push @READY_ROUTINES, $rid;
-        Developer::Dashboard::GoRoutine::pump(0);
-        return 1;
-    }
-    # No live waiter remains. A waiter that yielded here set
-    # receiver_waiting to 1, and if it was killed or cancelled the
-    # flag is never cleared anywhere else, so clear it here: the next
-    # send must fall through to the sender-queue/backpressure path,
-    # not push a value onto queue that no one will ever take.
-    $self->{receiver_waiting} = 0;
-    return 0;
-}
-
 # receive()
-# Receives a value, blocking (by pumping) until one arrives or the channel
-# closes. A queued value is returned first; a sender already offering a
-# value is taken next. Receiving from a closed, drained channel returns
-# undef in scalar context or (undef, 0) in list context; a successful
-# list-context receive returns ($value, 1).
+# Takes the head value, waiting while the channel is empty and
+# open. A closed, drained channel returns undef in scalar context
+# or (undef, 0) in list context; a successful list-context
+# receive returns ($value, 1).
 sub receive {
     my ($self) = @_;
     $self->_check;
-    if (@{ $self->{queue} }) {
-        my $value = shift @{ $self->{queue} };
-        # A receiver that yielded here is no longer waiting: it has
-        # its value. Clear the flag, or it stays 1 permanently and
-        # every later unbuffered send takes the fast path instead of
-        # the sender-queue/backpressure path.
-        $self->{receiver_waiting} = 0;
-        return wantarray ? ($value, 1) : $value;
-    }
-    if (@{ $self->{sender_queue} }) {
-        my $entry = shift @{ $self->{sender_queue} };
-        my $value = $entry->[0];
-        $self->{receiver_waiting} = 0;
-        return wantarray ? ($value, 1) : $value;
-    }
-    if ($self->{closed}) {
-        $self->{receiver_waiting} = 0;
-        return wantarray ? (undef, 0) : undef;
-    }
-    # Inside a dispatched callback a blocking wait would deadlock the
-    # pump: the main thread is stuck inside send()'s pump waiting for
-    # this callback to return, so no value can ever arrive. Yield
-    # instead: record this routine as the channel's waiter and die
-    # with the would-block token, which _dispatch_routine catches and
-    # leaves the routine pending for re-dispatch when a value arrives
-    # (send()) or the channel closes (close()).
-    if (defined $_DISPATCHING_ID) {
-        $self->{receiver_waiting} = 1;
-        push @{ $self->{waiting_routines} }, $_DISPATCHING_ID
-            unless grep { $_ == $_DISPATCHING_ID }
-            @{ $self->{waiting_routines} };
-        die "__GOROUTINE_WOULD_BLOCK__\n";
-    }
-    $self->{receiver_waiting} = 1;
-    while (1) {
-        last if @{ $self->{queue} } || @{ $self->{sender_queue} } || $self->{closed};
-        Developer::Dashboard::GoRoutine::pump(0.05);
-    }
-    $self->{receiver_waiting} = 0;
-    if (@{ $self->{queue} }) {
-        my $value = shift @{ $self->{queue} };
-        return wantarray ? ($value, 1) : $value;
-    }
-    if (@{ $self->{sender_queue} }) {
-        my $entry = shift @{ $self->{sender_queue} };
-        my $value = $entry->[0];
-        return wantarray ? ($value, 1) : $value;
-    }
-    return wantarray ? (undef, 0) : undef;
+    my ( $has, $value ) =
+        Developer::Dashboard::GoRoutine::_channel_receive_raw( $self->{name} );
+    return wantarray ? ( $has ? ( $value, 1 ) : ( undef, 0 ) ) : $value;
 }
 
+# close()
+# Closes the channel (Go shape): receivers drain the queue and
+# then receive undef; closing an already-closed channel dies.
 sub close {
     my ($self) = @_;
     $self->_check;
-    $self->{closed} = 1;
-    # Wake every routine that yielded in receive(): they must see the
-    # channel is closed and return (undef, 0) instead of waiting for a
-    # value that will never arrive. A routine killed while it waited
-    # is skipped, not queued.
-    while (my $rid = shift @{ $self->{waiting_routines} }) {
-        my $rec = Developer::Dashboard::GoRoutine::_routine_record($rid);
-        next unless $rec && $rec->{state} eq 'pending';
-        push @READY_ROUTINES, $rid;
-    }
+    Developer::Dashboard::GoRoutine::_channel_close( $self->{name} );
     return $self;
 }
 
 sub is_closed {
     my ($self) = @_;
     $self->_check;
-    return $self->{closed} ? 1 : 0;
+    my ( undef, $closed ) =
+        Developer::Dashboard::GoRoutine::_eng_chan_snapshot( $self->{name} );
+    return $closed ? 1 : 0;
 }
 
 # size()
-# Number of values a receive() would return at once: the buffered queue
-# plus values already offered by blocked senders. An unbuffered send
-# with no receiver waiting parks its value in sender_queue, and
-# receive() takes it from there, so counting only queue would report 0
-# while a value is available. (Q review 5979186129 on PR #82.)
+# Number of values a receive() would return at once: the queued
+# values plus the values offered by senders currently waiting to
+# hand over (the rendezvous case), matching what the count meant
+# when the queue lived in Perl.
 sub size {
     my ($self) = @_;
     $self->_check;
-    return 0 + @{ $self->{queue} } + @{ $self->{sender_queue} };
+    my ( $qlen, undef, undef, undef, $ws ) =
+        Developer::Dashboard::GoRoutine::_eng_chan_snapshot( $self->{name} );
+    return 0 + $qlen + $ws;
 }
 
+# capacity()
+# The channel's current slot: its dynamic queue size.
 sub capacity {
     my ($self) = @_;
     $self->_check;
-    return 0 + $self->{capacity};
+    my ( undef, undef, undef, undef, undef, $slot ) =
+        Developer::Dashboard::GoRoutine::_eng_chan_snapshot( $self->{name} );
+    return 0 + $slot;
 }
 
 package Developer::Dashboard::GoRoutine::Routine;
