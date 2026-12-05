@@ -1062,6 +1062,94 @@ sub _transport_unpack_code {
 }
 
 # ----------------------------------------------------------------------
+# Kind 'handle' (R647 Part B, Owen). The stream itself crosses,
+# never a copy of it: _transport_pack_handle registers the
+# handle's descriptor in the engine's process handle registry
+# (the _eng_handle_ XSUBs in GoRoutineEngine.h), which duplicates
+# the descriptor at register time and holds that duplicate under
+# a token, so the open file description stays alive and its
+# descriptor number cannot be reused if the sender closes its
+# handle while the value is queued. The sender's own handle is
+# never closed, moved or touched. _transport_unpack_handle
+# consumes the token: the registry duplicates its held descriptor
+# for the receiver, and that duplicate shares the open file
+# description, so position and connection are shared with the
+# sender. The mode comes back from the registry: derived from the
+# held descriptor's flags at materialise time on POSIX, and the
+# register-time hint on Windows, whose CRT has no descriptor
+# access-mode query - which is why pack passes the hint it reads
+# from the handle's own flags. The received handle is blessed
+# back into the sender's class where there was one, so an
+# IO::Socket crosses as the same connection in its own class.
+# File::Temp is the one exception: it is an ownership object
+# whose destructor unlinks the file, so its stream crosses but
+# its class does not - a second File::Temp owner would unlink
+# the sender's file when it died.
+# ----------------------------------------------------------------------
+
+# _transport_pack_handle($node)
+# Called by the pack walk for a GLOB or IO node, after the DBI
+# and CODE checks. Registers the stream and returns the marker,
+# or undef when this node has no descriptor to register.
+sub _transport_pack_handle {
+    my ($node) = @_;
+    my $fd = fileno($node);
+    return undef unless defined $fd;
+    # PerlIO buffers sit between the handle's logical position
+    # and the descriptor's raw position: a sender that read one
+    # line may hold the next line in its buffer, where a raw
+    # descriptor duplicate cannot see it, and unflushed output
+    # has not reached the descriptor at all. Seeking the handle
+    # to its own logical position flushes both buffers and puts
+    # the descriptor exactly where the handle says it is, without
+    # moving the handle's logical position or touching its
+    # usability. Unseekable streams (sockets, pipes) are
+    # registered as they stand: tell can report 0 for a socket,
+    # so seekability is proven by the seek itself, and an ESPIPE
+    # failure means the stream was never seekable.
+    my $pos = tell($node);
+    if ( defined $pos && $pos >= 0 ) {
+        require Errno;
+        if ( !seek( $node, $pos, 0 ) ) {
+            die "channel transport: cannot synchronise a handle "
+                . "with its descriptor: $!"
+                unless $!{ESPIPE};
+        }
+    }
+    my $class = blessed($node) || '';
+    $class = '' if $class eq 'File::Temp';
+    require Fcntl;
+    my $flags = fcntl( $node, Fcntl::F_GETFL(), 0 );
+    die "channel transport: cannot read a handle's flags: $!"
+        unless defined $flags;
+    my $acc = $flags & Fcntl::O_ACCMODE();
+    my $hint = $acc == Fcntl::O_RDWR() ? 'rw'
+        : $acc == Fcntl::O_WRONLY()    ? 'w'
+        :                                'r';
+    my $token = _eng_handle_register( $fd, $class, $hint );
+    die "channel transport: handle registration failed for descriptor $fd"
+        if $token < 0;
+    return _transport_marker( 'handle', token => $token );
+}
+
+# _transport_unpack_handle($marker)
+# Materialises a crossed handle from its registry token and
+# returns it. The token is consumed by the registry call, so a
+# marker materialises exactly once.
+sub _transport_unpack_handle {
+    my ($marker) = @_;
+    my ( $rc, $fd, $class, $mode ) = _eng_handle_materialise( $marker->{token} );
+    die "channel transport: a crossed handle cannot be materialised "
+        . "(registry code $rc)"
+        if $rc != 0 || !defined $fd || $fd < 0;
+    my $op = $mode eq 'rw' ? '+<&=' : $mode eq 'w' ? '>&=' : '<&=';
+    open my $fh, $op, $fd
+        or die "channel transport: cannot open a crossed handle: $!";
+    if ( $class ) { bless $fh, $class; }
+    return $fh;
+}
+
+# ----------------------------------------------------------------------
 # The DBI owner proxy (R647 Part C). A database handle's state
 # lives in the interpreter that opened it, so the handle itself
 # never crosses: _dbi_register keeps the live handle in this
