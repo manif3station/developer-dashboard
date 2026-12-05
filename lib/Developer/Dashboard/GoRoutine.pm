@@ -2256,6 +2256,14 @@ receive an undefined value; a receive on a closed channel that has
 been drained returns an undefined value at once and never waits.
 Closing wakes every routine waiting on the channel.
 
+A send or receive that waits on the main thread services the
+dispatch while it waits: the wait loops, and each loop
+dispatches any main-thread routine that is due, so a timer
+routine on the main thread still fires - including the send
+or the close this very wait is waiting for. Inside a C<go>
+routine the same wait is a plain block, and the routine
+stalls nothing but itself.
+
 What a channel carries is decided by the value's kind. Every
 value sent on a channel crosses by the transport described
 here; the kinds are told apart in a fixed order, so a database
@@ -2365,7 +2373,9 @@ index, so the caller can tell that the default is what fired and
 that nothing was sent or received.
 
 While it waits, the waiting routine stalls nothing but itself.
-When several cases are ready at the same moment there is no fixed
+On the main thread the wait services the dispatch while it
+stands, as a channel wait does; see L</channel>. When several
+cases are ready at the same moment there is no fixed
 bias between them: over repeated calls each ready case fires its
 fair share, as in Go. A receive case on a closed channel that has
 been drained is always ready, and it delivers an undefined value
