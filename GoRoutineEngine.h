@@ -450,6 +450,169 @@ static int eng_wg_wait(pTHX_ const char *name)
     return ENG_OK;
 }
 
+/* ---- handle registry -------------------------------------------- *
+ * Part B's engine half (R647): a process-wide table of open
+ * streams, held as duplicated descriptors, so a handle value can
+ * cross a channel as a token and be materialised in another
+ * interpreter as the SAME stream (shared position, shared
+ * connection). The registry holds CRT descriptors end to end -
+ * on Windows the integer Perl's fileno returns is a descriptor
+ * in the same C runtime this XS bundle links, and no translation
+ * to an OS handle happens anywhere on this path. Tokens are
+ * allocated under the registry mutex and never reused inside the
+ * process. A token is consumed by materialise; drop is the exit
+ * for a registration whose value never reached a receiver. */
+
+typedef struct eng_handle {
+    long                token;
+    int                 fd;
+    char               *class_name;
+    struct eng_handle  *next;
+} eng_handle_t;
+
+static eng_handle_t *eng_handles = NULL;
+static long          eng_next_handle_token = 0;
+
+#define ENG_NOENT  -6
+#define ENG_IOERR  -7   /* a descriptor operation failed */
+
+static long eng_handle_register(pTHX_ int fd, const char *class_name)
+{
+    eng_handle_t *h;
+    int held;
+    eng_ensure_registry(aTHX);
+#ifdef _WIN32
+    held = _dup(fd);
+#else
+    held = dup(fd);
+#endif
+    if (held < 0) return ENG_IOERR;
+    h = (eng_handle_t *)calloc(1, sizeof(eng_handle_t));
+    if (!h) {
+#ifdef _WIN32
+        _close(held);
+#else
+        close(held);
+#endif
+        return ENG_NOMEM;
+    }
+    h->fd = held;
+    h->class_name = strdup(class_name ? class_name : "");
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    h->token = ++eng_next_handle_token;
+    h->next = eng_handles;
+    eng_handles = h;
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    return h->token;
+}
+
+/* Removes the entry for token from the list (registry mutex held
+ * by the caller) and returns it, or NULL. */
+static eng_handle_t *eng_handle_take(long token)
+{
+    eng_handle_t **link = &eng_handles;
+    while (*link) {
+        if ((*link)->token == token) {
+            eng_handle_t *h = *link;
+            *link = h->next;
+            return h;
+        }
+        link = &(*link)->next;
+    }
+    return NULL;
+}
+
+static int eng_handle_materialise(pTHX_ long token, int *fd_out,
+    char *class_buf, size_t class_cap, char *mode_buf, size_t mode_cap)
+{
+    eng_handle_t *h;
+    int fd;
+    eng_ensure_registry(aTHX);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    h = eng_handle_take(token);
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    if (!h) return ENG_NOENT;
+#ifdef _WIN32
+    fd = _dup(h->fd);
+#else
+    fd = dup(h->fd);
+#endif
+    if (fd < 0) {
+#ifdef _WIN32
+        _close(h->fd);
+#else
+        close(h->fd);
+#endif
+        free(h->class_name);
+        free(h);
+        return ENG_IOERR;
+    }
+    if (class_buf && class_cap) {
+        strncpy(class_buf, h->class_name ? h->class_name : "", class_cap - 1);
+        class_buf[class_cap - 1] = '\0';
+    }
+    if (mode_buf && mode_cap) {
+        /* The mode is derived from the held descriptor's flags at
+         * this moment, never stored: POSIX reads them with fcntl.
+         * The Windows CRT exposes no public query for a
+         * descriptor's access mode, so the Windows arm reports
+         * read-write; see the note in the XS below. */
+#ifdef _WIN32
+        strncpy(mode_buf, "rw", mode_cap);
+#else
+        int flags = fcntl(h->fd, F_GETFL);
+        const char *m = "rw";
+        if (flags >= 0) {
+            switch (flags & O_ACCMODE) {
+                case O_RDONLY: m = "r";  break;
+                case O_WRONLY: m = "w";  break;
+                default:       m = "rw"; break;
+            }
+        }
+        strncpy(mode_buf, m, mode_cap);
+#endif
+        mode_buf[mode_cap - 1] = '\0';
+    }
+#ifdef _WIN32
+    _close(h->fd);
+#else
+    close(h->fd);
+#endif
+    free(h->class_name);
+    free(h);
+    *fd_out = fd;
+    return ENG_OK;
+}
+
+static int eng_handle_drop(pTHX_ long token)
+{
+    eng_handle_t *h;
+    eng_ensure_registry(aTHX);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    h = eng_handle_take(token);
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    if (!h) return ENG_NOENT;
+#ifdef _WIN32
+    _close(h->fd);
+#else
+    close(h->fd);
+#endif
+    free(h->class_name);
+    free(h);
+    return ENG_OK;
+}
+
+static long eng_handle_count(pTHX)
+{
+    eng_handle_t *h;
+    long n = 0;
+    eng_ensure_registry(aTHX);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    for (h = eng_handles; h; h = h->next) n++;
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    return n;
+}
+
 /* ---- context registry ------------------------------------------- *
  * Named contexts (section 5D): each entry carries its parent
  * link, its own cancelled flag and cause, its own deadline, a

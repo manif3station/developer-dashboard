@@ -298,6 +298,67 @@ _eng_active()
   OUTPUT:
     RETVAL
 
+# _eng_handle_register(fd, class)
+# Part B's engine half: duplicates the descriptor and holds the
+# duplicate in the process handle registry under a fresh token.
+# Returns the token (positive), or a negative ENG_ code.
+IV
+_eng_handle_register(fd, class_name)
+    IV fd
+    const char *class_name
+  CODE:
+    RETVAL = (IV)eng_handle_register(aTHX, (int)fd, class_name);
+  OUTPUT:
+    RETVAL
+
+# _eng_handle_materialise(token)
+# Consumes the token: duplicates the held descriptor for the
+# caller and returns (code, fd, class, mode) - the mode derived
+# from the held descriptor's flags at this moment ('r', 'w' or
+# 'rw'; the Windows CRT has no public access-mode query for a
+# descriptor, so Windows reports 'rw'). The entry is removed and
+# its held duplicate closed either way once the token is found.
+void
+_eng_handle_materialise(token)
+    IV token
+  PREINIT:
+    int fd = -1;
+    int rc;
+    char class_buf[256];
+    char mode_buf[8];
+  PPCODE:
+    class_buf[0] = '\0';
+    mode_buf[0] = '\0';
+    rc = eng_handle_materialise(aTHX, (long)token, &fd,
+        class_buf, sizeof(class_buf), mode_buf, sizeof(mode_buf));
+    EXTEND(SP, 4);
+    PUSHs(sv_2mortal(newSViv(rc)));
+    PUSHs(sv_2mortal(newSViv(fd)));
+    PUSHs(sv_2mortal(newSVpv(class_buf, 0)));
+    PUSHs(sv_2mortal(newSVpv(mode_buf, 0)));
+
+# _eng_handle_drop(token)
+# Removes the entry and closes its held duplicate without
+# materialising: the exit for a registration whose value never
+# reached a receiver, so entries cannot leak.
+IV
+_eng_handle_drop(token)
+    IV token
+  CODE:
+    RETVAL = eng_handle_drop(aTHX, (long)token);
+  OUTPUT:
+    RETVAL
+
+# _eng_handle_count()
+# How many handle entries the registry currently holds - the
+# diagnostic read on the _eng_chan_snapshot pattern.
+IV
+_eng_handle_count()
+  CODE:
+    RETVAL = eng_handle_count(aTHX);
+  OUTPUT:
+    RETVAL
+
 # _eng_chan_try_send(name, bytes)
 # The non-blocking send choose() fires with: ENG_OK when the
 # value was queued, ENG_WOULD_BLOCK when it cannot complete now,
