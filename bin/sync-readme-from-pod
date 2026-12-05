@@ -41,7 +41,7 @@ my $header_text = do {
 $header_text =~ s/\s+\z/\n/;
 
 my $generated = join "\n",
-  '<!-- Generated from lib/Developer/Dashboard.pm POD by script/sync-readme-from-pod. Do not edit manually. -->',
+  '<!-- Generated from lib/Developer/Dashboard.pm POD by bin/sync-readme-from-pod. Do not edit manually. -->',
   '',
   $header_text . "\n" . $manual;
 
@@ -92,8 +92,8 @@ sync-readme-from-pod - regenerate the checkout manual from the main Developer::D
 
 =head1 SYNOPSIS
 
-  script/sync-readme-from-pod
-  script/sync-readme-from-pod --stdout
+  bin/sync-readme-from-pod
+  bin/sync-readme-from-pod --stdout
 
 =head1 DESCRIPTION
 
@@ -134,8 +134,8 @@ standard output.
 
 =head1 EXAMPLES
 
-  script/sync-readme-from-pod
-  script/sync-readme-from-pod --stdout > /tmp/manual-preview
+  bin/sync-readme-from-pod
+  bin/sync-readme-from-pod --stdout > /tmp/manual-preview
 
 =head1 WHAT USES IT
 
