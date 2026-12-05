@@ -6,6 +6,7 @@ use Exporter 'import';
 use Scalar::Util qw(reftype);
 use Filter::Simple;
 use Storable ();
+use Time::HiRes ();
 
 our $VERSION = '6.35';
 
@@ -23,6 +24,7 @@ our @EXPORT = qw(
     channel
     choose
     waitgroup
+    context
     spawn
     process_running
     process_exited
@@ -1033,6 +1035,9 @@ sub channel {
 sub _channel_slot {
     my ( $name, $n ) = @_;
     die "channel(slot) needs a channel name" unless defined $name;
+    die "channel name '$name' is reserved: a name ending in :done "
+        . "belongs to a context's done channel"
+        if $name =~ /:done\z/;
     die "channel() slot must not be negative"
         if defined $n && $n =~ /\A-\d+\z/;
     die "channel() slot must be a non-negative integer"
@@ -1049,6 +1054,9 @@ sub _channel_slot {
 sub _channel_send {
     my ( $name, $value ) = @_;
     die "channel(send) needs a channel name" unless defined $name;
+    die "channel name '$name' is reserved: a name ending in :done "
+        . "belongs to a context's done channel"
+        if $name =~ /:done\z/;
     my $bytes = Storable::freeze( \$value );
     my $rc    = _eng_chan_send( $name, $bytes );
     die "send on closed channel" if $rc == -1;
@@ -1085,6 +1093,9 @@ sub _channel_receive {
 sub _channel_close {
     my ($name) = @_;
     die "channel(close) needs a channel name" unless defined $name;
+    die "channel name '$name' is reserved: a name ending in :done "
+        . "belongs to a context's done channel"
+        if $name =~ /:done\z/;
     my $rc = _eng_chan_close($name);
     die "close of closed channel" if $rc == -2;
     die "channel() close failed for channel '$name'" if $rc != 0;
@@ -1209,6 +1220,151 @@ sub choose {
     }
     die $err if !$ok;
     return $result;
+}
+
+# context(verb => 'name', ...)
+# Go's context specification in the family shape (section 5D):
+# named contexts carrying cancellation, deadlines and values down
+# a derivation chain. The state lives in the C registry, so a
+# routine on an engine thread reads its context from its own
+# interpreter. Cancellation is cooperative, exactly as in Go: a
+# routine watches its context (through err, or by receiving on
+# the done channel) and stops itself; a routine that never looks
+# is never forced. The done channel of the context named N is the
+# channel named 'N:done'; the C sweeper closes it when the
+# context's computed state turns done - by its own cancel, by a
+# parent's cancel cascading down, or by a deadline passing.
+sub context {
+    my ( $verb, @rest ) = @_;
+    die "context() needs a verb" unless defined $verb;
+
+    if ( $verb eq 'background' || $verb eq 'todo' ) {
+        my ($name) = @rest;
+        die "context($verb) needs a name" unless defined $name;
+        my $rc = _eng_ctx_create( $name, undef, 0, 0 );
+        die "context($verb) failed for '$name'" if $rc != 0;
+        return $name;
+    }
+
+    if (   $verb eq 'with_cancel'
+        || $verb eq 'with_cancel_cause'
+        || $verb eq 'with_timeout'
+        || $verb eq 'with_deadline'
+        || $verb eq 'without_cancel' )
+    {
+        my ( $name, %opts ) = @rest;
+        die "context($verb) needs a name" unless defined $name;
+        my $deadline = 0;
+        if ( $verb eq 'with_timeout' ) {
+            die "context(with_timeout) needs seconds"
+                unless defined $opts{seconds};
+            $deadline = Time::HiRes::time() + $opts{seconds};
+        }
+        elsif ( $verb eq 'with_deadline' ) {
+            die "context(with_deadline) needs at"
+                unless defined $opts{at};
+            $deadline = 0 + $opts{at};
+        }
+        my $rc = _eng_ctx_create( $name, $opts{parent},
+            $verb eq 'without_cancel' ? 1 : 0, $deadline );
+        die "context($verb) failed for '$name'" if $rc != 0;
+        return $name;
+    }
+
+    if ( $verb eq 'cancel' ) {
+        my ( $name, %opts ) = @rest;
+        die "context(cancel) needs a name" unless defined $name;
+        my $cause = defined $opts{cause} ? $opts{cause} : 'context cancelled';
+        my $rc = _eng_ctx_cancel( $name, $cause );
+        die "context(cancel) failed for '$name'" if $rc != 0;
+        # Close this context's own done channel at once; the
+        # sweeper closes the descendants' channels as their
+        # computed states turn done.
+        _eng_chan_close("$name:done");
+        return;
+    }
+
+    if ( $verb eq 'err' ) {
+        my ($name) = @rest;
+        die "context(err) needs a name" unless defined $name;
+        my ($state) = _eng_ctx_err($name);
+        return undef if $state == 0;
+        return $state == 1 ? 'cancelled' : 'deadline';
+    }
+
+    if ( $verb eq 'cause' ) {
+        my ($name) = @rest;
+        die "context(cause) needs a name" unless defined $name;
+        my ( $state, $cause ) = _eng_ctx_err($name);
+        return undef if $state == 0;
+        return $cause;
+    }
+
+    if ( $verb eq 'deadline' ) {
+        my ($name) = @rest;
+        die "context(deadline) needs a name" unless defined $name;
+        my ( undef, undef, $deadline, $has ) = _eng_ctx_err($name);
+        return ( $has ? $deadline : undef, $has ? 1 : 0 );
+    }
+
+    if ( $verb eq 'set' ) {
+        my ( $name, %pairs ) = @rest;
+        die "context(set) needs a name" unless defined $name;
+        for my $key ( keys %pairs ) {
+            my $bytes = Storable::freeze( \$pairs{$key} );
+            my $rc = _eng_ctx_set( $name, $key, $bytes );
+            die "context(set) failed for '$name'" if $rc != 0;
+        }
+        return;
+    }
+
+    if ( $verb eq 'get' ) {
+        my ( $name, $key ) = @rest;
+        die "context(get) needs a name and a key"
+            unless defined $name && defined $key;
+        my ( $found, $bytes ) = _eng_ctx_get( $name, $key );
+        return undef unless $found;
+        my $ref = Storable::thaw($bytes);
+        return $$ref;
+    }
+
+    if ( $verb eq 'after' ) {
+        my ( $name, $code ) = @rest;
+        die "context(after) needs a name and a code reference"
+            unless defined $name && ref $code eq 'CODE';
+        my $stopname = 'afterstop:' . ++$_AUTO_CHAN_ID . ':' . $$ . ':'
+            . int( _ev_now() * 1_000_000 );
+        my $watcher = sub {
+            my ( $done_value, $stop_value );
+            my $fired = choose(
+                { receive => "$name:done", into => \$done_value },
+                { receive => $stopname,   into => \$stop_value },
+            );
+            $code->() if $fired == 0;
+            exit;
+        };
+        my $rc = _eng_go($watcher);
+        die "context(after) could not start its watcher" if $rc != 0;
+        return sub {
+            # The watcher needs a moment to start standing on the
+            # stop channel, so the stop send retries briefly; if
+            # the done channel closes first, the watcher has fired
+            # (or is firing) and the stop has lost, as in Go.
+            my $bytes    = Storable::freeze( \'stop' );
+            my $deadline = Time::HiRes::time() + 5;
+            while (1) {
+                my $sent = _eng_chan_try_send( $stopname, $bytes );
+                return 1 if $sent == 0;
+                my ( undef, $closed )
+                    = _eng_chan_snapshot("$name:done");
+                return 0 if $closed;
+                return 0 if Time::HiRes::time() > $deadline;
+                Time::HiRes::sleep(0.005);
+            }
+        };
+    }
+
+    die "context() unknown verb '$verb'";
 }
 
 # waitgroup(verb => 'name', ...)

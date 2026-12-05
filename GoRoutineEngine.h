@@ -450,6 +450,339 @@ static int eng_wg_wait(pTHX_ const char *name)
     return ENG_OK;
 }
 
+/* ---- context registry ------------------------------------------- *
+ * Named contexts (section 5D): each entry carries its parent
+ * link, its own cancelled flag and cause, its own deadline, a
+ * detached flag (without_cancel), and its request-scoped values
+ * as frozen bytes. Done-ness is COMPUTED on read by walking the
+ * chain: the nearest node that is cancelled or past its deadline
+ * decides the reason, and a detached node stops the walk for
+ * cancellation and deadline (never for values). A sweeper thread
+ * closes the done channel ('<name>:done') of every context whose
+ * computed state turns done, so channel watchers and choose cases
+ * on the done channel fire for cancels, parent cascades and
+ * deadlines alike. */
+
+typedef struct eng_kv {
+    char           *key;
+    char           *data;
+    size_t          len;
+    struct eng_kv  *next;
+} eng_kv_t;
+
+typedef struct eng_ctx {
+    char            *name;
+    char            *parent;
+    int              detached;
+    int              cancelled;
+    char            *cause;
+    double           deadline;   /* epoch seconds, 0 = none */
+    int              signalled;  /* done channel already closed */
+    eng_kv_t        *values;
+    struct eng_ctx  *next;
+} eng_ctx_t;
+
+static eng_ctx_t  *eng_contexts = NULL;
+static eng_mutex_t eng_ctx_mutex;
+static int         eng_ctx_ready = 0;
+static int         eng_sweeper_started = 0;
+
+static double eng_now_epoch(void)
+{
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER uli;
+    GetSystemTimeAsFileTime(&ft);
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return (double)(uli.QuadPart / 10000000ULL - 11644473600ULL)
+         + (double)(uli.QuadPart % 10000000ULL) / 10000000.0;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+#endif
+}
+
+static void eng_ctx_ensure(pTHX)
+{
+    if (!eng_ctx_ready) {
+        ENG_MUTEX_INIT(&eng_ctx_mutex);
+        eng_ctx_ready = 1;
+    }
+}
+
+/* Caller holds eng_ctx_mutex. */
+static eng_ctx_t *eng_ctx_find_locked(const char *name)
+{
+    eng_ctx_t *ctx;
+    for (ctx = eng_contexts; ctx; ctx = ctx->next) {
+        if (strcmp(ctx->name, name) == 0) return ctx;
+    }
+    return NULL;
+}
+
+/* Caller holds eng_ctx_mutex. Creates the entry when missing. */
+static eng_ctx_t *eng_ctx_get_locked(const char *name)
+{
+    eng_ctx_t *ctx = eng_ctx_find_locked(name);
+    if (ctx) return ctx;
+    ctx = (eng_ctx_t *)calloc(1, sizeof(eng_ctx_t));
+    if (!ctx) return NULL;
+    ctx->name = strdup(name);
+    ctx->next = eng_contexts;
+    eng_contexts = ctx;
+    return ctx;
+}
+
+/* Compute a context's state by walking its chain. Caller holds
+ * eng_ctx_mutex. Returns 0 when live, 1 for cancelled, 2 for
+ * deadline; *cause_out points at the deciding node's cause (or
+ * the deadline reason) when done; *deadline_out and *has_deadline
+ * carry the effective (earliest) deadline over the walk. */
+static int eng_ctx_compute_locked(eng_ctx_t *start, double now,
+                                  const char **cause_out,
+                                  double *deadline_out,
+                                  int *has_deadline)
+{
+    eng_ctx_t *node = start;
+    double best = 0;
+    int has = 0;
+    int guard = 0;
+    *cause_out = NULL;
+    while (node && guard++ < 10000) {
+        if (node->deadline > 0 && (!has || node->deadline < best)) {
+            best = node->deadline;
+            has = 1;
+        }
+        if (node->cancelled) {
+            *cause_out = node->cause;
+            *deadline_out = best;
+            *has_deadline = has;
+            return 1;
+        }
+        if (node->deadline > 0 && now >= node->deadline) {
+            *cause_out = "context deadline exceeded";
+            *deadline_out = best;
+            *has_deadline = has;
+            return 2;
+        }
+        if (node->detached) break;
+        node = node->parent ? eng_ctx_find_locked(node->parent) : NULL;
+    }
+    *deadline_out = best;
+    *has_deadline = has;
+    return 0;
+}
+
+static void *eng_sweeper_entry(void *unused);
+#ifdef _WIN32
+static DWORD WINAPI eng_sweeper_entry_win(void *unused)
+{
+    eng_sweeper_entry(unused);
+    return 0;
+}
+#endif
+
+static void eng_sweeper_start(pTHX)
+{
+    if (eng_sweeper_started) return;
+    eng_sweeper_started = 1;
+#ifdef _WIN32
+    {
+        HANDLE h = CreateThread(NULL, 0, eng_sweeper_entry_win, NULL, 0, NULL);
+        if (h) CloseHandle(h);
+    }
+#else
+    {
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, eng_sweeper_entry, NULL) == 0) {
+            pthread_detach(tid);
+        }
+    }
+#endif
+}
+
+/* The sweeper: every 50 ms, close the done channel of every
+ * context whose computed state has turned done and has not been
+ * signalled yet. It runs on raw C state only (no interpreter),
+ * for the life of the process. */
+static void *eng_sweeper_entry(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        eng_ctx_t *ctx;
+#ifdef _WIN32
+        Sleep(50);
+#else
+        struct timespec pause_ts;
+        pause_ts.tv_sec = 0;
+        pause_ts.tv_nsec = 50000000L;
+        nanosleep(&pause_ts, NULL);
+#endif
+        ENG_MUTEX_LOCK(&eng_ctx_mutex);
+        for (ctx = eng_contexts; ctx; ctx = ctx->next) {
+            const char *cause = NULL;
+            double dl = 0;
+            int has = 0;
+            int state;
+            if (ctx->signalled) continue;
+            state = eng_ctx_compute_locked(ctx, eng_now_epoch(),
+                                            &cause, &dl, &has);
+            if (state != 0) {
+                char done_name[1024];
+                size_t nl = strlen(ctx->name);
+                if (nl + 6 < sizeof(done_name)) {
+                    memcpy(done_name, ctx->name, nl);
+                    memcpy(done_name + nl, ":done", 6);
+                    ctx->signalled = 1;
+                    eng_chan_close(NULL, done_name);
+                }
+            }
+        }
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    }
+    return NULL;
+}
+
+/* eng_ctx_create: register a context. parent may be NULL.
+ * Returns 0 on success. Starts the sweeper on first use. */
+static int eng_ctx_create(pTHX_ const char *name, const char *parent,
+                          int detached, double deadline)
+{
+    eng_ctx_t *ctx;
+    eng_ctx_ensure(aTHX);
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    ctx = eng_ctx_get_locked(name);
+    if (!ctx) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return ENG_NOMEM;
+    }
+    free(ctx->parent);
+    ctx->parent = parent ? strdup(parent) : NULL;
+    ctx->detached = detached;
+    if (deadline > 0) ctx->deadline = deadline;
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    eng_sweeper_start(aTHX);
+    return ENG_OK;
+}
+
+/* eng_ctx_cancel: mark a context cancelled with a cause. The
+ * first cancel wins; a later cancel changes nothing. */
+static int eng_ctx_cancel(pTHX_ const char *name, const char *cause)
+{
+    eng_ctx_t *ctx;
+    eng_ctx_ensure(aTHX);
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    ctx = eng_ctx_get_locked(name);
+    if (!ctx) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return ENG_NOMEM;
+    }
+    if (!ctx->cancelled) {
+        ctx->cancelled = 1;
+        free(ctx->cause);
+        ctx->cause = strdup(cause ? cause : "context cancelled");
+    }
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    return ENG_OK;
+}
+
+/* eng_ctx_err: the computed state of a context: 0 live, 1
+ * cancelled, 2 deadline. *cause_out is a copy the caller frees
+ * (NULL when live or when no cause is recorded). *deadline_out
+ * and *has_deadline give the effective deadline. */
+static int eng_ctx_err(pTHX_ const char *name, char **cause_out,
+                       double *deadline_out, int *has_deadline)
+{
+    eng_ctx_t *ctx;
+    const char *cause = NULL;
+    int state;
+    eng_ctx_ensure(aTHX);
+    *cause_out = NULL;
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    ctx = eng_ctx_get_locked(name);
+    if (!ctx) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return ENG_NOMEM;
+    }
+    state = eng_ctx_compute_locked(ctx, eng_now_epoch(), &cause,
+                                    deadline_out, has_deadline);
+    if (state != 0 && cause) *cause_out = strdup(cause);
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    return state;
+}
+
+/* eng_ctx_set: store a frozen value under a key on one context. */
+static int eng_ctx_set(pTHX_ const char *name, const char *key,
+                       const char *data, size_t len)
+{
+    eng_ctx_t *ctx;
+    eng_kv_t *kv;
+    eng_ctx_ensure(aTHX);
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    ctx = eng_ctx_get_locked(name);
+    if (!ctx) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return ENG_NOMEM;
+    }
+    for (kv = ctx->values; kv; kv = kv->next) {
+        if (strcmp(kv->key, key) == 0) break;
+    }
+    if (!kv) {
+        kv = (eng_kv_t *)calloc(1, sizeof(eng_kv_t));
+        if (!kv) {
+            ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+            return ENG_NOMEM;
+        }
+        kv->key = strdup(key);
+        kv->next = ctx->values;
+        ctx->values = kv;
+    }
+    free(kv->data);
+    kv->data = (char *)malloc(len ? len : 1);
+    if (!kv->data) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return ENG_NOMEM;
+    }
+    memcpy(kv->data, data, len);
+    kv->len = len;
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    return ENG_OK;
+}
+
+/* eng_ctx_get: read a value by walking the derivation chain,
+ * nearest first; values walk through detached links. Returns 1
+ * and a copy (caller frees) when found, 0 when absent. */
+static int eng_ctx_get(pTHX_ const char *name, const char *key,
+                       char **out_data, size_t *out_len)
+{
+    eng_ctx_t *node;
+    int guard = 0;
+    eng_ctx_ensure(aTHX);
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    node = eng_ctx_get_locked(name);
+    while (node && guard++ < 10000) {
+        eng_kv_t *kv;
+        for (kv = node->values; kv; kv = kv->next) {
+            if (strcmp(kv->key, key) == 0) {
+                *out_data = (char *)malloc(kv->len ? kv->len : 1);
+                if (!*out_data) {
+                    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+                    return ENG_NOMEM;
+                }
+                memcpy(*out_data, kv->data, kv->len);
+                *out_len = kv->len;
+                ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+                return 1;
+            }
+        }
+        node = node->parent ? eng_ctx_find_locked(node->parent) : NULL;
+    }
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+    return 0;
+}
+
 /* ---- engine threads ---------------------------------------------- *
  * Each finite routine runs on an engine thread carrying a cloned
  * interpreter. The callback is handed over through a package scalar:
