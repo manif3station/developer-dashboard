@@ -90,6 +90,78 @@ static void eng_ensure_registry(void)
     }
 }
 
+/* ---- registry-wide change counter -------------------------------
+ * Every channel mutation (send, receive, slot, close, waiter
+ * registration, in the blocking and try forms alike) notes a
+ * change here as well as on its own channel. A waiter that cares
+ * about several channels at once (choose) sleeps on this counter
+ * instead of on one channel's generation in rotation: sleeping on
+ * one channel meant a value delivered on another did not wake the
+ * waiter, so a state change that landed later could compete with
+ * a value that had already been delivered (the R664 K13 defect:
+ * a context(after) watcher slept on the done channel while its
+ * stop value sat queued, and a prompt cancel then fired a
+ * callback that had already been stopped). The counter is read
+ * BEFORE the waiter's readiness scan, so a change that lands
+ * during the scan is never slept through. */
+static eng_mutex_t eng_any_mutex;
+static eng_cond_t eng_any_cond;
+static unsigned long eng_any_counter = 0;
+static int eng_any_ready = 0;
+
+static void eng_ensure_any(void)
+{
+    if (!eng_any_ready) {
+        ENG_MUTEX_INIT(&eng_any_mutex);
+        ENG_COND_INIT(&eng_any_cond);
+        eng_any_ready = 1;
+    }
+}
+
+static void eng_note_change(void)
+{
+    eng_ensure_any();
+    ENG_MUTEX_LOCK(&eng_any_mutex);
+    eng_any_counter++;
+    ENG_COND_BCAST(&eng_any_cond);
+    ENG_MUTEX_UNLOCK(&eng_any_mutex);
+}
+
+static unsigned long eng_any_gen(void)
+{
+    unsigned long seen;
+    eng_ensure_any();
+    ENG_MUTEX_LOCK(&eng_any_mutex);
+    seen = eng_any_counter;
+    ENG_MUTEX_UNLOCK(&eng_any_mutex);
+    return seen;
+}
+
+/* eng_any_wait: sleep while the registry-wide counter still
+ * equals the value the caller read before its readiness scan, up
+ * to the timeout. Returns 1 when the counter moved, 0 on timeout. */
+static int eng_any_wait(unsigned long seen, long timeout_ms)
+{
+    int changed;
+    eng_ensure_any();
+    ENG_MUTEX_LOCK(&eng_any_mutex);
+    if (eng_any_counter == seen && timeout_ms > 0) {
+#ifdef _WIN32
+        SleepConditionVariableCS(&eng_any_cond, &eng_any_mutex, (DWORD)timeout_ms);
+#else
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += timeout_ms / 1000;
+        ts.tv_nsec += (timeout_ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&eng_any_cond, &eng_any_mutex, &ts);
+#endif
+    }
+    changed = (eng_any_counter != seen) ? 1 : 0;
+    ENG_MUTEX_UNLOCK(&eng_any_mutex);
+    return changed;
+}
+
 /* Find the channel for a name, creating it on first use. The
  * returned channel is NOT locked; callers lock its own mutex. */
 static eng_chan_t *eng_chan_find(const char *name)
@@ -157,6 +229,7 @@ static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
             ch->qlen++;
             ch->gen++;
             ENG_COND_BCAST(&ch->cond);
+            eng_note_change();
             ENG_MUTEX_UNLOCK(&ch->mutex);
             return ENG_OK;
         }
@@ -186,6 +259,7 @@ static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out
             *out_len = blob->len;
             free(blob);
             ENG_COND_BCAST(&ch->cond);
+            eng_note_change();
             ENG_MUTEX_UNLOCK(&ch->mutex);
             return ENG_OK;
         }
@@ -198,6 +272,7 @@ static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out
         ch->waiting_receivers++;
         /* A waiting receiver can release a rendezvous sender. */
         ENG_COND_BCAST(&ch->cond);
+        eng_note_change();
         ENG_COND_WAIT(&ch->cond, &ch->mutex);
         ch->waiting_receivers--;
     }
@@ -213,6 +288,7 @@ static int eng_chan_slot(pTHX_ const char *name, long slot)
     ch->slot = slot;
     ch->gen++;
     ENG_COND_BCAST(&ch->cond);
+    eng_note_change();
     ENG_MUTEX_UNLOCK(&ch->mutex);
     return ENG_OK;
 }
@@ -232,6 +308,7 @@ static int eng_chan_close(const char *name)
     ch->closed = 1;
     ch->gen++;
     ENG_COND_BCAST(&ch->cond);
+    eng_note_change();
     ENG_MUTEX_UNLOCK(&ch->mutex);
     return ENG_OK;
 }
@@ -324,6 +401,7 @@ static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t le
     ch->qlen++;
     ch->gen++;
     ENG_COND_BCAST(&ch->cond);
+    eng_note_change();
     ENG_MUTEX_UNLOCK(&ch->mutex);
     return ENG_OK;
 }
@@ -343,6 +421,7 @@ static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t 
         *out_len = blob->len;
         free(blob);
         ENG_COND_BCAST(&ch->cond);
+        eng_note_change();
         ENG_MUTEX_UNLOCK(&ch->mutex);
         return ENG_OK;
     }
@@ -370,6 +449,7 @@ static void eng_chan_recv_waiter(pTHX_ const char *name, long delta)
     if (ch->waiting_receivers < 0) ch->waiting_receivers = 0;
     ch->gen++;
     ENG_COND_BCAST(&ch->cond);
+    eng_note_change();
     ENG_MUTEX_UNLOCK(&ch->mutex);
 }
 
