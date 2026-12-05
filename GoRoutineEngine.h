@@ -291,6 +291,165 @@ static int eng_chan_wait_change(pTHX_ const char *name,
     return changed;
 }
 
+/* eng_chan_try_send / eng_chan_try_receive: the non-blocking
+ * forms choose() fires with. ENG_WOULD_BLOCK (-4) means the
+ * operation cannot complete right now; a try-receive on a closed,
+ * drained channel succeeds with *out_data NULL, as receive does. */
+#define ENG_WOULD_BLOCK  -4
+
+static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t len)
+{
+    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_blob_t *blob;
+    if (!ch) return ENG_NOMEM;
+    ENG_MUTEX_LOCK(&ch->mutex);
+    if (ch->closed) {
+        ENG_MUTEX_UNLOCK(&ch->mutex);
+        return ENG_CLOSED_SEND;
+    }
+    if (!(ch->qlen < ch->slot
+          || (ch->qlen == 0 && ch->waiting_receivers > 0))) {
+        ENG_MUTEX_UNLOCK(&ch->mutex);
+        return ENG_WOULD_BLOCK;
+    }
+    blob = (eng_blob_t *)malloc(sizeof(eng_blob_t));
+    if (!blob) { ENG_MUTEX_UNLOCK(&ch->mutex); return ENG_NOMEM; }
+    blob->data = (char *)malloc(len ? len : 1);
+    if (!blob->data) { free(blob); ENG_MUTEX_UNLOCK(&ch->mutex); return ENG_NOMEM; }
+    memcpy(blob->data, data, len);
+    blob->len = len;
+    blob->next = NULL;
+    if (ch->tail) ch->tail->next = blob; else ch->head = blob;
+    ch->tail = blob;
+    ch->qlen++;
+    ch->gen++;
+    ENG_COND_BCAST(&ch->cond);
+    ENG_MUTEX_UNLOCK(&ch->mutex);
+    return ENG_OK;
+}
+
+static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t *out_len)
+{
+    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    if (!ch) return ENG_NOMEM;
+    ENG_MUTEX_LOCK(&ch->mutex);
+    if (ch->qlen > 0) {
+        eng_blob_t *blob = ch->head;
+        ch->head = blob->next;
+        if (!ch->head) ch->tail = NULL;
+        ch->qlen--;
+        ch->gen++;
+        *out_data = blob->data;
+        *out_len = blob->len;
+        free(blob);
+        ENG_COND_BCAST(&ch->cond);
+        ENG_MUTEX_UNLOCK(&ch->mutex);
+        return ENG_OK;
+    }
+    if (ch->closed) {
+        *out_data = NULL;
+        *out_len = 0;
+        ENG_MUTEX_UNLOCK(&ch->mutex);
+        return ENG_OK;
+    }
+    ENG_MUTEX_UNLOCK(&ch->mutex);
+    return ENG_WOULD_BLOCK;
+}
+
+/* eng_chan_recv_waiter: adjust a channel's waiting-receiver
+ * count without blocking. While choose() waits it stands as a
+ * waiting receiver on each of its receive-case channels, so a
+ * rendezvous sender can hand its value into the queue and wake
+ * the choose, exactly as it would for a blocked receive. */
+static void eng_chan_recv_waiter(pTHX_ const char *name, long delta)
+{
+    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    if (!ch) return;
+    ENG_MUTEX_LOCK(&ch->mutex);
+    ch->waiting_receivers += delta;
+    if (ch->waiting_receivers < 0) ch->waiting_receivers = 0;
+    ch->gen++;
+    ENG_COND_BCAST(&ch->cond);
+    ENG_MUTEX_UNLOCK(&ch->mutex);
+}
+
+/* ---- waitgroup registry ------------------------------------------ *
+ * Named counters in the WaitGroup shape: add and done move the
+ * counter, wait blocks while it is above zero. The counter lives
+ * in C for the same reason the channels do: routines on engine
+ * threads mark done from their own interpreters. */
+
+typedef struct eng_wg {
+    char           *name;
+    long            count;
+    eng_mutex_t     mutex;
+    eng_cond_t      cond;
+    struct eng_wg  *next;
+} eng_wg_t;
+
+static eng_wg_t *eng_waitgroups = NULL;
+
+#define ENG_NEGATIVE  -5
+
+static eng_wg_t *eng_wg_find(pTHX_ const char *name)
+{
+    eng_wg_t *wg;
+    eng_ensure_registry(aTHX);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    for (wg = eng_waitgroups; wg; wg = wg->next) {
+        if (strcmp(wg->name, name) == 0) {
+            ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+            return wg;
+        }
+    }
+    wg = (eng_wg_t *)calloc(1, sizeof(eng_wg_t));
+    if (!wg) {
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        return NULL;
+    }
+    wg->name = strdup(name);
+    wg->count = 0;
+    ENG_MUTEX_INIT(&wg->mutex);
+    ENG_COND_INIT(&wg->cond);
+    wg->next = eng_waitgroups;
+    eng_waitgroups = wg;
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    return wg;
+}
+
+/* eng_wg_add: move the counter by delta. A move that would take
+ * it below zero is refused whole (the counter is unchanged) and
+ * reported as ENG_NEGATIVE, so the caller dies at its own site. */
+static int eng_wg_add(pTHX_ const char *name, long delta, long *new_count)
+{
+    eng_wg_t *wg = eng_wg_find(aTHX, name);
+    if (!wg) return ENG_NOMEM;
+    ENG_MUTEX_LOCK(&wg->mutex);
+    if (wg->count + delta < 0) {
+        *new_count = wg->count;
+        ENG_MUTEX_UNLOCK(&wg->mutex);
+        return ENG_NEGATIVE;
+    }
+    wg->count += delta;
+    *new_count = wg->count;
+    if (wg->count == 0) ENG_COND_BCAST(&wg->cond);
+    ENG_MUTEX_UNLOCK(&wg->mutex);
+    return ENG_OK;
+}
+
+/* eng_wg_wait: block while the counter is above zero. */
+static int eng_wg_wait(pTHX_ const char *name)
+{
+    eng_wg_t *wg = eng_wg_find(aTHX, name);
+    if (!wg) return ENG_NOMEM;
+    ENG_MUTEX_LOCK(&wg->mutex);
+    while (wg->count > 0) {
+        ENG_COND_WAIT(&wg->cond, &wg->mutex);
+    }
+    ENG_MUTEX_UNLOCK(&wg->mutex);
+    return ENG_OK;
+}
+
 /* ---- engine threads ---------------------------------------------- *
  * Each finite routine runs on an engine thread carrying a cloned
  * interpreter. The callback is handed over through a package scalar:

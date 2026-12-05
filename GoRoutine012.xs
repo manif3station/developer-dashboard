@@ -288,3 +288,78 @@ _eng_running()
     RETVAL = eng_running(aTHX);
   OUTPUT:
     RETVAL
+
+# _eng_chan_try_send(name, bytes)
+# The non-blocking send choose() fires with: ENG_OK when the
+# value was queued, ENG_WOULD_BLOCK when it cannot complete now,
+# ENG_CLOSED_SEND on a closed channel.
+IV
+_eng_chan_try_send(name, bytes)
+    const char *name
+    SV *bytes
+  CODE:
+    {
+        STRLEN len = 0;
+        const char *data = SvPVbyte(bytes, len);
+        RETVAL = eng_chan_try_send(aTHX, name, data, (size_t)len);
+    }
+  OUTPUT:
+    RETVAL
+
+# _eng_chan_try_receive(name)
+# The non-blocking receive: a list of the status (ENG_OK or
+# ENG_WOULD_BLOCK) and the frozen bytes, or undef for the bytes
+# on a closed, drained channel.
+void
+_eng_chan_try_receive(name)
+    const char *name
+  PPCODE:
+    {
+        char *data = NULL;
+        size_t len = 0;
+        int rc = eng_chan_try_receive(aTHX, name, &data, &len);
+        XPUSHs(sv_2mortal(newSViv(rc)));
+        if (rc == ENG_OK && data) {
+            XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
+            free(data);
+        }
+        else {
+            XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
+        }
+    }
+
+# _eng_wg_add(name, delta)
+# Moves a waitgroup counter: a list of the status (ENG_OK, or
+# ENG_NEGATIVE when the move would take the counter below zero)
+# and the counter after the move (unchanged on a refusal).
+void
+_eng_wg_add(name, delta)
+    const char *name
+    IV delta
+  PPCODE:
+    {
+        long count = 0;
+        int rc = eng_wg_add(aTHX, name, (long)delta, &count);
+        XPUSHs(sv_2mortal(newSViv(rc)));
+        XPUSHs(sv_2mortal(newSViv(count)));
+    }
+
+# _eng_wg_wait(name)
+# Blocks while the named waitgroup counter is above zero.
+IV
+_eng_wg_wait(name)
+    const char *name
+  CODE:
+    RETVAL = eng_wg_wait(aTHX, name);
+  OUTPUT:
+    RETVAL
+
+# _eng_chan_recv_waiter(name, delta)
+# Adjusts a channel's waiting-receiver count (choose stands as a
+# waiting receiver on its receive-case channels while it waits).
+void
+_eng_chan_recv_waiter(name, delta)
+    const char *name
+    IV delta
+  CODE:
+    eng_chan_recv_waiter(aTHX, name, (long)delta);
