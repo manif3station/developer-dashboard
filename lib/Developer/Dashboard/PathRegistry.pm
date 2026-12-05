@@ -3,7 +3,7 @@ package Developer::Dashboard::PathRegistry;
 use strict;
 use warnings;
 
-our $VERSION = '6.35';
+our $VERSION = '6.36';
 
 use Digest::MD5 qw(md5_hex);
 use Errno qw(ENOENT);
@@ -1892,6 +1892,29 @@ sub _apply_file_mode {
     return $path;
 }
 
+# _apply_dir_mode_degrading($path)
+# The securing-path wrapper around _apply_dir_mode (R566, Michael's
+# ruling): on a real Windows machine whose ACL call itself fails - the
+# icacls 13312 shape seen on CPAN testers - one un-lockable folder must
+# not kill init, so the failure degrades to a loud warning naming the
+# folder and securing carries on. The setter's own fail-closed death
+# stands untouched for direct callers; only this securing path
+# degrades, and only on the Windows branch - a POSIX chmod failure
+# still dies, exactly as before.
+# Input: directory path string.
+# Output: directory path string.
+sub _apply_dir_mode_degrading {
+    my ( $self, $path ) = @_;
+    _load_platform_helpers();
+    my $ok = eval { $self->_apply_dir_mode($path); 1 };
+    return $path if $ok;
+    my $error = $@;
+    die $error if !is_real_windows();
+    chomp $error;
+    warn "Warning: folder could not be locked to owner-only: $path ($error)\n";
+    return $path;
+}
+
 # secure_dir_permissions($dir)
 # Tightens one runtime directory chain to owner-only mode, skipping chmod
 # syscalls when each directory already has the required mode.
@@ -1910,7 +1933,7 @@ sub secure_dir_permissions {
 
     my $path = $layer_root;
     if ( -d $path ) {
-        $self->_apply_dir_mode($path);
+        $self->_apply_dir_mode_degrading($path);
     }
     return $dir if $dir eq $layer_root;
 
@@ -1929,7 +1952,7 @@ sub secure_dir_permissions {
     for my $part (@parts) {
         $path = File::Spec->catdir( $path, $part );
         next if !-d $path;
-        $self->_apply_dir_mode($path);
+        $self->_apply_dir_mode_degrading($path);
     }
 
     return $dir;
@@ -2075,17 +2098,20 @@ sub _ensure_state_dir {
         # make_path mode is a Unix truth: on Windows it sets no DACL, so
         # harden explicitly here rather than leaving the directory open
         # until a later access takes the existing-directory branch below.
-        $self->_apply_dir_mode($dir);
+        # The degrading form (item 59): where the lock cannot be set on
+        # a real Windows machine, init warns and carries on instead of
+        # dying on the state path.
+        $self->_apply_dir_mode_degrading($dir);
     }
     else {
         # The stat reuses the _ buffer the -d test above populated, and its
         # failure message names the state directory: t/620 pins both.
         # The mode pre-check is a Unix truth; on Windows stat always reads
-        # 0777, so _apply_dir_mode is always entered there and its own
-        # DACL check decides whether anything needs setting.
+        # 0777, so the degrading lock call is always entered there and its
+        # own DACL check decides whether anything needs setting.
         my @dir_stat = stat _;
         die "Unable to inspect state directory $dir: $!" if !@dir_stat;
-        $self->_apply_dir_mode($dir) if ( $dir_stat[2] & 07777 ) != 0700;
+        $self->_apply_dir_mode_degrading($dir) if ( $dir_stat[2] & 07777 ) != 0700;
     }
     return $dir;
 }
