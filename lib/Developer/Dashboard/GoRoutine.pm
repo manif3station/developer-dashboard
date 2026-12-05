@@ -2798,6 +2798,22 @@ closed channel returns an undefined value:
       print "$line\n";
   }
 
+Send work itself on a channel. A code reference crosses as a
+snapshot with the values it closed over at send time, so what
+the sender does with its variables afterwards changes nothing
+for the receiver:
+
+  use Developer::Dashboard;
+  my $word = 'first';
+  my $job  = sub { return "the word was $word" };
+  go sub {
+      my $work = channel(receive => 'jobs');
+      print $work->(), "\n";    # the word was first
+  };
+  channel(send => 'jobs', $job);
+  $word = 'second';
+  wait_all();
+
 Wait on whichever of two channels is ready first, with C<choose>.
 The fired case delivers its value through its C<into> reference,
 and C<choose> returns the index of the case that fired:
