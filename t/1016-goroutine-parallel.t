@@ -686,24 +686,27 @@ if ($has_choose) {
             'X1: the fired send delivers its value to the waiting receiver' );
     }
 
-    # X2: several ready together - no fixed bias. Each round a
-    # sender routine waits on each name, so both receive cases are
-    # ready together; over 40 calls each case must fire a fair
-    # share. A fixed-bias choice fires one case 40 times. The
-    # sender whose case did not fire is drained by a direct receive
-    # before the next round, so no sender is left waiting.
+    # X2: several ready together - no fixed bias. Readiness is
+    # built deterministically (R682): both channels are buffered
+    # (slot 1) and both sends complete in the main thread BEFORE
+    # choose runs, so both cases are genuinely ready together in
+    # every condition. The old construction raced two sender
+    # routines against a 0.05 second spin on rendezvous channels;
+    # under CPU saturation the first-started sender was parked
+    # first far oftener than not, so the pin measured a readiness
+    # race, not dispatcher fairness (Nora's isolation: the skew
+    # follows the first-started sender and flips when the sender
+    # order swaps; the buffered shape is fair under the same load).
+    # Over 40 calls each case must fire a fair share; a fixed-bias
+    # choice fires one case 40 times. The case that did not fire
+    # is drained by a direct receive before the next round.
     {
+        channel( slot => 'x2-a', 1 );
+        channel( slot => 'x2-b', 1 );
         my %counts;
         foreach ( 1 .. 40 ) {
-            go sub {
-                channel( send => 'x2-a', 'a' );
-                exit;
-            };
-            go sub {
-                channel( send => 'x2-b', 'b' );
-                exit;
-            };
-            _spin(0.05);
+            channel( send => 'x2-a', 'a' );
+            channel( send => 'x2-b', 'b' );
             my ( $got_a, $got_b );
             my $fired = $choose_fn->(
                 { receive => 'x2-a', into => \$got_a },
@@ -713,7 +716,6 @@ if ($has_choose) {
             if ( $fired == 0 ) { my $drain = channel( receive => 'x2-b' ); }
             else              { my $drain = channel( receive => 'x2-a' ); }
         }
-        wait_all;
         ok( $counts{0} >= 5 && $counts{1} >= 5,
             "X2: no fixed bias between ready cases (case 0 fired $counts{0} of 40, case 1 fired $counts{1})"
         );
