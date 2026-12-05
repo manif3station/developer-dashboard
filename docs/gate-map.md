@@ -28,7 +28,7 @@ extra requirement is listed under "DD-only gates" below.
 
 | DD step | Board column | Why it is separate |
 |---|---|---|
-| **100% CVE FREE** | `vulnerability-scan` | `script/cpan-audit-declared-chain` against the declared runtime closure — that gate's subject **is** the product, so it is the one to trust on a shared machine. `script/cpan-audit-project` audits an *isolated* root only (CI builds one at `local/lib/perl5`) and refuses anything else with exit 3, so never point it at `$HOME/perl5/lib/perl5`. Plus the `SECURITY_CHECKS.md` three-tier protocol. A bare host-tree `cpan-audit` is **not** a blocker — judge the product, not the host interpreter (DD-499) |
+| **100% CVE FREE** | `vulnerability-scan` | `script/cpan-audit-declared-chain` against the declared runtime closure — that gate's subject **is** the product, so it is the one to trust on a shared machine. `script/cpan-audit-project` audits an *isolated* root only (CI builds one at `local/lib/perl5`) and refuses anything else with exit 3, so never point it at `$HOME/perl5/lib/perl5`. The one exception is an isolated root that lives outside the checkout: `DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1` is the explicit opt-in that confirms it is genuinely isolated, and without it the refusal stands. Plus the `SECURITY_CHECKS.md` three-tier protocol. A bare host-tree `cpan-audit` is **not** a blocker — judge the product, not the host interpreter (DD-499) |
 | **Operator-file containment** | `git-gate` | No operator/rule file may enter the tarball; `dist.ini` `exclude_filename`/`exclude_match` is the only real protection (`.gitignore` does not protect the tarball) |
 
 ## The two-stage publish
@@ -54,17 +54,22 @@ Tira collapses publishing into G13; DD splits it across two levels, and the spli
   accidents only** (a bad reset, a deleted branch, a botched rebase); the bundles
   sit on the same disk, so it is not equivalent to an off-machine push and must not
   be read as one. This records the current state, not a decision that it should
-  stay so — whether that repository gets a remote is open on
-  `docs/open-decisions.md` row 24, and if one is added these cards rejoin the
-  ordinary rule above.
+  stay so. Whether that repository gets a remote is an open decision for the
+  owner, tracked as question Q-001 on card DD-504. Until it is answered the
+  bundle arrangement above stands, and if a remote is added these cards rejoin
+  the ordinary rule above.
 
 - **`done-not-released` is where finished ticket work rests.** A ticket that is
   committed, pushed and gated has passed everything an agent can gate it against,
   but it is not released until the owner says so. Without a column for that state
   finished cards queued at `git-gate` and read as stalled, so the board could not
   distinguish "waiting at a gate" from "through every gate, waiting on a person".
-  Added 2026-08-09 against open-decisions row 26, which the owner had not answered;
-  removable with `d2 tira.column.remove --type ticket --name done-not-released`.
+  Added 2026-08-09 without an answer from the owner: finished cards were
+  queuing at git-gate with no column that described them, so the column was
+  added and the cards moved here. Whether the finished work should then be
+  released, and whether that permission stands for future releases or is asked
+  each time, stays open with the owner. The column is removable with
+  d2 tira.column.remove --type ticket --name done-not-released.
   **The move from `git-gate` is not direct.** Tira's own column sequencing
   requires passing through `admin-done` first — `tira.ticket.move` rejects a
   direct `git-gate` → `done-not-released` move with `Cannot move ... - the next
