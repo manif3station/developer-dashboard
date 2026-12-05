@@ -154,3 +154,137 @@ void
 _ev_fail_malloc_once()
   CODE:
     go_ev_fail_malloc_once();
+
+# _eng_chan_send(name, bytes)
+# Queues one frozen value on the named channel in the C engine
+# registry, waiting while the queue is at the slot bound. Returns
+# ENG_OK (0) or ENG_CLOSED_SEND (-1); the Perl layer turns the
+# failure into a death in the calling interpreter.
+IV
+_eng_chan_send(name, bytes)
+    const char *name
+    SV *bytes
+  CODE:
+    {
+        STRLEN len = 0;
+        const char *data = SvPVbyte(bytes, len);
+        RETVAL = eng_chan_send(aTHX, name, data, (size_t)len);
+    }
+  OUTPUT:
+    RETVAL
+
+# _eng_chan_receive(name)
+# Takes the head value of the named channel, waiting while it is
+# empty and open. Returns a list: the status (ENG_OK) and the
+# frozen bytes, or undef for the bytes on a closed, drained
+# channel.
+void
+_eng_chan_receive(name)
+    const char *name
+  PPCODE:
+    {
+        char *data = NULL;
+        size_t len = 0;
+        int rc = eng_chan_receive(aTHX, name, &data, &len);
+        XPUSHs(sv_2mortal(newSViv(rc)));
+        if (rc == ENG_OK && data) {
+            XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
+            free(data);
+        }
+        else {
+            XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
+        }
+    }
+
+# _eng_chan_slot(name, slot)
+# Sets the named channel's dynamic queue size and wakes its
+# waiters. Returns ENG_OK or ENG_NOMEM.
+IV
+_eng_chan_slot(name, slot)
+    const char *name
+    IV slot
+  CODE:
+    RETVAL = eng_chan_slot(aTHX, name, (long)slot);
+  OUTPUT:
+    RETVAL
+
+# _eng_chan_close(name)
+# Closes the named channel and wakes every waiter. Returns ENG_OK,
+# or ENG_ALREADY when the channel was already closed.
+IV
+_eng_chan_close(name)
+    const char *name
+  CODE:
+    RETVAL = eng_chan_close(aTHX, name);
+  OUTPUT:
+    RETVAL
+
+# _eng_chan_snapshot(name)
+# Returns the channel's state as a list: queue length, closed
+# flag, generation, waiting receivers, waiting senders. Choose
+# reasons over these snapshots.
+void
+_eng_chan_snapshot(name)
+    const char *name
+  PPCODE:
+    {
+        long qlen = 0, wr = 0, ws = 0, slot = 0;
+        int closed = 0;
+        unsigned long gen = 0;
+        eng_chan_snapshot(aTHX, name, &qlen, &closed, &gen, &wr, &ws, &slot);
+        XPUSHs(sv_2mortal(newSViv(qlen)));
+        XPUSHs(sv_2mortal(newSViv(closed)));
+        XPUSHs(sv_2mortal(newSVuv(gen)));
+        XPUSHs(sv_2mortal(newSViv(wr)));
+        XPUSHs(sv_2mortal(newSViv(ws)));
+        XPUSHs(sv_2mortal(newSViv(slot)));
+    }
+
+# _eng_chan_wait_change(name, gen, timeout_ms)
+# Waits until the channel's generation moves past gen or the
+# timeout passes. Returns 1 when the generation changed.
+IV
+_eng_chan_wait_change(name, gen, timeout_ms)
+    const char *name
+    UV gen
+    IV timeout_ms
+  CODE:
+    RETVAL = eng_chan_wait_change(aTHX, name, (unsigned long)gen, (long)timeout_ms);
+  OUTPUT:
+    RETVAL
+
+# _eng_go(callback)
+# Stores the callback in the engine handoff scalar and clones the
+# interpreter onto a new engine thread, which runs the callback
+# there under _ev_invoke_callback. Returns 0 on success, -1 when
+# this perl has no interpreter threads.
+IV
+_eng_go(callback)
+    SV *callback
+  CODE:
+    {
+        SV *slot = get_sv("Developer::Dashboard::GoRoutine::_ENG_CB", GV_ADD);
+        sv_setsv(slot, callback);
+        RETVAL = eng_go(aTHX);
+    }
+  OUTPUT:
+    RETVAL
+
+# _eng_join_all()
+# Joins every engine thread not yet joined (main interpreter
+# only). Returns how many threads this call joined.
+IV
+_eng_join_all()
+  CODE:
+    RETVAL = eng_join_all(aTHX);
+  OUTPUT:
+    RETVAL
+
+# _eng_running()
+# How many engine threads are still unjoined.
+IV
+_eng_running()
+  CODE:
+    RETVAL = eng_running(aTHX);
+  OUTPUT:
+    RETVAL
