@@ -1578,23 +1578,53 @@ unsupported text after the declaration.
 
 =head2 channel
 
-Exported. Creates a channel: a process-wide queue that routines and
-the main thread use to exchange plain Perl values, passed by
-reference without copying. A channel does not need C<share>.
+Exported. Works with a named channel: a queue that routines use to
+pass values to each other, in the shape of a Go channel. A channel
+is identified by its name alone. No channel variable is captured in
+a closure or passed from routine to routine, because the name is
+the channel. The first use of a name, by any verb, creates the
+channel, so there is no separate step that makes one, and no name
+is ever wrong: an unused name is simply a new, empty channel. Take
+care with spelling for that reason: a misspelt name creates a
+second channel, and a receive on it waits for a send that uses the
+same misspelling.
 
-Takes: an optional capacity. With no argument the channel is
-unbuffered, matching an unbuffered Go channel: a send blocks until a
-receiver accepts the value. C<channel(N)> creates a buffered channel
-of capacity N: sends block only while the buffer is full.
+The verbs are:
 
-Returns: a channel object, of
-C<Developer::Dashboard::GoRoutine::Channel>. Its methods are listed
-under L</CHANNEL METHODS>. Blocking always pumps the engine, never
-sleeps, so other routines keep running while a sender or a receiver
-waits.
+  channel(send => 'name', $value)
+  my $value = channel(receive => 'name')
+  channel(slot => 'name', 10)
+  channel(close => 'name')
 
-Throws: C<channel() capacity must be a non-negative integer> when the
-capacity is not a non-negative integer.
+C<channel(send =E<gt> 'name', $value)> sends one value on the named
+channel. The value a receiver gets is the value that was sent.
+While the channel's queue is full the send waits, and the waiting
+routine stalls nothing but itself: the other routines keep
+running.
+
+C<channel(receive =E<gt> 'name')> returns the next value sent to
+the named channel, waiting until one arrives. Values are received
+in the order they were sent.
+
+C<channel(slot =E<gt> 'name', $n)> sets how many values the
+channel's queue holds. The size is dynamic: it can be set at any
+time, even while sends and receives are under way, and raised or
+lowered afterwards. The one rule is that it is never negative.
+Lowering it below the number already queued keeps the queued
+values; the new number governs new sends. If C<slot> is never
+called for a name, the channel has zero slots: a hand-to-hand
+channel where a send waits until a receiver takes the value, which
+is Go's unbuffered channel.
+
+C<channel(close =E<gt> 'name')> closes the named channel, in Go's
+shape. Receivers drain the values still queued, in order, and then
+receive an undefined value; a receive on a closed channel that has
+been drained returns an undefined value at once and never waits.
+Closing wakes every routine waiting on the channel.
+
+Throws: a send on a closed channel dies at the call site, as does
+a second close of the same channel, and a negative C<slot> is
+refused.
 
 =head2 wait_all
 
@@ -1834,65 +1864,6 @@ in the SYNOPSIS.
 Throws: C<timeout() requires a non-negative number of seconds> when
 the value is missing, is not a number, or is out of range, in
 addition to the shared handle error above.
-
-=head1 CHANNEL METHODS
-
-A channel object, of C<Developer::Dashboard::GoRoutine::Channel>,
-comes from C<channel>. Every method in this section throws
-C<invalid channel handle> when the handle is not a channel. Blocking
-methods pump the engine while they wait, so other routines keep
-running; they never sleep.
-
-=head2 send
-
-Takes: one value, any plain Perl value, passed by reference without
-copying. Sends it on the channel. On a buffered channel the call
-blocks only while the buffer is full; on an unbuffered channel it
-blocks until a receiver takes the value. Returns: the channel, so
-calls can be chained.
-
-Throws: C<send on closed channel> when the channel is closed,
-including when it is closed while the send is blocked waiting.
-
-=head2 receive
-
-Takes: nothing. Receives the next value, blocking until one arrives
-or the channel closes. A value already queued is returned first; a
-value offered by a blocked sender is taken next. Returns: in scalar
-context, the value; in list context, the value and a true flag,
-C<($value, 1)>. From a closed channel that has been drained, it
-returns an undefined value in scalar context, or C<(undef, 0)> in
-list context, so a list-context caller can tell the end of the
-channel from a real undefined value.
-
-Inside a routine callback, a receive that would block yields
-instead of deadlocking the pump: the routine stays pending and is
-dispatched again when a value arrives or the channel closes.
-
-=head2 close
-
-Takes: nothing. Closes the channel and wakes every routine waiting
-in C<receive>, so each of them sees the channel is closed instead of
-waiting for a value that will never arrive. Values already queued
-can still be received after the close; the close takes effect once
-the channel is drained. Returns: the channel. Closing a channel that
-is already closed does no harm.
-
-=head2 is_closed
-
-Takes: nothing. Returns: 1 when the channel has been closed, and 0
-otherwise.
-
-=head2 size
-
-Takes: nothing. Returns: how many values a C<receive> would return
-at once: the values in the buffer, plus any value already offered by
-a blocked sender on an unbuffered channel.
-
-=head2 capacity
-
-Takes: nothing. Returns: the channel's capacity: the number given to
-C<channel>, or 0 for an unbuffered channel.
 
 =head1 EXAMPLES
 
