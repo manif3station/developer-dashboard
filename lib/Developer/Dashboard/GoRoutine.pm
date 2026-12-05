@@ -1333,29 +1333,22 @@ lifecycle control.
 
     use Developer::Dashboard::GoRoutine;
 
-    share my $state = {
-        count => 0,
-        jobs  => [],
-    };
-
     my $worker = go sub {
-        $state->{count}++;
-        push $state->{jobs}->@*, { id => 1, status => 'done' };
+        channel(send => 'jobs', { id => 1, status => 'done' });
     };
 
     $worker->timeout(10);
     wait_all();
 
-    print $state->{count};
-
-    my $chan = channel();
+    my $job = channel(receive => 'jobs');
+    print $job->{status};
 
     go sub {
-        my $value = $chan->receive;
+        my $value = channel(receive => 'numbers');
         print $value;
     };
 
-    $chan->send(123);
+    channel(send => 'numbers', 123);
     wait_all();
 
 =head1 DESCRIPTION
@@ -1384,38 +1377,22 @@ Inside a go routine, Perl C<exit> is scoped to that routine: it unwinds the
 routine instead of terminating the whole process.  C<exit> in the main
 interpreter keeps normal Perl semantics.
 
-C<share my $x = VALUE> creates one process-wide value that is visible to the
-main interpreter and every routine.  There is only one interpreter, so the
-value IS the plain Perl value: scalars, hashes, arrays, nested combinations,
-scalar/reference chains, CODE, GLOB/filehandles, IO references, regular
-expressions, formats, lvalue/version scalar references, Perl 5.40 field
-objects, and ordinary blessed data-backed objects are all supported, with
-normal Perl dereferencing and filehandle syntax retained.  C<share> returns
-the value unchanged; it exists so code written for the old threaded engine
-keeps working, and so a variable can be marked as shared for readers.
+There is no shared state between routines. An earlier form of
+this engine offered C<share> for that; the parallel engine follows
+Go, which has no equivalent, because shared state is how routines
+interfere with each other. Routines exchange values through named
+channels instead; see L</channel>.
 
-Scalar read/modify/write operations such as C<++>, C<-->, C<+=>, C<-=>,
-C<*=>, C</=>, C<%=> and C<.=> are atomic with respect to other routines,
-because callbacks never run at the same time: a routine only runs when the
-engine dispatches it on the main thread.  Hash and array structural
-operations are likewise safe without a lock.
-
-Objects backed by normal Perl containers retain their blessing so normal methods
-continue to work.  GLOB/IO values are the same underlying open-file
-description in every routine.  Opaque XS objects are the same object in
-every routine too, because there is only one interpreter.
-
-C<channel()> creates a process-wide channel object; it does not need C<share>.
-With no argument it is unbuffered, matching an unbuffered Go channel: C<send> blocks
-until a receiver accepts the value, and C<receive> blocks until a sender supplies
-one. C<channel(N)> creates a buffered channel of capacity N: sends block only while
-the buffer is full and receives block only while it is empty. Blocking is done by
-pumping the engine, never by sleeping, so other routines keep running while a
-sender or receiver waits. Values are plain Perl values passed by reference, so
-nested Perl data and supported objects cross without copying. C<close> wakes blocked waiters; receiving from a
-closed, drained channel returns undef in scalar context or C<(undef, 0)> in list
-context, while a successful list-context receive returns C<($value, 1)>. Sending on
-a closed channel throws an exception.
+C<channel> works with a named channel: the name is the channel,
+and the first use of a name creates it. C<channel(send> puts a
+value on the channel and C<channel(receive> takes the next one
+off it, each waiting as the channel's queue requires: with no
+C<slot> set, a send waits until a receiver takes the value hand
+to hand. C<channel(slot> sets the queue size, and it can be
+changed at any time. C<channel(close> closes a channel: receivers
+drain what is queued and then receive an undefined value, and a
+send on a closed channel throws an exception. A routine waiting
+on a channel stalls nothing but itself.
 
 C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It pumps until no finite
@@ -1475,9 +1452,8 @@ This section is the reference for every public function in the package.
 A function marked as exported can be imported into the caller's package
 by name, as the SYNOPSIS shows. A function that is not exported is
 called by its fully qualified name. The module also installs a small
-source filter, so the declaration forms shown for C<share> and the
-named-call form of C<go> are rewritten into plain calls while the
-importing file compiles.
+source filter, so the named-call form of C<go> is rewritten into a
+plain call while the importing file compiles.
 
 =head2 go
 
@@ -1542,39 +1518,15 @@ the call site.
 
 =head2 share
 
-Exported. Marks a variable as shared. In this engine there is one
-interpreter, so the shared value IS the plain Perl value, visible to
-the main interpreter and to every routine with normal Perl
-dereferencing; C<share> exists so code written for the old threaded
-engine keeps working, and so a variable can be marked as shared for
-readers. See DESCRIPTION for the value types supported.
-
-The declaration forms are:
-
-  share my $x = VALUE;
-  share $x;
-  share my @a = (...);
-  share my %h = (...);
-  share my ($a, @b, %c) = (...);
-  share $a, @b, %c;
-  open share my $fh, '<', $file;
-
-Takes: one scalar, array or hash variable, or a comma-separated list
-of them in the multi-variable forms. A value assigned in the
-declaration is stored after the shared slot is installed, and a
-variable that already holds a value keeps it: C<my $x = 123; share $x>
-works.
-
-Returns: the value unchanged. The scalar form is an lvalue function,
-which is what lets the declaration assignment store into the shared
-slot.
-
-Throws: C<share() called on an already tied scalar> (with the array
-and hash forms of the message for tied aggregates) when the variable
-is already tied; C<share() expects scalar, array, or hash variables>
-for anything else. A malformed declaration dies while the file
-compiles: an unterminated variable list, a missing semicolon, or
-unsupported text after the declaration.
+Retired. Earlier versions of this engine offered C<share>, which
+marked a variable as shared between routines. The parallel
+engine has no C<share>, and neither does Go, whose shape this
+family follows: shared state is how routines interfere with each
+other, so nothing is shared user-side at all. Routines exchange
+values through named channels instead; a set of routines is
+waited on with a C<waitgroup>, and cancellation and deadlines
+travel through a C<context>. See L</channel>, L</waitgroup> and
+L</context>.
 
 =head2 channel
 
