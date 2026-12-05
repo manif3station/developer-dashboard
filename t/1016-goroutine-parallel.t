@@ -10,7 +10,7 @@ use lib File::Spec->catdir( $FindBin::Bin, '..', 'lib' );
 
 use File::Temp qw(tempdir);
 use Test::More;
-use Time::HiRes qw(time);
+use Time::HiRes qw(time sleep);
 
 use Developer::Dashboard;
 
@@ -814,6 +814,20 @@ else {
     wait_all;
 }
 {
+    # The elapsed check is measured on the monotonic clock, not
+    # the wall clock (ruled after the 51775c003 intermittency: a
+    # backward wall step of about 0.13s on this box shrank a wall
+    # measurement below the bound while the counter evidence all
+    # passed; the margin is NOT widened). The clock starts BEFORE
+    # the spawns (R665): each go() clones an interpreter (about
+    # 30ms, worse under load) and the workers begin spinning
+    # during that window, so a clock started after the spawns
+    # under-reads the wait by the spawn cost - Robin's
+    # counter-diagnosis, confirmed against Faye's probe record
+    # (the counter was honestly at zero on every early return,
+    # and the workers' own spins read a full 0.300). The 0.25
+    # bound is unchanged.
+    my $t0 = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
     eval { waitgroup( add => 'w6' ) };
     eval { waitgroup( add => 'w6' ) };
     foreach my $i ( 1 .. 2 ) {
@@ -829,13 +843,6 @@ else {
         _record( 'w6-other.txt', 'done' );
         exit;
     };
-    # The elapsed check is measured on the monotonic clock, not
-    # the wall clock (ruled after the 51775c003 intermittency: a
-    # backward wall step of about 0.13s on this box shrank a wall
-    # measurement below the bound while the counter evidence all
-    # passed; the margin is NOT widened - an early return under
-    # monotonic timing reopens as an engine bug the same day).
-    my $t0 = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
     eval { waitgroup( wait => 'w6' ) };
     my $elapsed = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) - $t0;
     my $done = 0;
