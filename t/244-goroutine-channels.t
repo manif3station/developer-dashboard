@@ -136,6 +136,26 @@ wait_all();
 is( _read_record('two.txt'), 'first,second',
     'two concurrent unbuffered sends both arrive, none lost' );
 
+# Carried from t/233 on its retirement (R646, ruled by Ryan): its
+# two channel-adjacent blocks pinned a buffered channel's lifecycle
+# and a reference crossing. The lifecycle observables already live
+# above in named shape; the two that were not here are these - a
+# receive on a channel closed while empty returns undef, and a
+# hash reference crosses with its nested content intact while the
+# sender's hash stays untouched by the receiver's changes.
+channel( close => 't244-closedempty' );
+ok( !defined channel( receive => 't244-closedempty' ),
+    'a receive on a channel closed while empty returns undef' );
+channel( slot => 't244-hashref', 1 );
+my $sent_hash = { count => 1, nested => { word => 'kept' } };
+channel( send => 't244-hashref', $sent_hash );
+my $got_hash = channel( receive => 't244-hashref' );
+is_deeply( $got_hash, { count => 1, nested => { word => 'kept' } },
+    'a hash reference crosses with its nested content intact' );
+$got_hash->{count} = 2;
+is( $sent_hash->{count}, 1,
+    'changing the received hash leaves the sender hash untouched' );
+
 # Retired with the object surface, recorded so the loss is a
 # decision and not an accident: the capacity and size accessors
 # (the slot verb declares capacity now, and the contract has no
