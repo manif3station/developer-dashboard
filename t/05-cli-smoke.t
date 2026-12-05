@@ -4495,6 +4495,21 @@ sub _run {
         $env{PERL5OPT} = $child_perl5opt;
     }
     my ( $stdout, $stderr, $exit_code ) = run_shell_command( $cmd, { env => \%env } );
+    if ( $exit_code != 0 ) {
+        # R642: a failed command's captured streams are the evidence
+        # for what it did; without this the TAP shows only the exit
+        # code and the failure's own words are lost (testing-v1 647:
+        # a d2 stop exited 1 and nothing in the console said why).
+        my $err_text = defined $stderr ? $stderr : '';
+        $err_text =~ s/\s+\z//;
+        my $out_text = defined $stdout ? $stdout : '';
+        $out_text =~ s/\s+\z//;
+        diag("command failed with exit $exit_code: $cmd");
+        diag("stderr: $err_text") if $err_text ne '';
+        diag("stdout: $out_text") if $out_text ne '';
+        diag('the command produced no output on stdout or stderr')
+          if $err_text eq '' && $out_text eq '';
+    }
     is( $exit_code, 0, "command succeeded: $cmd" );
     return decode( 'UTF-8', $stdout . $stderr );
 }
