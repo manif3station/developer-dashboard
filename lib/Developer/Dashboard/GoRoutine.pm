@@ -1626,6 +1626,44 @@ Throws: a send on a closed channel dies at the call site, as does
 a second close of the same channel, and a negative C<slot> is
 refused.
 
+=head2 choose
+
+Exported, automatically, like C<go> and C<channel>: after
+C<use Developer::Dashboard> it is simply there to use. C<choose>
+waits on several channel operations at once and proceeds with the
+first one that becomes ready. It is Go's select statement in this
+family's shape, under a plain English name that clashes with
+nothing.
+
+Takes: a list of case descriptors, one per case, and returns the
+index of the case that fired, counting from zero in the order the
+cases were given.
+
+A receive case names its channel and gives a reference the
+received value is delivered through, as part of the choose itself:
+
+  { receive => 'name', into => \$value }
+
+A send case names its channel and the value to send, as a pair:
+
+  { send => [ 'name', $value ] }
+
+A default case makes the choose non-blocking:
+
+  { default => 1 }
+
+With a default case present, if no other case is ready the choose
+returns at once instead of waiting, and the result is not a case
+index, so the caller can tell that the default is what fired and
+that nothing was sent or received.
+
+While it waits, the waiting routine stalls nothing but itself.
+When several cases are ready at the same moment there is no fixed
+bias between them: over repeated calls each ready case fires its
+fair share, as in Go. A receive case on a closed channel that has
+been drained is always ready, and it delivers an undefined value
+through its C<into> reference, matching the channel contract.
+
 =head2 wait_all
 
 Exported. The explicit barrier: pumps the engine until no finite
