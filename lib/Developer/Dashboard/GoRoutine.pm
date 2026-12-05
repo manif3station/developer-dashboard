@@ -2395,7 +2395,12 @@ that nothing was sent or received.
 
 While it waits, the waiting routine stalls nothing but itself.
 On the main thread the wait services the dispatch while it
-stands, as a channel wait does; see L</channel>. When several
+stands, as a channel wait does; see L</channel>. The wait wakes
+on a change to any of the channels its cases name, not on one
+channel in turn: a value delivered on any case wakes the
+choose, so a value already delivered cannot be overtaken by a
+later change, such as a cancellation closing another case's
+channel. When several
 cases are ready at the same moment there is no fixed
 bias between them: over repeated calls each ready case fires its
 fair share, as in Go. A receive case on a closed channel that has
