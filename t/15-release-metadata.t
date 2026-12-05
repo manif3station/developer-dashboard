@@ -39,7 +39,7 @@ my $manual            = join( "\n", $pm, map { _slurp($_) } @guide_pod_paths );
 my $security_checks_doc = _slurp_optional( _repo_path('SECURITY_CHECKS.md') );
 my $install_bootstrap_doc = _slurp_optional( _repo_path( 'doc', 'install-bootstrap.md' ) );
 my $layered_env_doc = _slurp_optional( _repo_path( 'doc', 'layered-env-loading.md' ) );
-my $readme_sync_script = _repo_path( 'script', 'sync-readme-from-pod' );
+my $readme_sync_script = _repo_path( 'bin', 'sync-readme-from-pod' );
 my $changes = _slurp( _repo_path('Changes') );
 my $dist = _slurp_optional( _repo_path('dist.ini') );
 my $meta = _slurp_optional( _repo_path('META.json') );
@@ -119,7 +119,7 @@ unlike( $readme, qr/\A=(?:pod|head\d|over|item|back|cut)\b/m, 'README.md is Mark
 like( $readme, qr/\A(?:<!--.*?-->\n\n)?#\s+/s, 'README.md begins with Markdown headings' ) if $readme ne '';
 like(
     $readme,
-    qr/\A<!-- Generated from lib\/Developer\/Dashboard\.pm POD by script\/sync-readme-from-pod\. Do not edit manually\. -->\n\n#/,
+    qr/\A<!-- Generated from lib\/Developer\/Dashboard\.pm POD by bin\/sync-readme-from-pod\. Do not edit manually\. -->\n\n#/,
     'README.md is generated from the canonical POD source',
 ) if $readme ne '';
 like( $collectors_guide, qr/once at the start of every hour.*0 \*\/1 \* \* \*/is,
