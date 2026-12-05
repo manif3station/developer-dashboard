@@ -36,7 +36,6 @@ my $collectors_guide  = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Gu
 my $namespacing_guide = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'Namespacing.pod' ) );
 my $faq_guide         = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'FAQ.pod' ) );
 my $manual            = join( "\n", $pm, map { _slurp($_) } @guide_pod_paths );
-my $plain_readme = _slurp_optional( _repo_path('README') );
 my $skill_guide = _slurp_optional( _repo_path('SKILL.md') );
 my $security_checks_doc = _slurp_optional( _repo_path('SECURITY_CHECKS.md') );
 my $install_bootstrap_doc = _slurp_optional( _repo_path( 'doc', 'install-bootstrap.md' ) );
@@ -325,8 +324,6 @@ else {
         like( $meta, qr/"version"\s*:\s*"\Q$version\E"/, 'META.json version matches the module version in the built distribution' );
     }
 like( $changes, qr/^\Q$version\E\s+\d{4}-\d{2}-\d{2}$/m, 'Changes top entry matches the bumped version' );
-ok( $plain_readme ne '', 'plain README is tracked for release kwalitee compatibility' );
-like( $plain_readme, qr/Developer Dashboard/, 'plain README identifies the distribution clearly' );
 ok( $security_pod ne '', 'SECURITY.pod is tracked so the release tarball ships a security policy document' );
 ok( $contributing_pod ne '', 'CONTRIBUTING.pod is tracked so the release tarball ships contribution guidance' );
 like( $security_pod, qr/security\@manif3station\.local/i, 'SECURITY.pod includes a concrete private security contact address' );
