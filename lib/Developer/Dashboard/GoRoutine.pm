@@ -1664,21 +1664,59 @@ fair share, as in Go. A receive case on a closed channel that has
 been drained is always ready, and it delivers an undefined value
 through its C<into> reference, matching the channel contract.
 
+=head2 waitgroup
+
+Exported. A named counter for waiting on one set of routines, in
+the shape of Go's WaitGroup. Where C<wait_all> waits for
+everything, a waitgroup waits for its own named set and nothing
+else.
+
+  waitgroup(add => 'name')
+  waitgroup(done => 'name')
+  waitgroup(wait => 'name')
+
+C<waitgroup(add =E<gt> 'name')> adds one to the named counter.
+Add one per routine in the set, before the routine starts.
+C<waitgroup(done =E<gt> 'name')> marks one routine in the set
+done, taking one off the counter; each routine in the set calls
+it as it finishes. C<waitgroup(wait =E<gt> 'name')> waits until
+the named counter reaches zero, and the waiting routine stalls
+nothing but itself while it waits.
+
+The first use of a name creates the counter, exactly as the first
+use of a channel name creates the channel. A wait on a counter
+already at zero returns at once. A counter driven below zero dies
+loudly at the call site, as a negative WaitGroup counter does in
+Go.
+
+Waiting for one routine needs no counter: C<go> returns nothing
+you can wait on, by design, and Go's answer is a channel. The
+routine sends on a named channel when it finishes, and the waiter
+receives on that channel:
+
+  go sub { ...; channel(send => 'job-done', 'finished') };
+  my $value = channel(receive => 'job-done');
+
 =head2 wait_all
 
-Exported. The explicit barrier: pumps the engine until no finite
-routine is pending, so call it whenever outstanding routines must
-finish before the program continues or exits.
+Exported. The wait-for-everything barrier: it waits until every
+finite routine started before the call has finished, so call it
+whenever outstanding routines must finish before the program
+continues or exits. It waits for the slowest of them, and it
+imposes no order: routines finish in whatever order their work
+takes, and C<wait_all> collects them all.
 
 Takes: nothing. Returns: nothing.
 
-Repeating routines are services, not tasks, and are not waited for,
-or the call would wait forever. A routine that is currently running,
-which is the case when C<wait_all> is called from inside a callback,
-is not waited for either, or it would wait for itself. At normal
-process exit an END block drains outstanding finite routines first,
-with a 30 second bound, so a routine that was scheduled but never
-waited for still runs before the process ends; see DESCRIPTION.
+Repeating routines are services, not tasks, and are not waited
+for, or the call would wait forever. A routine that is currently
+running, which is the case when C<wait_all> is called from inside
+a callback, is not waited for either, or it would wait for itself.
+At normal process exit an END block drains outstanding finite
+routines first, with a 30 second bound, so a routine that was
+started but never waited for still runs before the process ends;
+see DESCRIPTION. For waiting on one named set of routines rather
+than everything, see C<waitgroup>.
 
 =head2 pump
 
