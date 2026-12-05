@@ -207,6 +207,11 @@ sub _slurp {
         qr/cpan-audit-project` against the pinned chain/,
         'gate map no longer instructs the invocation the gate refuses with exit 3'
     );
+    like(
+        $cve_row // '',
+        qr/cpan-audit-project.*refuses anything else with exit 3/,
+        'gate map documents exit 3 as the refusal status for a non-isolated root'
+    );
 }
 
 done_testing();
@@ -261,9 +266,12 @@ from the script in silence.
 
 It runs with the suite. Extend it when the isolation precondition changes -
 particularly if the definition of an isolated root is tightened, since the
-in-tree case below is what stops such a change from red-lining CI. A change to
-the gate's exit statuses or its opt-in variable must be made here and in the
-gate map together, because the last block asserts that the two agree.
+in-tree case below is what stops such a change from red-lining CI. The last
+block pins the gate map's CVE FREE row: that it exists, that it sends a
+shared tree to cpan-audit-declared-chain, that it no longer instructs the
+refused invocation, and that it documents exit 3 as the refusal status. The
+opt-in variable is exercised in this file but is not yet named in the gate
+map; when its gate-map wording lands, a pin for it joins the same block.
 
 =head1 HOW TO USE
 
