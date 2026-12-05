@@ -363,3 +363,93 @@ _eng_chan_recv_waiter(name, delta)
     IV delta
   CODE:
     eng_chan_recv_waiter(aTHX, name, (long)delta);
+
+# _eng_ctx_create(name, parent, detached, deadline)
+# Registers a context in the C registry. parent may be undef;
+# deadline is epoch seconds (0 for none).
+IV
+_eng_ctx_create(name, parent, detached, deadline)
+    const char *name
+    SV *parent
+    IV detached
+    NV deadline
+  CODE:
+    RETVAL = eng_ctx_create(aTHX, name,
+                            SvOK(parent) ? SvPV_nolen(parent) : NULL,
+                            (int)detached, (double)deadline);
+  OUTPUT:
+    RETVAL
+
+# _eng_ctx_cancel(name, cause)
+# Marks a context cancelled; the first cancel wins.
+IV
+_eng_ctx_cancel(name, cause)
+    const char *name
+    const char *cause
+  CODE:
+    RETVAL = eng_ctx_cancel(aTHX, name, cause);
+  OUTPUT:
+    RETVAL
+
+# _eng_ctx_err(name)
+# The computed state of a context as a list: the state (0 live,
+# 1 cancelled, 2 deadline), the cause or undef, the effective
+# deadline and whether there is one.
+void
+_eng_ctx_err(name)
+    const char *name
+  PPCODE:
+    {
+        char *cause = NULL;
+        double deadline = 0;
+        int has = 0;
+        int state = eng_ctx_err(aTHX, name, &cause, &deadline, &has);
+        XPUSHs(sv_2mortal(newSViv(state)));
+        if (cause) {
+            XPUSHs(sv_2mortal(newSVpv(cause, 0)));
+            free(cause);
+        }
+        else {
+            XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
+        }
+        XPUSHs(sv_2mortal(newSVnv(deadline)));
+        XPUSHs(sv_2mortal(newSViv(has)));
+    }
+
+# _eng_ctx_set(name, key, bytes)
+# Stores a frozen value under a key on one context.
+IV
+_eng_ctx_set(name, key, bytes)
+    const char *name
+    const char *key
+    SV *bytes
+  CODE:
+    {
+        STRLEN len = 0;
+        const char *data = SvPVbyte(bytes, len);
+        RETVAL = eng_ctx_set(aTHX, name, key, data, (size_t)len);
+    }
+  OUTPUT:
+    RETVAL
+
+# _eng_ctx_get(name, key)
+# Reads a value through the derivation chain: a list of a found
+# flag and the frozen bytes (or undef).
+void
+_eng_ctx_get(name, key)
+    const char *name
+    const char *key
+  PPCODE:
+    {
+        char *data = NULL;
+        size_t len = 0;
+        int found = eng_ctx_get(aTHX, name, key, &data, &len);
+        XPUSHs(sv_2mortal(newSViv(found)));
+        if (found == 1 && data) {
+            XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
+            free(data);
+        }
+        else {
+            XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
+        }
+    }
