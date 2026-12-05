@@ -36,7 +36,6 @@ my $collectors_guide  = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Gu
 my $namespacing_guide = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'Namespacing.pod' ) );
 my $faq_guide         = _slurp( _repo_path( 'lib', 'Developer', 'Dashboard', 'Guide', 'FAQ.pod' ) );
 my $manual            = join( "\n", $pm, map { _slurp($_) } @guide_pod_paths );
-my $skill_guide = _slurp_optional( _repo_path('SKILL.md') );
 my $security_checks_doc = _slurp_optional( _repo_path('SECURITY_CHECKS.md') );
 my $install_bootstrap_doc = _slurp_optional( _repo_path( 'doc', 'install-bootstrap.md' ) );
 my $layered_env_doc = _slurp_optional( _repo_path( 'doc', 'layered-env-loading.md' ) );
@@ -56,7 +55,6 @@ my @doc_paths = grep {
     -e $_ && $tracked_repo_paths{ _tracked_key($_) }
 } (
     _repo_path('README.md'),
-    _repo_path('SKILL.md'),
     _repo_path('FIXED_BUGS.md'),
     _repo_path('MISTAKE.md'),
     _repo_path('CONTRIBUTING.md'),
@@ -477,8 +475,6 @@ my @operator_local_files = qw(
     FIXED_BUGS.md
     MISTAKE.md
     SECURITY_CHECKS.md
-    SKILL.md
-    SKILLS.md
 );
 {
     my $dist = _slurp( _repo_path('dist.ini') );
@@ -805,7 +801,7 @@ for my $doc (
     );
 }
 
-for my $doc ( grep { defined && $_ ne '' } ( $skill_guide, $skills_pod ) ) {
+for my $doc ( grep { defined && $_ ne '' } ( $skills_pod ) ) {
     like( $doc, qr/d2 skills install/, 'skill authoring docs explain installation' );
     like( $doc, qr/d2 skills install browser foo\/bar git\@github\.com:user\/example-skill\.git/, 'skill authoring docs explain multi-source skill installs' );
     like( $doc, qr/d2 skill list|C<d2 skill>/, 'skill authoring docs explain the singular skill management alias' );
