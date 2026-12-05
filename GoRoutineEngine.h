@@ -1001,30 +1001,25 @@ static void *eng_worker_entry(void *arg)
          * interpreter's shutdown, and the module's END drain would
          * pump the clone's copied routine table. */
         PL_exit_flags &= ~PERL_EXIT_DESTRUCT_END;
-        /* The clone inherits a copy of the parent's jump
-         * environment stack, whose buffers belong to the parent
-         * thread's frames. Give this thread its own environment
-         * for everything it does - the callback call and the
-         * interpreter teardown alike - so a death or a destructor
-         * on this thread can only ever land here. */
+        /* The callback runs under call_pv with G_EVAL: the eval
+         * installs its own jump buffer, established by Perl's own
+         * code on this thread, so a death inside the callback
+         * lands there. This layer must not push a jump buffer of
+         * its own: the JMPENV macros are core-internal, and on
+         * Windows they expand through PerlProc_setjmp, a symbol
+         * an XS link cannot resolve (gate 349, Windows legs). */
         {
-            dJMPENV;
-            int jmp_ret = 0;
-            JMPENV_PUSH(jmp_ret);
-            if (jmp_ret == 0) {
-                dSP;
-                ENTER;
-                SAVETMPS;
-                PUSHMARK(SP);
-                XPUSHs(cb ? cb : &PL_sv_undef);
-                PUTBACK;
-                call_pv("Developer::Dashboard::GoRoutine::_ev_invoke_callback",
-                        G_DISCARD | G_EVAL);
-                FREETMPS;
-                LEAVE;
-                perl_destruct(interp);
-            }
-            JMPENV_POP;
+            dSP;
+            ENTER;
+            SAVETMPS;
+            PUSHMARK(SP);
+            XPUSHs(cb ? cb : &PL_sv_undef);
+            PUTBACK;
+            call_pv("Developer::Dashboard::GoRoutine::_ev_invoke_callback",
+                    G_DISCARD | G_EVAL);
+            FREETMPS;
+            LEAVE;
+            perl_destruct(interp);
         }
         perl_free(interp);
     }
