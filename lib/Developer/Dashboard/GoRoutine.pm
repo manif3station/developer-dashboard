@@ -1321,8 +1321,10 @@ Import C<go>, C<channel>, C<choose>, C<waitgroup>, C<wait_all> and
 C<context> from this module, or call their fully-qualified names; importing
 C<Developer::Dashboard> makes them available with no import list. Channels
 are named: send and receive act on the name, and a channel can be closed to
-wake its waiters. There is no routine handle: wait for routines through
-channels and waitgroups, and cancel them through a context. For
+wake its waiters. A plain C<go> returns nothing: wait for plain routines
+through channels and waitgroups, and cancel them through a context. A
+C<go> with triggers returns a routine handle, for the service routines
+that need inspecting, timing out or cancelling directly. For
 subprocesses, pass an argument array and an optional hash of
 working-directory, environment, stream-redirection, or process-group options
 to C<spawn>, then inspect, wait for, or terminate the returned process id.
@@ -1371,16 +1373,22 @@ are the whole surface.
 
 C<go(sub { ... }, \%opts)> adds a trigger: C<after> for a one-shot
 timer, C<every> for a repeating timer, C<readable> / C<writable> for
-IO readiness, C<pid> for process exit. Finite routines -- immediate,
-C<after>, C<pid>-triggered and one-shot IO routines -- run in
-parallel. Repeating routines (C<every>, and IO with C<repeat>) are
-services, not tasks, and keep their main-thread dispatch, unchanged.
+IO readiness, C<pid> for process exit. A call with triggers is a
+service routine and keeps its main-thread dispatch; only a plain
+call, with no triggers, is dispatched to the parallel engine.
 
-C<go> returns nothing. There is no handle, no process id and no name
-to wait on, by design: waiting for one routine is receiving on a
-channel it sends on when it finishes, waiting for a set is a
-C<waitgroup>, and waiting for everything is C<wait_all>. See
-L</waitgroup> and L</wait_all>.
+A plain C<go> returns nothing. There is no handle, no process id
+and no name to wait on, by design: waiting for one routine is
+receiving on a channel it sends on when it finishes, waiting for a
+set is a C<waitgroup>, and waiting for everything is C<wait_all>.
+See L</waitgroup> and L</wait_all>. A plain routine that dies has
+its error caught by the engine and simply ends: there is no handle
+to read the error from, which is the Go shape too.
+
+A C<go> with triggers is a service routine: it keeps the
+main-thread dispatch and returns a routine handle, the preserved
+shape, with C<status>, C<error>, C<timeout> and C<kill> working as
+they always have. See L</ROUTINE HANDLE METHODS>.
 
 A callback may block: a blocked routine stalls only itself, never the
 engine or the other routines. One consequence of genuine parallelism
@@ -1478,10 +1486,11 @@ plain call while the importing file compiles.
 
 =head2 go
 
-Exported. Starts a routine: a Perl callback that runs genuinely in
-parallel with the rest of the program, on the C engine. Finite
-routines run in parallel; a repeating routine is a service and keeps
-its main-thread dispatch (see L</go triggers and call forms>).
+Exported. Starts a routine: a Perl callback on the C engine. A
+plain call's routine runs genuinely in parallel with the rest of
+the program; a call with triggers is a service routine, keeps its
+main-thread dispatch, and returns a handle (see L</go triggers and
+call forms> and L</ROUTINE HANDLE METHODS>).
 
 Takes: a code reference, and an optional hash reference of trigger
 options (see L</go triggers and call forms>). The plain form is
@@ -1489,9 +1498,12 @@ C<go sub { ... }>; the trigger form is C<go sub { ... }, \%opts>; the
 named-call form C<go name(ARGS)> runs a named subroutine as the
 callback, with its arguments evaluated in the caller first.
 
-Returns: nothing. There is no handle, no process id and no name to
-wait on: waiting is done with channels, C<waitgroup> and
-C<wait_all>, and cancellation with a C<context>.
+Returns: nothing, for a plain call: no handle, no process id and
+no name to wait on. Waiting is done with channels, C<waitgroup>
+and C<wait_all>, and cancellation with a C<context>. A call with
+triggers returns a routine handle instead, an object of
+C<Developer::Dashboard::GoRoutine::Routine>; see
+L</ROUTINE HANDLE METHODS>.
 
 Throws: C<go() expects a code reference> when the first argument is
 not a code reference; C<go() options must be a hash reference> when
@@ -1515,8 +1527,9 @@ long after the C<go> call.
 
 C<every> is a repeating timer in seconds: the callback runs each time
 the interval passes. The routine is a service, not a task: C<wait_all>
-does not wait for it, and it keeps firing until the process exits, or
-the routine stops itself, for example by watching a C<context>.
+does not wait for it, and it keeps firing until it is killed through
+its handle, it fails, or the process exits; a routine can also stop
+itself, for example by watching a C<context>.
 
 C<readable> and C<writable> fire when a filehandle or file descriptor
 is ready to read or write. The value is a filehandle or a numeric file
@@ -1528,10 +1541,9 @@ C<pid> fires when the named process exits.
 
 Triggers can be combined in one options hash: the callback runs when
 any of them fires. With no trigger at all, the callback runs at once,
-in parallel. Finite routines -- immediate, C<after>, C<pid>-triggered
-and one-shot IO routines -- are dispatched to the parallel engine;
-repeating routines (C<every>, and IO with C<repeat>) stay on the main
-thread, as services. The two call forms are the anonymous form,
+in parallel. A call with any trigger is a service routine: it stays
+on the main-thread dispatch and C<go> returns its routine handle.
+Only a plain call, with no triggers, goes to the parallel engine. The two call forms are the anonymous form,
 C<go sub { ... }>, with or without an options hash, and the named-call
 form, C<go name(ARGS)>, which the source filter rewrites into a call
 that registers the named subroutine with the arguments captured at
@@ -1950,6 +1962,78 @@ every failure is an exception.
 Throws: unsupported signals, invalid identifiers and operating
 system errors are all reported as exceptions.
 
+=head1 ROUTINE HANDLE METHODS
+
+A C<go> call with triggers returns a handle object of
+C<Developer::Dashboard::GoRoutine::Routine>. A plain C<go> call
+returns nothing, and there is no handle for a plain routine: these
+methods are the triggered form's alone. They inspect and control
+that one service routine. Every method in this section throws
+C<invalid go routine handle> when the handle does not name a live
+routine record. Releasing the handle does not stop the routine: the
+registry holds the callback, not the handle, so the routine keeps
+running until it finishes or is cancelled.
+
+=head2 status
+
+Takes: nothing. Returns: the routine's state, one of C<pending>
+(scheduled, not yet dispatched), C<running> (its callback is running
+now), C<done> (the callback returned), C<failed> (the callback
+died), C<exited> (the callback called C<exit>), C<killed> (cancelled
+by C<kill>) or C<timed_out> (cancelled by its timeout).
+
+=head2 is_running
+
+Takes: nothing. Returns: 1 while the routine's state is C<running>,
+and 0 at every other time.
+
+=head2 age
+
+Takes: nothing. Returns: the routine's age in seconds: the time from
+when C<go> scheduled it to when it finished, or to now while it is
+unfinished.
+
+=head2 error
+
+Takes: nothing. Returns: the error a failed routine died with, or an
+undefined value when it did not fail. A routine that dies with a
+false value, an empty string or 0, still records it: the error is
+defined, even though it is false.
+
+=head2 kill
+
+Takes: nothing. Cancels the routine. A pending routine is cancelled
+at once; a running routine cannot be interrupted safely, so the
+cancellation is recorded as a request the callback can observe with
+C<cancel_requested>, and the routine finishes as C<killed> when its
+callback returns. Returns: 1 when the routine was pending or running,
+and 0 when it had already finished.
+
+=head2 cancel_requested
+
+Takes: nothing. Returns: 1 when C<kill> or a timeout has asked this
+routine to stop while it was running, and 0 otherwise. A callback
+that yields, by pumping or by returning and being redispatched,
+should check this and wind down: the engine cannot interrupt code
+that never yields.
+
+=head2 is_killed
+
+Takes: nothing. Returns: 1 when the routine's status is C<killed> or
+C<timed_out>, and 0 otherwise.
+
+=head2 timeout
+
+Takes: a non-negative number of seconds. Sets the routine's deadline:
+when it passes, a pending routine finishes as C<timed_out> and a
+running routine gets a cancellation request of the same kind.
+Timeouts are checked whenever the engine pumps. Zero clears an
+existing timeout. Returns: the handle, so calls can be chained.
+
+Throws: C<timeout() requires a non-negative number of seconds> when
+the value is missing, is not a number, or is out of range, in
+addition to the shared handle error above.
+
 =head1 EXAMPLES
 
 Run ten routines at the same time. Each sleeps for a random time
@@ -2031,36 +2115,37 @@ Start and collect a child process using literal arguments, without a shell:
 
 Run a routine when a timer fires. The C<after> trigger runs the
 callback once; a C<every> routine is a service and keeps firing
-until it stops itself, here by watching its context:
+until it is killed:
 
-  use Developer::Dashboard;
+  use Developer::Dashboard::GoRoutine qw(go wait_all);
   go sub { print "alarm\n" }, { after => 2 };
   wait_all();    # returns once the alarm has fired
 
-  context(background => 'root');
-  context(with_cancel => 'ticker', parent => 'root');
-  go sub {
-      print "tick\n" if !defined context(err => 'ticker');
-  }, { every => 1 };
-  Developer::Dashboard::GoRoutine::pump(2.5);   # lets the ticker fire
-  context(cancel => 'ticker');    # the ticker sees its context done and stops
+  my $ticker = go sub { print "tick\n" }, { every => 1 };
+  Developer::Dashboard::GoRoutine::pump(1.5);   # lets the ticker fire
+  $ticker->kill;    # a service runs until it is killed
 
-Give a routine a deadline. The routine below has ten seconds of
-small steps to work through, but its context allows it a fifth of
-a second; it checks its context as it works and stops when the
-deadline passes:
+Give a routine a timeout. The routine below would fire after a
+minute, but its timeout ends it after a fifth of a second:
 
-  use Developer::Dashboard;
-  context(background => 'root');
-  context(with_timeout => 'job', parent => 'root', seconds => 0.2);
-  go sub {
-      foreach (1 .. 200) {
-          select undef, undef, undef, 0.05;
-          last if defined context(err => 'job');
-      }
-      print "stopped\n";    # after about a fifth of a second
-  };
+  use Developer::Dashboard::GoRoutine qw(go wait_all);
+  my $late = go sub { print "too late\n" }, { after => 60 };
+  $late->timeout(0.2);
   wait_all();
+  print $late->status;    # timed_out
+
+Cancel a repeating routine cooperatively. The callback checks its
+own handle and winds down when a cancellation is requested:
+
+  use Developer::Dashboard::GoRoutine qw(go);
+  my $worker;
+  $worker = go sub {
+      return if $worker->cancel_requested;
+      print "still working\n";
+  }, { every => 0.1 };
+  Developer::Dashboard::GoRoutine::pump(0.35);
+  $worker->kill;
+  print $worker->status;    # killed
 
 Start a child process in a chosen working directory, with an
 environment override, and collect its exit status:
