@@ -253,6 +253,29 @@ _eng_chan_wait_change(name, gen, timeout_ms)
   OUTPUT:
     RETVAL
 
+# _eng_any_gen()
+# The registry-wide change counter. choose() reads it before a
+# readiness scan and sleeps on it, so a change on ANY channel
+# wakes the scan (the R664 K13 fix).
+UV
+_eng_any_gen()
+  CODE:
+    RETVAL = eng_any_gen();
+  OUTPUT:
+    RETVAL
+
+# _eng_any_wait(seen, timeout_ms)
+# Sleeps while the registry-wide counter still equals seen, up
+# to the timeout. Returns 1 when the counter moved.
+IV
+_eng_any_wait(seen, timeout_ms)
+    UV seen
+    IV timeout_ms
+  CODE:
+    RETVAL = eng_any_wait((unsigned long)seen, (long)timeout_ms);
+  OUTPUT:
+    RETVAL
+
 # _eng_go(callback)
 # Stores the callback in the engine handoff scalar and clones the
 # interpreter onto a new engine thread, which runs the callback

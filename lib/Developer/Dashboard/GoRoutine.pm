@@ -1414,11 +1414,15 @@ sub choose {
     return -1 if !@work && $has_default;
     die "choose() needs at least one case" unless @work;
 
-    my $wait_turn = 0;
-    my $stood     = 0;
+    my $stood = 0;
     my $result;
     my $ok = eval {
         while (1) {
+            # Read the registry-wide change counter BEFORE the
+            # readiness scan: the wait below sleeps only while
+            # the counter still equals this value, so a change
+            # that lands during the scan is never slept through.
+            my $any_gen = _eng_any_gen();
             my @ready;
             for my $case (@work) {
                 my ( $qlen, $closed, $gen, $wr, undef, $slot )
@@ -1462,8 +1466,14 @@ sub choose {
             # Nothing ready and no default: stand as a waiting
             # receiver on every receive-case channel, so a
             # rendezvous sender can hand its value into the queue
-            # and wake this choose, then wait a short beat on one
-            # channel's generation in rotation.
+            # and wake this choose, then sleep on the
+            # registry-wide change counter. Sleeping on ONE
+            # channel's generation in rotation was the R664 K13
+            # defect: a value delivered on another case did not
+            # wake this choose, so a later change (a cancel
+            # closing the done channel) competed with the value
+            # already delivered, and a stopped context(after)
+            # callback could still fire.
             if ( !$stood ) {
                 for my $case (@work) {
                     next unless $case->{kind} eq 'receive';
@@ -1472,8 +1482,7 @@ sub choose {
                 $stood = 1;
                 next;
             }
-            my $case = $work[ $wait_turn++ % scalar(@work) ];
-            _eng_chan_wait_change( $case->{name}, $case->{gen} // 0, 5 );
+            _eng_any_wait( $any_gen, 5 );
             # Service the dispatch while choosing (a no-op in a
             # worker interpreter): the case that wakes this choose
             # can belong to a triggered routine on this thread.
@@ -1610,6 +1619,18 @@ sub context {
                 { receive => "$name:done", into => \$done_value },
                 { receive => $stopname,   into => \$stop_value },
             );
+            if ( $fired == 0 ) {
+                # A stop whose send completed before this
+                # watcher commits must win over the done branch:
+                # its value was already queued when the done
+                # channel closed, but choose can wake on the
+                # close and pick done with both cases ready.
+                # Re-check the stop channel before firing. A
+                # stop still racing (its send not yet complete)
+                # loses, as in Go.
+                my ( $rc, $bytes ) = _eng_chan_try_receive($stopname);
+                $fired = 1 if $rc == 0;
+            }
             $code->() if $fired == 0;
             exit;
         };
