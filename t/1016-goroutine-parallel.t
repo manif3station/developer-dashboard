@@ -829,9 +829,15 @@ else {
         _record( 'w6-other.txt', 'done' );
         exit;
     };
-    my $t0 = time();
+    # The elapsed check is measured on the monotonic clock, not
+    # the wall clock (ruled after the 51775c003 intermittency: a
+    # backward wall step of about 0.13s on this box shrank a wall
+    # measurement below the bound while the counter evidence all
+    # passed; the margin is NOT widened - an early return under
+    # monotonic timing reopens as an engine bug the same day).
+    my $t0 = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
     eval { waitgroup( wait => 'w6' ) };
-    my $elapsed = time() - $t0;
+    my $elapsed = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) - $t0;
     my $done = 0;
     foreach my $i ( 1 .. 2 ) {
         $done++ if defined _read_record("w6-$i.txt");
