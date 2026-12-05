@@ -1,4 +1,4 @@
-<!-- Generated from lib/Developer/Dashboard.pm POD by script/sync-readme-from-pod. Do not edit manually. -->
+<!-- Generated from lib/Developer/Dashboard.pm POD by bin/sync-readme-from-pod. Do not edit manually. -->
 
 # Developer Dashboard
 
