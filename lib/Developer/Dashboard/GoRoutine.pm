@@ -1718,6 +1718,112 @@ started but never waited for still runs before the process ends;
 see DESCRIPTION. For waiting on one named set of routines rather
 than everything, see C<waitgroup>.
 
+=head2 context
+
+Exported. A named context, in the shape of Go's context package.
+A context carries three things down a chain of routines:
+cancellation, deadlines, and request-scoped values. A routine
+watches its context and stops itself when the context is done.
+Cancellation is cooperative, exactly as in Go: a routine that
+never looks at its context is never forced, and runs on to
+completion.
+
+A context is identified by its name alone, like a channel, and
+contexts form a chain: each derived context names its parent,
+and what a parent carries flows down to its children.
+
+The root forms are:
+
+  context(background => 'root')
+  context(todo => 'root')
+
+C<background> is a root context: never cancelled, no deadline, no
+values. C<todo> is Go's placeholder for code that does not yet
+know which context it should carry; it behaves exactly as
+C<background>.
+
+Cancellation:
+
+  context(with_cancel => 'job', parent => 'root')
+  context(cancel => 'job')
+
+C<with_cancel> derives a context that can be cancelled.
+C<cancel> cancels it: cancelling is idempotent, so a second
+cancel changes nothing, and it is safe from several routines at
+once. Cancelling a parent cancels every context derived from
+it, down the whole chain; the cascade never runs up, so the
+parent of a cancelled context is unaffected.
+
+A cancellation can carry a reason:
+
+  context(with_cancel_cause => 'job', parent => 'root')
+  context(cancel => 'job', cause => $why)
+  my $why = context(cause => 'job')
+
+With C<with_cancel_cause>, the C<cause> given to C<cancel> is
+kept, and C<context(cause =E<gt> 'job')> returns it. A plain
+cancellation carries the plain cancellation reason as its cause.
+
+Deadlines:
+
+  context(with_timeout => 'job', parent => 'root', seconds => 5)
+  context(with_deadline => 'job', parent => 'root', at => $time)
+  my ($deadline, $has_deadline) = context(deadline => 'job')
+
+C<with_timeout> derives a context that is done after the given
+number of seconds; C<with_deadline> derives one that is done at
+the given time. A derived context's deadline is the earlier of
+its parent's deadline and its own. A deadline already in the
+past cancels the context at once. C<context(deadline =E<gt>
+'job')> reports the deadline and whether one is set.
+
+One derivation opts out of cancellation:
+
+  context(without_cancel => 'job', parent => 'root')
+
+A C<without_cancel> context is never done when its parent is
+cancelled. It keeps the parent's values and carries no deadline.
+
+The done signal:
+
+  my $err = context(err => 'job')
+
+Every context has a done channel in the named channel registry:
+the done channel of the context named N is the channel named
+C<N:done>. Cancellation closes it. The C<:done> suffix is
+reserved: an ordinary channel name ending in C<:done> is refused
+at first use, so a done channel can never collide with, or be
+forged by, an ordinary channel. A routine can therefore watch
+for cancellation with the machinery it already has:
+C<channel(receive =E<gt> 'job:done')> returns an undefined value
+when the context is done, and a C<choose> receive case can name
+C<'job:done'> the same way.
+
+C<context(err =E<gt> 'job')> says why the context is done, in
+plain words: C<'cancelled'> or C<'deadline'>, and an undefined
+value while the context is not done. The error is only ever set
+once the done channel has closed, exactly as Go specifies.
+
+Code that runs when a context is done:
+
+  my $stop = context(after => 'job', sub { ... })
+
+C<after> is Go's AfterFunc: the code runs, in its own routine,
+when the context is done. The call returns a stop function;
+calling it before the context is done prevents the run.
+
+Values:
+
+  context(set => 'job', key => $value)
+  my $value = context(get => 'job', 'key')
+
+C<set> attaches a request-scoped value to a context. C<get>
+reads it back, looking up the derivation chain: a child sees its
+parent's values unless it sets the same key itself, and a set on
+a child leaves the parent's value untouched. Values are
+read-only by convention, as in Go: set is for the routine that
+creates the scope, before the routines that read it start.
+
 =head2 pump
 
 Not exported: call it as C<Developer::Dashboard::GoRoutine::pump>.
