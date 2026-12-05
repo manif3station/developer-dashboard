@@ -265,8 +265,6 @@ sub reap_any_exited {
 # Perl prototype cannot express (mixed scalar/array/hash aliases), and the
 # named-call shorthand:
 #
-#     share my ($a, @b, %c) = ...;
-#     share $a, @b, %c;
 #     go abc(1, 2);
 #
 # Filter::Simple gives this transformer only executable Perl code; strings,
@@ -351,97 +349,6 @@ sub _refs_expr {
     return join(', ', map { '\\' . $_ } @_);
 }
 
-sub _rewrite_share_at {
-    my ($src, $start) = @_;
-    my $after = $start + length('share');
-    my $p = _skip_ws($src, $after);
-
-    # share my ...
-    if (substr($src, $p, 2) eq 'my'
-        && substr($src, $p + 2, 1) !~ /[A-Za-z0-9_]/) {
-
-        my $q = _skip_ws($src, $p + 2);
-        my $first = substr($src, $q, 1);
-
-        # Keep the existing lvalue implementation for the common scalar form.
-        # The separate open/share rewrite handles:
-        #
-        #     open share my $fh, '<', $file;
-        if ($first eq '$') {
-            return;
-        }
-
-        # Group declaration: share my ($a, @b, %c) = ...;
-        if ($first eq '(') {
-            my $rparen = _matching_delim($src, $q);
-            die "unterminated share my (...) declaration" unless defined $rparen;
-
-            my $inside = substr($src, $q + 1, $rparen - $q - 1);
-            my @vars = _variable_refs($inside);
-            my $semi = _statement_end($src, $rparen + 1);
-            die "share declaration must end with a semicolon" unless defined $semi;
-
-            my $tail = substr($src, $rparen + 1, $semi - $rparen - 1);
-            my $replacement = 'my (' . join(', ', @vars) . '); '
-                . 'Developer::Dashboard::GoRoutine::_share_many('
-                . _refs_expr(@vars) . ');';
-
-            if ($tail =~ /^\s*=\s*(.*)\z/s) {
-                $replacement .= ' (' . join(', ', @vars) . ') = ' . $1 . ';';
-            }
-            elsif ($tail !~ /^\s*\z/s) {
-                die "unsupported text after share my (...) declaration";
-            }
-
-            return ($semi + 1, $replacement);
-        }
-
-        # Aggregate declaration: share my @a = (...); / share my %h = (...);
-        if ($first eq '@' || $first eq '%') {
-            substr($src, $q) =~ /\A([\@\%]\s*(?:[A-Za-z_]\w*(?:::\w+)*))/
-                or die "invalid shared aggregate declaration";
-            my $rawvar = $1;
-            my $var = $rawvar;
-            $var =~ s/\s+//g;
-            my $var_end = $q + length($rawvar);
-            my $semi = _statement_end($src, $var_end);
-            die "share declaration must end with a semicolon" unless defined $semi;
-            my $tail = substr($src, $var_end, $semi - $var_end);
-
-            my $replacement = 'my ' . $var . '; '
-                . 'Developer::Dashboard::GoRoutine::_share_many(\\' . $var . ');';
-
-            if ($tail =~ /^\s*=\s*(.*)\z/s) {
-                $replacement .= ' ' . $var . ' = ' . $1 . ';';
-            }
-            elsif ($tail !~ /^\s*\z/s) {
-                die "unsupported text after shared aggregate declaration";
-            }
-
-            return ($semi + 1, $replacement);
-        }
-
-        return;
-    }
-
-    # Existing variables.  A single scalar keeps using share(\$), because it
-    # is already a valid normal Perl function call and can occur in expression
-    # position.  Aggregate or multi-variable forms need rewriting.
-    my $semi = _statement_end($src, $p);
-    return unless defined $semi;
-    my $body = substr($src, $p, $semi - $p);
-
-    return if $body =~ /^\s*\$\s*[A-Za-z_]\w*(?:::\w+)*(?:\s*=\s*.*)?\z/s;
-
-    if ($body =~ /^\s*[\$\@\%]/) {
-        my @vars = _variable_refs($body);
-        my $replacement = 'Developer::Dashboard::GoRoutine::_share_many('
-            . _refs_expr(@vars) . ');';
-        return ($semi + 1, $replacement);
-    }
-
-    return;
-}
 
 sub _rewrite_go_at {
     my ($src, $start) = @_;
@@ -470,36 +377,6 @@ sub _rewrite_go_at {
 }
 
 
-sub _rewrite_open_share_at {
-    my ($src, $start) = @_;
-    my $p = _skip_ws($src, $start + length('open'));
-    return unless substr($src, $p, 5) eq 'share'
-        && substr($src, $p + 5, 1) !~ /[A-Za-z0-9_]/;
-
-    my $q = _skip_ws($src, $p + 5);
-    return unless substr($src, $q, 2) eq 'my'
-        && substr($src, $q + 2, 1) !~ /[A-Za-z0-9_]/;
-
-    my $vpos = _skip_ws($src, $q + 2);
-    substr($src, $vpos) =~ /\A(\$\s*(?:[A-Za-z_]\w*(?:::\w+)*))/
-        or return;
-    my $rawvar = $1;
-    my $var = $rawvar;
-    $var =~ s/\s+//g;
-    my $after_var = $vpos + length($rawvar);
-    my $comma = _skip_ws($src, $after_var);
-    return unless substr($src, $comma, 1) eq ',';
-
-    my $semi = _statement_end($src, $comma + 1);
-    die "open share declaration must end with a semicolon" unless defined $semi;
-
-    my $rest = substr($src, $comma + 1, $semi - $comma - 1);
-    my $replacement = 'my ' . $var . '; open ' . $var . ',' . $rest . '; '
-        . 'Developer::Dashboard::GoRoutine::_share_many(\\' . $var . ');';
-
-    return ($semi + 1, $replacement);
-}
-
 sub _rewrite_user_syntax {
     my ($src) = @_;
     my $out = '';
@@ -509,13 +386,8 @@ sub _rewrite_user_syntax {
     while ($pos < $len) {
         my $prev = $pos ? substr($src, $pos - 1, 1) : '';
         if ($prev !~ /[A-Za-z0-9_:>\$\@%&]/
-            && substr($src, $pos) =~ /\A\b(open|share|go)\b/) {
-            my $kw = $1;
-            my @r = $kw eq 'open'
-                ? _rewrite_open_share_at($src, $pos)
-                : $kw eq 'share'
-                    ? _rewrite_share_at($src, $pos)
-                    : _rewrite_go_at($src, $pos);
+            && substr($src, $pos) =~ /\A\b(go)\b/) {
+            my @r = _rewrite_go_at($src, $pos);
 
             if (@r) {
                 my ($end, $replacement) = @r;
@@ -530,31 +402,6 @@ sub _rewrite_user_syntax {
     }
 
     return $out;
-}
-
-sub _share_many {
-    for my $ref (@_) {
-        my $type = reftype($ref) || '';
-
-        if ($type eq 'SCALAR' || $type eq 'REF') {
-            die "share() called on an already tied scalar" if tied($$ref);
-            next;
-        }
-
-        if ($type eq 'ARRAY') {
-            die "share() called on an already tied array" if tied @$ref;
-            next;
-        }
-
-        if ($type eq 'HASH') {
-            die "share() called on an already tied hash" if tied %$ref;
-            next;
-        }
-
-        die "share() expects scalar, array, or hash variables";
-    }
-
-    return;
 }
 
 sub _go_call {
@@ -1331,7 +1178,7 @@ sub context {
             # the done channel closes first, the watcher has fired
             # (or is firing) and the stop has lost, as in Go.
             my $bytes    = Storable::freeze( \'stop' );
-            my $deadline = Time::HiRes::time() + 5;
+            my $deadline = Time::HiRes::time() + 15;
             while (1) {
                 my $sent = _eng_chan_try_send( $stopname, $bytes );
                 return 1 if $sent == 0;
