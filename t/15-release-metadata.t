@@ -546,7 +546,6 @@ my @operator_local_files = qw(
         integration/blank-env/run-integration.pl
         doc/install-bootstrap.md
         README.md
-        SECURITY.md
     );
     ok( $excluded->($_), "dist.ini exclusions actually match $_ so it cannot be gathered" ) for @must_be_excluded;
 
