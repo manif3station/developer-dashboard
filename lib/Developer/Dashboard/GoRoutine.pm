@@ -2553,7 +2553,11 @@ Code that runs when a context is done:
 
 C<after> is Go's AfterFunc: the code runs, in its own routine,
 when the context is done. The call returns a stop function;
-calling it before the context is done prevents the run.
+calling it before the context is done prevents the run. The
+boundary is exact: a stop that has completed before the
+watcher commits to firing always wins, and the code never
+runs; a stop that is still racing the firing can lose, as in
+Go, and the code runs.
 
 Values:
 
