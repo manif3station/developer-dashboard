@@ -168,7 +168,7 @@ _eng_chan_send(name, bytes)
     {
         STRLEN len = 0;
         const char *data = SvPVbyte(bytes, len);
-        RETVAL = eng_chan_send(aTHX, name, data, (size_t)len);
+        RETVAL = eng_chan_send(aTHX_ name, data, (size_t)len);
     }
   OUTPUT:
     RETVAL
@@ -185,7 +185,7 @@ _eng_chan_receive(name)
     {
         char *data = NULL;
         size_t len = 0;
-        int rc = eng_chan_receive(aTHX, name, &data, &len);
+        int rc = eng_chan_receive(aTHX_ name, &data, &len);
         XPUSHs(sv_2mortal(newSViv(rc)));
         if (rc == ENG_OK && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
@@ -204,7 +204,7 @@ _eng_chan_slot(name, slot)
     const char *name
     IV slot
   CODE:
-    RETVAL = eng_chan_slot(aTHX, name, (long)slot);
+    RETVAL = eng_chan_slot(aTHX_ name, (long)slot);
   OUTPUT:
     RETVAL
 
@@ -215,7 +215,7 @@ IV
 _eng_chan_close(name)
     const char *name
   CODE:
-    RETVAL = eng_chan_close(aTHX, name);
+    RETVAL = eng_chan_close(aTHX_ name);
   OUTPUT:
     RETVAL
 
@@ -231,7 +231,7 @@ _eng_chan_snapshot(name)
         long qlen = 0, wr = 0, ws = 0, slot = 0;
         int closed = 0;
         unsigned long gen = 0;
-        eng_chan_snapshot(aTHX, name, &qlen, &closed, &gen, &wr, &ws, &slot);
+        eng_chan_snapshot(aTHX_ name, &qlen, &closed, &gen, &wr, &ws, &slot);
         XPUSHs(sv_2mortal(newSViv(qlen)));
         XPUSHs(sv_2mortal(newSViv(closed)));
         XPUSHs(sv_2mortal(newSVuv(gen)));
@@ -249,7 +249,7 @@ _eng_chan_wait_change(name, gen, timeout_ms)
     UV gen
     IV timeout_ms
   CODE:
-    RETVAL = eng_chan_wait_change(aTHX, name, (unsigned long)gen, (long)timeout_ms);
+    RETVAL = eng_chan_wait_change(aTHX_ name, (unsigned long)gen, (long)timeout_ms);
   OUTPUT:
     RETVAL
 
@@ -311,7 +311,7 @@ _eng_handle_register(fd, class_name, mode_hint)
     const char *class_name
     const char *mode_hint
   CODE:
-    RETVAL = (IV)eng_handle_register(aTHX, (int)fd, class_name, mode_hint);
+    RETVAL = (IV)eng_handle_register(aTHX_ (int)fd, class_name, mode_hint);
   OUTPUT:
     RETVAL
 
@@ -334,7 +334,7 @@ _eng_handle_materialise(token)
   PPCODE:
     class_buf[0] = '\0';
     mode_buf[0] = '\0';
-    rc = eng_handle_materialise(aTHX, (long)token, &fd,
+    rc = eng_handle_materialise(aTHX_ (long)token, &fd,
         class_buf, sizeof(class_buf), mode_buf, sizeof(mode_buf));
     EXTEND(SP, 4);
     PUSHs(sv_2mortal(newSViv(rc)));
@@ -350,7 +350,7 @@ IV
 _eng_handle_drop(token)
     IV token
   CODE:
-    RETVAL = eng_handle_drop(aTHX, (long)token);
+    RETVAL = eng_handle_drop(aTHX_ (long)token);
   OUTPUT:
     RETVAL
 
@@ -376,7 +376,7 @@ _eng_chan_try_send(name, bytes)
     {
         STRLEN len = 0;
         const char *data = SvPVbyte(bytes, len);
-        RETVAL = eng_chan_try_send(aTHX, name, data, (size_t)len);
+        RETVAL = eng_chan_try_send(aTHX_ name, data, (size_t)len);
     }
   OUTPUT:
     RETVAL
@@ -392,7 +392,7 @@ _eng_chan_try_receive(name)
     {
         char *data = NULL;
         size_t len = 0;
-        int rc = eng_chan_try_receive(aTHX, name, &data, &len);
+        int rc = eng_chan_try_receive(aTHX_ name, &data, &len);
         XPUSHs(sv_2mortal(newSViv(rc)));
         if (rc == ENG_OK && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
@@ -414,7 +414,7 @@ _eng_wg_add(name, delta)
   PPCODE:
     {
         long count = 0;
-        int rc = eng_wg_add(aTHX, name, (long)delta, &count);
+        int rc = eng_wg_add(aTHX_ name, (long)delta, &count);
         XPUSHs(sv_2mortal(newSViv(rc)));
         XPUSHs(sv_2mortal(newSViv(count)));
     }
@@ -425,7 +425,7 @@ IV
 _eng_wg_wait(name)
     const char *name
   CODE:
-    RETVAL = eng_wg_wait(aTHX, name);
+    RETVAL = eng_wg_wait(aTHX_ name);
   OUTPUT:
     RETVAL
 
@@ -437,7 +437,7 @@ _eng_chan_recv_waiter(name, delta)
     const char *name
     IV delta
   CODE:
-    eng_chan_recv_waiter(aTHX, name, (long)delta);
+    eng_chan_recv_waiter(aTHX_ name, (long)delta);
 
 # _eng_ctx_create(name, parent, detached, deadline)
 # Registers a context in the C registry. parent may be undef;
@@ -449,7 +449,7 @@ _eng_ctx_create(name, parent, detached, deadline)
     IV detached
     NV deadline
   CODE:
-    RETVAL = eng_ctx_create(aTHX, name,
+    RETVAL = eng_ctx_create(aTHX_ name,
                             SvOK(parent) ? SvPV_nolen(parent) : NULL,
                             (int)detached, (double)deadline);
   OUTPUT:
@@ -462,7 +462,7 @@ _eng_ctx_cancel(name, cause)
     const char *name
     const char *cause
   CODE:
-    RETVAL = eng_ctx_cancel(aTHX, name, cause);
+    RETVAL = eng_ctx_cancel(aTHX_ name, cause);
   OUTPUT:
     RETVAL
 
@@ -478,7 +478,7 @@ _eng_ctx_err(name)
         char *cause = NULL;
         double deadline = 0;
         int has = 0;
-        int state = eng_ctx_err(aTHX, name, &cause, &deadline, &has);
+        int state = eng_ctx_err(aTHX_ name, &cause, &deadline, &has);
         XPUSHs(sv_2mortal(newSViv(state)));
         if (cause) {
             XPUSHs(sv_2mortal(newSVpv(cause, 0)));
@@ -502,7 +502,7 @@ _eng_ctx_set(name, key, bytes)
     {
         STRLEN len = 0;
         const char *data = SvPVbyte(bytes, len);
-        RETVAL = eng_ctx_set(aTHX, name, key, data, (size_t)len);
+        RETVAL = eng_ctx_set(aTHX_ name, key, data, (size_t)len);
     }
   OUTPUT:
     RETVAL
@@ -518,7 +518,7 @@ _eng_ctx_get(name, key)
     {
         char *data = NULL;
         size_t len = 0;
-        int found = eng_ctx_get(aTHX, name, key, &data, &len);
+        int found = eng_ctx_get(aTHX_ name, key, &data, &len);
         XPUSHs(sv_2mortal(newSViv(found)));
         if (found == 1 && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
