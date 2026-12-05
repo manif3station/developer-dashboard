@@ -131,7 +131,7 @@ static eng_chan_t *eng_chan_find(pTHX_ const char *name)
  * receiver is waiting, then hands over through the queue head. */
 static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     eng_blob_t *blob;
     if (!ch) return ENG_NOMEM;
     blob = (eng_blob_t *)malloc(sizeof(eng_blob_t));
@@ -172,7 +172,7 @@ static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
  * undef). The caller frees *out_data. */
 static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out_len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     for (;;) {
@@ -207,7 +207,7 @@ static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out
  * blocked senders re-check against the new number at once. */
 static int eng_chan_slot(pTHX_ const char *name, long slot)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     ch->slot = slot;
@@ -222,7 +222,7 @@ static int eng_chan_slot(pTHX_ const char *name, long slot)
  * senders waiting or arriving later take ENG_CLOSED_SEND. */
 static int eng_chan_close(pTHX_ const char *name)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     if (ch->closed) {
@@ -246,7 +246,7 @@ static void eng_chan_snapshot(pTHX_ const char *name,
                               long *waiting_senders,
                               long *slot)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) {
         *qlen = 0; *closed = 0; *gen = 0;
         *waiting_receivers = 0; *waiting_senders = 0; *slot = 0;
@@ -270,7 +270,7 @@ static void eng_chan_snapshot(pTHX_ const char *name,
 static int eng_chan_wait_change(pTHX_ const char *name,
                                 unsigned long gen, long timeout_ms)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     int changed;
     if (!ch) return 0;
     ENG_MUTEX_LOCK(&ch->mutex);
@@ -299,7 +299,7 @@ static int eng_chan_wait_change(pTHX_ const char *name,
 
 static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     eng_blob_t *blob;
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
@@ -330,7 +330,7 @@ static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t le
 
 static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t *out_len)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&ch->mutex);
     if (ch->qlen > 0) {
@@ -363,7 +363,7 @@ static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t 
  * the choose, exactly as it would for a blocked receive. */
 static void eng_chan_recv_waiter(pTHX_ const char *name, long delta)
 {
-    eng_chan_t *ch = eng_chan_find(aTHX, name);
+    eng_chan_t *ch = eng_chan_find(aTHX_ name);
     if (!ch) return;
     ENG_MUTEX_LOCK(&ch->mutex);
     ch->waiting_receivers += delta;
@@ -422,7 +422,7 @@ static eng_wg_t *eng_wg_find(pTHX_ const char *name)
  * reported as ENG_NEGATIVE, so the caller dies at its own site. */
 static int eng_wg_add(pTHX_ const char *name, long delta, long *new_count)
 {
-    eng_wg_t *wg = eng_wg_find(aTHX, name);
+    eng_wg_t *wg = eng_wg_find(aTHX_ name);
     if (!wg) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&wg->mutex);
     if (wg->count + delta < 0) {
@@ -440,7 +440,7 @@ static int eng_wg_add(pTHX_ const char *name, long delta, long *new_count)
 /* eng_wg_wait: block while the counter is above zero. */
 static int eng_wg_wait(pTHX_ const char *name)
 {
-    eng_wg_t *wg = eng_wg_find(aTHX, name);
+    eng_wg_t *wg = eng_wg_find(aTHX_ name);
     if (!wg) return ENG_NOMEM;
     ENG_MUTEX_LOCK(&wg->mutex);
     while (wg->count > 0) {
