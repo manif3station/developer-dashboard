@@ -1284,60 +1284,65 @@ __END__
 
 =head1 NAME
 
-Developer::Dashboard::GoRoutine - go-style routines on a C event loop with shared Perl data
+Developer::Dashboard::GoRoutine - go-style routines that run genuinely in parallel, with named channels, waitgroups and contexts
 
 =head1 PURPOSE
 
 This module provides the Developer Dashboard concurrency API: Perl
-goroutines on a single-threaded C event loop, shared Perl values, channels,
-and native operating system process management. It keeps those facilities
-under the existing C<Developer::Dashboard::*> namespace while loading their
-implementation from the distribution's XS bundle.
+goroutines that run genuinely in parallel on a C engine, named channels,
+waitgroups and contexts in Go's shape, and native operating system
+process management. It keeps those facilities under the existing
+C<Developer::Dashboard::*> namespace while loading their implementation
+from the distribution's XS bundle.
 
 =head1 WHY IT EXISTS
 
 Dashboard collectors, services, and tools need concurrent work and managed
 subprocesses across supported operating systems. Perl's direct C<fork()> is
-not portable to Windows and does not provide shared Perl references between
-workers. This module supplies explicit APIs for both in-process routines and
-independent child processes, with errors surfaced to the caller.
+not portable to Windows, and Perl's own threads machinery is heavy and
+complicated. This module supplies a C engine under a plain Perl API, so
+routines run in parallel the same way on every supported platform, alongside
+explicit APIs for independent child processes, with errors surfaced to the
+caller.
 
 =head1 WHEN TO USE
 
-Use C<go> for a Perl callback that should run asynchronously, C<share> or
-C<channel> when workers need to exchange supported values, and C<spawn> when
-an independent operating-system process is required. Use C<wait_all> before
-program exit whenever outstanding routines must finish. Choose C<spawn>
-instead of C<go> when the work must run as a separate process rather than on
-the main thread.
+Use C<go> for a Perl callback that should run in parallel with the rest of
+the program, C<channel> and C<choose> when routines need to exchange values
+or wait on each other, and C<context> when work needs cancellation, a
+deadline, or request-scoped values. Use C<waitgroup> to wait for one set of
+routines, or C<wait_all> before program exit whenever outstanding routines
+must finish. Choose C<spawn> instead of C<go> when the work must run as a
+separate process rather than inside this one.
 
 =head1 HOW TO USE
 
-Import C<go>, C<share>, C<channel>, and C<wait_all> from this module, or call
-their fully-qualified names. Shared values support normal Perl dereferencing;
-channels provide blocking send and receive operations and can be closed to
-wake waiters. Use the returned routine handle to inspect, time out, or cancel
-a routine. For subprocesses, pass an argument array and an optional hash of
+Import C<go>, C<channel>, C<choose>, C<waitgroup>, C<wait_all> and
+C<context> from this module, or call their fully-qualified names; importing
+C<Developer::Dashboard> makes them available with no import list. Channels
+are named: send and receive act on the name, and a channel can be closed to
+wake its waiters. There is no routine handle: wait for routines through
+channels and waitgroups, and cancel them through a context. For
+subprocesses, pass an argument array and an optional hash of
 working-directory, environment, stream-redirection, or process-group options
 to C<spawn>, then inspect, wait for, or terminate the returned process id.
 
 =head1 WHAT USES IT
 
 RuntimeManager uses the process API for collector and web-service supervision.
-Collector workers use goroutines and shared state to coordinate refresh work.
+Collector workers are launched and managed through that same process API.
+The web frontend uses one repeating C<go> routine for its SSL stepping.
 Other Dashboard Perl code can import this module directly when it needs
-portable concurrent callbacks, cross-worker values, channels, or subprocess
-lifecycle control.
+parallel routines, channels, or subprocess lifecycle control.
 
 =head1 SYNOPSIS
 
     use Developer::Dashboard::GoRoutine;
 
-    my $worker = go sub {
+    go sub {
         channel(send => 'jobs', { id => 1, status => 'done' });
     };
 
-    $worker->timeout(10);
     wait_all();
 
     my $job = channel(receive => 'jobs');
@@ -1353,29 +1358,45 @@ lifecycle control.
 
 =head1 DESCRIPTION
 
-C<go> schedules a Perl callback on the main thread and returns a routine
-handle.  It does not call C<fork()>, does not use Perl's C<threads> module,
-and does not clone the interpreter: a single-threaded C event loop (timers,
-IO readiness, process exits) invokes the callback on the main thread when
-one of its triggers fires.  C<go(sub { ... }, \%opts)> adds a trigger:
-C<after> for a one-shot timer, C<every> for a repeating timer, C<readable> /
-C<writable> for IO readiness, C<pid> for process exit.  The handle provides
-C<age>, C<is_running>, C<kill>, C<timeout>, C<status>, C<is_killed>, and
-C<cancel_requested>.  A fresh routine reports status C<pending> until the
-engine dispatches it.
+C<go> starts a Perl callback as a routine, and routines run genuinely
+in parallel. The engine is written in C and reached through the XS
+bundle: each finite routine runs on its own engine thread, carrying an
+interpreter the engine owns, so ten routines that each sleep for up to
+two seconds finish in about the longest single sleep, not the sum of
+the sleeps, and a routine that blocks stalls nothing but itself. No
+Perl code ever sees a thread: there is no C<fork()>, which does not
+work on Windows, and no Perl C<threads> module; the threading is the C
+engine's own machinery under the Perl API, and the exported functions
+are the whole surface.
 
-A callback MUST be short and non-blocking: it runs on the main thread, so a
-callback that blocks (sleep, a blocking read, an infinite loop) stalls the
-whole process.  Callers that need to wait use a trigger instead of blocking.
+C<go(sub { ... }, \%opts)> adds a trigger: C<after> for a one-shot
+timer, C<every> for a repeating timer, C<readable> / C<writable> for
+IO readiness, C<pid> for process exit. Finite routines -- immediate,
+C<after>, C<pid>-triggered and one-shot IO routines -- run in
+parallel. Repeating routines (C<every>, and IO with C<repeat>) are
+services, not tasks, and keep their main-thread dispatch, unchanged.
 
-Cancellation is cooperative.  C<kill> cancels a pending routine at once; for
-a running routine it sets a flag the callback can observe with
-C<cancel_requested> and wind down.  An opaque XS/C call that never returns
-cannot be forcibly torn down safely.
+C<go> returns nothing. There is no handle, no process id and no name
+to wait on, by design: waiting for one routine is receiving on a
+channel it sends on when it finishes, waiting for a set is a
+C<waitgroup>, and waiting for everything is C<wait_all>. See
+L</waitgroup> and L</wait_all>.
 
-Inside a go routine, Perl C<exit> is scoped to that routine: it unwinds the
-routine instead of terminating the whole process.  C<exit> in the main
-interpreter keeps normal Perl semantics.
+A callback may block: a blocked routine stalls only itself, never the
+engine or the other routines. One consequence of genuine parallelism
+is worth knowing: output printed by routines running at the same time
+interleaves, so routines that must present output in order should
+pass it through a channel to one place that prints it.
+
+Cancellation is cooperative, and it travels through a C<context>: a
+routine watches its context and stops itself when the context is
+done, and a routine that never looks is never forced. An opaque XS/C
+call that never returns cannot be forcibly torn down safely. See
+L</context>.
+
+Inside a go routine, Perl C<exit> is scoped to that routine: it unwinds
+the routine instead of terminating the whole process.  C<exit> in the
+main interpreter keeps normal Perl semantics.
 
 There is no shared state between routines. An earlier form of
 this engine offered C<share> for that; the parallel engine follows
@@ -1395,8 +1416,8 @@ send on a closed channel throws an exception. A routine waiting
 on a channel stalls nothing but itself.
 
 C<wait_all()> is the explicit barrier: call it whenever outstanding routines
-must finish before the program continues or exits.  It pumps until no finite
-routine is pending.  Repeating routines (a repeating timer, the accept loop)
+must finish before the program continues or exits.  It waits until no finite
+routine is still running.  Repeating routines (a repeating timer, the accept loop)
 are services, not tasks, and are not waited for.  At normal process exit an
 END block drains outstanding finite routines first (repeating routines are
 cancelled), with a 30 second bound, so a routine that was scheduled but never
@@ -1410,8 +1431,8 @@ through the Dashboard XS bundle. It accepts literal argument strings and
 supports C<cwd>, C<env>, C<stdin>, C<stdout>, C<stderr>, and C<process_group>
 options. The returned positive process id identifies the child independently
 of the Perl interpreter. This API is separate from C<go>: a go routine runs a
-Perl callback on the main thread, while C<spawn> starts a process that can
-outlive its caller.
+Perl callback inside this process, on the engine, while C<spawn> starts a
+process that can outlive its caller.
 
 C<process_running($pid)> reports whether the process appears live.
 C<process_exited($pid)> checks completion without reaping a POSIX child, which
@@ -1457,13 +1478,10 @@ plain call while the importing file compiles.
 
 =head2 go
 
-Exported. Schedules a Perl callback on the main thread and returns a
-routine handle. The callback does not run at once: it runs when the
-engine is pumped and one of its triggers fires, or at the next pump
-tick when it has no trigger. A callback MUST be short and
-non-blocking, because it runs on the main thread and a blocking
-callback stalls the whole process. A callback that needs to wait uses
-a trigger, or yields by pumping, instead of blocking.
+Exported. Starts a routine: a Perl callback that runs genuinely in
+parallel with the rest of the program, on the C engine. Finite
+routines run in parallel; a repeating routine is a service and keeps
+its main-thread dispatch (see L</go triggers and call forms>).
 
 Takes: a code reference, and an optional hash reference of trigger
 options (see L</go triggers and call forms>). The plain form is
@@ -1471,9 +1489,9 @@ C<go sub { ... }>; the trigger form is C<go sub { ... }, \%opts>; the
 named-call form C<go name(ARGS)> runs a named subroutine as the
 callback, with its arguments evaluated in the caller first.
 
-Returns: a routine handle, an object of
-C<Developer::Dashboard::GoRoutine::Routine>. A fresh routine reports
-status C<pending> until the engine dispatches it.
+Returns: nothing. There is no handle, no process id and no name to
+wait on: waiting is done with channels, C<waitgroup> and
+C<wait_all>, and cancellation with a C<context>.
 
 Throws: C<go() expects a code reference> when the first argument is
 not a code reference; C<go() options must be a hash reference> when
@@ -1484,8 +1502,8 @@ not a CODE reference> when the named-call form resolves to something
 that is not a subroutine.
 
 Inside a routine, Perl C<exit> is scoped to that routine: it unwinds
-the routine, which finishes with status C<exited>, instead of ending
-the process. C<exit> in the main interpreter keeps its normal meaning.
+the routine instead of ending the process. C<exit> in the main
+interpreter keeps its normal meaning.
 
 =head2 go triggers and call forms
 
@@ -1497,8 +1515,8 @@ long after the C<go> call.
 
 C<every> is a repeating timer in seconds: the callback runs each time
 the interval passes. The routine is a service, not a task: C<wait_all>
-does not wait for it, and it keeps firing until it is killed, it fails,
-or the process exits.
+does not wait for it, and it keeps firing until the process exits, or
+the routine stops itself, for example by watching a C<context>.
 
 C<readable> and C<writable> fire when a filehandle or file descriptor
 is ready to read or write. The value is a filehandle or a numeric file
@@ -1509,8 +1527,11 @@ the routine repeats; without it the trigger fires once.
 C<pid> fires when the named process exits.
 
 Triggers can be combined in one options hash: the callback runs when
-any of them fires. With no trigger at all, the callback runs at the
-next pump tick. The two call forms are the anonymous form,
+any of them fires. With no trigger at all, the callback runs at once,
+in parallel. Finite routines -- immediate, C<after>, C<pid>-triggered
+and one-shot IO routines -- are dispatched to the parallel engine;
+repeating routines (C<every>, and IO with C<repeat>) stay on the main
+thread, as services. The two call forms are the anonymous form,
 C<go sub { ... }>, with or without an options hash, and the named-call
 form, C<go name(ARGS)>, which the source filter rewrites into a call
 that registers the named subroutine with the arguments captured at
@@ -1779,19 +1800,20 @@ creates the scope, before the routines that read it start.
 =head2 pump
 
 Not exported: call it as C<Developer::Dashboard::GoRoutine::pump>.
-Runs one engine iteration: waits for the next trigger, then
-dispatches every routine that is due. Routine timeouts are checked
-and applied here. Most code never calls C<pump> directly, because
-C<wait_all> and the channel operations pump as needed; it is public
-for event-loop style code and for supervisors that interleave routine
-work with other polling.
+Runs one engine iteration on the main thread: waits for the next
+trigger, then dispatches every main-thread routine that is due.
+Timer work is applied here, including the timers that fire context
+deadlines. Most code never calls C<pump> directly, because
+C<wait_all> and the engine's own waiting cover the ordinary cases;
+it is public for event-loop style code and for supervisors that
+interleave routine work with other polling.
 
 Takes: an optional timeout in seconds. With no argument, or an
 undefined one, it waits until the next trigger fires. The wait is
-also bounded by the nearest routine timeout, so a timeout fires
-promptly even when the next trigger is far away.
+also bounded by the nearest pending timer, so a context deadline
+fires promptly even when the next trigger is far away.
 
-Returns: how many due routines and timeouts were processed. Zero
+Returns: how many due routines and timers were processed. Zero
 means the engine had nothing registered at all.
 
 Throws: C<GoRoutine pump recursion too deep> when pumps nest more
@@ -1928,77 +1950,6 @@ every failure is an exception.
 Throws: unsupported signals, invalid identifiers and operating
 system errors are all reported as exceptions.
 
-=head1 ROUTINE HANDLE METHODS
-
-C<go> returns a handle object of
-C<Developer::Dashboard::GoRoutine::Routine>. These methods inspect
-and control that one routine. Every method in this section throws
-C<invalid go routine handle> when the handle does not name a live
-routine record. Releasing the handle does not stop the routine: the
-registry holds the callback, not the handle, so the routine keeps
-running until it finishes or is cancelled.
-
-=head2 status
-
-Takes: nothing. Returns: the routine's state, one of C<pending>
-(scheduled, not yet dispatched), C<running> (its callback is running
-now), C<done> (the callback returned), C<failed> (the callback
-died), C<exited> (the callback called C<exit>), C<killed> (cancelled
-by C<kill>) or C<timed_out> (cancelled by its timeout).
-
-=head2 is_running
-
-Takes: nothing. Returns: 1 while the routine's state is C<running>,
-and 0 at every other time.
-
-=head2 age
-
-Takes: nothing. Returns: the routine's age in seconds: the time from
-when C<go> scheduled it to when it finished, or to now while it is
-unfinished.
-
-=head2 error
-
-Takes: nothing. Returns: the error a failed routine died with, or an
-undefined value when it did not fail. A routine that dies with a
-false value, an empty string or 0, still records it: the error is
-defined, even though it is false.
-
-=head2 kill
-
-Takes: nothing. Cancels the routine. A pending routine is cancelled
-at once; a running routine cannot be interrupted safely, so the
-cancellation is recorded as a request the callback can observe with
-C<cancel_requested>, and the routine finishes as C<killed> when its
-callback returns. Returns: 1 when the routine was pending or running,
-and 0 when it had already finished.
-
-=head2 cancel_requested
-
-Takes: nothing. Returns: 1 when C<kill> or a timeout has asked this
-routine to stop while it was running, and 0 otherwise. A callback
-that yields, by pumping or by returning and being redispatched,
-should check this and wind down: the engine cannot interrupt code
-that never yields.
-
-=head2 is_killed
-
-Takes: nothing. Returns: 1 when the routine's status is C<killed> or
-C<timed_out>, and 0 otherwise.
-
-=head2 timeout
-
-Takes: a non-negative number of seconds. Sets the routine's deadline:
-when it passes, a pending routine finishes as C<timed_out> and a
-running routine gets a cancellation request of the same kind.
-Timeouts are checked whenever the engine pumps. Zero clears an
-existing timeout. Returns: the handle, so calls can be chained, as
-in the SYNOPSIS.
-
-Throws: C<timeout() requires a non-negative number of seconds> when
-the value is missing, is not a number, or is out of range, in
-addition to the shared handle error above.
-
 =head1 EXAMPLES
 
 Run ten routines at the same time. Each sleeps for a random time
@@ -2080,37 +2031,36 @@ Start and collect a child process using literal arguments, without a shell:
 
 Run a routine when a timer fires. The C<after> trigger runs the
 callback once; a C<every> routine is a service and keeps firing
-until it is killed:
+until it stops itself, here by watching its context:
 
-  use Developer::Dashboard::GoRoutine qw(go wait_all);
+  use Developer::Dashboard;
   go sub { print "alarm\n" }, { after => 2 };
   wait_all();    # returns once the alarm has fired
 
-  my $ticker = go sub { print "tick\n" }, { every => 1 };
-  Developer::Dashboard::GoRoutine::pump(1.5);   # lets the ticker fire
-  $ticker->kill;    # a service runs until it is killed
+  context(background => 'root');
+  context(with_cancel => 'ticker', parent => 'root');
+  go sub {
+      print "tick\n" if !defined context(err => 'ticker');
+  }, { every => 1 };
+  Developer::Dashboard::GoRoutine::pump(2.5);   # lets the ticker fire
+  context(cancel => 'ticker');    # the ticker sees its context done and stops
 
-Give a routine a timeout. The routine below would fire after a
-minute, but its timeout ends it after a fifth of a second:
+Give a routine a deadline. The routine below has ten seconds of
+small steps to work through, but its context allows it a fifth of
+a second; it checks its context as it works and stops when the
+deadline passes:
 
-  use Developer::Dashboard::GoRoutine qw(go wait_all);
-  my $late = go sub { print "too late\n" }, { after => 60 };
-  $late->timeout(0.2);
+  use Developer::Dashboard;
+  context(background => 'root');
+  context(with_timeout => 'job', parent => 'root', seconds => 0.2);
+  go sub {
+      foreach (1 .. 200) {
+          select undef, undef, undef, 0.05;
+          last if defined context(err => 'job');
+      }
+      print "stopped\n";    # after about a fifth of a second
+  };
   wait_all();
-  print $late->status;    # timed_out
-
-Cancel a repeating routine cooperatively. The callback checks its
-own handle and winds down when a cancellation is requested:
-
-  use Developer::Dashboard::GoRoutine qw(go);
-  my $worker;
-  $worker = go sub {
-      return if $worker->cancel_requested;
-      print "still working\n";
-  }, { every => 0.1 };
-  Developer::Dashboard::GoRoutine::pump(0.35);
-  $worker->kill;
-  print $worker->status;    # killed
 
 Start a child process in a chosen working directory, with an
 environment override, and collect its exit status:
