@@ -214,7 +214,7 @@ sub _slurp {
     );
     like(
         $cve_row // '',
-        qr/DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1.*explicit opt-in/,
+        qr/DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1\b.*explicit opt-in/,
         'gate map documents the external-root opt-in variable and what it confirms'
     );
 }
