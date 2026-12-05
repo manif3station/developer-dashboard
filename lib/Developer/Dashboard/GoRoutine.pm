@@ -2065,6 +2065,33 @@ drain what is queued and then receive an undefined value, and a
 send on a closed channel throws an exception. A routine waiting
 on a channel stalls nothing but itself.
 
+What a channel carries is decided by the value's kind. Plain
+data (scalars, references, nested structures, and objects built
+from them) crosses by value: the receiver gets a copy, and
+later changes on either side do not cross. A code reference
+crosses as a snapshot: it is rebuilt at the receiver from its
+deparsed body with the values its closed-over variables held at
+send time, so it runs with those values whatever the sender did
+with the variables afterwards. A snapshot is exact for ordinary
+closures; a code reference with no Perl body (an XSUB) cannot
+cross, and the snapshot machinery reads the closure pad through
+core B, whose layout is specific to the Perl version in use. A
+handle (a filehandle, a glob, a socket) crosses as the same
+open stream: the receiver works on the sender's stream itself,
+with position and connection shared, the sender's handle stays
+open and usable, and a crossed handle materialises exactly
+once. A File::Temp crosses as a stream without its ownership
+class, so receiving one never unlinks the sender's file. A
+database handle crosses as a proxy on the handle that stayed in
+its owning interpreter: each method call is executed by the
+owner, so the receiver works on the sender's connection itself.
+The owner services calls while it waits; a call on a handle
+owned by a worker routine is serviced when that routine next
+waits. Only method calls cross, not attribute access, proxy
+registrations live for the rest of the process, and a call
+chain that would wait on an interpreter already blocked in the
+same chain throws a deadlock exception instead of hanging.
+
 C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It waits until no finite
 routine is still running.  Repeating routines (a repeating timer, the accept loop)
