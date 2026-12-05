@@ -298,16 +298,20 @@ _eng_active()
   OUTPUT:
     RETVAL
 
-# _eng_handle_register(fd, class)
+# _eng_handle_register(fd, class, mode_hint)
 # Part B's engine half: duplicates the descriptor and holds the
 # duplicate in the process handle registry under a fresh token.
+# The mode hint is stored and used only on Windows, whose CRT
+# has no descriptor access-mode query; POSIX materialise derives
+# the mode from the descriptor flags and ignores the hint.
 # Returns the token (positive), or a negative ENG_ code.
 IV
-_eng_handle_register(fd, class_name)
+_eng_handle_register(fd, class_name, mode_hint)
     IV fd
     const char *class_name
+    const char *mode_hint
   CODE:
-    RETVAL = (IV)eng_handle_register(aTHX, (int)fd, class_name);
+    RETVAL = (IV)eng_handle_register(aTHX, (int)fd, class_name, mode_hint);
   OUTPUT:
     RETVAL
 
@@ -315,9 +319,10 @@ _eng_handle_register(fd, class_name)
 # Consumes the token: duplicates the held descriptor for the
 # caller and returns (code, fd, class, mode) - the mode derived
 # from the held descriptor's flags at this moment ('r', 'w' or
-# 'rw'; the Windows CRT has no public access-mode query for a
-# descriptor, so Windows reports 'rw'). The entry is removed and
-# its held duplicate closed either way once the token is found.
+# 'rw'; on Windows, whose CRT has no public access-mode query
+# for a descriptor, the register-time mode hint is used instead).
+# The entry is removed and its held duplicate closed either way
+# once the token is found.
 void
 _eng_handle_materialise(token)
     IV token
