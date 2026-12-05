@@ -20,7 +20,6 @@ our $_AUTO_CHAN_ID = 0;
 our @EXPORT = qw(
     go
     wait_all
-    share
     channel
     choose
     waitgroup
@@ -533,31 +532,12 @@ sub _rewrite_user_syntax {
     return $out;
 }
 
-# Perl parses:
-#
-#     share my $x = VALUE;
-#
-# as:
-#
-#     (share my $x) = VALUE;
-#
-# The lvalue attribute lets share() install the shared slot first; the normal
-# assignment that follows then initializes the C-backed value.  Existing
-# scalar values are preserved as well, so "my $x = 123; share $x" works.
-sub share (\$) : lvalue {
-    my ($slot) = @_;
-
-    die "share() called on an already tied scalar" if tied($$slot);
-
-    $$slot;
-}
-
 sub _share_many {
     for my $ref (@_) {
         my $type = reftype($ref) || '';
 
         if ($type eq 'SCALAR' || $type eq 'REF') {
-            share $$ref;
+            die "share() called on an already tied scalar" if tied($$ref);
             next;
         }
 
