@@ -215,7 +215,7 @@ IV
 _eng_chan_close(name)
     const char *name
   CODE:
-    RETVAL = eng_chan_close(aTHX_ name);
+    RETVAL = eng_chan_close(name);
   OUTPUT:
     RETVAL
 
