@@ -3,7 +3,7 @@ package Developer::Dashboard::GoRoutine;
 use strict;
 use warnings;
 use Exporter 'import';
-use Scalar::Util qw(reftype);
+use Scalar::Util qw(reftype refaddr blessed);
 use Filter::Simple;
 use Storable ();
 use Time::HiRes ();
@@ -831,6 +831,231 @@ sub _channel_slot {
     return;
 }
 
+# ----------------------------------------------------------------------
+# The channel value transport (R647). _channel_send and
+# _channel_receive_raw move values as frozen bytes; what a value
+# may be is decided here. _transport_pack walks the value graph
+# once, memoised on refaddr so shared references and cycles keep
+# their identity, and replaces each special leaf with a marker - a
+# hashref blessed into the Marker class below, trusted at unpack
+# by its class, never by a bare key in user data. Plain containers
+# are copied node by node (never mutated in the sender) and keep
+# their blessing. _transport_unpack thaws and materialises each
+# marker in place. Detection order at each node is ruled: DBI
+# first (a database handle is not a glob and must never fall
+# through to the handle rule), then CODE, then GLOB/IO, then
+# plain recursion.
+#
+# Kind 'code' is the coderef snapshot (Part A): the marker carries
+# the deparsed body and the closed-over lexical values as they
+# were at send time, themselves transported. Kind 'handle'
+# (Part B) plugs in through _transport_pack_handle and
+# _transport_unpack_handle when those functions exist; until they
+# do, a handle dies at send with a plain message. Kind 'dbi'
+# (Part C) is detected here and dies at send until the owner
+# proxy lands, so it can never be mistaken for a handle.
+# ----------------------------------------------------------------------
+
+sub _transport_marker {
+    my ( $kind, %payload ) = @_;
+    return bless { kind => $kind, %payload },
+        'Developer::Dashboard::GoRoutine::Transport::Marker';
+}
+
+sub _transport_is_dbi {
+    my ($node) = @_;
+    return 0 unless blessed($node);
+    return 1 if $node->isa('DBI::db') || $node->isa('DBI::st');
+    return 0;
+}
+
+sub _transport_pack {
+    my ($value) = @_;
+    my $walked = _transport_pack_node( $value, {} );
+    return Storable::freeze( \$walked );
+}
+
+sub _transport_pack_node {
+    my ( $node, $seen ) = @_;
+    my $type = reftype($node);
+    return $node unless defined $type;
+    my $addr = refaddr($node);
+    return $seen->{$addr} if exists $seen->{$addr};
+
+    if ( _transport_is_dbi($node) ) {
+        die "channel transport: a database handle cannot cross yet "
+            . "(the DBI owner proxy is not built)";
+    }
+    if ( $type eq 'CODE' ) {
+        my $marker = _transport_pack_code( $node, $seen );
+        $seen->{$addr} = $marker;
+        return $marker;
+    }
+    if ( $type eq 'GLOB' || $type eq 'IO' ) {
+        die "channel transport: a handle cannot cross in this build"
+            unless defined &_transport_pack_handle;
+        my $marker = _transport_pack_handle($node);
+        die "channel transport: a handle cannot cross in this build"
+            unless defined $marker;
+        $seen->{$addr} = $marker;
+        return $marker;
+    }
+    if ( $type eq 'ARRAY' ) {
+        my $copy = [];
+        $seen->{$addr} = $copy;
+        push @$copy,
+            map { _transport_pack_node( $_, $seen ) } @$node;
+        return bless $copy, blessed($node) if blessed($node);
+        return $copy;
+    }
+    if ( $type eq 'HASH' ) {
+        my $copy = {};
+        $seen->{$addr} = $copy;
+        for my $k ( keys %$node ) {
+            $copy->{$k} = _transport_pack_node( $node->{$k}, $seen );
+        }
+        return bless $copy, blessed($node) if blessed($node);
+        return $copy;
+    }
+    if ( $type eq 'SCALAR' || $type eq 'REF' ) {
+        my $inner = _transport_pack_node( $$node, $seen );
+        my $copy  = \$inner;
+        $seen->{$addr} = $copy;
+        return bless $copy, blessed($node) if blessed($node);
+        return $copy;
+    }
+    die "channel transport: a value of type $type cannot cross";
+}
+
+# _transport_pack_code($coderef, $seen)
+# The snapshot record for one coderef: its deparsed body and its
+# closed-over lexicals at send time. The pad is read with core B:
+# entries in the names array flagged FAKE are the captures from
+# the enclosing scope; the sub's own lexicals are not carried.
+# Captured values go through the pack walk themselves, so a
+# closure over a handle or another coderef carries markers for
+# them. A coderef with no Perl body (an XSUB) cannot be
+# snapshotted and dies at send saying so.
+sub _transport_pack_code {
+    my ( $code, $seen ) = @_;
+    require B;
+    require B::Deparse;
+    my $cv = B::svref_2object($code);
+    die "channel transport: this code reference cannot be snapshotted"
+        unless ref $cv eq 'B::CV';
+    my $padlist = $cv->PADLIST;
+    die "channel transport: this code reference has no Perl body "
+        . "to snapshot (an XSUB cannot cross)"
+        unless ref $padlist eq 'B::PADLIST';
+    my ( $names_av, $pad_av ) = $padlist->ARRAY;
+    my @names = $names_av->ARRAY;
+    my @vals  = $pad_av->ARRAY;
+    my %pad;
+    for my $i ( 0 .. $#names ) {
+        my $n = $names[$i];
+        next unless ref $n && $n->can('PV');
+        my $name = eval { $n->PV };
+        next unless defined $name && $name ne '';
+        next unless $n->FLAGS & B::SVf_FAKE();
+        my $raw = eval { $vals[$i]->object_2svref };
+        next unless defined $raw;
+        my $sigil = substr( $name, 0, 1 );
+        my $value;
+        if    ( $sigil eq '@' ) { $value = [@$raw]; }
+        elsif ( $sigil eq '%' ) { $value = {%$raw}; }
+        else                    { $value = $$raw; }
+        $pad{$name} = _transport_pack_node( $value, $seen );
+    }
+    my $body = eval { B::Deparse->new()->coderef2text($code) };
+    die "channel transport: this code reference cannot be deparsed "
+        . "for its snapshot"
+        unless defined $body;
+    my $pkg = 'main';
+    my $gv  = eval { $cv->GV };
+    if ( $gv && ref $gv eq 'B::GV' ) {
+        my $stash = eval { $gv->STASH->NAME };
+        $pkg = $stash if defined $stash && $stash ne '';
+    }
+    return _transport_marker(
+        'code',
+        body => $body,
+        pad  => \%pad,
+        pkg  => $pkg,
+    );
+}
+
+sub _transport_unpack {
+    my ($bytes) = @_;
+    my $ref = Storable::thaw($bytes);
+    return _transport_unpack_node($$ref);
+}
+
+sub _transport_unpack_node {
+    my ($node) = @_;
+    if ( blessed($node)
+        && blessed($node) eq
+        'Developer::Dashboard::GoRoutine::Transport::Marker' )
+    {
+        my $kind = $node->{kind};
+        return _transport_unpack_code($node) if $kind eq 'code';
+        if ( $kind eq 'handle' ) {
+            die "channel transport: a crossed handle cannot be "
+                . "materialised in this build"
+                unless defined &_transport_unpack_handle;
+            return _transport_unpack_handle($node);
+        }
+        die "channel transport: a crossed value of kind '$kind' "
+            . "cannot be materialised";
+    }
+    my $type = reftype($node);
+    return $node unless defined $type;
+    if ( $type eq 'ARRAY' ) {
+        $_ = _transport_unpack_node($_) for @$node;
+        return $node;
+    }
+    if ( $type eq 'HASH' ) {
+        for my $k ( keys %$node ) {
+            $node->{$k} = _transport_unpack_node( $node->{$k} );
+        }
+        return $node;
+    }
+    if ( $type eq 'SCALAR' || $type eq 'REF' ) {
+        $$node = _transport_unpack_node($$node);
+        return $node;
+    }
+    return $node;
+}
+
+# _transport_unpack_code($marker)
+# Rebuilds a live coderef from a snapshot: the captured values
+# are materialised first, then bound as lexicals of the recorded
+# names over the deparsed body, evaluated in the package the
+# coderef was defined in. The result is a snapshot in the ruled
+# sense - it runs with the send-time values whatever the sender
+# did with its variables afterwards.
+sub _transport_unpack_code {
+    my ($marker) = @_;
+    my %vals;
+    for my $name ( keys %{ $marker->{pad} } ) {
+        $vals{$name} = _transport_unpack_node( $marker->{pad}{$name} );
+    }
+    my $prelude = '';
+    for my $name ( sort keys %vals ) {
+        my $sigil = substr( $name, 0, 1 );
+        if    ( $sigil eq '$' ) { $prelude .= "my $name = \$vals->{'$name'}; " }
+        elsif ( $sigil eq '@' ) { $prelude .= "my $name = \@{ \$vals->{'$name'} }; " }
+        elsif ( $sigil eq '%' ) { $prelude .= "my $name = \%{ \$vals->{'$name'} }; " }
+    }
+    my $body = $marker->{body};
+    die "channel transport: a crossed code snapshot is malformed"
+        unless $body =~ s/\A\{/{$prelude/;
+    my $pkg   = $marker->{pkg} || 'main';
+    my $maker = eval "package $pkg; sub { my \$vals = shift; return sub $body }";
+    die "channel transport: a crossed code snapshot does not rebuild: $@"
+        if $@ || !defined $maker;
+    return $maker->( \%vals );
+}
+
 # _channel_send($name, $value)
 # Freezes the value and queues the bytes on the named channel,
 # waiting while the queue is at the slot bound. A send on a closed
@@ -841,7 +1066,7 @@ sub _channel_send {
     die "channel name '$name' is reserved: a name ending in :done "
         . "belongs to a context's done channel"
         if $name =~ /:done\z/;
-    my $bytes = Storable::freeze( \$value );
+    my $bytes = _transport_pack($value);
     if ($_ENG_WORKER) {
         my $rc = _eng_chan_send( $name, $bytes );
         die "send on closed channel" if $rc == -1;
@@ -872,8 +1097,7 @@ sub _channel_receive_raw {
         my ( $rc, $bytes ) = _eng_chan_receive($name);
         die "channel() receive failed for channel '$name'" if $rc != 0;
         return ( 0, undef ) unless defined $bytes;
-        my $ref = Storable::thaw($bytes);
-        return ( 1, $$ref );
+        return ( 1, _transport_unpack($bytes) );
     }
     # Main interpreter: the wait-composition loop, as in send.
     # The receive stands as a waiting receiver while it waits, so
@@ -888,8 +1112,7 @@ sub _channel_receive_raw {
                 if $rc != 0 && $rc != -4;
             if ( $rc == 0 ) {
                 if ( defined $bytes ) {
-                    my $ref = Storable::thaw($bytes);
-                    $result = [ 1, $$ref ];
+                    $result = [ 1, _transport_unpack($bytes) ];
                 }
                 else {
                     $result = [ 0, undef ];
@@ -1010,7 +1233,7 @@ sub choose {
                     }
                 }
                 else {
-                    my $bytes = Storable::freeze( \$case->{value} );
+                    my $bytes = _transport_pack( $case->{value} );
                     my $rc = _eng_chan_try_send( $case->{name}, $bytes );
                     if ( $rc == 0 ) {
                         $result = $case->{index};
