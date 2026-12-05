@@ -35,9 +35,10 @@ use Developer::Dashboard;
 #      (the handover) and C4 (send order) are pinned in that shape
 #      below; C1 and C3 are pinned to the slot verb of Michael's
 #      buffer ruling (channel(slot => 'name', number), dynamic,
-#      never negative); C5, C6 and C7 (close) are HELD in place as
-#      trace comments - whether close exists as a verb is still an
-#      open question for Michael, mapped not invented.
+#      never negative); C5, C6 and C7 (close) are pinned to
+#      Michael's close ruling (R643): channel(close => 'name'),
+#      Go shape - drain then undef, send on closed dies, a second
+#      close dies.
 #   X1 to X4 choose (the specification's select requirements, the
 #      function named choose by Michael's ruling), on the confirmed
 #      shape (descriptors, into, default, exported like go)
@@ -549,15 +550,71 @@ cmp_ok( $g4_elapsed, '>=', $g4_max_slept - 0.35,
     is( _read_record('c4.txt'), '1,2,3,4,5', 'C4: values arrive in send order' );
 }
 
-# --- C5, C6, C7: close behaviour - HELD under R626 ---------------------
-# The old C5 pinned send on a closed channel dying; C6 pinned
-# receive on a closed channel draining, then reporting the end
-# (in the old list-context return shape, which the ruled scalar
-# return also supersedes); C7 pinned close waking every waiting
-# receiver. All three depend on whether close exists as a verb in
-# the named contract - an open question for Michael under R626,
-# mapped not invented. When the close ruling lands, C5 to C7 are
-# re-pinned here in the named shape.
+# --- C5, C6, C7: close behaviour (R643) --------------------------------
+# Michael ruled (R643): close is IN, in Go's shape, as a fourth
+# channel verb - channel(close => 'name'). Receivers drain what is
+# already queued, then receive undef; a receive on a closed, empty
+# channel returns undef at once; a send on a closed channel dies
+# loudly; closing an already-closed channel dies. The death
+# assertions below are compound - each counts only when the first
+# close itself succeeded - so on the current engine, where the
+# named calls die in channel()'s capacity validation, nothing here
+# passes vacuously.
+{
+    eval { channel( slot => 'c5', 1 ) };
+    eval { channel( send => 'c5', 'x' ) };
+    my $closed_ok = eval { channel( close => 'c5' ); 1 } ? 1 : 0;
+    ok( $closed_ok, 'C5: closing an open channel succeeds' );
+    my $send_died = eval { channel( send => 'c5', 'y' ); 1 } ? 0 : 1;
+    ok( $closed_ok && $send_died, 'C5: a send on a closed channel dies' );
+    my $second_died = eval { channel( close => 'c5' ); 1 } ? 0 : 1;
+    ok( $closed_ok && $second_died,
+        'C5: closing an already-closed channel dies' );
+}
+{
+    eval { channel( slot => 'c6', 2 ) };
+    eval { channel( send => 'c6', 'a' ) };
+    eval { channel( send => 'c6', 'b' ) };
+    eval { channel( close => 'c6' ) };
+    my $first  = eval { channel( receive => 'c6' ) };
+    my $second = eval { channel( receive => 'c6' ) };
+    is( $first,  'a', 'C6: a closed channel drains its queue in order (1)' );
+    is( $second, 'b', 'C6: a closed channel drains its queue in order (2)' );
+    my $third = eval { channel( receive => 'c6' ) };
+    ok( ( $first // '' ) eq 'a' && ( $second // '' ) eq 'b' && !defined $third,
+        'C6: once drained, a receive on a closed channel returns undef' );
+}
+{
+    # A receive on a closed, empty channel returns undef AT ONCE -
+    # it does not wait for a send that can now never come. The
+    # assertion counts only when the close itself succeeded, so
+    # the named calls dying on the current engine cannot pass it.
+    my $closed_ok = eval { channel( close => 'c6e' ); 1 } ? 1 : 0;
+    my $started = time();
+    my $value   = eval { channel( receive => 'c6e' ) };
+    my $elapsed = time() - $started;
+    ok( $closed_ok && !defined $value && $elapsed < 2,
+        'C6: a receive on a closed, empty channel returns undef at once' );
+}
+{
+    # Close wakes every waiting receiver: two routines wait on a
+    # rendezvous channel (no slot); one close wakes both, and each
+    # receives undef.
+    foreach my $i ( 1 .. 2 ) {
+        go sub {
+            my $value = channel( receive => 'c7' );
+            _record( "c7-$i.txt", defined $value ? $value : 'UNDEF' );
+            exit;
+        };
+    }
+    _spin(0.4);
+    eval { channel( close => 'c7' ) };
+    wait_all;
+    is( _read_record('c7-1.txt'), 'UNDEF',
+        'C7: close wakes a waiting receiver with undef (1)' );
+    is( _read_record('c7-2.txt'), 'UNDEF',
+        'C7: close wakes a waiting receiver with undef (2)' );
+}
 
 # --- X1 to X4: choose ---------------------------------------------------
 # The confirmed shape (specification, as ruled): choose() takes case
@@ -1153,9 +1210,9 @@ invalid capacity, so no handover record is ever written). It
 passes at
 G1, G6, G7, G8, W1, W3, K5 and the vacuous parts of W4 to W6 and
 K. C1 and C3 are pinned to the slot
-verb of Michael's buffer ruling; C5 to C7 (close) are held for
-Michael's close ruling, and H1 and H3 are retired with share's
-elimination. Once go() is genuinely
+verb of Michael's buffer ruling; C5 to C7 (close) are pinned to
+Michael's close ruling (R643), and H1 and H3 are retired with
+share's elimination. Once go() is genuinely
 parallel, channels are built to the named contract and choose is
 built to the confirmed shape, it passes in full, and it must keep
 passing on every leg.
