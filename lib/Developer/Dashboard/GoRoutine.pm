@@ -8,7 +8,7 @@ use Filter::Simple;
 use Storable ();
 use Time::HiRes ();
 
-our $VERSION = '6.35';
+our $VERSION = '6.36';
 
 # Engine handoff state (see GoRoutineEngine.h): _ENG_CB carries the
 # callback into a freshly cloned interpreter, and _ENG_WORKER marks a

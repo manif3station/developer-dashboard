@@ -1,5 +1,10 @@
 # Fixed Bugs
 
+## 6.36
+
+- d2 init no longer fails silently when the folder cannot be
+  locked on Windows: it degrades with a loud warning (PR #143).
+
 ## 6.35
 
 - Fix FileRegistry::remove reporting success when the unlink
