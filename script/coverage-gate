@@ -292,11 +292,9 @@ sub main {
     my %native_thread_tests = map { $_ => 1 } qw(
         17-web-server-ssl.t
         231-goroutine-integration.t
-        237-goroutine-shared-objects.t
         238-goroutine-routine-controls.t
         241-system-menu-runner.t
         244-goroutine-channels.t
-        245-goroutine-native-reference-types.t
         248-dashboard-goroutine-exports.t
     );
     my @native_thread_tests = grep { $native_thread_tests{ basename($_) } } @test_files;
