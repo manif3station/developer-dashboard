@@ -970,13 +970,32 @@ sub _waitpid_nonblocking {
     return waitpid( $pid, 1 );
 }
 
-# _terminate_loop_workers($active_workers)
+# _terminate_loop_workers($active_workers[, $identity])
 # Stops and reaps all active scheduled collector workers during loop shutdown.
-# Input: hash reference keyed by active worker pid.
+# Input: hash reference keyed by active worker pid, plus an optional identity
+# hash reference (name, loop_pid, recorded_at) describing the loop the pids
+# were recorded for. On Windows the identity drives the bystander gate below.
 # Output: true value.
 sub _terminate_loop_workers {
-    my ( $self, $active_workers ) = @_;
+    my ( $self, $active_workers, $identity ) = @_;
     $active_workers ||= {};
+    if ( is_windows() && $identity && $identity->{loop_pid} ) {
+        # Bystander gate (item 60, Finding 1): the persisted worker set is
+        # read at stop time, and a pid in it can have been reused by an
+        # unrelated process spawned after the set was written - the sweep's
+        # tree kill would then destroy a bystander. A running pid is killed
+        # only when its identity verifies as a worker of this loop (see
+        # _worker_pid_is_verified). A pid that fails is not killed and not
+        # reaped: the recorded worker is gone by definition of the reuse,
+        # so the sweep's purpose for that pid is already met, and the skip
+        # is logged so the leftover stays visible.
+        for my $pid ( keys %{$active_workers} ) {
+            next if !$self->_pid_is_running($pid);
+            next if $self->_worker_pid_is_verified( $pid, $identity );
+            $self->_log_worker_sweep_skip( $pid, $identity );
+            delete $active_workers->{$pid};
+        }
+    }
     for my $pid ( keys %{$active_workers} ) {
         next if !$self->_pid_is_running($pid);
         kill 15, -$pid if !is_windows();
@@ -1054,6 +1073,110 @@ sub _terminate_loop_workers {
         $self->_reap_child_process($pid);
         delete $active_workers->{$pid};
     }
+    return 1;
+}
+
+# _worker_pid_is_verified($pid, $identity)
+# Decides whether the process now at one recorded worker pid is a worker of
+# the loop the pid was recorded for, on Windows. Two checks, both of which
+# must positively pass; anything unknown fails closed, because a leftover
+# worker is visible and sweepable while a wrongly killed bystander is gone.
+# Input: worker pid integer and the identity hash reference (name, loop_pid,
+# recorded_at) the pid was recorded under.
+# Output: boolean.
+sub _worker_pid_is_verified {
+    my ( $self, $pid, $identity ) = @_;
+    my ( $cmdline, $created ) = $self->_worker_process_identity($pid);
+    return 0 if !defined $cmdline || $cmdline eq '';
+    # Command identity: the process must carry this loop's own worker shape,
+    # spawned as collector-worker-foreground --name <name> --loop-pid <pid>
+    # (see _windows_background_worker_command). A bystander holding a reused
+    # pid fails this outright.
+    return 0 if $cmdline !~ /collector-worker-foreground\b/;
+    my $loop_pid = $identity->{loop_pid};
+    return 0 if $cmdline !~ /--loop-pid\s+\Q$loop_pid\E(?:\s|$|")/;
+    my $name = $identity->{name};
+    if ( defined $name && $name ne '' ) {
+        return 0 if $cmdline !~ /--name\s+\Q$name\E(?:\s|$|")/;
+    }
+    # Creation bound: the recorded worker was alive at the state write that
+    # recorded its pid, so a process created after that write cannot be the
+    # recorded process, whatever its command line says. The two-second
+    # tolerance absorbs timestamp granularity in the state file's mtime and
+    # in the CIM creation stamp. A creation time that cannot be read fails
+    # closed, like every other unknown here.
+    if ( defined $identity->{recorded_at} ) {
+        return 0 if !defined $created;
+        return 0 if $created > $identity->{recorded_at} + 2;
+    }
+    return 1;
+}
+
+# _worker_process_identity($pid)
+# Reads one process's command line and creation time on Windows via CIM, the
+# same process-table source _read_process_title uses, in a single filtered
+# query (each full enumeration costs seconds on Windows).
+# Input: process id integer.
+# Output: list of (command line string or undef, creation epoch seconds or
+# undef).
+sub _worker_process_identity {
+    my ( $self, $pid ) = @_;
+    local $?;
+    return ( undef, undef ) if !defined $pid || $pid !~ /^\d+$/;
+    my $powershell = _powershell_command;
+    return ( undef, undef ) if !length $powershell;
+    my $script = sprintf(
+        q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq %d } | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
+        $pid,
+    );
+    my ( $line, undef, $exit_code ) = capture {
+        system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+        return $? >> 8;
+    };
+    return ( undef, undef ) if defined $exit_code && $exit_code != 0;
+    return ( undef, undef ) if !defined $line;
+    $line =~ s/\s+$//;
+    return ( undef, undef ) if $line eq '';
+    my ( $cmdline, $ticks ) = split /\t/, $line, 2;
+    my $created;
+    if ( defined $ticks && $ticks =~ /^\d+$/ ) {
+        # CIM ticks are 100ns intervals since 0001-01-01 UTC; the Unix epoch
+        # starts 621355968000000000 ticks in.
+        $created = ( $ticks - 621355968000000000 ) / 10000000;
+    }
+    return ( $cmdline, $created );
+}
+
+# _state_recorded_at($name)
+# Returns the moment the loop's persisted state was last written, as epoch
+# seconds: the recorded-at bound the bystander gate checks worker creation
+# times against.
+# Input: collector name string.
+# Output: epoch seconds or undef when no state file exists.
+sub _state_recorded_at {
+    my ( $self, $name ) = @_;
+    my $file = $self->_statefile($name);
+    my @stat = stat $file;
+    return @stat ? $stat[9] : undef;
+}
+
+# _log_worker_sweep_skip($pid, $identity)
+# Records one bystander-gate skip in the collector log, so a worker pid the
+# sweep refused to kill stays visible instead of vanishing silently.
+# Input: skipped pid integer and the identity hash reference.
+# Output: true value.
+sub _log_worker_sweep_skip {
+    my ( $self, $pid, $identity ) = @_;
+    my $name = $identity->{name};
+    return 1 if !defined $name || $name eq '' || !$self->{collectors};
+    eval {
+        $self->{collectors}->append_log_entry(
+            $name,
+            happened_at => _now_iso8601( tz => "local" ),
+            source      => 'loop worker sweep',
+            error       => "Skipped recorded worker pid $pid: process identity not verified as a worker of loop pid $identity->{loop_pid}",
+        );
+    };
     return 1;
 }
 
@@ -1254,7 +1377,10 @@ sub stop_loop {
         # reap (the KILL escalation path skips its handler). Fix A keeps the
         # persisted set complete, and the sweep kills each worker's process
         # group so command subtrees are reaped too.
-        $self->_terminate_loop_workers( { map { $_ => 1 } $self->_state_active_worker_pids($name) } );
+        $self->_terminate_loop_workers(
+            { map { $_ => 1 } $self->_state_active_worker_pids($name) },
+            { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
+        );
         $self->_reap_child_process($pid);
         die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid);
     }
@@ -1262,7 +1388,10 @@ sub stop_loop {
         # The loop is not signalable here (already dead/crashed, foreign
         # namespace, or unrecognized): still sweep any workers recorded in state
         # so a crashed loop does not leave orphaned worker subtrees behind.
-        $self->_terminate_loop_workers( { map { $_ => 1 } @state_worker_pids } ) if @state_worker_pids;
+        $self->_terminate_loop_workers(
+            { map { $_ => 1 } @state_worker_pids },
+            { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
+        ) if @state_worker_pids;
     }
     $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
@@ -2099,7 +2228,10 @@ sub _run_code {
 # Output: never returns.
 sub _shutdown_loop {
     my ( $self, $name, $status, $active_workers ) = @_;
-    $self->_terminate_loop_workers($active_workers) if ref($active_workers) eq 'HASH';
+    $self->_terminate_loop_workers(
+        $active_workers,
+        { name => $name, loop_pid => $$, recorded_at => undef },
+    ) if ref($active_workers) eq 'HASH';
     $self->_write_loop_state(
         $name,
         {
