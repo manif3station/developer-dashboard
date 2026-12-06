@@ -974,12 +974,13 @@ sub _waitpid_nonblocking {
 # Stops and reaps all active scheduled collector workers during loop shutdown.
 # Input: hash reference keyed by active worker pid, plus an optional identity
 # hash reference (name, loop_pid, recorded_at) describing the loop the pids
-# were recorded for. On Windows the identity drives the bystander gate below.
+# were recorded for. The identity drives the bystander gate below on every
+# platform; the per-platform evidence differs (see _worker_pid_is_verified).
 # Output: true value.
 sub _terminate_loop_workers {
     my ( $self, $active_workers, $identity ) = @_;
     $active_workers ||= {};
-    if ( is_windows() && $identity && $identity->{loop_pid} ) {
+    if ( $identity && $identity->{loop_pid} ) {
         # Bystander gate (item 60, Finding 1): the persisted worker set is
         # read at stop time, and a pid in it can have been reused by an
         # unrelated process spawned after the set was written - the sweep's
@@ -1078,14 +1079,18 @@ sub _terminate_loop_workers {
 
 # _worker_pid_is_verified($pid, $identity)
 # Decides whether the process now at one recorded worker pid is a worker of
-# the loop the pid was recorded for, on Windows. Two checks, both of which
-# must positively pass; anything unknown fails closed, because a leftover
-# worker is visible and sweepable while a wrongly killed bystander is gone.
+# the loop the pid was recorded for. Two checks, both of which must
+# positively pass; anything unknown fails closed, because a leftover worker
+# is visible and sweepable while a wrongly killed bystander is gone. The
+# evidence differs by platform: on Windows the launch command line and the
+# CIM creation stamp; on POSIX the worker title the child sets on itself
+# (its launch argv is overwritten by that title) and the kernel start time.
 # Input: worker pid integer and the identity hash reference (name, loop_pid,
 # recorded_at) the pid was recorded under.
 # Output: boolean.
 sub _worker_pid_is_verified {
     my ( $self, $pid, $identity ) = @_;
+    return $self->_worker_pid_is_verified_posix( $pid, $identity ) if !is_windows();
     my ( $cmdline, $created ) = $self->_worker_process_identity($pid);
     return 0 if !defined $cmdline || $cmdline eq '';
     # Command identity: the process must carry this loop's own worker shape,
@@ -1145,6 +1150,70 @@ sub _worker_process_identity {
         $created = ( $ticks - 621355968000000000 ) / 10000000;
     }
     return ( $cmdline, $created );
+}
+
+# _worker_pid_is_verified_posix($pid, $identity)
+# The POSIX half of the bystander gate. A worker child sets its own title to
+# "d2 collector worker: <name>" (see _run_loop_worker), overwriting its
+# launch argv, so the title is the command identity here; the creation bound
+# is the same recorded-at rule as on Windows, read from the kernel start
+# time instead of CIM.
+# Input: worker pid integer and the identity hash reference.
+# Output: boolean.
+sub _worker_pid_is_verified_posix {
+    my ( $self, $pid, $identity ) = @_;
+    my $name = $identity->{name};
+    return 0 if !defined $name || $name eq '';
+    my $title = $self->_read_process_title($pid);
+    return 0 if !defined $title || $title eq '';
+    return 0 if $title !~ /\Ad2 collector worker: \Q$name\E(?:\s|$)/;
+    if ( defined $identity->{recorded_at} ) {
+        my $created = $self->_process_creation_epoch_posix($pid);
+        return 0 if !defined $created;
+        return 0 if $created > $identity->{recorded_at} + 2;
+    }
+    return 1;
+}
+
+# _process_creation_epoch_posix($pid)
+# Returns one process's creation time as epoch seconds on POSIX: the boot
+# time from /proc/stat plus the process start time from /proc/<pid>/stat.
+# Where procfs is absent (macOS), falls back to the start time ps reports.
+# Input: process id integer.
+# Output: epoch seconds or undef when the time cannot be established.
+sub _process_creation_epoch_posix {
+    my ( $self, $pid ) = @_;
+    local $?;
+    return if !defined $pid || $pid !~ /^\d+$/;
+    my $stat = $self->_read_proc_file("/proc/$pid/stat");
+    if ( defined $stat && $stat =~ /^.*\)\s+(.*)$/s ) {
+        # Fields after the parenthesised comm: state is field 3 overall, so
+        # starttime (field 22) sits at index 19 of the remainder.
+        my @fields = split /\s+/, $1;
+        my $start_ticks = $fields[19];
+        my $boot = $self->_read_proc_file('/proc/stat');
+        my $btime = defined $boot && $boot =~ /^btime (\d+)/m ? $1 : undef;
+        if ( defined $start_ticks && $start_ticks =~ /^\d+$/ && defined $btime ) {
+            my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
+            $hz = 100 if !$hz || $hz !~ /^\d+$/;
+            return $btime + $start_ticks / $hz;
+        }
+    }
+    my ( $lstart, undef, $exit_code ) = capture {
+        system 'ps', '-o', 'lstart=', '-p', $pid;
+        return $? >> 8;
+    };
+    return if defined $exit_code && $exit_code != 0;
+    return if !defined $lstart;
+    $lstart =~ s/\s+/ /g;
+    $lstart =~ s/^\s+|\s+$//g;
+    return if $lstart eq '';
+    my $piece = eval {
+        require Time::Piece;
+        Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+    };
+    return if !$piece;
+    return $piece->epoch;
 }
 
 # _state_recorded_at($name)
