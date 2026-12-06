@@ -930,6 +930,8 @@ sub _codec_encode {
         return 'S' . _codec_put_str($node);
     }
     my $addr = refaddr($node);
+    die "transport codec: a database handle cannot be serialised"
+        if _transport_is_dbi($node);
     if ( exists $state->{ids}{$addr} ) {
         return 'B' . $state->{ids}{$addr} . ';';
     }
