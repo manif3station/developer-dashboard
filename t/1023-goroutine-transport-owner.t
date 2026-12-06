@@ -209,3 +209,64 @@ for my $name ( sort keys %child ) {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1023-goroutine-transport-owner.t - the channel transport's registry lives under one owner interpreter
+
+=head1 PURPOSE
+
+Pins the owner-context discipline the transport fix is ruled
+to carry: every allocation and free in the channel
+transport's registry happens under the one interpreter
+context recorded when the engine starts, so no block a
+cloned worker allocates is ever freed in another
+interpreter's pool. The pins cover the shapes that died on
+the broken head - workers packing through the public API
+with main receiving raw, the minimal crossing per worker at
+concurrency, the two-hundred-routine tally, the blocking
+receive door, and a context value crossing into a routine -
+plus the context-value stored buffer, which carries the
+same discipline in the same fix.
+
+=head1 WHY IT EXISTS
+
+The diagnosis rungs convicted the engine's raw transport:
+bytes reached main in storage its pool did not own, before
+any serialiser ran, and the module's own codec stood
+exonerated. These pins hold the fix to the conviction - each
+shape runs as a subprocess under a bound, so on the broken
+head the file fails as assertions and completes, and on the
+fixed head every shape must arrive whole.
+
+=head1 WHEN TO USE
+
+Run whenever the channel transport's registry, the engine's
+interpreter contexts or the context-value store change.
+
+=head1 HOW TO USE
+
+    prove -v t/1023-goroutine-transport-owner.t
+
+=head1 WHAT USES IT
+
+Nothing calls this file directly. It guards the transport
+beneath the channel machinery whose codec contract is
+pinned by t/1022 and whose channel-level types are pinned
+by t/1019.
+
+=head1 EXAMPLES
+
+A broken head reports as: not ok - s4_blocking_door: no
+wrong-pool or crash signature in the child, with the child's
+stderr carrying the wrong-pool line.
+
+=head1 EXPECTED STATE
+
+Every child exits 0, prints its COMPLETE line with every
+value accounted for, and carries no wrong-pool or crash
+signature in its stderr.
+
+=cut
