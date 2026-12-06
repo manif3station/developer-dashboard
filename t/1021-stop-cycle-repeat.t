@@ -22,6 +22,18 @@ use Test::More;
 # is sound. Each d2 call runs as a subprocess under a timeout
 # bound (the t/1002 pattern), so a hung stop fails its cycle
 # instead of hanging the suite.
+#
+# The run carries two bounds. The driver runs under the timeout
+# binary at 2400 seconds, which terminates the driver itself
+# (its direct child) - that catches a hang in the driver. It
+# cannot reach a tree wedged underneath the driver, so the
+# outer test supervises the run on its own deadline (2400 plus
+# 180 seconds) and, if that passes, kills the whole process
+# tree from the root pid (taskkill /T on Windows, the process
+# group on Unix) and fails the run as wedged. A spawn that
+# never starts is a harness event, not product evidence: the
+# driver retries it a bounded number of times and dies naming
+# the harness if it still cannot spawn.
 
 my $timeout_bin = _find_command( qw(timeout gtimeout) );
 plan skip_all => 'stop cycle test requires a timeout binary (timeout or gtimeout) on PATH'
@@ -39,10 +51,12 @@ print $dfh _driver_source();
 close $dfh or die "close $driver: $!";
 
 my $results = File::Spec->catfile( $work, 'results.txt' );
-my $status = system( $timeout_bin, '2400s', $^X, "-I$blib_lib", "-I$blib_arch",
-    $driver, $work, $results, $root );
-my $driver_exit = $status == -1 ? -1 : ( $status >> 8 );
+my ( $driver_exit, $wedged ) = _run_driver_bounded( $timeout_bin, $driver,
+    $work, $results, $root, $blib_lib, $blib_arch );
 is( $driver_exit, 0, 'the six-cycle driver completed inside its bound' );
+diag('the run bound fired: the driver tree wedged underneath the '
+    . 'timeout bound and was killed from the root pid')
+  if $wedged;
 
 my %cycle;
 if ( open my $rfh, '<', $results ) {
@@ -84,6 +98,66 @@ sub _is_gnu_timeout {
     return $out =~ /GNU coreutils/ ? 1 : 0;
 }
 
+# Runs the driver under the timeout binary (the 2400 second
+# driver bound, unchanged) while the outer test supervises on
+# its own deadline of 2400 plus 180 seconds. In the passing
+# case - and in the case where the timeout binary kills a hung
+# driver - the returned exit is exactly what a bare system()
+# of the same command would give. Only when the tree wedges
+# underneath the driver does the deadline pass: the whole tree
+# is then killed from the root pid and the second return value
+# is true, so the run fails as wedged instead of hanging.
+sub _run_driver_bounded {
+    my ( $timeout_bin, $driver, $work, $results, $root, $blib_lib,
+        $blib_arch ) = @_;
+    my @cmd = ( $timeout_bin, '2400s', $^X, "-I$blib_lib",
+        "-I$blib_arch", $driver, $work, $results, $root );
+    my $deadline = time() + 2400 + 180;
+    require POSIX;
+    my $WNOHANG = POSIX::WNOHANG();
+
+    if ( $^O eq 'MSWin32' ) {
+        my $pid = system( 1, @cmd );
+        return ( -1, 0 ) if !$pid || $pid < 0;
+        while (1) {
+            my $reaped = waitpid( $pid, $WNOHANG );
+            if ( $reaped == $pid ) {
+                my $status = $?;
+                return ( $status == -1 ? -1 : ( $status >> 8 ), 0 );
+            }
+            if ( time() >= $deadline ) {
+                system( 'taskkill', '/PID', $pid, '/T', '/F' );
+                waitpid( $pid, 0 );
+                return ( -1, 1 );
+            }
+            sleep 1;
+        }
+    }
+
+    my $pid = fork();
+    die "fork for the stop cycle driver: $!" if !defined $pid;
+    if ( $pid == 0 ) {
+        POSIX::setsid();
+        exec @cmd;
+        exit 127;
+    }
+    while (1) {
+        my $reaped = waitpid( $pid, $WNOHANG );
+        if ( $reaped == $pid ) {
+            my $status = $?;
+            return ( $status == -1 ? -1 : ( $status >> 8 ), 0 );
+        }
+        if ( time() >= $deadline ) {
+            kill 'TERM', -$pid;
+            sleep 5;
+            kill 'KILL', -$pid;
+            waitpid( $pid, 0 );
+            return ( -1, 1 );
+        }
+        sleep 1;
+    }
+}
+
 sub _driver_source {
     return <<'PERL';
 use strict;
@@ -118,8 +192,20 @@ sub run_cap {
     my $full = $^O eq 'MSWin32'
       ? "set \"HOME=$home\" && $cmd > \"$out\" 2> \"$err\""
       : "HOME=\"$home\" $cmd > \"$out\" 2> \"$err\"";
-    my $rc = $^O eq 'MSWin32' ? system("cmd /c \"$full\"") : system($full);
-    my $exit = $rc == -1 ? -1 : ( $rc >> 8 );
+    # A spawn that never starts (system returns -1) ran no
+    # product code, so it is a harness event, not evidence:
+    # retry it a bounded number of times, then die naming the
+    # harness. A spawn that starts is never retried - its exit
+    # is the product's own result.
+    my $rc;
+    for my $attempt ( 1 .. 3 ) {
+        $rc = $^O eq 'MSWin32' ? system("cmd /c \"$full\"") : system($full);
+        last if $rc != -1;
+        sleep 5 if $attempt < 3;
+    }
+    die "harness: cannot spawn the $label command after 3 attempts\n"
+      if $rc == -1;
+    my $exit = $rc >> 8;
     my $stdout = -f $out ? do { open my $f, '<', $out or die $!; local $/; <$f> } // '' : '';
     my $stderr = -f $err ? do { open my $f, '<', $err or die $!; local $/; <$f> } // '' : '';
     return ( $exit, $stdout, $stderr );
@@ -218,8 +304,12 @@ stop_collectors, the collector supervisor shutdown) changes.
 
     prove -v t/1021-stop-cycle-repeat.t
 
-The whole driver is bounded at 2400 seconds; a single cycle
-takes up to about four minutes on the slow Windows legs.
+The driver is bounded at 2400 seconds by the timeout binary,
+and the outer test bounds the whole run at 2400 plus 180
+seconds with a process-tree kill, so a tree wedged underneath
+the driver fails the run as wedged instead of hanging it. A
+single cycle takes up to about four minutes on the slow
+Windows legs.
 
 =head1 WHAT USES IT
 
