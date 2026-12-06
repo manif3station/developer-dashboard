@@ -1314,18 +1314,34 @@ sub _transport_pack_handle {
     }
     my $class = blessed($node) || '';
     $class = '' if $class eq 'File::Temp';
-    require Fcntl;
-    my $flags = fcntl( $node, Fcntl::F_GETFL(), 0 );
-    die "channel transport: cannot read a handle's flags: $!"
-        unless defined $flags;
-    my $acc = $flags & Fcntl::O_ACCMODE();
-    my $hint = $acc == Fcntl::O_RDWR() ? 'rw'
-        : $acc == Fcntl::O_WRONLY()    ? 'w'
-        :                                'r';
+    my $hint  = _transport_handle_hint($node);
     my $token = _eng_handle_register( $fd, $class, $hint );
     die "channel transport: handle registration failed for descriptor $fd"
         if $token < 0;
     return _transport_marker( 'handle', token => $token );
+}
+
+# _transport_handle_hint($node)
+# The access mode the registry token carries for a handle:
+# 'r', 'w' or 'rw' where the platform can say, or 'any' where
+# it cannot. fcntl F_GETFL is the portable read, but some
+# platforms' Fcntl does not define that constant at all
+# (Windows is the standing case), and dying at the flag read
+# kills every handle crossing on that platform. 'any' defers
+# the decision to materialise, which holds the receiver's own
+# duplicated descriptor and can try the modes in turn.
+sub _transport_handle_hint {
+    my ($node) = @_;
+    require Fcntl;
+    my $getfl = eval { Fcntl::F_GETFL() };
+    return 'any' unless defined $getfl;
+    my $flags = fcntl( $node, $getfl, 0 );
+    die "channel transport: cannot read a handle's flags: $!"
+        unless defined $flags;
+    my $acc = $flags & Fcntl::O_ACCMODE();
+    return $acc == Fcntl::O_RDWR()   ? 'rw'
+        : $acc == Fcntl::O_WRONLY() ? 'w'
+        :                             'r';
 }
 
 # _transport_unpack_handle($marker)
@@ -1338,9 +1354,25 @@ sub _transport_unpack_handle {
     die "channel transport: a crossed handle cannot be materialised "
         . "(registry code $rc)"
         if $rc != 0 || !defined $fd || $fd < 0;
-    my $op = $mode eq 'rw' ? '+<&=' : $mode eq 'w' ? '>&=' : '<&=';
-    open my $fh, $op, $fd
-        or die "channel transport: cannot open a crossed handle: $!";
+    my $fh;
+    if ( defined $mode && $mode ne 'any' ) {
+        my $op = $mode eq 'rw' ? '+<&=' : $mode eq 'w' ? '>&=' : '<&=';
+        open $fh, $op, $fd
+            or die "channel transport: cannot open a crossed handle: $!";
+    }
+    else {
+        # The sender's platform could not name the mode. The
+        # descriptor materialised here is this interpreter's own
+        # duplicate, and a failed open does not consume it, so
+        # the modes are tried in turn; exactly one matches the
+        # descriptor's own access, and if none opens the value
+        # dies by name rather than arriving in a wrong mode.
+        for my $op ( '+<&=', '<&=', '>&=' ) {
+            last if open $fh, $op, $fd;
+        }
+        die "channel transport: cannot open a crossed handle in any mode"
+            unless $fh;
+    }
     if ( $class ) { bless $fh, $class; }
     return $fh;
 }
