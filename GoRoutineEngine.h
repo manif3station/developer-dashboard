@@ -1121,10 +1121,33 @@ static void *eng_worker_entry(void *arg)
 #endif
 }
 
+/* Retire a clone that will never run: destruct and free it on
+ * the caller's thread, with the caller's context restored after.
+ * A clone that is simply dropped leaks its whole pool, and a
+ * routine record linked for a thread that never started leaves
+ * every waiter (wait_all, the G6 completion count) waiting
+ * forever - the hang half of build 371. */
+static void eng_retire_clone(pTHX, PerlInterpreter *clone)
+{
+    PERL_SET_CONTEXT(clone);
+    {
+        dTHXa(clone);
+        /* A retired clone never runs END blocks, for the same
+         * reason a worker does not. */
+        PL_exit_flags &= ~PERL_EXIT_DESTRUCT_END;
+        perl_destruct(clone);
+    }
+    perl_free(clone);
+    PERL_SET_CONTEXT(aTHX);
+}
+
 /* eng_go: clone the calling interpreter and run the callback on a
  * new engine thread. Returns 0 on success, -1 when this perl has
- * no interpreter threads. The callback SV is taken from the package
- * scalar the XS caller has just set (see _eng_go in the XS). */
+ * no interpreter threads, when the record cannot be allocated, or
+ * when the thread cannot be created; on every failure path the
+ * clone is retired and nothing is left linked or waiting. The
+ * callback SV is taken from the package scalar the XS caller has
+ * just set (see _eng_go in the XS). */
 static int eng_go(pTHX)
 {
 #ifdef USE_ITHREADS
@@ -1156,6 +1179,7 @@ static int eng_go(pTHX)
     rec = (eng_routine_t *)malloc(sizeof(eng_routine_t));
     if (!rec) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        eng_retire_clone(aTHX, clone);
         return -1;
     }
     rec->interp = clone;
@@ -1163,8 +1187,19 @@ static int eng_go(pTHX)
     rec->finished = 0;
 #ifdef _WIN32
     rec->thread = CreateThread(NULL, 0, eng_worker_entry, clone, 0, NULL);
+    if (!rec->thread) {
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        eng_retire_clone(aTHX, clone);
+        free(rec);
+        return -1;
+    }
 #else
-    pthread_create(&rec->thread, NULL, eng_worker_entry, clone);
+    if (pthread_create(&rec->thread, NULL, eng_worker_entry, clone) != 0) {
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        eng_retire_clone(aTHX, clone);
+        free(rec);
+        return -1;
+    }
 #endif
     rec->next = eng_routines;
     eng_routines = rec;
