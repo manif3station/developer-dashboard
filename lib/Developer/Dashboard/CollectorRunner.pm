@@ -53,6 +53,10 @@ our $SIGNAL_RUNNER;
 our $SIGNAL_LOOP_NAME;
 our $SIGNAL_LOOP_WORKERS;
 
+# Default Linux procfs root. A test may use a private directory to exercise
+# process enumeration on macOS and Windows without touching real processes.
+our $PROCFS_ROOT = '/proc';
+
 # new(%args)
 # Constructs the collector execution runtime.
 # Input: collectors, files, paths, and optional indicators objects.
@@ -1177,21 +1181,23 @@ sub _worker_pid_is_verified_posix {
 
 # _process_creation_epoch_posix($pid)
 # Returns one process's creation time as epoch seconds on POSIX: the boot
-# time from /proc/stat plus the process start time from /proc/<pid>/stat.
-# Where procfs is absent (macOS), falls back to the start time ps reports.
+# time from $PROCFS_ROOT/stat plus the process start time from
+# $PROCFS_ROOT/<pid>/stat, under the same procfs root every other procfs
+# read in this file uses. Where procfs is absent (macOS), falls back to
+# the start time ps reports.
 # Input: process id integer.
 # Output: epoch seconds or undef when the time cannot be established.
 sub _process_creation_epoch_posix {
     my ( $self, $pid ) = @_;
     local $?;
     return if !defined $pid || $pid !~ /^\d+$/;
-    my $stat = $self->_read_proc_file("/proc/$pid/stat");
+    my $stat = $self->_read_proc_file("$PROCFS_ROOT/$pid/stat");
     if ( defined $stat && $stat =~ /^.*\)\s+(.*)$/s ) {
         # Fields after the parenthesised comm: state is field 3 overall, so
         # starttime (field 22) sits at index 19 of the remainder.
         my @fields = split /\s+/, $1;
         my $start_ticks = $fields[19];
-        my $boot = $self->_read_proc_file('/proc/stat');
+        my $boot = $self->_read_proc_file("$PROCFS_ROOT/stat");
         my $btime = defined $boot && $boot =~ /^btime (\d+)/m ? $1 : undef;
         if ( defined $start_ticks && $start_ticks =~ /^\d+$/ && defined $btime ) {
             my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
@@ -1696,10 +1702,6 @@ sub _is_managed_loop {
     }
     return 0;
 }
-
-# Default Linux procfs root. A test may use a private directory to exercise
-# process enumeration on macOS and Windows without touching real processes.
-our $PROCFS_ROOT = '/proc';
 
 # _find_running_loop($name)
 # Finds a supervisor loop already running for one collector by asking the
