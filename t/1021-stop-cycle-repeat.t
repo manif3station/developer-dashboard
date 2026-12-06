@@ -182,6 +182,23 @@ make_path($home);
 open my $rfh, '>', $results_file or die "write $results_file: $!";
 $rfh->autoflush(1);
 
+# Progress is spoken as the run goes: the outer test emits
+# no TAP of its own until this driver returns, so without
+# these lines a healthy run is silent for its whole length
+# (967 seconds on the Windows x64 box) and a harness that
+# kills on silence cannot tell it from a wedge - build 377
+# died exactly that way on both Windows legs. The lines are
+# TAP comments: they change no assertion and no count. A
+# phase line precedes and follows each command, and the
+# wait loops heartbeat every 30 seconds, so the longest
+# silence on any box speed is one slow command or 30
+# seconds, whichever is shorter.
+$| = 1;
+sub progress {
+    my ($msg) = @_;
+    print "# stop-cycle: $msg\n";
+}
+
 sub run_cap {
     my ( $label, @args ) = @_;
     my $out = File::Spec->catfile( $work, "cap-$label.out" );
@@ -248,27 +265,39 @@ close $cfh;
 
 for my $cycle ( 1 .. 6 ) {
     my $port = free_port();
+    progress("cycle $cycle serve starting on port $port");
     run_cap( "serve$cycle", 'serve', '--host', '127.0.0.1', '--port', $port );
+    progress("cycle $cycle serve up");
     my $first = '';
-    for ( 1 .. 60 ) {
+    for my $poll ( 1 .. 60 ) {
         $first = collector_output();
         last if $first =~ /^\d+\.\d+\n$/;
+        progress("cycle $cycle waiting for the first tick")
+          if $poll % 15 == 0;
         sleep 2;
     }
     die "cycle $cycle: collector never ticked\n" if $first !~ /^\d+\.\d+\n$/;
+    progress("cycle $cycle first tick seen");
+    progress("cycle $cycle restart starting");
     run_cap( "restart$cycle", 'restart', '-o', 'json',
         '--host', '127.0.0.1', '--port', $port );
+    progress("cycle $cycle restart done");
     my $second = '';
-    for ( 1 .. 60 ) {
+    for my $poll ( 1 .. 60 ) {
         $second = collector_output();
         last if $second =~ /^\d+\.\d+\n$/ && $second ne $first;
+        progress("cycle $cycle waiting for refreshed output")
+          if $poll % 15 == 0;
         sleep 2;
     }
     die "cycle $cycle: collector output never refreshed\n"
       if $second !~ /^\d+\.\d+\n$/ || $second eq $first;
+    progress("cycle $cycle collector refreshed");
+    progress("cycle $cycle stop starting");
     my ( $stop_exit, $stop_out ) = run_cap( "stop$cycle", 'stop', '-o', 'json' );
     my $json_ok = eval { JSON::XS->new->decode($stop_out); 1 } ? 'ok' : 'bad';
     print $rfh "CYCLE $cycle STOP exit=$stop_exit json=$json_ok\n";
+    progress("cycle $cycle stop exit=$stop_exit json=$json_ok");
 }
 close $rfh;
 PERL
@@ -309,7 +338,12 @@ and the outer test bounds the whole run at 2400 plus 180
 seconds with a process-tree kill, so a tree wedged underneath
 the driver fails the run as wedged instead of hanging it. A
 single cycle takes up to about four minutes on the slow
-Windows legs.
+Windows legs. The driver prints TAP comment progress lines
+as it runs (a phase line around each command, a heartbeat
+every 30 seconds inside its waits), because the test itself
+emits no TAP until the driver returns and a harness that
+kills on silence must be able to tell a live run from a
+stuck one.
 
 =head1 WHAT USES IT
 
