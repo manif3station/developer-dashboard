@@ -15,7 +15,7 @@
  * wait_all and context.
  *
  * Values cross between interpreters as frozen byte strings (the
- * Perl layer freezes on send and thaws on receive with Storable),
+ * Perl layer freezes on send and thaws on receive with the transport codec),
  * so the registry itself only ever holds bytes and never touches
  * an SV owned by another interpreter.
  *

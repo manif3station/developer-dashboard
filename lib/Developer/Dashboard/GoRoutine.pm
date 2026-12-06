@@ -5,7 +5,6 @@ use warnings;
 use Exporter 'import';
 use Scalar::Util qw(reftype refaddr blessed);
 use Filter::Simple;
-use Storable ();
 use Time::HiRes ();
 
 our $VERSION = '6.36';
@@ -872,10 +871,205 @@ sub _transport_is_dbi {
     return 0;
 }
 
+# ----------------------------------------------------------------------
+# The transport codec.
+#
+# Every value that crosses an interpreter boundary in this module is
+# turned into bytes by _transport_freeze and rebuilt by _transport_thaw: the
+# channel payload, the choose receive, the context values and the
+# context watcher stop message. The codec is pure Perl and holds no
+# state between calls: its working storage is ordinary Perl values
+# created fresh in whichever interpreter runs it, which is exactly
+# what perl_clone duplicates correctly. The serialiser it replaces
+# kept a per-interpreter C context that a cloned worker inherited
+# with its storage still owned by the parent interpreter's pool, and
+# a worker freezing or thawing through it freed the parent's storage
+# under its own context (the wrong-pool family: a worker serialising
+# only its own values, with no channel involved, died the same way).
+#
+# The closed shape set: undef, plain scalars (byte strings, UTF-8
+# strings and numbers carried distinctly), array references, hash
+# references, scalar references, and any of those blessed (the class
+# is carried). Shared and cyclic references keep their identity
+# through numbered back-references, as the pack walk can produce
+# both. Anything outside the set fails closed: _transport_freeze dies
+# naming the type it was handed, and _transport_thaw dies on truncated,
+# trailing or unrecognised bytes - never a guess or a silent drop.
+# The calling convention matches the serialiser it replaces: a
+# reference goes in, bytes come out; bytes go in, the reference
+# comes back.
+# ----------------------------------------------------------------------
+
+sub _codec_put_str {
+    my ($s) = @_;
+    use bytes;
+    return length($s) . ':' . $s;
+}
+
+sub _transport_freeze {
+    my ($ref) = @_;
+    die "transport codec: freeze needs a reference"
+        unless defined $ref && ref $ref;
+    my $state = { next_id => 1, ids => {} };
+    return _codec_encode( $ref, $state );
+}
+
+sub _codec_encode {
+    my ( $node, $state ) = @_;
+    my $type = reftype($node);
+    if ( !defined $type ) {
+        return 'U' unless defined $node;
+        return 'W' . _codec_put_str($node) if utf8::is_utf8($node);
+        require B;
+        my $flags = B::svref_2object( \$node )->FLAGS;
+        if (   ( $flags & ( B::SVf_IOK() | B::SVf_NOK() ) )
+            && !( $flags & B::SVf_POK() ) )
+        {
+            return 'N' . _codec_put_str("$node");
+        }
+        return 'S' . _codec_put_str($node);
+    }
+    my $addr = refaddr($node);
+    if ( exists $state->{ids}{$addr} ) {
+        return 'B' . $state->{ids}{$addr} . ';';
+    }
+    my $class = blessed($node);
+    my $classpart = _codec_put_str( defined $class ? $class : '' );
+    if ( $type eq 'ARRAY' ) {
+        my $id = $state->{next_id}++;
+        $state->{ids}{$addr} = $id;
+        my $out = 'A' . $id . ';' . $classpart . scalar(@$node) . ';';
+        $out .= _codec_encode( $_, $state ) for @$node;
+        return $out;
+    }
+    if ( $type eq 'HASH' ) {
+        my $id = $state->{next_id}++;
+        $state->{ids}{$addr} = $id;
+        my @keys = sort keys %$node;
+        my $out = 'H' . $id . ';' . $classpart . scalar(@keys) . ';';
+        for my $k (@keys) {
+            $out .= _codec_put_str($k);
+            $out .= _codec_encode( $node->{$k}, $state );
+        }
+        return $out;
+    }
+    if ( $type eq 'SCALAR' || $type eq 'REF' ) {
+        my $id = $state->{next_id}++;
+        $state->{ids}{$addr} = $id;
+        return 'R' . $id . ';' . $classpart
+            . _codec_encode( $$node, $state );
+    }
+    die "transport codec: a value of type $type cannot be serialised";
+}
+
+sub _transport_thaw {
+    my ($bytes) = @_;
+    die "transport codec: thaw needs bytes"
+        unless defined $bytes && length $bytes;
+    my $state = { pos => 0, by_id => {} };
+    my $value = _codec_decode( $bytes, $state );
+    use bytes;
+    die "transport codec: trailing bytes after the value"
+        unless $state->{pos} == length $bytes;
+    return $value;
+}
+
+sub _codec_get_str {
+    my ( $bytes, $state ) = @_;
+    use bytes;
+    my $start = $state->{pos};
+    my $colon = index( $bytes, ':', $start );
+    die "transport codec: malformed length prefix"
+        if $colon < 0;
+    my $len = substr( $bytes, $start, $colon - $start );
+    die "transport codec: malformed length prefix"
+        unless $len =~ /\A[0-9]+\z/;
+    my $s = substr( $bytes, $colon + 1, $len );
+    die "transport codec: truncated string"
+        unless defined $s && length($s) == $len;
+    $state->{pos} = $colon + 1 + $len;
+    return $s;
+}
+
+sub _codec_get_count {
+    my ( $bytes, $state ) = @_;
+    use bytes;
+    my $semi = index( $bytes, ';', $state->{pos} );
+    die "transport codec: malformed count"
+        if $semi < 0;
+    my $n = substr( $bytes, $state->{pos}, $semi - $state->{pos} );
+    die "transport codec: malformed count"
+        unless $n =~ /\A[0-9]+\z/;
+    $state->{pos} = $semi + 1;
+    return $n + 0;
+}
+
+sub _codec_decode {
+    my ( $bytes, $state ) = @_;
+    use bytes;
+    die "transport codec: truncated data"
+        if $state->{pos} >= length $bytes;
+    my $tag = substr( $bytes, $state->{pos}, 1 );
+    $state->{pos}++;
+    return undef if $tag eq 'U';
+    if ( $tag eq 'S' ) {
+        return _codec_get_str( $bytes, $state );
+    }
+    if ( $tag eq 'W' ) {
+        my $s = _codec_get_str( $bytes, $state );
+        die "transport codec: malformed UTF-8 string"
+            unless utf8::decode($s);
+        return $s;
+    }
+    if ( $tag eq 'N' ) {
+        my $s = _codec_get_str( $bytes, $state );
+        die "transport codec: malformed number"
+            unless Scalar::Util::looks_like_number($s);
+        return $s + 0;
+    }
+    if ( $tag eq 'B' ) {
+        my $id = _codec_get_count( $bytes, $state );
+        die "transport codec: unknown back-reference $id"
+            unless exists $state->{by_id}{$id};
+        return $state->{by_id}{$id};
+    }
+    if ( $tag eq 'A' || $tag eq 'H' || $tag eq 'R' ) {
+        my $id    = _codec_get_count( $bytes, $state );
+        my $class = _codec_get_str( $bytes, $state );
+        $class = undef if $class eq '';
+        if ( $tag eq 'A' ) {
+            my $count = _codec_get_count( $bytes, $state );
+            my $arr = [];
+            bless $arr, $class if defined $class;
+            $state->{by_id}{$id} = $arr;
+            push @$arr, _codec_decode( $bytes, $state )
+                for 1 .. $count;
+            return $arr;
+        }
+        if ( $tag eq 'H' ) {
+            my $count = _codec_get_count( $bytes, $state );
+            my $hash = {};
+            bless $hash, $class if defined $class;
+            $state->{by_id}{$id} = $hash;
+            for ( 1 .. $count ) {
+                my $k = _codec_get_str( $bytes, $state );
+                $hash->{$k} = _codec_decode( $bytes, $state );
+            }
+            return $hash;
+        }
+        my $holder = \my $inner;
+        bless $holder, $class if defined $class;
+        $state->{by_id}{$id} = $holder;
+        $inner = _codec_decode( $bytes, $state );
+        return $holder;
+    }
+    die "transport codec: unrecognised tag '$tag'";
+}
+
 sub _transport_pack {
     my ($value) = @_;
     my $walked = _transport_pack_node( $value, {} );
-    return Storable::freeze( \$walked );
+    return _transport_freeze( \$walked );
 }
 
 sub _transport_pack_node {
@@ -990,7 +1184,7 @@ sub _transport_pack_code {
 
 sub _transport_unpack {
     my ($bytes) = @_;
-    my $ref = Storable::thaw($bytes);
+    my $ref = _transport_thaw($bytes);
     return _transport_unpack_node($$ref);
 }
 
@@ -1445,7 +1639,7 @@ sub choose {
                     if ( $rc == 0 ) {
                         ${ $case->{into} }
                             = defined $bytes
-                            ? ${ Storable::thaw($bytes) }
+                            ? ${ _transport_thaw($bytes) }
                             : undef;
                         $result = $case->{index};
                         last;
@@ -1590,7 +1784,7 @@ sub context {
         my ( $name, %pairs ) = @rest;
         die "context(set) needs a name" unless defined $name;
         for my $key ( keys %pairs ) {
-            my $bytes = Storable::freeze( \$pairs{$key} );
+            my $bytes = _transport_freeze( \$pairs{$key} );
             my $rc = _eng_ctx_set( $name, $key, $bytes );
             die "context(set) failed for '$name'" if $rc != 0;
         }
@@ -1603,7 +1797,7 @@ sub context {
             unless defined $name && defined $key;
         my ( $found, $bytes ) = _eng_ctx_get( $name, $key );
         return undef unless $found;
-        my $ref = Storable::thaw($bytes);
+        my $ref = _transport_thaw($bytes);
         return $$ref;
     }
 
@@ -1641,7 +1835,7 @@ sub context {
             # stop channel, so the stop send retries briefly; if
             # the done channel closes first, the watcher has fired
             # (or is firing) and the stop has lost, as in Go.
-            my $bytes    = Storable::freeze( \'stop' );
+            my $bytes    = _transport_freeze( \'stop' );
             my $deadline = Time::HiRes::time() + 15;
             while (1) {
                 my $sent = _eng_chan_try_send( $stopname, $bytes );
