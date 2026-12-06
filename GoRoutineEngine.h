@@ -562,12 +562,12 @@ static eng_wg_t *eng_wg_find(pTHX_ const char *name)
             return wg;
         }
     }
-    wg = (eng_wg_t *)calloc(1, sizeof(eng_wg_t));
+    wg = (eng_wg_t *)eng_pool_calloc(1, sizeof(eng_wg_t));
     if (!wg) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         return NULL;
     }
-    wg->name = strdup(name);
+    wg->name = eng_pool_strdup(name);
     wg->count = 0;
     ENG_MUTEX_INIT(&wg->mutex);
     ENG_COND_INIT(&wg->cond);
@@ -648,7 +648,7 @@ static long eng_handle_register(pTHX_ int fd, const char *class_name, const char
     held = dup(fd);
 #endif
     if (held < 0) return ENG_IOERR;
-    h = (eng_handle_t *)calloc(1, sizeof(eng_handle_t));
+    h = (eng_handle_t *)eng_pool_calloc(1, sizeof(eng_handle_t));
     if (!h) {
 #ifdef _WIN32
         _close(held);
@@ -658,7 +658,7 @@ static long eng_handle_register(pTHX_ int fd, const char *class_name, const char
         return ENG_NOMEM;
     }
     h->fd = held;
-    h->class_name = strdup(class_name ? class_name : "");
+    h->class_name = eng_pool_strdup(class_name ? class_name : "");
     /* The register-time mode hint (Ryan's ruling): stored, and
      * used only by the Windows arm of materialise, which has no
      * descriptor-flag query; POSIX derives the mode and never
@@ -710,8 +710,8 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
 #else
         close(h->fd);
 #endif
-        free(h->class_name);
-        free(h);
+        eng_pool_free(h->class_name);
+        eng_pool_free(h);
         return ENG_IOERR;
     }
     if (class_buf && class_cap) {
@@ -747,8 +747,8 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
 #else
     close(h->fd);
 #endif
-    free(h->class_name);
-    free(h);
+    eng_pool_free(h->class_name);
+    eng_pool_free(h);
     *fd_out = fd;
     return ENG_OK;
 }
@@ -766,8 +766,8 @@ static int eng_handle_drop(pTHX_ long token)
 #else
     close(h->fd);
 #endif
-    free(h->class_name);
-    free(h);
+    eng_pool_free(h->class_name);
+    eng_pool_free(h);
     return ENG_OK;
 }
 
