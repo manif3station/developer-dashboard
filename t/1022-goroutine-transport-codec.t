@@ -120,13 +120,13 @@ ok( Developer::Dashboard::GoRoutine->can('_transport_thaw'),
 {
     my $scalar = 'referenced';
     my ( $out, $err ) = _roundtrip( \$scalar );
-    ok( ref $out eq 'SCALAR' && $$out eq 'referenced',
+    ok( ref $out eq 'SCALAR' && ${$out} eq 'referenced',
         'a scalar reference round-trips to an equal referent' );
 }
 {
     my $num = 7;
     my ( $out, $err ) = _roundtrip( \$num );
-    ok( ref $out eq 'SCALAR' && $$out == 7,
+    ok( ref $out eq 'SCALAR' && ${$out} == 7,
         'a scalar reference to a number round-trips' );
 }
 
@@ -146,19 +146,24 @@ ok( Developer::Dashboard::GoRoutine->can('_transport_thaw'),
     my $obj = CodecPin::HashObj->new( x => 1, y => [ 2, 3 ] );
     my ( $out, $err ) = _roundtrip($obj);
     ok( ref $out eq 'CodecPin::HashObj', 'a blessed hash keeps its class' );
-    is_deeply( { %$out }, { x => 1, y => [ 2, 3 ] },
+    is_deeply(
+        ref $out eq 'CodecPin::HashObj' ? { %$out } : undef,
+        { x => 1, y => [ 2, 3 ] },
         'a blessed hash keeps its contents' );
 }
 {
     my $obj = CodecPin::ArrayObj->new( 'a', 'b' );
     my ( $out, $err ) = _roundtrip($obj);
     ok( ref $out eq 'CodecPin::ArrayObj', 'a blessed array keeps its class' );
-    is_deeply( [@$out], [ 'a', 'b' ], 'a blessed array keeps its contents' );
+    is_deeply(
+        ref $out eq 'CodecPin::ArrayObj' ? [@$out] : undef,
+        [ 'a', 'b' ],
+        'a blessed array keeps its contents' );
 }
 {
     my $obj = CodecPin::ScalarObj->new('inner');
     my ( $out, $err ) = _roundtrip($obj);
-    ok( ref $out eq 'CodecPin::ScalarObj' && $$out eq 'inner',
+    ok( ref $out eq 'CodecPin::ScalarObj' && ${$out} eq 'inner',
         'a blessed scalar reference keeps its class and referent' );
 }
 {
@@ -167,7 +172,8 @@ ok( Developer::Dashboard::GoRoutine->can('_transport_thaw'),
         obj   => CodecPin::HashObj->new( inner => \'deep' ),
     };
     my ( $out, $err ) = _roundtrip($value);
-    ok( ref $out->{obj} eq 'CodecPin::HashObj'
+    ok( ref $out eq 'HASH'
+          && ref $out->{obj} eq 'CodecPin::HashObj'
           && ref $out->{obj}{inner} eq 'SCALAR'
           && ${ $out->{obj}{inner} } eq 'deep',
         'a blessed shape nested in plain containers keeps class and depth' );
@@ -186,7 +192,8 @@ ok( Developer::Dashboard::GoRoutine->can('_transport_thaw'),
     $cyclic->{self} = $cyclic;
     my ( $out, $err ) = _roundtrip($cyclic);
     ok( ref $out eq 'HASH'
-          && $out->{name} eq 'loop'
+          && ( $out->{name} // '' ) eq 'loop'
+          && ref $out->{self}
           && refaddr( $out->{self} ) == refaddr($out),
         'a self-referential cycle survives the round trip' );
 }
@@ -196,6 +203,8 @@ ok( Developer::Dashboard::GoRoutine->can('_transport_thaw'),
     $a->{to_b} = $b;
     my ( $out, $err ) = _roundtrip($a);
     ok( ref $out eq 'HASH'
+          && ref $out->{to_b} eq 'HASH'
+          && ref $out->{to_b}{to_a}
           && refaddr( $out->{to_b}{to_a} ) == refaddr($out),
         'a two-node cycle survives the round trip' );
 }
