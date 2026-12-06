@@ -1134,7 +1134,20 @@ static int eng_go(pTHX)
     eng_ensure_registry();
     if (!eng_main_interp) eng_main_interp = aTHX;
     ENG_MUTEX_LOCK(&eng_registry_mutex);
-    clone = perl_clone(me, CLONEf_KEEP_PTR_TABLE | CLONEf_CLONE_HOST);
+    /* The clone must own every SV it will ever free. With
+     * CLONEf_KEEP_PTR_TABLE the clone keeps the pointer table
+     * that aliases the parent's SVs, and storage reached through
+     * it is the parent pool's: when the worker's perl_destruct
+     * frees it, the free lands in the wrong pool (on Windows each
+     * clone carries its own PerlHost pool, so the allocator names
+     * it: "Free to wrong pool" at the channel receive, for plain
+     * scalars as much as for anything richer - ladder rung 1,
+     * 6 Dec 2026). Without the flag, perl_clone retires the table
+     * itself when the clone is made and the worker holds only its
+     * own copies; the one crossing between interpreters is the
+     * channel registry's C blobs, materialised fresh by whichever
+     * interpreter receives them. */
+    clone = perl_clone(me, CLONEf_CLONE_HOST);
     /* This perl's perl_clone leaves the calling context pointing
      * at the clone; restore the caller's interpreter explicitly,
      * or every later call in this thread runs against the clone's
