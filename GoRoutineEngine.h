@@ -1099,21 +1099,27 @@ static void *eng_worker_entry(void *arg)
                     G_DISCARD | G_EVAL);
             FREETMPS;
             LEAVE;
-            perl_destruct(interp);
         }
+        /* Mark this routine finished BEFORE teardown: wait_all
+         * services the dispatch while routines are active and
+         * joins only once none are, so finished must be distinct
+         * from joined - and a worker that dies inside
+         * perl_destruct must already have marked it, or the
+         * record waits forever with its callback long complete.
+         * Joining still waits on the thread handle itself, so
+         * joiners observe the thread's actual exit, teardown
+         * included. */
+        ENG_MUTEX_LOCK(&eng_registry_mutex);
+        {
+            eng_routine_t *rec;
+            for (rec = eng_routines; rec; rec = rec->next) {
+                if (rec->interp == interp) { rec->finished = 1; break; }
+            }
+        }
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        perl_destruct(interp);
         perl_free(interp);
     }
-    /* Mark this routine finished: wait_all services the dispatch
-     * while routines are active and joins only once none are, so
-     * finished must be distinct from joined. */
-    ENG_MUTEX_LOCK(&eng_registry_mutex);
-    {
-        eng_routine_t *rec;
-        for (rec = eng_routines; rec; rec = rec->next) {
-            if (rec->interp == interp) { rec->finished = 1; break; }
-        }
-    }
-    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
 #ifdef _WIN32
     return 0;
 #else
@@ -1238,7 +1244,8 @@ static long eng_join_all(pTHX)
 }
 
 /* eng_active: how many engine threads have started and not yet
- * finished (callback and teardown complete). Distinct from
+ * finished (callback complete; teardown may still be running on
+ * the worker thread, and join waits on the handle). Distinct from
  * eng_running, which counts unjoined threads. */
 static long eng_active(pTHX)
 {
