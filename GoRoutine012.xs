@@ -189,7 +189,7 @@ _eng_chan_receive(name)
         XPUSHs(sv_2mortal(newSViv(rc)));
         if (rc == ENG_OK && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
-            free(data);
+            eng_pool_free(data);
         }
         else {
             XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
@@ -419,7 +419,7 @@ _eng_chan_try_receive(name)
         XPUSHs(sv_2mortal(newSViv(rc)));
         if (rc == ENG_OK && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
-            free(data);
+            eng_pool_free(data);
         }
         else {
             XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));

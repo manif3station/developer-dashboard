@@ -90,6 +90,86 @@ static void eng_ensure_registry(void)
     }
 }
 
+/* ---- the transport owner pool -----------------------------------
+ * The registry's C buffers cross interpreters by design: a channel
+ * payload is allocated by whichever interpreter sends and freed by
+ * whichever interpreter receives. On a build where the plain
+ * allocator names resolve to the current interpreter's own pool
+ * (the Windows construction), that free lands in the wrong pool
+ * and the process dies at the receive: "Free to wrong pool", the
+ * crash family the item 55 ladders convicted on 6 Dec 2026
+ * (D1 by reading, D2 and D4 by experiment; the codec exonerated
+ * by D3). The discipline the fix enforces: every allocation and
+ * free in the registry family is performed under one recorded
+ * interpreter context, the engine's owner - the first interpreter
+ * to start a routine, recorded in eng_go - so no allocation ever
+ * crosses pools. The helpers below switch the calling thread to
+ * the owner for the single allocator call and restore the caller's
+ * context after; the wrapped region contains only the allocator
+ * call itself, never a Perl API call. Before the owner is
+ * recorded only one interpreter exists, so the guard is a no-op
+ * exactly when it can safely be one. Without multiplicity there is
+ * one interpreter and one pool, and the helpers are the plain
+ * calls. */
+static PerlInterpreter *eng_main_interp = NULL;
+
+#ifdef MULTIPLICITY
+static PerlInterpreter *eng_pool_enter(void)
+{
+    PerlInterpreter *mine = PERL_GET_CONTEXT;
+    if (eng_main_interp && mine != eng_main_interp)
+        PERL_SET_CONTEXT(eng_main_interp);
+    return mine;
+}
+
+static void eng_pool_leave(PerlInterpreter *mine)
+{
+    if (eng_main_interp && mine != eng_main_interp)
+        PERL_SET_CONTEXT(mine);
+}
+#endif
+
+static void *eng_pool_malloc(size_t len)
+{
+#ifdef MULTIPLICITY
+    PerlInterpreter *mine = eng_pool_enter();
+    void *p = malloc(len);
+    eng_pool_leave(mine);
+    return p;
+#else
+    return malloc(len);
+#endif
+}
+
+static void *eng_pool_calloc(size_t count, size_t size)
+{
+    void *p = eng_pool_malloc(count * size);
+    if (p) memset(p, 0, count * size);
+    return p;
+}
+
+static char *eng_pool_strdup(const char *s)
+{
+    size_t len = strlen(s) + 1;
+    char *p = (char *)eng_pool_malloc(len);
+    if (p) memcpy(p, s, len);
+    return p;
+}
+
+static void eng_pool_free(void *p)
+{
+    if (!p) return;
+#ifdef MULTIPLICITY
+    {
+        PerlInterpreter *mine = eng_pool_enter();
+        free(p);
+        eng_pool_leave(mine);
+    }
+#else
+    free(p);
+#endif
+}
+
 /* ---- registry-wide change counter -------------------------------
  * Every channel mutation (send, receive, slot, close, waiter
  * registration, in the blocking and try forms alike) notes a
@@ -175,12 +255,12 @@ static eng_chan_t *eng_chan_find(const char *name)
             return ch;
         }
     }
-    ch = (eng_chan_t *)calloc(1, sizeof(eng_chan_t));
+    ch = (eng_chan_t *)eng_pool_calloc(1, sizeof(eng_chan_t));
     if (!ch) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         return NULL;
     }
-    ch->name = strdup(name);
+    ch->name = eng_pool_strdup(name);
     ch->slot = 0;
     ENG_MUTEX_INIT(&ch->mutex);
     ENG_COND_INIT(&ch->cond);
@@ -206,10 +286,10 @@ static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
     eng_chan_t *ch = eng_chan_find(name);
     eng_blob_t *blob;
     if (!ch) return ENG_NOMEM;
-    blob = (eng_blob_t *)malloc(sizeof(eng_blob_t));
+    blob = (eng_blob_t *)eng_pool_malloc(sizeof(eng_blob_t));
     if (!blob) return ENG_NOMEM;
-    blob->data = (char *)malloc(len ? len : 1);
-    if (!blob->data) { free(blob); return ENG_NOMEM; }
+    blob->data = (char *)eng_pool_malloc(len ? len : 1);
+    if (!blob->data) { eng_pool_free(blob); return ENG_NOMEM; }
     memcpy(blob->data, data, len);
     blob->len = len;
     blob->next = NULL;
@@ -218,8 +298,8 @@ static int eng_chan_send(pTHX_ const char *name, const char *data, size_t len)
     for (;;) {
         if (ch->closed) {
             ENG_MUTEX_UNLOCK(&ch->mutex);
-            free(blob->data);
-            free(blob);
+            eng_pool_free(blob->data);
+            eng_pool_free(blob);
             return ENG_CLOSED_SEND;
         }
         if (ch->qlen < ch->slot
@@ -257,7 +337,7 @@ static int eng_chan_receive(pTHX_ const char *name, char **out_data, size_t *out
             ch->gen++;
             *out_data = blob->data;
             *out_len = blob->len;
-            free(blob);
+            eng_pool_free(blob);
             ENG_COND_BCAST(&ch->cond);
             eng_note_change();
             ENG_MUTEX_UNLOCK(&ch->mutex);
@@ -389,10 +469,10 @@ static int eng_chan_try_send(pTHX_ const char *name, const char *data, size_t le
         ENG_MUTEX_UNLOCK(&ch->mutex);
         return ENG_WOULD_BLOCK;
     }
-    blob = (eng_blob_t *)malloc(sizeof(eng_blob_t));
+    blob = (eng_blob_t *)eng_pool_malloc(sizeof(eng_blob_t));
     if (!blob) { ENG_MUTEX_UNLOCK(&ch->mutex); return ENG_NOMEM; }
-    blob->data = (char *)malloc(len ? len : 1);
-    if (!blob->data) { free(blob); ENG_MUTEX_UNLOCK(&ch->mutex); return ENG_NOMEM; }
+    blob->data = (char *)eng_pool_malloc(len ? len : 1);
+    if (!blob->data) { eng_pool_free(blob); ENG_MUTEX_UNLOCK(&ch->mutex); return ENG_NOMEM; }
     memcpy(blob->data, data, len);
     blob->len = len;
     blob->next = NULL;
@@ -419,7 +499,7 @@ static int eng_chan_try_receive(pTHX_ const char *name, char **out_data, size_t 
         ch->gen++;
         *out_data = blob->data;
         *out_len = blob->len;
-        free(blob);
+        eng_pool_free(blob);
         ENG_COND_BCAST(&ch->cond);
         eng_note_change();
         ENG_MUTEX_UNLOCK(&ch->mutex);
@@ -1051,7 +1131,8 @@ typedef struct eng_routine {
 } eng_routine_t;
 
 static eng_routine_t   *eng_routines = NULL;
-static PerlInterpreter *eng_main_interp = NULL;
+/* eng_main_interp, the engine's owner, is defined with the
+ * transport owner pool near the top of this file. */
 
 /* ENG_ON_MAIN_INTERP: whether the calling interpreter is the one
  * that started the engine. Under multiplicity it compares the
