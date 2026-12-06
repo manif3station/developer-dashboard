@@ -1263,7 +1263,7 @@ static int eng_go(pTHX)
      * or every later call in this thread runs against the clone's
      * stacks. */
     PERL_SET_CONTEXT(me);
-    rec = (eng_routine_t *)malloc(sizeof(eng_routine_t));
+    rec = (eng_routine_t *)eng_pool_malloc(sizeof(eng_routine_t));
     if (!rec) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         eng_retire_clone(aTHX, clone);
@@ -1277,14 +1277,14 @@ static int eng_go(pTHX)
     if (!rec->thread) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         eng_retire_clone(aTHX, clone);
-        free(rec);
+        eng_pool_free(rec);
         return -1;
     }
 #else
     if (pthread_create(&rec->thread, NULL, eng_worker_entry, clone) != 0) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         eng_retire_clone(aTHX, clone);
-        free(rec);
+        eng_pool_free(rec);
         return -1;
     }
 #endif
