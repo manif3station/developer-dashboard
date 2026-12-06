@@ -995,7 +995,18 @@ sub _terminate_loop_workers {
         # so the sweep's purpose for that pid is already met, and the skip
         # is logged so the leftover stays visible.
         for my $pid ( keys %{$active_workers} ) {
-            next if !$self->_pid_is_running($pid);
+            if ( !$self->_pid_is_running($pid) ) {
+                # The recorded worker is gone: nothing to kill, and
+                # the running check has already attempted its reap.
+                # Remove it here all the same, so its number can
+                # never reach the kill and reap loops below
+                # unverified - if the number is reused in the
+                # interim, the unconditional group kill and reap in
+                # the last loop would land on the reuser, against
+                # the contract stated above.
+                delete $active_workers->{$pid};
+                next;
+            }
             next if $self->_worker_pid_is_verified( $pid, $identity );
             $self->_log_worker_sweep_skip( $pid, $identity );
             delete $active_workers->{$pid};
