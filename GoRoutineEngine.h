@@ -859,9 +859,9 @@ static eng_ctx_t *eng_ctx_get_locked(const char *name)
 {
     eng_ctx_t *ctx = eng_ctx_find_locked(name);
     if (ctx) return ctx;
-    ctx = (eng_ctx_t *)calloc(1, sizeof(eng_ctx_t));
+    ctx = (eng_ctx_t *)eng_pool_calloc(1, sizeof(eng_ctx_t));
     if (!ctx) return NULL;
-    ctx->name = strdup(name);
+    ctx->name = eng_pool_strdup(name);
     ctx->next = eng_contexts;
     eng_contexts = ctx;
     return ctx;
@@ -990,8 +990,8 @@ static int eng_ctx_create(pTHX_ const char *name, const char *parent,
         ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
         return ENG_NOMEM;
     }
-    free(ctx->parent);
-    ctx->parent = parent ? strdup(parent) : NULL;
+    eng_pool_free(ctx->parent);
+    ctx->parent = parent ? eng_pool_strdup(parent) : NULL;
     ctx->detached = detached;
     if (deadline > 0) ctx->deadline = deadline;
     ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
@@ -1013,8 +1013,8 @@ static int eng_ctx_cancel(pTHX_ const char *name, const char *cause)
     }
     if (!ctx->cancelled) {
         ctx->cancelled = 1;
-        free(ctx->cause);
-        ctx->cause = strdup(cause ? cause : "context cancelled");
+        eng_pool_free(ctx->cause);
+        ctx->cause = eng_pool_strdup(cause ? cause : "context cancelled");
     }
     ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
     return ENG_OK;
@@ -1040,7 +1040,7 @@ static int eng_ctx_err(pTHX_ const char *name, char **cause_out,
     }
     state = eng_ctx_compute_locked(ctx, eng_now_epoch(), &cause,
                                     deadline_out, has_deadline);
-    if (state != 0 && cause) *cause_out = strdup(cause);
+    if (state != 0 && cause) *cause_out = eng_pool_strdup(cause);
     ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
     return state;
 }
@@ -1062,17 +1062,17 @@ static int eng_ctx_set(pTHX_ const char *name, const char *key,
         if (strcmp(kv->key, key) == 0) break;
     }
     if (!kv) {
-        kv = (eng_kv_t *)calloc(1, sizeof(eng_kv_t));
+        kv = (eng_kv_t *)eng_pool_calloc(1, sizeof(eng_kv_t));
         if (!kv) {
             ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
             return ENG_NOMEM;
         }
-        kv->key = strdup(key);
+        kv->key = eng_pool_strdup(key);
         kv->next = ctx->values;
         ctx->values = kv;
     }
-    free(kv->data);
-    kv->data = (char *)malloc(len ? len : 1);
+    eng_pool_free(kv->data);
+    kv->data = (char *)eng_pool_malloc(len ? len : 1);
     if (!kv->data) {
         ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
         return ENG_NOMEM;
@@ -1098,7 +1098,7 @@ static int eng_ctx_get(pTHX_ const char *name, const char *key,
         eng_kv_t *kv;
         for (kv = node->values; kv; kv = kv->next) {
             if (strcmp(kv->key, key) == 0) {
-                *out_data = (char *)malloc(kv->len ? kv->len : 1);
+                *out_data = (char *)eng_pool_malloc(kv->len ? kv->len : 1);
                 if (!*out_data) {
                     ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
                     return ENG_NOMEM;

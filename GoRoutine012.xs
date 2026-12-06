@@ -505,7 +505,7 @@ _eng_ctx_err(name)
         XPUSHs(sv_2mortal(newSViv(state)));
         if (cause) {
             XPUSHs(sv_2mortal(newSVpv(cause, 0)));
-            free(cause);
+            eng_pool_free(cause);
         }
         else {
             XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
@@ -545,7 +545,7 @@ _eng_ctx_get(name, key)
         XPUSHs(sv_2mortal(newSViv(found)));
         if (found == 1 && data) {
             XPUSHs(sv_2mortal(newSVpvn(data, (STRLEN)len)));
-            free(data);
+            eng_pool_free(data);
         }
         else {
             XPUSHs(sv_2mortal(newSVsv(&PL_sv_undef)));
