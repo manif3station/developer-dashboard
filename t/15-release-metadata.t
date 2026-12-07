@@ -389,7 +389,7 @@ unlike( $pbkdf2_module, qr/FFI::(?:Platypus|CheckLib)/, 'PBKDF2 runtime module d
 unlike( $watch_module, qr/FFI::(?:Platypus|CheckLib)/, 'watch runtime module does not load an FFI package' );
 
 my %runtime_prereq_minimum = (
-    'JSON::XS'               => '4.04',
+    'JSON::XS'               => '4.05',
     'YAML::XS'               => '0.903.0',
     'TOML::Parser'           => '0',
     'Capture::Tiny'          => '0.24',
@@ -415,6 +415,7 @@ my %runtime_prereq_minimum = (
     'HTTP::Request'          => '0',
     'LWP::Protocol::https'   => '6.07',
     'LWP::UserAgent'         => '6.83',
+    'libnet'                 => '3.17',
     'Template'               => '3.103',
     'URI'                    => '5.36',
     'URI::Escape'            => '5.36',
@@ -451,15 +452,20 @@ for my $uri_module (qw(URI URI::Escape)) {
     ) or diag( "canonical floor for $uri_module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
 }
 
-# The same hole, closed for the two modules the baseline security scan ruled
-# on: Plack 1.0056 was never indexed (its modules still declared 1.0055), so a
+# The same hole, closed for the modules the baseline security scan ruled on:
+# Plack 1.0056 was never indexed (its modules still declared 1.0055), so a
 # floor at 1.0056 cannot deliver the CVE-2026-115825 fix - the first usable
 # fixed release is 1.0057. Dancer2 2.3.0 carries the YAML serializer security
-# fix from 2.2.1 and the JSON serializer leak fix. The loop above would pass
-# just as happily if these floors were lowered in this table and every
-# manifest together, so the table values themselves are held at or above the
-# fixed releases here, in the DD-789 shape.
-for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ] ) {
+# fix from 2.2.1 and the JSON serializer leak fix. JSON::XS 4.05 fixes seven
+# advisories, including a heap out-of-bounds write in the JSON engine, above
+# the 4.04 floor. libnet is declared explicitly at 3.17 because it otherwise
+# arrives only transitively, through the LWP chain at 3.15, below the 3.17
+# fix for CVE-2026-40558 (Net::FTP PASV steering) - an undeclared dependency
+# carries no floor at all. The loop above would pass just as happily if
+# these floors were lowered in this table and every manifest together, so
+# the table values themselves are held at or above the fixed releases here,
+# in the DD-789 shape.
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ] ) {
     my ( $module, $fixed ) = @$secured_module;
     my $declared = $runtime_prereq_minimum{$module};
     ok(
