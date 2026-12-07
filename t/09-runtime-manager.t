@@ -904,13 +904,13 @@ ok( -f $foreground_file, 'foreground start delegates to server run' );
     is_deeply(
         \%captured,
         {
-            host                 => '0.0.0.0',
+            host                 => '127.0.0.1',
             port                 => 7890,
             workers              => 1,
             ssl                  => 0,
-            process_title        => 'd2 web: 0.0.0.0:7890',
+            process_title        => 'd2 web: 127.0.0.1:7890',
             web_service_marker   => 1,
-            web_host_marker      => '0.0.0.0',
+            web_host_marker      => '127.0.0.1',
             web_port_marker      => 7890,
         },
         'foreground start forwards listener options and exposes managed process identity to the app builder',
@@ -936,7 +936,7 @@ ok( -f $foreground_file, 'foreground start delegates to server run' );
         runner => $runner,
     );
     ok( $worker_manager->start_web( foreground => 1, workers => 4 ), 'foreground start accepts an explicit worker count' );
-    is_deeply( \%captured, { host => '0.0.0.0', port => 7890, workers => 4, ssl => 0 }, 'foreground start forwards an explicit worker count to the app builder' );
+    is_deeply( \%captured, { host => '127.0.0.1', port => 7890, workers => 4, ssl => 0 }, 'foreground start forwards an explicit worker count to the app builder' );
 }
 
 my $builder_error_manager = Developer::Dashboard::RuntimeManager->new(
@@ -1794,6 +1794,128 @@ JSON
         defined $stop_all->{web_pid} || !$manager->running_web,
         'stop_all returns the stopped web pid when it is still observable and otherwise tolerates a runtime that exits before the summary is assembled',
     );
+}
+
+# Default bind host: every launch path defaults to the loopback interface
+# when no host is given, so the web service is not exposed on all interfaces
+# unless a host is configured or passed explicitly. Each block below drives
+# one path with no host and reads the host the path settles on; an explicit
+# host keeps winning, as the explicit-host blocks elsewhere in this file pin.
+
+{
+    no warnings 'redefine';
+    my %launch_args;
+    my $launch = sub {
+        my ( $self, %args ) = @_;
+        %launch_args = %args;
+        return 17;
+    };
+    local *Developer::Dashboard::RuntimeManager::_start_web_background = $launch;
+    local *Developer::Dashboard::RuntimeManager::_start_web_windows_background = $launch;
+    $manager->start_web( port => 7897, workers => 2, ssl => 1 );
+    is( $launch_args{host}, '127.0.0.1', 'start_web defaults the background launcher host to the loopback interface' );
+}
+
+{
+    no warnings 'redefine';
+    my %command_args;
+    local *Developer::Dashboard::RuntimeManager::_background_web_command = sub {
+        my ( $self, %args ) = @_;
+        %command_args = %args;
+        return ('perl');
+    };
+    local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 2 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return 9101 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ( 9102, 9101 ) };
+    $manager->_start_web_background( port => 7931, workers => 2 );
+    is( $command_args{host}, '127.0.0.1', '_start_web_background defaults the host to the loopback interface' );
+    $manager->_cleanup_web_files;
+}
+
+{
+    no warnings 'redefine';
+    my %command_args;
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
+    local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub {
+        my ( $self, %args ) = @_;
+        %command_args = %args;
+        return ('perl.exe');
+    };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7123 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ( 7301, 7123 ) };
+    $manager->_start_web_windows_background( port => 7923, workers => 2, ssl => 0 );
+    is( $command_args{host}, '127.0.0.1', '_start_web_windows_background defaults the host to the loopback interface' );
+    $manager->_cleanup_web_files;
+}
+
+{
+    my %forwarded;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub {
+        my ( undef, %args ) = @_;
+        %forwarded = %args;
+        return 9903;
+    };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub {
+        return ( { name => 'alpha.collector', pid => 1101 } );
+    };
+    $manager->serve_all( port => 7931 );
+    is( $forwarded{host}, '127.0.0.1', 'serve_all defaults the web host to the loopback interface' );
+}
+
+{
+    my %forwarded;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub {
+        my ( undef, %args ) = @_;
+        %forwarded = %args;
+        return 9904;
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_all = sub { return {} };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub { return () };
+    $manager->restart_all;
+    is( $forwarded{host}, '127.0.0.1', 'restart_all defaults the web host to the loopback interface' );
+}
+
+{
+    my %forwarded;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub {
+        my ( undef, %args ) = @_;
+        %forwarded = %args;
+        return 9905;
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 0 };
+    $manager->restart_target( scope => 'web' );
+    is( $forwarded{host}, '127.0.0.1', 'restart_target defaults the web host to the loopback interface' );
+}
+
+{
+    my %start_args;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::start_web = sub {
+        my ( undef, %args ) = @_;
+        %start_args = %args;
+        return 4242;
+    };
+    local *Developer::Dashboard::RuntimeManager::_web_runtime_ready = sub { return 1 };
+    $manager->_restart_web_with_retry( port => 7890 );
+    is( $start_args{host}, '127.0.0.1', '_restart_web_with_retry defaults the web host to the loopback interface' );
+}
+
+{
+    no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub { return ( undef, undef ) };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub {
+        return ( { pid => 4242, args => 'perl some-unrelated-command' } );
+    };
+    my $reported = $manager->running_web;
+    is( $reported->{host}, '127.0.0.1', 'running_web reports the loopback interface when neither state nor process title names a host' );
 }
 
 {
