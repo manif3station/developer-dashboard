@@ -4492,7 +4492,7 @@ sub _gate_lines {
     my $pin_parsed = eval { json_decode($pin_raw) };
     ok( $pin_parsed && $pin_parsed->{stopped},
         'a JSON command whose stderr carries a warning still parses through the t/05 run helper' )
-      or diag 'parse died: ' . $@ . 'merged output was: ' . $pin_raw;
+      or diag 'parse died: ' . $@ . 'helper output (stdout only) was: ' . $pin_raw;
 }
 done_testing;
 
