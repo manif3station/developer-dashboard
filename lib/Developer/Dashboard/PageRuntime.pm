@@ -1080,15 +1080,22 @@ sub _saved_ajax_child_exited {
     local $?;
     return ( 1, 0 ) if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     if ( is_windows() ) {
-        # waitpid cannot reap a GoRoutine (CreateProcess) child on Windows,
-        # so ask the native process API instead: process_exited is the
-        # non-reaping completion check, and wait_process collects the child
-        # and returns its shell-style exit code, which is shifted back into
-        # the wait status word the callers expect. The spawn registry keeps
-        # the process object alive until this wait, so the code survives.
+        # process_exited is the non-reaping completion check, and it stays
+        # the gate: nothing is collected for a worker whose exit it has not
+        # confirmed. The saved ajax worker is an open3 child, so it sits in
+        # Perl's own child table, and a waitpid is the collection that
+        # releases that table's handle and yields the worker's real wait
+        # status - the same collection the POSIX branch below performs.
+        # The reap runs only after the confirmation, and non-blocking, so
+        # the poll loops around this sub keep their shape. A pid the child
+        # table no longer holds (a GoRoutine spawn child, which waitpid
+        # cannot reap on Windows) falls through to wait_process, whose
+        # registry keeps that process object alive until the wait.
         require Developer::Dashboard::GoRoutine;
         return ( 0, undef )
           if !Developer::Dashboard::GoRoutine::process_exited($pid);
+        my $waited = waitpid( $pid, WNOHANG );
+        return ( 1, $? ) if $waited == $pid;
         my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
         return ( 1, $code << 8 );
     }
