@@ -38,6 +38,14 @@ my $inc_lib   = File::Spec->catdir( $root, 'lib' );
 
 my %child;
 
+# The children seed their files with binmode: the bytes on disk are
+# the bytes the assertions name, on every platform. A text-mode seed
+# writes CR LF line endings on Windows while the assertions below
+# name LF values, and the file then passes or fails on whether the
+# crossed handle happens to translate - the seed must not depend on
+# the layer under test. The crossed handle's own layer contract is
+# pinned by t/1019, not here.
+
 $child{s1_read} = <<'PERL';
 use strict; use warnings;
 use File::Temp ();
@@ -45,6 +53,7 @@ use Developer::Dashboard::GoRoutine qw(go channel wait_all);
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 my $path = "$dir/data.txt";
 open my $w, '>', $path or die "write seed: $!";
+binmode $w;
 print {$w} "line-one\nline-two\nline-three\n";
 close $w;
 Developer::Dashboard::GoRoutine::channel( slot => 'h-read', 1 );
@@ -89,6 +98,7 @@ use Developer::Dashboard::GoRoutine qw(go channel wait_all);
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 my $path = "$dir/rw.txt";
 open my $w, '>', $path or die "write seed: $!";
+binmode $w;
 print {$w} "seed-line\n";
 close $w;
 Developer::Dashboard::GoRoutine::channel( slot => 'h-rw', 1 );
@@ -116,6 +126,7 @@ use Developer::Dashboard::GoRoutine qw(go channel wait_all);
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 my $path = "$dir/pos.txt";
 open my $w, '>', $path or die "write seed: $!";
+binmode $w;
 print {$w} "line-one\nline-two\nline-three\n";
 close $w;
 Developer::Dashboard::GoRoutine::channel( slot => 'h-pos', 1 );
