@@ -4520,9 +4520,12 @@ sub _helper_is_executable {
 # _run_staged_doctor awaits the delegate explicitly: the invocation's
 # output goes to a file the core inherits, and the helper polls that
 # file for the complete report until the bound below - twice the
-# measured worst, a ceiling and not a delay. The poll can tell a core
-# that is still working from one that exited without reporting; the
-# second is a named failure here, never an empty parse upstream.
+# measured worst, a ceiling and not a delay - and then for the
+# delegate's exit, because a core that lingers past its report holds
+# the staged helper's lock for the next invocation. The poll can
+# tell a core that is still working from one that exited without
+# reporting; the second is a named failure here, never an empty
+# parse upstream.
 # The bound itself is declared with the file's other timeout near the
 # top: a file-scope my is only assigned when execution reaches it,
 # and the doctor block runs long before this point in the file.
@@ -4572,9 +4575,18 @@ sub _run_staged_doctor {
         if ( $body =~ /\S/ ) {
             my $decoded = eval { json_decode($body) };
             if ( !$@ && ref $decoded eq 'HASH' ) {
-                ok( 1, "command succeeded: $cmd" );
-                unlink $out_name;
-                return $body;
+                # The report alone is not completion: a core can
+                # linger past its own report, and the next staged
+                # invocation's lock probe then finds the staged
+                # helper locked and defers its restage (the stage 3
+                # re-run failures at the drift block, 7 Dec 2026).
+                # Await the delegate's exit as well, in the same
+                # bound, before this invocation is called done.
+                if ( !_staged_core_alive($runtime_dashboard_core) ) {
+                    ok( 1, "command succeeded: $cmd" );
+                    unlink $out_name;
+                    return $body;
+                }
             }
         }
         if ( _staged_core_alive($runtime_dashboard_core) ) {
