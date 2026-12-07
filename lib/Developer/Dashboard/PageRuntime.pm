@@ -1817,6 +1817,15 @@ for the worker and its group to exit on their own, so a worker that installs a
 SIGTERM handler can reap its children, remove scratch files, and flush partial
 output before the SIGKILL escalation clears whatever is left.
 
+On Windows, a saved Ajax worker's exit is confirmed before it is collected:
+the native process check reports whether the worker has exited, and nothing
+is collected while it has not. A worker launched as a direct child of the
+runtime, the saved Ajax shape, is then collected with a non-blocking waitpid,
+which releases the child-table handle and returns the worker's real wait
+status, so the exit code the caller sees is the worker's own rather than a
+stand-in. A spawned child that does not sit in the child table is collected
+through the spawn registry's wait instead.
+
 =head2 _template_include_roots
 
 Builds the safe Template Toolkit C<INCLUDE_PATH> for a bookmark. It includes
