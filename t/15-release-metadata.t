@@ -450,6 +450,23 @@ for my $uri_module (qw(URI URI::Escape)) {
         "the canonical runtime floor for $uri_module is at least 5.36, so the declared chain cannot permit CVE-2026-19953"
     ) or diag( "canonical floor for $uri_module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
 }
+
+# The same hole, closed for the two modules the baseline security scan ruled
+# on: Plack 1.0056 was never indexed (its modules still declared 1.0055), so a
+# floor at 1.0056 cannot deliver the CVE-2026-115825 fix - the first usable
+# fixed release is 1.0057. Dancer2 2.3.0 carries the YAML serializer security
+# fix from 2.2.1 and the JSON serializer leak fix. The loop above would pass
+# just as happily if these floors were lowered in this table and every
+# manifest together, so the table values themselves are held at or above the
+# fixed releases here, in the DD-789 shape.
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ] ) {
+    my ( $module, $fixed ) = @$secured_module;
+    my $declared = $runtime_prereq_minimum{$module};
+    ok(
+        defined $declared && $declared ne '0' && version->parse($declared) >= version->parse($fixed),
+        "the canonical runtime floor for $module is at least $fixed, so the declared chain cannot permit a release below the security fix"
+    ) or diag( "canonical floor for $module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
+}
 for my $helper (qw(_dashboard-core jq yq tomq propq iniq csvq xmlq of open-file workspace path paths ps1 encode decode indicator collector config auth api ask init cpan page action docker serve stop restart shell doctor housekeeper skills which upgrade)) {
     ok( -f _repo_path( 'share', 'private-cli', $helper ), "share/private-cli/$helper is shipped as a private helper asset" );
 }
