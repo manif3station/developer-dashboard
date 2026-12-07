@@ -707,8 +707,23 @@ sub _run_loop_child {
     # every ordinary user: the sleep below then never polls anything.
     my $lifetime_owner = { pid => $self->_lifetime_owner_pid, dead_polls => 0, slept => 0 };
 
+    # Item 66 part 2: the loop seeds its own started_at. The spawning
+    # parent's seed is written once by another process, and the loop's
+    # later state writes only carry it forward through the
+    # _write_loop_state merge, so a state file lost or torn while the
+    # loop lives came back without it and the collector list Uptime
+    # fell back to '-' for a running loop. The loop therefore keeps
+    # the moment it began and restores that moment on any tick whose
+    # recorded state has lost it; a recorded started_at (the parent's
+    # seed, or a value a later writer set) is preserved exactly as
+    # read, never overwritten by the loop's own.
+    my $loop_started_at = _now_iso8601( tz => "local" );
+
     while (1) {
         $self->_reap_finished_loop_workers( \%active_workers );
+        my $recorded_state = eval { $self->loop_state($name) };
+        $recorded_state = {} if ref($recorded_state) ne 'HASH';
+        my $started_at = $recorded_state->{started_at} || $loop_started_at;
         $self->_write_loop_state(
             $name,
             {
@@ -725,6 +740,7 @@ sub _run_loop_child {
                 multiple     => $max_parallel,
                 active_runs  => scalar keys %active_workers,
                 active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                started_at   => $started_at,
                 heartbeat_at => _now_iso8601( tz => "local" ),
             }
         );
@@ -757,6 +773,7 @@ sub _run_loop_child {
                         multiple     => $max_parallel,
                         active_runs  => scalar keys %active_workers,
                         active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                        started_at   => $started_at,
                         heartbeat_at => _now_iso8601( tz => "local" ),
                         error        => $error,
                     }
