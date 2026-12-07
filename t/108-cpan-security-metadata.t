@@ -141,6 +141,19 @@ like( $workflow, qr/echo\s+"\$GITHUB_WORKSPACE\/audit-local\/bin"\s+>>\s+"\$GITH
 unlike( $workflow, qr/PATH:\s*\$\{\{\s*env\.PATH\s*\}\}/, 'CI does not replace the runner PATH with an unavailable env context value' );
 like( $installer, qr/PERLBREW_PERL="\$\{DD_INSTALL_PERLBREW_PERL:-perl-5\.44\.0\}"/, 'bootstrap fallback builds the hardened Perl 5.44 runtime' );
 like( $installer, qr/MIN_PERL_VERSION='5\.040005'/, 'bootstrap accepts host Perl releases from 5.40.5 and only builds the perlbrew fallback below that floor' );
+
+# The Jenkins bootstrap cluster is the other half of the floor move: it
+# names the Perl a fresh test node builds, and it must move with the
+# floor or the nodes keep building the interpreter the floor retired.
+# These pins hold the cluster assignments at their 5.40.5 values (name,
+# numeric and short forms) and leave no 5.38.2 anywhere in the
+# installer - the prose lines describe the same build and move with the
+# assignments.
+like( $installer, qr/^JENKINS_PERL_NAME='perl-5\.40\.5'$/m, 'Jenkins bootstrap builds perl-5.40.5 by name' );
+like( $installer, qr/^JENKINS_PERL_NUMBER='5\.040005'$/m,   'Jenkins bootstrap expects the built Perl to report exactly 5.040005' );
+like( $installer, qr/^JENKINS_PERL_SHORT='5\.40\.5'$/m,     'Jenkins bootstrap short name is 5.40.5' );
+unlike( $installer, qr/5\.38\.2/,  'no 5.38.2 remains anywhere in install.sh - the bootstrap prose moved with the cluster' );
+unlike( $installer, qr/5\.038002/, 'no 5.038002 remains anywhere in install.sh' );
 like( $main_pod, qr/hardened Perl baseline:\s+C<5\.44>/, 'installation documentation names the hardened Perl baseline' );
 like( $main_pod, qr/perlbrew --notest install perl-5\.44\.0/, 'installation documentation names the hardened rescue Perl' );
 like( $blank_env, qr/\AFROM\s+perl:5\.44-bookworm\@sha256:[0-9a-f]{64}\b/, 'blank-environment E2E uses a digest-pinned hardened Perl image' );
