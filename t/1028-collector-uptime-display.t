@@ -143,19 +143,20 @@ sub _uptime_seconds {
 # Starts one loop through the runner with the t/07 sleep guard: the
 # loop child's first action is a status write, and on a loaded
 # machine that write can land after stop_loop has already read the
-# status back.
+# status back. The guard overrides the CollectorRunner package glob,
+# the t/1026 pattern: the module imports Time::HiRes::sleep at
+# compile time, so a CORE::GLOBAL::sleep override never reaches it.
 # Input: job hash reference.
 # Output: the start_loop result hash reference.
 sub _start_loop {
     my ($job) = @_;
-    my $real_sleep = \&CORE::sleep;
     my $loop_result;
     {
         no warnings qw(redefine once);
-        local *CORE::GLOBAL::sleep = sub {
+        local *Developer::Dashboard::CollectorRunner::sleep = sub {
             my ($seconds) = @_;
-            return $real_sleep->($seconds) if !defined $seconds;
-            return $real_sleep->( $seconds < 1 ? $seconds : 1 );
+            return Time::HiRes::sleep($seconds) if !defined $seconds;
+            return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
         };
         $loop_result = $runner->start_loop($job);
     }
