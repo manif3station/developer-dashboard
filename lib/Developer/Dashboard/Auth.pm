@@ -162,7 +162,8 @@ sub verify_user {
         # immediately: measured 0.0000s for an unknown username against
         # 0.6082s for a known one, while both produced the identical response
         # body. The body resisted enumeration and the clock did not, on a
-        # service whose default bind is 0.0.0.0.
+        # service whose default bind is 127.0.0.1 (a wider bind only when a
+        # host is explicitly configured).
         #
         # HONEST LIMIT, recorded rather than glossed: this matches the cost of
         # a PBKDF2 record, which is what add_user has written since stretching
