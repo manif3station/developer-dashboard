@@ -200,6 +200,7 @@ sub verify_user {
 sub _upgrade_legacy_record {
     my ( $self, $user, $password ) = @_;
     my $username = $user->{username};
+    local $@;
     my $upgraded = eval {
         my $salt       = unpack 'H*', urandom(32);
         my $iterations = $PBKDF2_ITERATIONS;
@@ -217,7 +218,7 @@ sub _upgrade_legacy_record {
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
         $record;
     };
-    if ( !$upgraded ) {
+    if ($@) {
         my $error = $@ || 'unknown error';
         chomp $error;
         warn "Auth: unable to upgrade legacy password record for $username ($error); record left unchanged";
