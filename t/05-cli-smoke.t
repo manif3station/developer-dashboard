@@ -4528,7 +4528,11 @@ sub _helper_is_executable {
     return -x $path;
 }
 
-sub _run {
+# _run_capture($cmd)
+# The one capture path behind _run: runs the fragment, asserts the
+# command succeeded (or reports the timeout kill), and returns the
+# decoded stdout and stderr as separate values.
+sub _run_capture {
     my ($cmd) = @_;
     my $child_perl5opt = join ' ', grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, $ENV{HARNESS_PERL_SWITCHES} );
     my $runtime_command = (
@@ -4559,7 +4563,24 @@ sub _run {
     else {
         is( $exit_code, 0, "command succeeded: $cmd" );
     }
-    return decode( 'UTF-8', $stdout . $stderr );
+    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ) );
+}
+
+# _run($cmd)
+# Runs one command fragment through _run_capture and returns its
+# STDOUT only. The return used to be stdout and stderr merged, and
+# every json_decode call site in this file parsed that merged
+# string, so any warning a command wrote to stderr corrupted the
+# parse - the shape that stopped builds 371, 647 and 655, when the
+# folder-locking degrade warning (PathRegistry, R566: a warn on
+# stderr by design) fired during a d2 stop on the Windows leg.
+# stderr stays available, unparsed, through _run_capture for any
+# caller that needs it as diagnostics; no caller gets it glued onto
+# a machine-readable stream again.
+sub _run {
+    my ($cmd) = @_;
+    my ($stdout) = _run_capture($cmd);
+    return $stdout;
 }
 
 sub _run_in_dir {
