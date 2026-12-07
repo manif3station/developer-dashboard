@@ -24,39 +24,6 @@ use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::PathRegistry;
 use Local::NativeCommand qw(run_shell_command);
 
-# _find_command($name)
-# Resolves an external command to an absolute path, child process
-# first, then the parent's PATH.
-# Input: command name string.
-# Output: absolute path string or undef.
-sub _find_command {
-    my ($name) = @_;
-    if ( $name eq 'timeout' ) {
-        my $coreutils = File::Spec->catfile( $ENV{SystemRoot} || 'C:\\Windows', 'System32', 'timeout.exe' );
-        return $coreutils if -f $coreutils;
-    }
-    if ( $^O eq 'MSWin32' ) {
-        my ($out) = Capture::Tiny::capture(
-            sub {
-                system( 'where', $name );
-            }
-        );
-        for my $line ( split /\r?\n/, $out || '' ) {
-            $line =~ s/^\s+|\s+$//g;
-            return $line if $line ne '' && -f $line;
-        }
-        return undef;
-    }
-    my $path = `command -v $name 2>/dev/null`;
-    chomp $path if defined $path;
-    return $path if defined $path && $path ne '' && -f $path;
-    for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, $name );
-        return $candidate if -f $candidate;
-    }
-    return undef;
-}
-
 # _dashboard_script()
 # Resolves the repository's own d2 entrypoint, the same shape the
 # t/1026 harness uses.
@@ -80,9 +47,13 @@ my $lib       = File::Spec->catdir( $Bin, '..', 'lib' );
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 
-my $timeout = _find_command('timeout');
+# Subprocess bounds in this file go through run_shell_command's
+# own timeout option, never a prefixed timeout command: on Windows
+# the prefix resolves to System32 timeout.exe, a different tool
+# whose syntax rejects the invocation before the command runs (the
+# build 391 failure of this file's first version).
 my ( $init_stdout, $init_stderr, $init_exit ) = run_shell_command(
-    ( $timeout ? "$timeout 120 " : '' ) . "\"$perl\" -I'$lib' '$dashboard' init",
+    "\"$perl\" -I'$lib' '$dashboard' init",
     { timeout => 150 },
 );
 is( $init_exit, 0, 'the uptime home initialises' ) or diag $init_stderr;
@@ -122,7 +93,7 @@ sub _iso_local {
 sub _list_row {
     my ($name) = @_;
     my ( $stdout, $stderr, $exit ) = run_shell_command(
-        ( $timeout ? "$timeout 120 " : '' ) . "\"$perl\" -I'$lib' '$dashboard' collector list --output csv",
+        "\"$perl\" -I'$lib' '$dashboard' collector list --output csv",
         { timeout => 150 },
     );
     die "collector list failed: $stderr" if $exit != 0;
