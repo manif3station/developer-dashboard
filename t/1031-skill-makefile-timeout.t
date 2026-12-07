@@ -25,9 +25,13 @@ use Developer::Dashboard::GoRoutine ();
 # timeout (DEVELOPER_DASHBOARD_SKILL_INSTALL_TIMEOUT_MS, default
 # 300000) as that runner's deadline; the Makefile step passes none, and
 # an omitted deadline is unbounded, so a make child that never exits
-# and never closes its pipes holds the install open forever - the wait
-# that killed the multi-source install in testing-v1 659. These pins
-# hold the Makefile step to the same bound.
+# and never closes its pipes holds the install open forever. That
+# missing bound is the defect these pins exist against. It was first
+# suspected in the testing-v1 659 diagnosis, but the reconciliation
+# that followed (Peter's make read on the sandbox box, and the broken
+# git HEAD the 659 kill left in the installed clone) placed 659's
+# actual wait in the fetch step's git clone; the Makefile bound stands
+# as a latent product defect independent of that attribution.
 
 my $root = dirname( dirname( abs_path(__FILE__) ) );
 
@@ -237,14 +241,18 @@ steps already observe, and surface the timeout as the install error.
 
 =head1 WHY IT EXISTS
 
-In testing-v1 build 659 the multi-source skills install on the sandbox
-leg sat for the full 120 second command timeout and was killed. The
-diagnosis (Faye, accepted by Ryan) found the Makefile step runs its
-child through the streaming runner with no deadline - an omitted
-timeout there is unbounded, and the runner returns only when the
-child's pipes reach end of file - while the npm and Python steps pass
-the skill install timeout as their deadline. These pins are the TDD
-half of the fix: they fail on the unbounded code and pass once the
+The Makefile step runs its child through the streaming runner with
+no deadline - an omitted timeout there is unbounded, and the runner
+returns only when the child's pipes reach end of file - while the npm
+and Python steps pass the skill install timeout as their deadline.
+The step was first suspected during the testing-v1 659 diagnosis,
+when a skills install sat for the full 120 second command timeout and
+was killed; the reconciliation that followed showed no make child can
+run on that box at all (the step fails fast there) and placed 659's
+wait in the fetch step's git clone instead. The missing bound remains
+a real defect on any machine where make resolves: a make child that
+hangs holds its install open forever. These pins are the TDD half of
+bounding it: they fail on the unbounded code and pass once the
 Makefile step is bound like the others.
 
 =head1 WHEN TO USE
