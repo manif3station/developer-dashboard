@@ -4533,8 +4533,13 @@ sub _helper_is_executable {
 sub _staged_core_alive {
     my ($core_path) = @_;
     if ( $^O eq 'MSWin32' ) {
+        # The checker must not match itself: this powershell
+        # process's own command line carries the path inside the
+        # -like pattern, so the match is restricted to perl.exe
+        # processes (the core is one; the checker is not). Without
+        # the name restriction the check reads alive forever.
         my $ps = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
-            . '(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \'*'
+            . '(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq \'perl.exe\' -and $_.CommandLine -like \'*'
             . $core_path . '*\' } | Measure-Object).Count"';
         my $n = `$ps`;
         return ( defined $n && $n =~ /(\d+)/ && $1 > 0 ) ? 1 : 0;
