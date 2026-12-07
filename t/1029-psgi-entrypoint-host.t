@@ -64,18 +64,34 @@ sub run_entrypoint {
     my (%case) = @_;
     my $home    = tempdir( CLEANUP => 1 );
     my $capture = "$home/capture.txt";
-    my %env     = (
-        HOME                 => $home,
-        DD_TEST_CAPTURE_FILE => $capture,
-        PERL5OPT             => "-I$stub_dir -MCaptureServer",
-    );
+
+    # Portable launch: the environment is set in this process (the child
+    # inherits it) and system() is called in list form, so no shell is
+    # involved on either platform - the first version built a Unix shell
+    # VAR=value prefix, which cmd.exe cannot parse, and the subprocess
+    # died at launch on the Windows proof leg (build 394).
+    local %ENV = %ENV;
+    $ENV{HOME}                 = $home;
+    $ENV{DD_TEST_CAPTURE_FILE} = $capture;
+    $ENV{PERL5OPT}             = "-I$stub_dir -MCaptureServer";
     if ( defined $case{host_env} ) {
-        $env{DEVELOPER_DASHBOARD_WEB_HOST} = $case{host_env};
+        $ENV{DEVELOPER_DASHBOARD_WEB_HOST} = $case{host_env};
     }
-    my $cmd = join ' ',
-      map { my $v = $env{$_}; $v =~ s/'/'\\''/g; "$_='$v'" } sort keys %env;
-    $cmd .= " $^X -I$libdir $psgi >$home/stdout.txt 2>$home/stderr.txt";
-    my $rc = system($cmd);
+    else {
+        delete $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+    }
+    delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+
+    open my $out_fh, '>', "$home/stdout.txt" or die "cannot open stdout capture: $!";
+    open my $err_fh, '>', "$home/stderr.txt" or die "cannot open stderr capture: $!";
+    my $rc;
+    {
+        local *STDOUT = $out_fh;
+        local *STDERR = $err_fh;
+        $rc = system( $^X, "-I$libdir", $psgi );
+    }
+    close $out_fh;
+    close $err_fh;
     return ( $rc, $capture, "$home/stderr.txt" );
 }
 
