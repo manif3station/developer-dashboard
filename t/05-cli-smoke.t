@@ -482,7 +482,7 @@ open my $managed_core_stale_fh, '>:raw', $runtime_dashboard_core or die "Unable 
 print {$managed_core_stale_fh} $managed_core_stale;
 close $managed_core_stale_fh or die "Unable to close $runtime_dashboard_core: $!";
 
-my $doctor_helper_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_report = json_decode( _run_staged_doctor() );
 ok( !$doctor_helper_report->{ok}, 'd2 doctor reports stale managed helper drift' );
 ok(
     grep(
@@ -495,7 +495,7 @@ ok(
     'd2 doctor reports stale _dashboard-core helper drift through the staged helper runtime',
 );
 
-my $doctor_helper_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_helper_fixed = json_decode( _run_staged_doctor('--fix') );
 ok( !$doctor_helper_fixed->{ok}, 'd2 doctor --fix reports the helper drift it repaired in that run' );
 # The _dashboard-core restage is no longer blanket-deferred on Windows:
 # the lock probe finds the staged helper unlocked here, so --fix repairs
@@ -510,7 +510,7 @@ ok(
     ),
     'd2 doctor --fix marks stale helper drift as repaired through the staged helper runtime',
 );
-my $doctor_helper_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_clean = json_decode( _run_staged_doctor() );
 ok( $doctor_helper_clean->{ok}, 'd2 doctor reports success after helper restaging repair' );
 
 my $bashrc = File::Spec->catfile( $ENV{HOME}, '.bashrc' );
@@ -524,7 +524,7 @@ $dashboard_line
 BASHRC
 close $bashrc_fh or die "Unable to close $bashrc: $!";
 
-my $doctor_shell_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_report = json_decode( _run_staged_doctor() );
 ok( !$doctor_shell_report->{ok}, 'd2 doctor reports misplaced bash bootstrap lines through the staged helper runtime' );
 ok(
     grep(
@@ -537,7 +537,7 @@ ok(
     'd2 doctor reports the misplaced bash bootstrap issue through the staged helper runtime',
 );
 
-my $doctor_shell_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_shell_fixed = json_decode( _run_staged_doctor('--fix') );
 ok( !$doctor_shell_fixed->{ok}, 'd2 doctor --fix reports the bash bootstrap issue it repaired through the staged helper runtime' );
 ok(
     grep(
@@ -549,7 +549,7 @@ ok(
     ),
     'd2 doctor --fix marks the misplaced bash bootstrap issue as fixed through the staged helper runtime',
 );
-my $doctor_shell_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_clean = json_decode( _run_staged_doctor() );
 ok( $doctor_shell_clean->{ok}, 'd2 doctor reports success after repairing misplaced bash bootstrap lines' );
 unlink $bashrc or die "Unable to remove $bashrc after doctor shell-bootstrap smoke coverage: $!";
 
@@ -4500,6 +4500,89 @@ sub _helper_is_executable {
     my ($path) = @_;
     return -r $path if $^O eq 'MSWin32';
     return -x $path;
+}
+
+# The staged doctor is a launcher: it hands the work to the staged
+# _dashboard-core, which runs detached and prints the report through
+# the inherited output handle when it finishes - measured on the
+# Windows box at about three minutes under load (7 Dec 2026), while a
+# plain captured _run assumes a synchronous command and, past its own
+# bound, can come back with nothing, which the caller then dies on
+# inside the JSON parser (the stage 3 union-run death after test 113).
+# _run_staged_doctor awaits the delegate explicitly: the invocation's
+# output goes to a file the core inherits, and the helper polls that
+# file for the complete report until the bound below - twice the
+# measured worst, a ceiling and not a delay. The poll can tell a core
+# that is still working from one that exited without reporting; the
+# second is a named failure here, never an empty parse upstream.
+my $STAGED_DOCTOR_TIMEOUT_SECONDS = 360;
+
+sub _staged_core_alive {
+    my ($core_path) = @_;
+    if ( $^O eq 'MSWin32' ) {
+        my $ps = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+            . '(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \'*'
+            . $core_path . '*\' } | Measure-Object).Count"';
+        my $n = `$ps`;
+        return ( defined $n && $n =~ /(\d+)/ && $1 > 0 ) ? 1 : 0;
+    }
+    my $pattern = quotemeta($core_path);
+    my $n = `pgrep -fc "$pattern" 2>/dev/null`;
+    return ( defined $n && $n =~ /(\d+)/ && $1 > 0 ) ? 1 : 0;
+}
+
+sub _run_staged_doctor {
+    my (@args) = @_;
+    my $cmd = "$perl -I'$lib' '$runtime_doctor'"
+        . ( @args ? ' ' . join( ' ', @args ) : '' );
+    my $out_tmp = File::Temp->new(
+        TEMPLATE => 'staged-doctor-XXXXXXXX',
+        SUFFIX   => '.out',
+        TMPDIR   => 1,
+        UNLINK   => 0,
+    );
+    my $out_name = $out_tmp->filename;
+    close $out_tmp;
+    {
+        open my $saved_out, '>&', \*STDOUT or die "Unable to save stdout: $!";
+        open STDOUT, '>', $out_name or die "Unable to redirect stdout: $!";
+        my $rc = system( $perl, "-I$lib", $runtime_doctor, @args );
+        open STDOUT, '>&', $saved_out or die "Unable to restore stdout: $!";
+        die "staged doctor launcher failed to run: $cmd" if $rc == -1;
+    }
+    my $deadline   = time() + $STAGED_DOCTOR_TIMEOUT_SECONDS;
+    my $gone_since;
+    while (1) {
+        my $body = '';
+        if ( open my $ofh, '<', $out_name ) {
+            local $/;
+            $body = <$ofh> // '';
+            close $ofh;
+        }
+        if ( $body =~ /\S/ ) {
+            my $decoded = eval { json_decode($body) };
+            if ( !$@ && ref $decoded eq 'HASH' ) {
+                ok( 1, "command succeeded: $cmd" );
+                unlink $out_name;
+                return $body;
+            }
+        }
+        if ( _staged_core_alive($runtime_dashboard_core) ) {
+            $gone_since = undef;
+        }
+        else {
+            $gone_since //= time();
+            if ( time() - $gone_since >= 10 ) {
+                ok( 0, "staged doctor core exited without producing a report: $cmd" );
+                die "staged doctor core exited without producing a report: $cmd";
+            }
+        }
+        if ( time() >= $deadline ) {
+            ok( 0, "staged doctor did not complete within $STAGED_DOCTOR_TIMEOUT_SECONDS seconds: $cmd" );
+            die "staged doctor did not complete within $STAGED_DOCTOR_TIMEOUT_SECONDS seconds: $cmd";
+        }
+        sleep 2;
+    }
 }
 
 sub _run {
