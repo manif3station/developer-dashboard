@@ -7,6 +7,7 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use FindBin qw($RealBin);
 use Test::More;
+use version ();
 
 plan skip_all => 'checkout-only dependency/security metadata gate; release tarballs exclude .github and cpan-audit fixtures'
     if !-f '.github/workflows/test.yml' || !-f 'SECURITY_CHECKS.md';
@@ -84,6 +85,22 @@ for my $module ( sort keys %secure_minimum ) {
         qr/^\Q$module\E = \Q$version\E$/m,
         "dist.ini pins $module at its secure minimum $version",
     );
+}
+
+# The carrier loop above is a consistency check: it would pass just as
+# happily if this table and every manifest were lowered together. These
+# assertions hold the table values themselves at or above the fixed releases
+# the baseline security scan ruled on - Plack 1.0057 (1.0056 was never
+# indexed, so it cannot deliver the CVE-2026-115825 fix) and Dancer2 2.3.0
+# (the release carrying the YAML and JSON serializer security fixes) - in
+# the shape t/15 uses for its DD-789 floors.
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ] ) {
+    my ( $module, $fixed ) = @$secured_module;
+    my $declared = $secure_minimum{$module};
+    ok(
+        defined $declared && $declared ne '0' && version->parse($declared) >= version->parse($fixed),
+        "the secure minimum for $module is at least $fixed, so the gate cannot permit a release below the security fix"
+    ) or diag( "secure minimum for $module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
 }
 
 like( $audit, qr/^#!\/usr\/bin\/env bash$/m, 'audit gate has a bash shebang so set -o pipefail is recognized' );
