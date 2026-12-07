@@ -1373,6 +1373,14 @@ sub _transport_unpack_handle {
         die "channel transport: cannot open a crossed handle in any mode"
             unless $fh;
     }
+    # The re-open above is a fresh handle on this platform: on
+    # Windows a fresh handle carries the CRLF translation layer,
+    # so bytes written through the crossed handle would land
+    # translated - bytes in the file the writer never wrote.
+    # The crossed handle carries the binary layer instead, so
+    # the bytes written are the bytes received.
+    binmode $fh
+        or die "channel transport: cannot set a crossed handle binary: $!";
     if ( $class ) { bless $fh, $class; }
     return $fh;
 }
