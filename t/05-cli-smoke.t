@@ -67,6 +67,14 @@ my $repo = getcwd();
 # whose collector stack is actually running.
 my $COMMAND_TIMEOUT_SECONDS = 120;
 my $POLL_BUDGET_SECONDS     = 300;
+# The staged doctor delegates to the staged _dashboard-core, which
+# prints its report minutes after the launcher returns under load
+# (measured at about three minutes on the Windows box, 7 Dec 2026);
+# _run_staged_doctor awaits that delegate under this bound - twice
+# the measured worst, a ceiling and not a delay. Declared here, with
+# the file's other timeouts, because the doctor block runs long
+# before the helper subs at the end of the file are reached.
+my $STAGED_DOCTOR_TIMEOUT_SECONDS = 360;
 
 sub _portable_path {
     my ($path) = @_;
@@ -4515,7 +4523,9 @@ sub _helper_is_executable {
 # measured worst, a ceiling and not a delay. The poll can tell a core
 # that is still working from one that exited without reporting; the
 # second is a named failure here, never an empty parse upstream.
-my $STAGED_DOCTOR_TIMEOUT_SECONDS = 360;
+# The bound itself is declared with the file's other timeout near the
+# top: a file-scope my is only assigned when execution reaches it,
+# and the doctor block runs long before this point in the file.
 
 sub _staged_core_alive {
     my ($core_path) = @_;
