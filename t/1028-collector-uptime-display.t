@@ -20,7 +20,7 @@ use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_decode json_encode);
 use Developer::Dashboard::PathRegistry;
 use Local::NativeCommand qw(run_shell_command);
 
@@ -163,6 +163,47 @@ sub _start_loop {
     return $loop_result;
 }
 
+# _backdate_carried($name, $stamp)
+# Writes a backdated started_at into the named loop's state through
+# the runner's own merge path, then waits until a tick write lands
+# that carries the backdated value: the state file's mtime moves past
+# the backdate write while started_at still holds the stamp. A tick
+# whose read straddled the backdate write can restore the loop's own
+# seed once, so the backdate is re-applied then, up to five attempts;
+# a loop that overwrote a recorded value it had actually read would
+# revert every attempt, the wait gives up, and the caller's own
+# assertion fails on the listed row as it should. This keeps the
+# loss-route backdate honest without racing the loop - the build 405
+# failure shape, where the unguarded backdate lost that race on a
+# slow leg and the list rendered the loop's young age instead.
+# Input: collector name string, backdated ISO stamp string.
+# Output: 1 when a tick has carried the stamp, undef at the bound.
+sub _backdate_carried {
+    my ( $name, $stamp ) = @_;
+    my $file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
+    for my $attempt ( 1 .. 5 ) {
+        $runner->_write_loop_state( $name, { started_at => $stamp } );
+        my $written = time();
+        for ( 1 .. 60 ) {
+            sleep 0.5;
+            next if !-f $file;
+            my $mtime = ( stat $file )[9];
+            next if !defined $mtime || $mtime <= $written;
+            my $raw = do {
+                open my $fh, '<', $file or next;
+                local $/;
+                <$fh>;
+            };
+            next if !defined $raw;
+            my $state = eval { json_decode($raw) };
+            next if !$state;
+            return 1 if ( $state->{started_at} || '' ) eq $stamp;
+            last;    # a later tick wrote a different value: re-apply
+        }
+    }
+    return undef;
+}
+
 sub _write_job_and_status {
     my ($name) = @_;
     $store->write_job(
@@ -178,12 +219,16 @@ sub _write_job_and_status {
 }
 
 # The fresh loop: the start-only state. The parent seeds started_at
-# at spawn and the list must already render an uptime from it.
+# at spawn and the list must already render an uptime from it. The
+# control loop runs on a long interval so that no tick can
+# interleave the backdate window below - the build 405 race, where
+# on a slow leg a tick whose read straddled the backdate write
+# restored the loop's own seed and the list rendered the young age.
 my $fresh_job = {
     name     => 'fresh.loop',
     command  => q{perl -e "print qq(ok)"},
     cwd      => 'home',
-    interval => 1,
+    interval => 3600,
 };
 $store->write_job($fresh_job);
 my $fresh_started = _start_loop($fresh_job);
@@ -196,16 +241,19 @@ ok( defined $fresh_seconds, 'the fresh loop renders an uptime from its start-onl
 ok( defined $fresh_seconds && $fresh_seconds < 120, 'the fresh loop uptime is its real, young age' )
     or diag "Uptime cell: $fresh_row->{Uptime}";
 
-# The healthy post-tick state: the seed backdated by 390 seconds and
-# carried forward by the loop's own tick writes (the merge base
-# intact) still renders, in the 6m 30s shape.
+# The recorded-value state: the seed backdated by 390 seconds
+# through the runner's own merge path (the same write the loop's
+# ticks merge through) renders in the 6m 30s shape. The backdate and
+# the list read sit inside the control loop's quiet window (its long
+# interval above), so no tick write can interleave them; tick
+# carrying of a recorded value is exercised by the loss-route setup
+# below, which waits for the carry explicitly.
 $runner->_write_loop_state( 'fresh.loop', { started_at => _iso_local( time() - 390 ) } );
-sleep 2.5;
-my $ticked_row     = _list_row('fresh.loop');
-my $ticked_seconds = _uptime_seconds( $ticked_row->{Uptime} );
-ok( defined $ticked_seconds && $ticked_seconds >= 386 && $ticked_seconds <= 405,
-    'the post-tick loop renders its backdated uptime in the 6m 30s shape' )
-    or diag "Uptime cell: $ticked_row->{Uptime}";
+my $backdated_row     = _list_row('fresh.loop');
+my $backdated_seconds = _uptime_seconds( $backdated_row->{Uptime} );
+ok( defined $backdated_seconds && $backdated_seconds >= 386 && $backdated_seconds <= 405,
+    'the backdated loop renders its recorded uptime in the 6m 30s shape' )
+    or diag "Uptime cell: $backdated_row->{Uptime}";
 $runner->stop_loop('fresh.loop');
 
 # The recreated-after-loss state: the demanding pin. The loop is
@@ -225,8 +273,9 @@ my $loss_job = {
 $store->write_job($loss_job);
 my $loss_started = _start_loop($loss_job);
 ok( $loss_started, 'the loss-route loop starts' );
-$runner->_write_loop_state( 'loss.loop', { started_at => _iso_local( time() - 390 ) } );
-sleep 1.5;
+my $carried = _backdate_carried( 'loss.loop', _iso_local( time() - 390 ) );
+diag 'the loss-route backdate was not carried by a tick inside the bound'
+    if !$carried;
 my $pre_loss_row     = _list_row_wait('loss.loop');
 my $pre_loss_seconds = _uptime_seconds( $pre_loss_row->{Uptime} );
 ok( defined $pre_loss_seconds && $pre_loss_seconds >= 386, 'the loss-route loop shows its uptime before the loss' )
