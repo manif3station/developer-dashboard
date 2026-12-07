@@ -30,7 +30,7 @@ for my $engine_file (@engine_files) {
         "no perl_clone call remains in $engine_file" );
 }
 {
-    my $engine_h = File::Spec->catfile( $FindBin::Bin, '..', 'GoRoutineEngine.h' );
+    my $engine_h = File::Spec->catfile( $FindBin::Bin, '..', 'xlib', 'GoRoutineEngine.h' );
     open my $engine_fh, '<', $engine_h
         or die "Could not read GoRoutine engine source '$engine_h': $!";
     my $engine_source = do { local $/; <$engine_fh> };
