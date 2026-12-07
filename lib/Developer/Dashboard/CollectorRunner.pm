@@ -577,14 +577,19 @@ sub _start_windows_loop_process {
     my $schedule_mode       = $args{schedule_mode}       || 'interval';
     my $pidfile             = $self->_pidfile($name);
 
-    $self->{collectors}->write_job(
-        $name,
-        {
-            %{$job},
-            interval => $configured_interval,
-            schedule => $schedule_mode,
-        }
-    );
+    # Item 66: the stored job records only what the job itself
+    # configures. The resolved interval default (30) is a runtime
+    # figure - it lives in the loop state, not in the job - so a
+    # cron job must not gain an interval here, and a stamped one is
+    # dropped again whenever the resolved mode is cron (the mode
+    # _schedule_mode resolves, where cron beats interval). An
+    # interval job keeps its own configured value untouched.
+    my %stored_job = %{$job};
+    if ( $schedule_mode eq 'cron' ) {
+        delete $stored_job{interval};
+    }
+    $stored_job{schedule} = $schedule_mode;
+    $self->{collectors}->write_job( $name, \%stored_job );
 
     my @command = $self->_windows_background_loop_command($name);
     # The loop's identity marker travels in the INITIAL environ, not in a
