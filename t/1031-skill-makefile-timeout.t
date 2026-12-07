@@ -179,6 +179,32 @@ if ( !$exited ) {
 }
 Developer::Dashboard::GoRoutine::wait_process($pid);
 
+# The bounding shape, pinned deliberately: the bound is per make
+# invocation, the way the npm and Python steps are bound (the Python
+# step bounds its two streaming calls separately). A make that is
+# slow but legitimate - about three quarters of the timeout on every
+# invocation, exiting 0 each time - must complete the whole chain:
+# default, test, install and clean each get their own bound, so the
+# chain may take several timeouts end to end. A single deadline for
+# the whole chain would cut this install partway and is not the
+# contract. On the hang path the shapes never diverge: the first
+# timed-out invocation already fails the step.
+_stub( 'make',
+    "#!/bin/sh\necho ran >> make-runs.log\nsleep 1.5\nexit 0\n",
+    "\@echo off\necho ran >> make-runs.log\nping -n 2 127.0.0.1 >nul\nexit /b 0\n" );
+{
+    my $result = $manager->install( 'file://' . $repo );
+    ok( !$result->{error}, 'a slow make under the bound on every invocation still installs: the bound is per invocation, not one deadline for the chain' )
+      or diag $result->{error};
+    my $log = File::Spec->catfile( $paths->skills_root, 'make-timeout-skill', 'make-runs.log' );
+    my @runs;
+    if ( open my $fh, '<', $log ) {
+        @runs = <$fh>;
+        close $fh;
+    }
+    is( scalar @runs, 4, 'all four make invocations ran under their own bounds' );
+}
+
 ok( $exited, 'a make child that never closes its pipes cannot hold the install open: the install returns within 45 seconds' );
 
 my ( $kind, $detail ) = ( undef, '' );
@@ -245,13 +271,17 @@ dependency step and the streaming command runner).
 A hanging make (a stub that sleeps with its pipes open) must make the
 install return a timeout error within the test deadline; a make that
 exits at once must still install the skill cleanly under the same
-timeout setting.
+timeout setting; and a slow make that stays under the bound on every
+invocation must complete all four invocations, because the bound is
+per invocation - the shape the npm and Python steps use - not a
+single deadline for the whole Makefile chain.
 
 =head1 EXPECTED STATE
 
 On code where the Makefile step is unbounded, the hanging-make block
 fails at its 45 second deadline (the helper is terminated) and the
-control block passes. Once the Makefile step observes the skill
-install timeout, every test in this file passes on every platform.
+control and slow-make blocks pass. Once the Makefile step observes
+the skill install timeout per invocation, every test in this file
+passes on every platform.
 
 =cut
