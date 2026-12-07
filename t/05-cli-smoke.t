@@ -4468,6 +4468,32 @@ sub _gate_lines {
     like( $source, qr/hooks\/.*deepest.*first/is,     'AC-9: bin/d2 POD states the deepest-first run order' );
     like( $source, qr/\[\[STOP\]\].*exit(?:s)? (?:non-zero|1)/is, 'AC-9: bin/d2 POD states the main-gate stop contract' );
 }
+
+# The build 655 finding (third sighting: builds 371 and 647 before it):
+# _run returns the command's stdout and stderr merged, and every
+# json_decode call site in this file parses that merged string, so any
+# warning a command writes to stderr corrupts the parse. Build 655
+# stopped at the d2 stop -o json assertion on the Windows x64 leg when
+# the folder-locking degrade warning (PathRegistry _apply_dir_mode_
+# degrading, R566: a warn on stderr by design) fired during the stop.
+# This pin reproduces the mechanism deterministically on any leg: a
+# command that prints its JSON on stdout and warns on stderr, run
+# through the same helper the d2 JSON assertions use, must still
+# parse. The warning text below is the incident's own shape as the
+# fixture; the demand is on the merge, not on any particular text.
+{
+    my $pin_home   = tempdir( CLEANUP => 1 );
+    my $pin_script = File::Spec->catfile( $pin_home, 'warn-and-json.pl' );
+    open my $pin_fh, '>', $pin_script or die $!;
+    print {$pin_fh} "print qq({\"stopped\":true});\n"
+      . "warn qq(Warning: folder could not be locked to owner-only: pin\\n);\n";
+    close $pin_fh;
+    my $pin_raw    = _run_in_home( $pin_home, "'$perl' '$pin_script'" );
+    my $pin_parsed = eval { json_decode($pin_raw) };
+    ok( $pin_parsed && $pin_parsed->{stopped},
+        'a JSON command whose stderr carries a warning still parses through the t/05 run helper' )
+      or diag 'parse died: ' . $@ . 'merged output was: ' . $pin_raw;
+}
 done_testing;
 
 sub _write_zip_entries {
