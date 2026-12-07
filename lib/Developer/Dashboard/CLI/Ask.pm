@@ -1401,7 +1401,7 @@ protected-route authorization, and forwards work into the web-app service.
 =item C<Developer::Dashboard::Web::Server>
 
 PSGI web server wrapper for the Dancer2 app, defaulting to bind
-C<0.0.0.0:7890>.
+C<127.0.0.1:7890>; an explicit host is honoured when one is given.
 
 =item C<Developer::Dashboard::UpdateManager>
 
