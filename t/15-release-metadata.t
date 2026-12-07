@@ -461,11 +461,14 @@ for my $uri_module (qw(URI URI::Escape)) {
 # the 4.04 floor. libnet is declared explicitly at 3.17 because it otherwise
 # arrives only transitively, through the LWP chain at 3.15, below the 3.17
 # fix for CVE-2026-40558 (Net::FTP PASV steering) - an undeclared dependency
-# carries no floor at all. The loop above would pass just as happily if
+# carries no floor at all. Starman is held at 0.4019, the fixed version for
+# the four October Starman CVEs; it joins this block because the security
+# table in t/108 lagged the install floors at 0.4018 (finding E1), the same
+# drift shape as the Plack gate. The loop above would pass just as happily if
 # these floors were lowered in this table and every manifest together, so
 # the table values themselves are held at or above the fixed releases here,
 # in the DD-789 shape.
-for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ] ) {
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ], [ 'Starman', '0.4019' ] ) {
     my ( $module, $fixed ) = @$secured_module;
     my $declared = $runtime_prereq_minimum{$module};
     ok(
