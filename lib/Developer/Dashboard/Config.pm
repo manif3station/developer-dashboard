@@ -1058,7 +1058,7 @@ sub web_settings {
     my $ssl_validity_days = _normalize_ssl_validity_days( $web->{ssl_validity_days} );
 
     return {
-        host                  => $web->{host} || '0.0.0.0',
+        host                  => $web->{host} || '127.0.0.1',
         port                  => defined $web->{port} && $web->{port} =~ /^\d+$/ ? $web->{port} + 0 : 7890,
         workers               => defined $web->{workers} && $web->{workers} =~ /^\d+$/ && $web->{workers} > 0 ? $web->{workers} + 0 : 1,
         ssl                   => $web->{ssl} ? 1 : 0,
