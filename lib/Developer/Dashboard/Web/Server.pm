@@ -36,7 +36,7 @@ our %SSL_PREVIOUS_SIGNAL;
 sub new {
     my ( $class, %args ) = @_;
     my $app     = $args{app}  || die 'Missing web app';
-    my $host    = defined $args{host} ? $args{host} : '0.0.0.0';
+    my $host    = defined $args{host} ? $args{host} : '127.0.0.1';
     my $port    = defined $args{port} ? $args{port} : 7890;
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl     = defined $args{ssl} ? $args{ssl} ? 1 : 0 : 0;
