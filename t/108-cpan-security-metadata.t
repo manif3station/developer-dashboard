@@ -50,9 +50,10 @@ my %secure_minimum = (
     'HTTP::Tiny'             => '0.096',
     'IO::Compress::Gzip'     => '2.220',
     'IO::Uncompress::Gunzip' => '2.220',
-    'JSON::XS'               => '4.04',
+    'JSON::XS'               => '4.05',
     'LWP::Protocol::https'   => '6.07',
     'LWP::UserAgent'         => '6.83',
+    'libnet'                 => '3.17',
     'Plack'                  => '1.0057',
     'Pod::Text'              => '6.1.1',
     'Socket'                 => '2.041',
@@ -91,10 +92,13 @@ for my $module ( sort keys %secure_minimum ) {
 # happily if this table and every manifest were lowered together. These
 # assertions hold the table values themselves at or above the fixed releases
 # the baseline security scan ruled on - Plack 1.0057 (1.0056 was never
-# indexed, so it cannot deliver the CVE-2026-115825 fix) and Dancer2 2.3.0
-# (the release carrying the YAML and JSON serializer security fixes) - in
-# the shape t/15 uses for its DD-789 floors.
-for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ] ) {
+# indexed, so it cannot deliver the CVE-2026-115825 fix), Dancer2 2.3.0
+# (the release carrying the YAML and JSON serializer security fixes),
+# JSON::XS 4.05 (seven advisories, including a heap out-of-bounds write in
+# the JSON engine) and libnet 3.17 (declared explicitly because it otherwise
+# arrives only transitively at 3.15, below the CVE-2026-40558 Net::FTP PASV
+# fix) - in the shape t/15 uses for its DD-789 floors.
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ] ) {
     my ( $module, $fixed ) = @$secured_module;
     my $declared = $secure_minimum{$module};
     ok(
