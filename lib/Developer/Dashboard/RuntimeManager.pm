@@ -4745,6 +4745,17 @@ managed processes correctly. Cron loops are monitored by their scheduler
 heartbeat rather than the age of the last scheduled job execution, so a valid
 quiet period does not trigger repeated restart warnings.
 
+One discovery limitation rides on the web host default. C<running_web>
+reports a discovered web process from its recorded state or its process
+title; where neither carries a host - a process found by scanning, with no
+parseable title and no host in its state - the process is reported at the
+default host, C<127.0.0.1>. An operator who explicitly configured a
+non-default host, such as C<0.0.0.0>, and whose running listener is discovered
+by that scan-fallback path will therefore see it reported as C<127.0.0.1>, and
+the check that decides whether the running service already satisfies a start
+request may fail to recognise it, starting a second listener on the same port
+instead of reusing the one already running.
+
 =head1 METHODS
 
 =head2 new, start_web, serve_ssl_backend_foreground, running_web, stop_web, start_collectors, serve_all, stop_collectors, stop_all, restart_all, web_state, web_log
