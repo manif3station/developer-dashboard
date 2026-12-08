@@ -74,6 +74,21 @@ my @SITES = (
     },
 );
 
+# Checkout-only gate, in the shape the sibling metadata
+# files use: the live guidance sites include files a release
+# tarball does not ship (the audit script and the gate map),
+# so where any site or module form is absent this file skips
+# with its reason instead of dying on the first missing read.
+my @ABSENT = grep { !-f File::Spec->catfile( $root, $_ ) } (
+    ( map { $_->{file} } @SITES ),
+    File::Spec->catfile( 't', 'lib', 'Local', 'CoverageGate.pm' ),
+    File::Spec->catfile( 't', 'lib', 'Local', 'DeclaredChainAudit.pm' ),
+);
+plan skip_all =>
+    'checkout-only live-guidance gate; a site it reads is absent in this tree: '
+    . join( ', ', @ABSENT )
+    if @ABSENT;
+
 sub _read {
     my ($rel) = @_;
     my $path = File::Spec->catfile( $root, $rel );
