@@ -4,9 +4,11 @@ use warnings;
 use Capture::Tiny qw(capture);
 use File::Spec;
 use FindBin;
+use lib File::Spec->catdir( $FindBin::Bin, 'lib' );
+use Local::Problem48::InlineHtmlEscapeBenchmark ();
 use Test::More;
 
-my $script = File::Spec->catfile( $FindBin::Bin, '..', 'script', 'problem48-inline-html-escape-benchmark' );
+my $script = \&Local::Problem48::InlineHtmlEscapeBenchmark::run;
 my $dashboard_modules_available = eval {
     require Developer::Dashboard::HtmlEscape;
     require Developer::Dashboard::Web::App;
@@ -57,7 +59,12 @@ done_testing;
 sub _run {
     my (@arguments) = @_;
     my ( $stdout, $stderr, $exit ) = capture {
-        system $^X, $script, @arguments;
+        my $rc = eval { $script->(@arguments) };
+        if ( !defined $rc ) {
+            print STDERR $@;
+            $rc = 255;
+        }
+        return $rc;
     };
     return ( $stdout, $stderr, $exit );
 }

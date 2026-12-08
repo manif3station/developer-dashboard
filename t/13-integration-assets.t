@@ -382,7 +382,14 @@ if ($has_integration_assets) {
     unlike( $dockur, qr/Developer-Dashboard-\d+\.\d+\.tar\.gz/, 'Dockur timeout E2E driver avoids hard-coded release tarball versions' );
 }
 else {
-    ok( -d 'integration', 'release tarball keeps integration assets for shipped install-time verification' );
+    # The release tarball excludes integration/ and doc/ by design (the
+    # R437 slimming, item 28), so a tree without integration assets is
+    # the shipped shape and there is nothing further to assert here.
+    # This branch used to assert the tarball KEEPS those trees; that
+    # expectation predates the slimming and contradicted it, failing on
+    # every CPAN tester run.
+    ok( !-d 'integration', 'release tarball excludes integration assets by design' );
+    ok( !-d 'doc', 'release tarball excludes the doc tree by design' );
 }
 
 if ( -f 'dist.ini' ) {
