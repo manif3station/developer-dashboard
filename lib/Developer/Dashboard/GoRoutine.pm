@@ -2425,6 +2425,17 @@ Inside a routine, Perl C<exit> is scoped to that routine: it unwinds
 the routine instead of ending the process. C<exit> in the main
 interpreter keeps its normal meaning.
 
+What a routine captures crosses with it, on the same terms as
+anything sent. Plain values cross as copies, in the transport
+codec's closed set, and a capture is a copy, not the variable
+itself: what the routine changes stays inside the routine, and
+results come back through a channel. A captured handle crosses under
+the handle contract, by the same path a sent handle travels: it
+arrives in its true mode, its position synchronised at the crossing,
+and a handle that cannot cross in its true mode is refused by name
+when the captured handle is used to cross, with nothing crossing in
+its place.
+
 =head2 go triggers and call forms
 
 Both call forms take the same trigger options. The options are keys
