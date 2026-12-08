@@ -1,3 +1,11 @@
+6.38  2026-12-08
+
+  - Fix the 6.37 install failure: the dependency floor is
+    declared through Net::Cmd instead of the libnet distribution
+    name, and the scanner-harvested R483ExtraModule is skipped
+    under [AutoPrereqs], so cpanm installs the distribution
+    cleanly (PR #187).
+
 6.37  2026-12-08
 
   - Add the GoRoutine concurrency family: a pure C engine under
