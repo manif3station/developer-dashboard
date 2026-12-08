@@ -1915,6 +1915,31 @@ sub _apply_dir_mode_degrading {
     return $path;
 }
 
+# _apply_file_mode_degrading($path, $mode)
+# The file-securing counterpart of _apply_dir_mode_degrading (Task 3):
+# the R566 degrade covered directories, but the file path never got
+# the wrapper, so on a real Windows machine whose ACL call fails -
+# the icacls 13312 shape in the 6.38 CPAN Testers reports - securing
+# a file died fail-closed and killed init at its config and state
+# writes. Here the failure degrades the same way: a loud warning
+# naming the file, and securing carries on. The setter's own
+# fail-closed death stands untouched for direct callers; only the
+# securing paths degrade, and only on the Windows branch - a POSIX
+# chmod failure still dies, exactly as before.
+# Input: file path string and target permission mode integer.
+# Output: file path string.
+sub _apply_file_mode_degrading {
+    my ( $self, $path, $mode ) = @_;
+    _load_platform_helpers();
+    my $ok = eval { $self->_apply_file_mode( $path, $mode ); 1 };
+    return $path if $ok;
+    my $error = $@;
+    die $error if !is_real_windows();
+    chomp $error;
+    warn "Warning: file could not be locked to owner-only: $path ($error)\n";
+    return $path;
+}
+
 # secure_dir_permissions($dir)
 # Tightens one runtime directory chain to owner-only mode, skipping chmod
 # syscalls when each directory already has the required mode.
@@ -1973,7 +1998,7 @@ sub secure_file_permissions {
     return $file if !$self->is_runtime_layer_path($file) && !$self->_is_state_path($file);
     return $file if !-e $file;
     my $mode = $args{executable} ? 0700 : 0600;
-    return $self->_apply_file_mode( $file, $mode );
+    return $self->_apply_file_mode_degrading( $file, $mode );
 }
 
 # secure_path_permissions($path, %args)
@@ -1989,9 +2014,9 @@ sub secure_file_permissions {
 sub secure_path_permissions {
     my ( $self, $path, %args ) = @_;
     return $path if !defined $path || $path eq '' || !-e $path;
-    return $self->_apply_dir_mode($path) if -d $path;
+    return $self->_apply_dir_mode_degrading($path) if -d $path;
     my $mode = $args{executable} ? 0700 : 0600;
-    return $self->_apply_file_mode( $path, $mode );
+    return $self->_apply_file_mode_degrading( $path, $mode );
 }
 
 # atomic_write_secure($tmp, $file, $content, %opts)
@@ -2050,7 +2075,7 @@ sub atomic_write_secure {
 # Output: staging file path string.
 sub _chmod_pending {
     my ( $self, $tmp, $mode ) = @_;
-    return $self->_apply_file_mode( $tmp, $mode );
+    return $self->_apply_file_mode_degrading( $tmp, $mode );
 }
 
 # _is_state_path($path)
@@ -2399,6 +2424,20 @@ user, inheritance disabled) and the check reads the DACL back through icacls.
 Each accepts a path string (secure_file_permissions() and
 secure_path_permissions() take an optional C<executable> boolean) and returns
 that same path on success.
+
+On a real Windows machine the owner-only lock can itself fail: icacls
+exits 13312, "No mapping between account names and security IDs was
+done", on machines whose accounts it cannot resolve. Where the lock
+can be set it is applied as described above, with no warning. Where
+it cannot, securing does not die: every securing path -
+secure_dir_permissions(), secure_file_permissions(),
+secure_path_permissions() on both its file and directory branches,
+and atomic_write_secure() through the staging file it secures before
+its rename - completes with a loud warning naming the path, so
+C<d2 init> completes and its config and state files land. The
+underlying ACL setter still dies when called directly; the degrade
+belongs to the securing paths, and only on Windows - a POSIX chmod
+failure still dies.
 
 =head2 validated_path_segments
 
