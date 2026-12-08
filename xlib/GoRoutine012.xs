@@ -277,18 +277,26 @@ _eng_any_wait(seen, timeout_ms)
     RETVAL
 
 # _eng_go(callback)
-# Stores the callback in the engine handoff scalar and clones the
-# interpreter onto a new engine thread, which runs the callback
-# there under _ev_invoke_callback. Returns 0 on success, -1 when
-# this perl has no interpreter threads.
+# Stores the callback in this call's own slot of the handoff pool
+# (under a fresh engine key), clones the interpreter onto a new
+# engine thread, which takes its own entry out of the clone's pool
+# and runs the callback there under _ev_invoke_callback. This
+# interpreter's pool entry is deleted as soon as eng_go returns:
+# the clone was made synchronously inside it and carries its own
+# copy. Returns 0 on success, -1 when this perl has no interpreter
+# threads.
 IV
 _eng_go(callback)
     SV *callback
   CODE:
     {
-        SV *slot = get_sv("Developer::Dashboard::GoRoutine::_ENG_CB", GV_ADD);
-        sv_setsv(slot, callback);
-        RETVAL = eng_go(aTHX);
+        unsigned long key = eng_handoff_next();
+        char keybuf[32];
+        HV *pool = get_hv("Developer::Dashboard::GoRoutine::_ENG_CB_POOL", GV_ADD);
+        snprintf(keybuf, sizeof(keybuf), "%lu", key);
+        hv_store(pool, keybuf, (I32)strlen(keybuf), newSVsv(callback), 0);
+        RETVAL = eng_go(aTHX, key);
+        hv_delete(pool, keybuf, (I32)strlen(keybuf), G_DISCARD);
     }
   OUTPUT:
     RETVAL

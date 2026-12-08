@@ -9,10 +9,12 @@ use Time::HiRes ();
 
 our $VERSION = '6.36';
 
-# Engine handoff state (see GoRoutineEngine.h): _ENG_CB carries the
-# callback into a freshly cloned interpreter, and _ENG_WORKER marks a
-# worker interpreter so pump() and wait_all() stay out of its way.
-our $_ENG_CB;
+# Engine handoff state (see GoRoutineEngine.h): %_ENG_CB_POOL
+# carries each go() call's callback into its freshly cloned
+# interpreter under that call's own engine key, and _ENG_WORKER
+# marks a worker interpreter so pump() and wait_all() stay out of
+# its way.
+our %_ENG_CB_POOL;
 our $_ENG_WORKER = 0;
 our $_AUTO_CHAN_ID = 0;
 
