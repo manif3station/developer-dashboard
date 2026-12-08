@@ -1,0 +1,1266 @@
+package Developer::Dashboard::WebSocket;
+
+use strict;
+use warnings;
+our $VERSION = '6.40';
+
+use Digest::SHA qw(sha1);
+use File::Spec;
+use IO::Select;
+use IO::Socket::INET;
+use MIME::Base64 qw(encode_base64);
+use Scalar::Util qw(refaddr);
+
+use Developer::Dashboard::Config;
+use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
+
+# Item 80: a WebSocket server built from the ground up. Transport is
+# Perl core sockets only (IO::Socket::INET), with the RFC 6455
+# handshake and framing implemented in this module. Concurrency is the
+# GoRoutine family only: the serving loop runs on one engine routine
+# started by go(), command producers are started with spawn(), fan-out
+# state crosses between the serving routine and the caller's
+# interpreter over named channels, shutdown is a context cancellation
+# drained by a waitgroup, and no other process or thread machinery is
+# touched anywhere in the module.
+
+use constant WS_GUID   => '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+use constant RECENT_LINES     => 50;
+use constant MAX_FRAME_PAYLOAD => 4_194_304;
+use constant MAX_OUT_BUFFER    => 1_048_576;
+
+my $NEXT_SERVER_ID = 0;
+
+# new(%args)
+# Builds a WebSocket server object. The server does not listen until
+# start() is called.
+# Input: paths (a PathRegistry for the dashboard home) and optional
+#        idle_seconds (how long an identity may sit with no listener
+#        before its producer is terminated; 30 when omitted, which is
+#        the production window - the constructor argument is the
+#        configuration seam the tests use).
+# Output: server object.
+sub new {
+    my ( $class, %args ) = @_;
+    my $paths = $args{paths} or die "WebSocket server needs a paths registry\n";
+    my $idle  = defined $args{idle_seconds} ? $args{idle_seconds} : 30;
+    die "idle_seconds must be a non-negative number\n"
+      if $idle !~ /\A\d+(?:\.\d+)?\z/;
+    my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
+    my $self = bless {
+        id           => $id,
+        paths        => $paths,
+        idle_seconds => $idle + 0,
+        running      => 0,
+        listener     => undef,
+        port         => undef,
+        host         => undef,
+        producer_map => {},
+        chan_registry => "ws:$id:registry",
+        ctx_root      => "ws:$id:ctx",
+        ctx_run       => "ws:$id:run",
+        generation    => 0,
+        wg            => "ws:$id:wg",
+    }, $class;
+    channel( slot => $self->{chan_registry}, 64 );
+    return $self;
+}
+
+# start()
+# Reads the web settings (host and websocket_port) through Config,
+# binds the listener, and starts the serving routine. A bind failure
+# dies here, synchronously, before anything is started.
+# Input: none.
+# Output: true value.
+sub start {
+    my ($self) = @_;
+    return 1 if $self->{running};
+    my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
+    my $settings = $config->web_settings;
+    my $host     = $settings->{host};
+    my $port     = $settings->{websocket_port};
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => $host,
+        LocalPort => $port,
+        Listen    => 32,
+        Proto     => 'tcp',
+        ReuseAddr => 1,
+    ) or die "Unable to bind the websocket listener on $host:$port: $!\n";
+    $self->{listener} = $listener;
+    $self->{host}     = $host;
+    $self->{port}     = $listener->sockport;
+    $self->{producer_map} = {};
+    $self->_drain_registry;
+    # A cancelled context keeps its cancelled state under its name
+    # in the engine, so each start generation gets a fresh run
+    # context name; a restarted server must not inherit the
+    # previous generation's cancellation.
+    $self->{generation}++;
+    $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
+    context( background  => $self->{ctx_root} );
+    context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
+    waitgroup( add => $self->{wg}, 1 );
+    my $cfg = {
+        paths        => $self->{paths},
+        host         => $host,
+        wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+        idle_seconds => $self->{idle_seconds},
+        listener_fd  => fileno($listener),
+        chan_registry => $self->{chan_registry},
+        ctx_run       => $self->{ctx_run},
+        wg            => $self->{wg},
+    };
+    $self->{running} = 1;
+    go sub { _serve($cfg) };
+    return 1;
+}
+
+# stop()
+# Cancels the serving routine's context, waits for the routine to
+# finish through the waitgroup, and closes the listener, so the
+# websocket port refuses connections once stop() returns.
+# Input: none.
+# Output: true value.
+sub stop {
+    my ($self) = @_;
+    return 1 if !$self->{running};
+    $self->{running} = 0;
+    context( cancel => $self->{ctx_run} );
+    waitgroup( wait => $self->{wg} );
+    if ( $self->{listener} ) {
+        close $self->{listener};
+        $self->{listener} = undef;
+    }
+    $self->{producer_map} = {};
+    return 1;
+}
+
+# port()
+# Input: none.
+# Output: the port the listener is bound to, or undef before start().
+sub port {
+    my ($self) = @_;
+    return $self->{port};
+}
+
+# producer_count($identity?)
+# Observability seam: with no argument, the number of live producers;
+# with a subscription string, 1 when a producer runs for that
+# subscription's identity and 0 otherwise. The serving routine
+# publishes a fresh registry snapshot over its channel on every
+# change; this method drains whatever snapshots are waiting and
+# answers from the newest.
+# Input: optional subscription string.
+# Output: integer count.
+sub producer_count {
+    my ( $self, $identity ) = @_;
+    $self->_drain_registry if $self->{running};
+    if ( defined $identity ) {
+        my ( $parsed, undef ) = _parse_subscription($identity);
+        return 0 if !$parsed;
+        return $self->{producer_map}{ $parsed->{identity} } ? 1 : 0;
+    }
+    return scalar keys %{ $self->{producer_map} };
+}
+
+# _drain_registry()
+# Takes every waiting registry snapshot from the serving routine and
+# keeps the newest as this object's producer map.
+# Input: none.
+# Output: nothing.
+sub _drain_registry {
+    my ($self) = @_;
+    while (1) {
+        my $snapshot;
+        my $which = choose(
+            { receive => $self->{chan_registry}, into => \$snapshot },
+            { default => 1 },
+        );
+        last if $which < 0;
+        $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
+    }
+    return;
+}
+
+# _parse_subscription($raw)
+# Parses one subscription string into its identity and parts, or
+# returns the named refusal for it. Pure: used by the serving routine
+# to route subscriptions and by producer_count() to canonicalise the
+# identity a caller asks about (the cmd short form and the explicit
+# form with the name equal to the command canonicalise identically).
+# Input: raw subscription string.
+# Output: (hash reference, undef) or (undef, refusal string).
+sub _parse_subscription {
+    my ($raw) = @_;
+    return ( undef, 'Subscription refused: malformed subscription (expected a ws: subscription)' )
+      if !defined $raw || $raw !~ /\Aws:/;
+    if ( $raw =~ /\Aws:collector:(.*)\z/s ) {
+        my $rest = $1;
+        return ( undef, 'Subscription refused: collector subscriptions take no arguments' )
+          if $rest =~ /\?/;
+        return ( undef, 'Subscription refused: malformed subscription (a collector subscription needs a collector name)' )
+          if $rest eq '';
+        return ( { kind => 'collector', name => $rest, identity => "ws:collector:$rest" }, undef );
+    }
+    if ( $raw =~ /\Aws:cmd\@(.*)\z/s ) {
+        my ( $command, $args ) = split /\?/, $1, 2;
+        return ( undef, 'Subscription refused: malformed subscription (a cmd subscription needs a command)' )
+          if $command eq '';
+        return (
+            {
+                kind     => 'cmd',
+                name     => $command,
+                command  => $command,
+                args     => $args,
+                identity => _cmd_identity( $command, $command, $args ),
+            },
+            undef
+        );
+    }
+    if ( $raw =~ /\Aws:cmd:([^:]+):(.*)\z/s ) {
+        my ( $name, $rest ) = ( $1, $2 );
+        my ( $command, $args ) = split /\?/, $rest, 2;
+        return ( undef, 'Subscription refused: malformed subscription (a cmd subscription needs a command)' )
+          if $command eq '';
+        return (
+            {
+                kind     => 'cmd',
+                name     => $name,
+                command  => $command,
+                args     => $args,
+                identity => _cmd_identity( $name, $command, $args ),
+            },
+            undef
+        );
+    }
+    return ( undef, 'Subscription refused: malformed subscription (a cmd subscription needs a name and a command)' )
+      if $raw =~ /\Aws:cmd:/;
+    if ( $raw =~ /\Aws:([a-z][a-z0-9]*):/ ) {
+        return ( undef, "Subscription refused: unknown subscription kind '$1'" );
+    }
+    return ( undef, 'Subscription refused: malformed subscription' );
+}
+
+# _cmd_identity($name, $command, $args)
+# The canonical identity string for a command subscription.
+# Input: name, dotted command, and the arguments string or undef.
+# Output: identity string.
+sub _cmd_identity {
+    my ( $name, $command, $args ) = @_;
+    my $identity = "ws:cmd:$name:$command";
+    $identity .= "?$args" if defined $args;
+    return $identity;
+}
+
+# ---------------------------------------------------------------------
+# The serving routine. Everything below runs on the GoRoutine engine
+# thread start() launches, in that thread's own interpreter: it builds
+# its own Collector, SessionStore and SkillDispatcher against the
+# paths it was handed, and it owns the listener duplicate, every
+# client socket and every producer. The only traffic back to the
+# caller's interpreter is the registry snapshot channel.
+# ---------------------------------------------------------------------
+
+# _serve($cfg)
+# The go() callback: runs the serving loop until the run context is
+# cancelled, then releases everything and marks the waitgroup done,
+# whatever happened inside.
+# Input: configuration hash reference from start().
+# Output: nothing.
+sub _serve {
+    my ($cfg) = @_;
+    my $finished = eval { _serve_loop($cfg); 1 };
+    waitgroup( done => $cfg->{wg} );
+    return;
+}
+
+# _serve_loop($cfg)
+# The event loop: accepts connections, performs handshakes, parses
+# frames, routes subscriptions, polls producers and reaps idle
+# identities, in short select slices so the run context is
+# serviced between slices.
+# Input: configuration hash reference.
+# Output: nothing.
+sub _serve_loop {
+    my ($cfg) = @_;
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::SkillDispatcher;
+    require File::Temp;
+
+    my $paths       = $cfg->{paths};
+    my $collectors  = Developer::Dashboard::Collector->new( paths => $paths );
+    my $sessions    = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $dispatcher  = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
+    my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
+      or die "Unable to adopt the websocket listener: $!\n";
+    $listener->blocking(0);
+
+    my $state = {
+        listener  => $listener,
+        clients   => {},    # fd => client record
+        producers => {},    # identity => producer record
+        dirty     => 1,     # registry snapshot owes publishing
+    };
+
+    while (1) {
+        last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+
+        my ( $readers, $writers ) = _select_sets($state);
+        my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
+        for my $sock ( @{ $ready_r || [] } ) {
+            if ( $sock == $listener ) {
+                _accept_clients( $cfg, $state );
+            }
+            else {
+                _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
+            }
+        }
+        for my $sock ( @{ $ready_w || [] } ) {
+            my $client = $state->{clients}{ fileno $sock } or next;
+            _flush_client( $state, $client );
+        }
+        _tick_producers( $cfg, $state, $collectors );
+        _reap_idle( $cfg, $state );
+        if ( $state->{dirty} ) {
+            _publish_registry( $cfg, $state );
+            $state->{dirty} = 0;
+        }
+    }
+
+    # Shutdown: close every client, terminate every command producer,
+    # release the listener duplicate, and publish the empty registry.
+    for my $producer ( values %{ $state->{producers} } ) {
+        _terminate_command($producer) if $producer->{kind} eq 'cmd' && $producer->{pid};
+        _close_producer_files($producer);
+    }
+    for my $client ( values %{ $state->{clients} } ) {
+        close $client->{sock};
+    }
+    close $listener;
+    $state->{producers} = {};
+    _publish_registry( $cfg, $state );
+    return;
+}
+
+# _select_sets($state)
+# Builds the read and write select sets for one loop slice: the
+# listener and every client for reading, and every client with a
+# pending out-buffer for writing.
+# Input: serving state.
+# Output: (IO::Select for reading, IO::Select for writing).
+sub _select_sets {
+    my ($state) = @_;
+    my $readers = IO::Select->new( $state->{listener} );
+    my $writers = IO::Select->new;
+    for my $client ( values %{ $state->{clients} } ) {
+        $readers->add( $client->{sock} );
+        $writers->add( $client->{sock} ) if length $client->{out};
+    }
+    return ( $readers, $writers );
+}
+
+# _accept_clients($cfg, $state)
+# Accepts every pending connection on the listener and registers it
+# in the handshake state.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _accept_clients {
+    my ( $cfg, $state ) = @_;
+    while ( my $sock = $state->{listener}->accept ) {
+        $sock->blocking(0);
+        my $peer = $sock->peerhost;
+        $state->{clients}{ fileno $sock } = {
+            sock        => $sock,
+            phase       => 'handshake',
+            in          => '',
+            out         => '',
+            cookie      => undef,
+            peer        => $peer,
+            frag_opcode => undef,
+            frag_data   => '',
+            subs        => {},
+        };
+    }
+    return;
+}
+
+# _read_client($cfg, $state, $sock, $collectors, $sessions, $dispatcher)
+# Reads what one readable client socket offers and advances its
+# state: handshake bytes until the header terminator, then frames.
+# A read of zero bytes (or an error) drops the client.
+# Input: configuration, serving state, the readable socket, and the
+#        worker-side Collector, SessionStore and SkillDispatcher.
+# Output: nothing.
+sub _read_client {
+    my ( $cfg, $state, $sock, $collectors, $sessions, $dispatcher ) = @_;
+    my $fd     = fileno $sock;
+    my $client = $state->{clients}{$fd} or return;
+    my $chunk  = '';
+    my $n      = sysread( $sock, $chunk, 16_384 );
+    if ( !defined $n || $n == 0 ) {
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    $client->{in} .= $chunk;
+    if ( $client->{phase} eq 'handshake' ) {
+        return if index( $client->{in}, "\r\n\r\n" ) < 0;
+        _answer_handshake( $state, $client );
+        return if !$state->{clients}{$fd} || $client->{phase} ne 'open';
+        return if !length $client->{in};
+    }
+    _consume_frames( $cfg, $state, $client, $collectors, $sessions, $dispatcher );
+    return;
+}
+
+# _answer_handshake($state, $client)
+# Answers one complete upgrade request: a 101 with the RFC 6455
+# accept value when the request is a websocket upgrade carrying a
+# key, and a plain 400 otherwise. The session cookie is remembered
+# for the subscription gate.
+# Input: serving state and the client record (its in-buffer holds
+#        the request head; any bytes past the head stay buffered as
+#        frame bytes).
+# Output: nothing.
+sub _answer_handshake {
+    my ( $state, $client ) = @_;
+    my $end = index( $client->{in}, "\r\n\r\n" );
+    my $head = substr( $client->{in}, 0, $end );
+    $client->{in} = substr( $client->{in}, $end + 4 );
+    my %headers;
+    for my $line ( split /\r\n/, $head ) {
+        my ( $name, $value ) = split /:\s*/, $line, 2;
+        $headers{ lc $name } = $value if defined $name && defined $value;
+    }
+    $client->{cookie} = $headers{cookie};
+    my $key = $headers{'sec-websocket-key'};
+    my $upgrade = lc( $headers{upgrade} // '' );
+    if ( !defined $key || $key eq '' || $upgrade !~ /websocket/ ) {
+        $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+        _flush_client( $state, $client );
+        close $client->{sock};
+        delete $state->{clients}{ fileno $client->{sock} };
+        return;
+    }
+    my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
+    $client->{out} .=
+        "HTTP/1.1 101 Switching Protocols\r\n"
+      . "Upgrade: websocket\r\n"
+      . "Connection: Upgrade\r\n"
+      . "Sec-WebSocket-Accept: $accept\r\n\r\n";
+    $client->{phase} = 'open';
+    _flush_client( $state, $client );
+    return;
+}
+
+# _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
+# Parses and acts on every complete frame in the client's in-buffer:
+# text and binary messages go to the subscription router, a close is
+# answered with a close and drops the client, a ping is answered
+# with a pong. Fragmented messages are accumulated until their
+# final fragment.
+# Input: configuration, serving state, client record, and the
+#        worker-side helpers.
+# Output: nothing.
+sub _consume_frames {
+    my ( $cfg, $state, $client, $collectors, $sessions, $dispatcher ) = @_;
+    while (1) {
+        my ( $consumed, $fin, $opcode, $payload ) = _parse_frame( $client->{in} );
+        last if !defined $consumed;
+        if ( $consumed < 0 ) {    # a frame beyond the payload cap
+            _drop_client( $cfg, $state, $client );
+            return;
+        }
+        substr( $client->{in}, 0, $consumed ) = '';
+        if ( $opcode == 8 ) {     # close
+            _queue_frame( $client, 8, '' );
+            _flush_client( $state, $client );
+            _drop_client( $cfg, $state, $client );
+            return;
+        }
+        if ( $opcode == 9 ) {     # ping
+            _queue_frame( $client, 10, $payload );
+            next;
+        }
+        next if $opcode == 10;    # pong: nothing to do
+        if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
+            if ( $opcode != 0 ) {
+                $client->{frag_opcode} = $opcode;
+                $client->{frag_data}   = '';
+            }
+            $client->{frag_data} .= $payload;
+            next if !$fin;
+            my $message = $client->{frag_data};
+            $client->{frag_opcode} = undef;
+            $client->{frag_data}   = '';
+            _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
+            return if !$state->{clients}{ fileno $client->{sock} };
+        }
+    }
+    return;
+}
+
+# _parse_frame($buffer)
+# Parses one RFC 6455 frame from the head of the buffer.
+# Input: the client's in-buffer.
+# Output: an empty list when the frame is incomplete; (-1) when the
+#         declared payload exceeds the cap; otherwise (bytes
+#         consumed, fin flag, opcode, unmasked payload).
+sub _parse_frame {
+    my ($buffer) = @_;
+    return if length $buffer < 2;
+    my ( $b1, $b2 ) = unpack 'CC', substr( $buffer, 0, 2 );
+    my $fin     = $b1 & 0x80 ? 1 : 0;
+    my $opcode  = $b1 & 0x0F;
+    my $masked  = $b2 & 0x80 ? 1 : 0;
+    my $length  = $b2 & 0x7F;
+    my $offset  = 2;
+    if ( $length == 126 ) {
+        return if length $buffer < $offset + 2;
+        $length = unpack 'n', substr( $buffer, $offset, 2 );
+        $offset += 2;
+    }
+    elsif ( $length == 127 ) {
+        return if length $buffer < $offset + 8;
+        my ( $hi, $lo ) = unpack 'NN', substr( $buffer, $offset, 8 );
+        return -1 if $hi;
+        $length = $lo;
+        $offset += 8;
+    }
+    return -1 if $length > MAX_FRAME_PAYLOAD;
+    my $mask = '';
+    if ($masked) {
+        return if length $buffer < $offset + 4;
+        $mask = substr( $buffer, $offset, 4 );
+        $offset += 4;
+    }
+    return if length $buffer < $offset + $length;
+    my $payload = $length ? substr( $buffer, $offset, $length ) : '';
+    if ($masked) {
+        my $plain = '';
+        $plain .= chr( ord( substr( $payload, $_, 1 ) ) ^ ord( substr( $mask, $_ % 4, 1 ) ) )
+          for 0 .. $length - 1;
+        $payload = $plain;
+    }
+    return ( $offset + $length, $fin, $opcode, $payload );
+}
+
+# _frame_bytes($opcode, $payload)
+# Serialises one server frame (FIN set, unmasked, with the RFC 6455
+# length forms).
+# Input: opcode and payload string.
+# Output: the frame bytes.
+sub _frame_bytes {
+    my ( $opcode, $payload ) = @_;
+    my $length = length $payload;
+    my $head   = chr( 0x80 | $opcode );
+    if ( $length < 126 ) {
+        $head .= chr($length);
+    }
+    elsif ( $length < 65_536 ) {
+        $head .= chr(126) . pack( 'n', $length );
+    }
+    else {
+        $head .= chr(127) . pack( 'NN', 0, $length );
+    }
+    return $head . $payload;
+}
+
+# _queue_frame($client, $opcode, $payload)
+# Appends one frame to the client's out-buffer and tries to flush
+# it straight away. A client whose buffer grows past the cap is
+# dropped by the caller-visible flag: the buffer stops growing and
+# the next flush attempt closes the socket (handled in _flush_client
+# through the overflow marker).
+# Input: client record, opcode, payload.
+# Output: nothing.
+sub _queue_frame {
+    my ( $client, $opcode, $payload ) = @_;
+    return if $client->{overflow};
+    $client->{out} .= _frame_bytes( $opcode, $payload );
+    $client->{overflow} = 1 if length $client->{out} > MAX_OUT_BUFFER;
+    return;
+}
+
+# _queue_text($client, $text)
+# Queues one text frame.
+# Input: client record and payload text.
+# Output: nothing.
+sub _queue_text {
+    my ( $client, $text ) = @_;
+    _queue_frame( $client, 1, $text );
+    return;
+}
+
+# _flush_client($state, $client)
+# Writes as much of the client's out-buffer as the socket takes.
+# Input: serving state and client record.
+# Output: nothing.
+sub _flush_client {
+    my ( $state, $client ) = @_;
+    return if !length $client->{out};
+    my $written = syswrite( $client->{sock}, $client->{out} );
+    if ( !defined $written ) {
+        $client->{out} = '' if $client->{overflow};
+        return;
+    }
+    substr( $client->{out}, 0, $written ) = '';
+    return;
+}
+
+# _drop_client($cfg, $state, $client)
+# Removes one client everywhere: from every producer it subscribed
+# to (stamping the idle clock on any producer it leaves empty) and
+# from the client table, and closes its socket.
+# Input: configuration, serving state, client record.
+# Output: nothing.
+sub _drop_client {
+    my ( $cfg, $state, $client ) = @_;
+    my $fd = fileno $client->{sock};
+    return if !$state->{clients}{$fd};
+    delete $state->{clients}{$fd};
+    for my $identity ( keys %{ $client->{subs} } ) {
+        my $producer = $state->{producers}{$identity} or next;
+        delete $producer->{subscribers}{$fd};
+        if ( !keys %{ $producer->{subscribers} } ) {
+            $producer->{last_empty_at} = time();
+        }
+    }
+    $client->{subs} = {};
+    close $client->{sock};
+    return;
+}
+
+# ---------------------------------------------------------------------
+# Subscriptions and producers. One producer per identity: a second
+# subscriber joins the live producer's stream and no second producer
+# starts. A collector producer tails the collector's combined log; a
+# command producer runs the dotted command once through spawn() with
+# its output redirected to a file the producer tails the same way.
+# ---------------------------------------------------------------------
+
+# _route_subscription($cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher)
+# Answers one subscription message: a named refusal frame for a
+# malformed subscription, a failed security gate, an unknown
+# collector or an unknown command; otherwise the client joins the
+# identity's producer (created on first subscription).
+# Input: configuration, serving state, client record, the raw
+#        subscription string, and the worker-side helpers.
+# Output: nothing.
+sub _route_subscription {
+    my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    my ( $parsed, $refusal ) = _parse_subscription($raw);
+    if ( !$parsed ) {
+        _queue_text( $client, $refusal );
+        _flush_client( $state, $client );
+        return;
+    }
+    if ( $cfg->{wide_open} ) {
+        my $session = $sessions->from_cookie(
+            $client->{cookie},
+            remote_addr => $client->{peer},
+        );
+        if ( !$session ) {
+            _queue_text( $client,
+                'Subscription refused: the helper login is required before any subscription is accepted under a 0.0.0.0 bind' );
+            _flush_client( $state, $client );
+            return;
+        }
+    }
+    my $identity = $parsed->{identity};
+    my $producer = $state->{producers}{$identity};
+    if ( !$producer ) {
+        if ( $parsed->{kind} eq 'collector' ) {
+            my $job = eval { $collectors->read_job( $parsed->{name} ) };
+            if ( !$job ) {
+                _queue_text( $client, "Subscription refused: unknown collector '$parsed->{name}'" );
+                _flush_client( $state, $client );
+                return;
+            }
+            $producer = _new_collector_producer( $cfg, $parsed );
+        }
+        else {
+            my ( $created, $error ) = _new_command_producer( $cfg, $parsed, $dispatcher );
+            if ( !$created ) {
+                _queue_text( $client, $error );
+                _flush_client( $state, $client );
+                return;
+            }
+            $producer = $created;
+        }
+        $state->{producers}{$identity} = $producer;
+        $state->{dirty} = 1;
+    }
+    my $fd = fileno $client->{sock};
+    $producer->{subscribers}{$fd} = $client;
+    $producer->{last_empty_at} = undef;
+    $client->{subs}{$identity} = 1;
+    if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
+        $producer->{fresh} = 0;
+        _queue_text( $client, $_ ) for @{ $producer->{recent} };
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
+# _new_collector_producer($cfg, $parsed)
+# Builds a collector producer over the collector's combined log,
+# primed with the recent-lines block a first subscriber is sent.
+# Input: configuration and the parsed subscription.
+# Output: producer record.
+sub _new_collector_producer {
+    my ( $cfg, $parsed ) = @_;
+    my $file = File::Spec->catfile(
+        $cfg->{paths}->collector_dir( $parsed->{name} ),
+        'combined',
+    );
+    my $producer = {
+        kind          => 'collector',
+        name          => $parsed->{name},
+        identity      => $parsed->{identity},
+        file          => $file,
+        subscribers   => {},
+        last_empty_at => undef,
+        running       => undef,
+        ended         => 0,
+        fresh         => 1,
+        recent        => [],
+        last_content  => undef,
+        last_stat     => undef,
+        state_checked_at => 0,
+    };
+    $producer->{recent} = _recent_block($producer);
+    return $producer;
+}
+
+# _new_command_producer($cfg, $parsed, $dispatcher)
+# Resolves the dotted command through the skill dispatcher and
+# starts it once through spawn(), its merged output redirected to a
+# fresh file the producer tails.
+# Input: configuration, the parsed subscription, and the dispatcher.
+# Output: (producer record, undef) or (undef, refusal string).
+sub _new_command_producer {
+    my ( $cfg, $parsed, $dispatcher ) = @_;
+    my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    my $path = $command ? $dispatcher->command_path( $skill, $command ) : undef;
+    return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
+      if !$path;
+    my @args = defined $parsed->{args} ? grep { $_ ne '' } split /\s+/, $parsed->{args} : ();
+    my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
+    my $file = $tmp->filename;
+    close $tmp;
+    # The spawned pid must BE the command's pid - the pid the stream
+    # names and the idle rule terminates - so the command runs inside
+    # one wrapper process, never behind a second exec'd parent. The
+    # wrapper merges the command's stderr into its stdout, so the
+    # stream carries both. A perl command (the skill CLI shape: a
+    # perl shebang) is run in-process with autoflush on, because a
+    # perl child writing to a file or pipe block-buffers its output
+    # and nothing would stream until it exited; running it in the
+    # wrapper with $| set makes its lines land as it prints them,
+    # and its $$ is the wrapper's pid. Any other command is exec'd,
+    # keeping the same pid.
+    my $wrapper = _is_perl_script($path)
+      ? 'open(STDERR, q{>&}, STDOUT) or exit 127; $| = 1;'
+      . ' my $script = shift @ARGV; $0 = $script; my $ok = do $script;'
+      . ' if ($@) { print STDERR $@; exit 255; }'
+      . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
+      . ' exit 0;'
+      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV';
+    my $pid = eval {
+        spawn(
+            [ $^X, '-e', $wrapper, $path, @args ],
+            {
+                stdin  => File::Spec->devnull(),
+                stdout => $file,
+                stderr => File::Spec->devnull(),
+            },
+        );
+    };
+    return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" )
+      if !$pid;
+    return (
+        {
+            kind          => 'cmd',
+            name          => $parsed->{name},
+            command       => $parsed->{command},
+            identity      => $parsed->{identity},
+            pid           => $pid,
+            file          => $file,
+            offset        => 0,
+            partial       => '',
+            subscribers   => {},
+            last_empty_at => undef,
+            terminating_at => undef,
+            killed        => 0,
+        },
+        undef
+    );
+}
+
+# _is_perl_script($path)
+# Whether a resolved command file is a perl script, read from its
+# shebang line.
+# Input: file path.
+# Output: true when the shebang names perl.
+sub _is_perl_script {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or return 0;
+    my $line = <$fh>;
+    close $fh;
+    return ( defined $line && $line =~ /^#!.*\bperl\b/ ) ? 1 : 0;
+}
+
+# _recent_block($producer)
+# The recent-lines block for a collector producer: the lines of the
+# combined file's current content (the latest run's output), capped
+# at the last RECENT_LINES lines. The content is remembered as the
+# last delivered content, so the follow poll only delivers a run
+# whose output actually differs.
+# Input: producer record.
+# Output: array reference of lines (no trailing newlines).
+sub _recent_block {
+    my ($producer) = @_;
+    my ( $content, $signature ) = _read_collector_content($producer);
+    return [] if !defined $content;
+    $producer->{last_content} = $content;
+    $producer->{last_stat}    = $signature;
+    my @lines = _content_lines($content);
+    splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
+    return \@lines;
+}
+
+# _read_collector_content($producer)
+# Reads a collector producer's combined file whole (it holds one
+# run's output, atomically replaced per run) with its stat signature.
+# Input: producer record.
+# Output: (content, "dev:inode:size:mtime" signature), or an empty
+#         list when the file is absent or unreadable.
+sub _read_collector_content {
+    my ($producer) = @_;
+    my $file = $producer->{file};
+    return if !-f $file;
+    my @stat = stat $file;
+    return if !@stat;
+    open my $fh, '<:raw', $file or return;
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return if !defined $content;
+    return ( $content, join( ':', @stat[ 0, 1, 7, 9 ] ) );
+}
+
+# _content_lines($content)
+# Splits file content into lines without their terminators; a
+# trailing partial segment (no newline yet) is held back by the
+# append poll, but a replaced run's output is complete by
+# construction, so only the empty segment after a final newline is
+# dropped here.
+# Input: content string.
+# Output: list of lines.
+sub _content_lines {
+    my ($content) = @_;
+    return if !defined $content || $content eq '';
+    my @lines = split /\n/, $content, -1;
+    pop @lines if @lines && $lines[-1] eq '';
+    for (@lines) { s/\r\z// }
+    return @lines;
+}
+
+# _poll_collector($producer)
+# The collector follow poll: the combined file is atomically
+# replaced on every run, so a run is new when the file's stat
+# signature moved and its content differs from the last delivered
+# content. A new run's lines are the whole new content's lines.
+# Input: producer record.
+# Output: list of lines (no trailing newlines).
+sub _poll_collector {
+    my ($producer) = @_;
+    my $file = $producer->{file};
+    return if !-f $file;
+    my @stat = stat $file;
+    return if !@stat;
+    my $signature = join( ':', @stat[ 0, 1, 7, 9 ] );
+    return if defined $producer->{last_stat} && $signature eq $producer->{last_stat};
+    my ( $content, $fresh_signature ) = _read_collector_content($producer);
+    return if !defined $content;
+    $producer->{last_stat} = $fresh_signature;
+    return if defined $producer->{last_content} && $content eq $producer->{last_content};
+    $producer->{last_content} = $content;
+    return _content_lines($content);
+}
+
+# _poll_tail($producer)
+# Reads every complete line appended to the producer's file since
+# the last poll. A file that shrank (rotated or recreated) restarts
+# from its beginning.
+# Input: producer record.
+# Output: list of lines (no trailing newlines).
+sub _poll_tail {
+    my ($producer) = @_;
+    my $file = $producer->{file};
+    return if !-f $file;
+    my $size = -s $file;
+    if ( $size < $producer->{offset} ) {
+        $producer->{offset}  = 0;
+        $producer->{partial} = '';
+    }
+    return if $size == $producer->{offset};
+    open my $fh, '<:raw', $file or return;
+    seek $fh, $producer->{offset}, 0;
+    local $/;
+    my $bytes = <$fh>;
+    close $fh;
+    return if !defined $bytes || $bytes eq '';
+    $producer->{offset} += length $bytes;
+    my $data = $producer->{partial} . $bytes;
+    my @lines = split /\n/, $data, -1;
+    $producer->{partial} = pop @lines;
+    for (@lines) { s/\r\z// }
+    return @lines;
+}
+
+# _broadcast($state, $producer, $line)
+# Sends one line as a text frame to every subscriber of a producer,
+# flushing each. A subscriber whose out-buffer has overflowed is
+# dropped.
+# Input: serving state, producer record, line text.
+# Output: nothing.
+sub _broadcast {
+    my ( $state, $producer, $line ) = @_;
+    for my $client ( values %{ $producer->{subscribers} } ) {
+        _queue_text( $client, $line );
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
+# _tick_producers($cfg, $state, $collectors)
+# One producer pass: collector producers deliver new log lines and
+# follow their collector's run state (a stop ends the stream with a
+# named end frame, a start reattaches the tail on the same
+# subscription); command producers deliver new output lines and end
+# when their command exits.
+# Input: configuration, serving state, and the Collector store.
+# Output: nothing.
+sub _tick_producers {
+    my ( $cfg, $state, $collectors ) = @_;
+    for my $identity ( sort keys %{ $state->{producers} } ) {
+        my $producer = $state->{producers}{$identity} or next;
+        if ( $producer->{kind} eq 'collector' ) {
+            _tick_collector( $cfg, $state, $producer );
+        }
+        else {
+            _tick_command( $cfg, $state, $producer );
+        }
+    }
+    return;
+}
+
+# _tick_collector($cfg, $state, $producer)
+# One collector producer pass: run-state following, then new lines.
+# Input: configuration, serving state, producer record.
+# Output: nothing.
+sub _tick_collector {
+    my ( $cfg, $state, $producer ) = @_;
+    my $now = time();
+    if ( $now != $producer->{state_checked_at} ) {
+        $producer->{state_checked_at} = $now;
+        my $running = _collector_running( $cfg->{paths}, $producer->{name} );
+        if ( defined $producer->{running} && $running != $producer->{running} ) {
+            if ( !$running && !$producer->{ended} ) {
+                $producer->{ended} = 1;
+                _broadcast( $state, $producer,
+                    "Collector '$producer->{name}' stopped - stream ended" );
+            }
+            elsif ( $running && $producer->{ended} ) {
+                $producer->{ended} = 0;
+                # Reattach: forget the delivered content so the next
+                # poll delivers the restarted collector's current
+                # output once, then follows its runs again.
+                $producer->{last_content} = undef;
+                $producer->{last_stat}    = undef;
+            }
+        }
+        $producer->{running} = $running;
+    }
+    return if $producer->{ended};
+    my @lines = _poll_collector($producer);
+    _broadcast( $state, $producer, $_ ) for @lines;
+    return;
+}
+
+# _tick_command($cfg, $state, $producer)
+# One command producer pass: new output lines, then the exit check.
+# A command that has exited is drained once more, its subscribers
+# are told the stream ended and detached, and the identity is freed.
+# Input: configuration, serving state, producer record.
+# Output: nothing.
+sub _tick_command {
+    my ( $cfg, $state, $producer ) = @_;
+    my @lines = _poll_tail($producer);
+    _broadcast( $state, $producer, $_ ) for @lines;
+    return if !$producer->{pid};
+    return if $producer->{terminating_at};
+    if ( process_exited( $producer->{pid} ) ) {
+        my @rest = _poll_tail($producer);
+        _broadcast( $state, $producer, $_ ) for @rest;
+        _broadcast( $state, $producer,
+            "Command '$producer->{command}' finished - stream ended" );
+        wait_process( $producer->{pid} );
+        $producer->{pid} = undef;
+        _detach_all( $state, $producer );
+        _close_producer_files($producer);
+        delete $state->{producers}{ $producer->{identity} };
+        $state->{dirty} = 1;
+    }
+    return;
+}
+
+# _collector_running($paths, $name)
+# Whether a collector's loop is currently running, read from the
+# loop's own records: its loop.json state file inside the collector
+# directory, or its pidfile in the collectors root, with the named
+# pid alive.
+# Input: PathRegistry and collector name.
+# Output: true when the loop is running.
+sub _collector_running {
+    my ( $paths, $name ) = @_;
+    my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
+    if ( -f $state_file ) {
+        if ( open my $fh, '<:raw', $state_file ) {
+            local $/;
+            my $text = <$fh>;
+            close $fh;
+            if ( defined $text && $text =~ /"pid"\s*:\s*(\d+)/ ) {
+                return kill( 0, $1 ) ? 1 : 0;
+            }
+        }
+        return 0;
+    }
+    my $pid_file = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+    if ( -f $pid_file ) {
+        if ( open my $fh, '<', $pid_file ) {
+            my $pid = <$fh>;
+            close $fh;
+            if ( defined $pid && $pid =~ /(\d+)/ ) {
+                return kill( 0, $1 ) ? 1 : 0;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+# _reap_idle($cfg, $state)
+# The idle rule: an identity with no listener for longer than the
+# idle window is terminated and freed. A collector producer simply
+# stops (the collector itself is never touched); a command producer
+# has its running command terminated (TERM first, KILL after a
+# second's grace) and is freed once the process is gone.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _reap_idle {
+    my ( $cfg, $state ) = @_;
+    my $now = time();
+    for my $identity ( sort keys %{ $state->{producers} } ) {
+        my $producer = $state->{producers}{$identity} or next;
+        if ( $producer->{kind} eq 'cmd' && $producer->{terminating_at} ) {
+            if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
+                wait_process( $producer->{pid} );
+                $producer->{pid} = undef;
+                _close_producer_files($producer);
+                delete $state->{producers}{$identity};
+                $state->{dirty} = 1;
+            }
+            elsif ( $producer->{pid} && !$producer->{killed}
+                && $now - $producer->{terminating_at} >= 1 )
+            {
+                terminate_process( $producer->{pid}, 'KILL' );
+                $producer->{killed} = 1;
+            }
+            next;
+        }
+        next if keys %{ $producer->{subscribers} };
+        next if !defined $producer->{last_empty_at};
+        next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
+        if ( $producer->{kind} eq 'collector' ) {
+            _close_producer_files($producer);
+            delete $state->{producers}{$identity};
+            $state->{dirty} = 1;
+        }
+        else {
+            _terminate_command($producer);
+            $producer->{terminating_at} = $now;
+            if ( !$producer->{pid} ) {
+                _close_producer_files($producer);
+                delete $state->{producers}{$identity};
+                $state->{dirty} = 1;
+            }
+        }
+    }
+    return;
+}
+
+# _terminate_command($producer)
+# Sends TERM to a command producer's process, if it is still there.
+# Input: producer record.
+# Output: nothing.
+sub _terminate_command {
+    my ($producer) = @_;
+    return if !$producer->{pid};
+    if ( process_exited( $producer->{pid} ) ) {
+        wait_process( $producer->{pid} );
+        $producer->{pid} = undef;
+        return;
+    }
+    terminate_process( $producer->{pid}, 'TERM' );
+    return;
+}
+
+# _detach_all($state, $producer)
+# Detaches every subscriber of a producer (used when a command
+# producer ends under its subscribers): their subscriptions to this
+# identity are forgotten; their connections stay open.
+# Input: serving state and producer record.
+# Output: nothing.
+sub _detach_all {
+    my ( $state, $producer ) = @_;
+    for my $client ( values %{ $producer->{subscribers} } ) {
+        delete $client->{subs}{ $producer->{identity} };
+    }
+    $producer->{subscribers} = {};
+    return;
+}
+
+# _close_producer_files($producer)
+# Removes a command producer's output file. Collector producers own
+# no files (the log is the collector's).
+# Input: producer record.
+# Output: nothing.
+sub _close_producer_files {
+    my ($producer) = @_;
+    if ( $producer->{kind} eq 'cmd' && $producer->{file} ) {
+        unlink $producer->{file};
+        $producer->{file} = undef;
+    }
+    return;
+}
+
+# _publish_registry($cfg, $state)
+# Publishes the current producer identity set to the caller's
+# interpreter over the registry channel (a buffered try-send: the
+# caller's next producer_count drains to the newest snapshot).
+# Input: configuration and serving state.
+# Output: nothing.
+sub _publish_registry {
+    my ( $cfg, $state ) = @_;
+    my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
+    choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
+    return;
+}
+
+1;
+
+__END__
+
+=head1 NAME
+
+Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
+
+=head1 PURPOSE
+
+A WebSocket server for the dashboard, built from the ground up in
+this module: core sockets for transport, the RFC 6455 handshake and
+framing implemented here, and the GoRoutine family for all
+concurrency. It serves two subscription kinds on its own listener:
+collector log streams (ws:collector:<name>), which tail a registered
+collector's log with follow, and command streams
+(ws:cmd:<name>:<dotted.command>?<args> and its short form
+ws:cmd@<dotted.command>?<args>), which run a dotted CLI command once
+per identity and stream its output to every subscriber of that
+identity.
+
+=head1 WHY IT EXISTS
+
+The dashboard page needs live collector logs and live command output
+without polling, and the item 80 specification fixes how that server
+may be built: no CPAN WebSocket module, no Starman or Plack for this
+server, no direct process or thread machinery - the GoRoutine family
+is the concurrency model, exactly as it is everywhere else in the
+product. Building the protocol in-module keeps those promises in one
+auditable place (the t/1043 source pin reads this file for them).
+
+=head1 WHEN TO USE
+
+The web control layer (RuntimeManager) starts and stops this server
+with the web service. Direct use is for tests and tools that need a
+server bound to a fixture home's web settings.
+
+=head1 HOW TO USE
+
+  my $server = Developer::Dashboard::WebSocket->new(
+      paths        => $paths,
+      idle_seconds => 30,    # optional; 30 is the production default
+  );
+  $server->start;            # binds web_settings' websocket_port
+  my $port  = $server->port;
+  my $total = $server->producer_count;
+  my $one   = $server->producer_count('ws:collector:demo');
+  $server->stop;             # releases the listener
+
+The websocket port is a web setting: Config's web_settings reports
+websocket_port (7531 when unset), read through the same accessors as
+the other web settings. The bind follows the web host setting:
+127.0.0.1 by default; under a 0.0.0.0 bind the helper login (the
+web's own session, presented as the dashboard_session cookie) is
+required before any subscription is accepted.
+
+Subscriptions arrive as one text frame after the handshake.
+Refusals are named, never silent: a malformed subscription, an
+unknown collector, arguments on a collector subscription, an
+unknown command and a security refusal each answer with a text
+frame naming the cause. One producer runs per identity; a second
+subscriber joins the live stream. An identity with no listener for
+longer than the idle window is terminated and freed: for a
+collector stream the tail stops and the collector itself is never
+touched; for a command stream the running command is terminated.
+A collector stop ends its stream with a named end frame, and a
+collector start reattaches the tail for live subscriptions.
+
+A collector's combined file holds its latest run's output and is
+atomically replaced on every run (Collector's write_result), so
+the collector tail is a replacement watch: the current content is
+delivered as the recent lines on subscription, and each later run
+whose output differs is delivered line by line as it lands.
+
+=head1 WHAT USES IT
+
+RuntimeManager starts and stops the server with the web service.
+The item 80 pins (t/1043 to t/1047, through Local::WebSocketProbe)
+exercise it directly.
+
+=head1 EXAMPLES
+
+  ws:collector:ws.demo
+      Recent lines of the ws.demo collector's log, then new lines
+      as they are written.
+
+  ws:cmd:demo:wsfixture.lines?alpha beta
+      Runs wsfixture.lines with the arguments alpha and beta and
+      streams its output; the identity is name + command + args.
+
+  ws:cmd@wsfixture.lines?alpha beta
+      The short form: the command serves as the name, so this is
+      the same identity and stream as
+      ws:cmd:wsfixture.lines:wsfixture.lines?alpha beta.
+
+=head1 SAFETY
+
+The listener binds the web host setting and defaults to loopback,
+like the web itself. Under a non-loopback bind, subscriptions are
+gated on the web's own session check. Command subscriptions run
+real commands with the caller's privileges, which is why the gate
+exists: the security shape is the web's shape, not a new one.
+
+=cut

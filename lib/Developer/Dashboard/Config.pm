@@ -1042,10 +1042,10 @@ sub save_global_web_workers {
 }
 
 # web_settings(%args)
-# Returns the current web service settings (host, port, workers, ssl, no_editor, no_indicators, and optional SSL SAN aliases).
+# Returns the current web service settings (host, port, websocket_port, workers, ssl, no_editor, no_indicators, and optional SSL SAN aliases).
 # Loads from global config with sensible defaults if not configured.
 # Input: optional merged_config hash reference from the same request snapshot.
-# Output: hash reference with host, port, workers, ssl, no_editor, no_indicators, ssl_subject_alt_names, and ssl_validity_days keys.
+# Output: hash reference with host, port, websocket_port, workers, ssl, no_editor, no_indicators, ssl_subject_alt_names, and ssl_validity_days keys.
 sub web_settings {
     my $self = shift;
     die "web_settings options must be key/value pairs\n" if @_ % 2;
@@ -1060,6 +1060,7 @@ sub web_settings {
     return {
         host                  => $web->{host} || '127.0.0.1',
         port                  => defined $web->{port} && $web->{port} =~ /^\d+$/ ? $web->{port} + 0 : 7890,
+        websocket_port        => defined $web->{websocket_port} && $web->{websocket_port} =~ /^\d+$/ && $web->{websocket_port} <= 65535 ? $web->{websocket_port} + 0 : 7531,
         workers               => defined $web->{workers} && $web->{workers} =~ /^\d+$/ && $web->{workers} > 0 ? $web->{workers} + 0 : 1,
         ssl                   => $web->{ssl} ? 1 : 0,
         no_editor             => $web->{no_editor} ? 1 : 0,
@@ -1070,9 +1071,9 @@ sub web_settings {
 }
 
 # save_global_web_settings(%args)
-# Persists web service settings (host, port, workers, ssl, no_editor, no_indicators, and optional SSL SAN aliases) in the writable runtime config.
+# Persists web service settings (host, port, websocket_port, workers, ssl, no_editor, no_indicators, and optional SSL SAN aliases) in the writable runtime config.
 # Only saves settings that are explicitly provided, leaving others untouched.
-# Input: named arguments (host, port, workers, ssl, no_editor, no_indicators, ssl_subject_alt_names) - any or all can be omitted.
+# Input: named arguments (host, port, websocket_port, workers, ssl, no_editor, no_indicators, ssl_subject_alt_names) - any or all can be omitted.
 # Output: hash reference containing the saved settings.
 sub save_global_web_settings {
     my ( $self, %args ) = @_;
@@ -1088,6 +1089,12 @@ sub save_global_web_settings {
         die 'Port must be numeric' if $args{port} !~ /^\d+$/;
         die 'Port must be between 1 and 65535' if $args{port} < 1 || $args{port} > 65535;
         $result->{port} = $args{port} + 0;
+    }
+
+    if ( defined $args{websocket_port} ) {
+        die 'WebSocket port must be numeric' if $args{websocket_port} !~ /^\d+$/;
+        die 'WebSocket port must be between 1 and 65535' if $args{websocket_port} < 1 || $args{websocket_port} > 65535;
+        $result->{websocket_port} = $args{websocket_port} + 0;
     }
 
     if ( defined $args{workers} ) {
