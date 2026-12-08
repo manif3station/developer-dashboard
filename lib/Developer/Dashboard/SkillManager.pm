@@ -880,6 +880,11 @@ sub _clone_skill_source {
         my $result = $self->_clone_skill_branch( $clone_source, $target_path, $branches[$idx] );
         return $result if !$result->{error};
         push @errors, $result->{error};
+
+        # A timeout is a transport failure, not a branch miss: the other
+        # branch would stall the same way, so the attempt stops here.
+        return { error => 'Failed to clone ' . $clone_source . ': ' . join( '; ', @errors ) }
+          if $result->{timed_out};
         next if $idx == $#branches;
 
         my $cleanup = $self->_remove_existing_skill_path($target_path);
@@ -892,6 +897,15 @@ sub _clone_skill_source {
 
 # _clone_skill_branch($clone_source, $target_path, $branch)
 # Clones one remote skill branch with git and preserves stdout/stderr details.
+# The clone runs through the streaming runner under the skill install
+# timeout, like the dependency steps: a stalled clone is terminated at the
+# bound and reported as a timeout, flagged timed_out so the caller does not
+# fall through to the other branch - the fallback is for a branch miss, and
+# a timeout speaks about the transport, not the branch. The git command is
+# resolved through command_in_path_direct first, as the Makefile and
+# Python steps resolve theirs: the runner's Windows spawn does not search
+# PATHEXT, so a git reachable only through a .cmd or .bat shim would
+# otherwise be passed by silently.
 # Input: normalized remote source string, absolute target path, and branch name.
 # Output: success hash ref or branch-specific error hash ref.
 sub _clone_skill_branch {
@@ -899,9 +913,20 @@ sub _clone_skill_branch {
     return { error => 'Missing remote skill branch' } if !defined $branch || $branch eq '';
 
     local $?;    # DD-592: don't expose this subprocess status to the install caller.
-    my ( $stdout, $stderr, $exit ) = capture {
-        system( 'git', 'clone', '--single-branch', '--branch', $branch, $clone_source, $target_path );
-    };
+    my $git = command_in_path_direct('git') || 'git';
+    my $run = $self->_run_streaming_command(
+        command    => [ $git, 'clone', '--single-branch', '--branch', $branch, $clone_source, $target_path ],
+        banner     => "Cloning skill branch $branch from $clone_source",
+        timeout_ms => $self->_skill_install_timeout_ms,
+    );
+    my ( $stdout, $stderr, $exit, $timed_out ) = @{$run}{qw(stdout stderr exit timed_out)};
+    if ($timed_out) {
+        return {
+            error => "branch '$branch': Timed out cloning skill branch '$branch' from $clone_source after "
+              . $self->_skill_install_timeout_ms . "ms",
+            timed_out => 1,
+        };
+    }
     return { success => 1 } if $exit == 0;
     my $message = $stderr || $stdout || 'git clone failed without output';
     chomp $message;
@@ -2355,7 +2380,8 @@ sub _python_dependency_command {
 # _skill_install_timeout_ms()
 # Returns the bound applied to skill dependency installs (package.json,
 # requirements.txt and the Makefile step, each invocation bounded
-# separately), matching the env-override-with-default pattern this codebase
+# separately) and to the skill clone step, matching the
+# env-override-with-default pattern this codebase
 # already uses for other numeric tunables (e.g.
 # RuntimeManager::_collector_restart_limit). Installs legitimately take
 # longer than a typical action command, so the default is generous compared
