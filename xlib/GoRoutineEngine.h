@@ -1436,7 +1436,13 @@ static void *eng_worker_entry(void *arg)
 {
     eng_routine_t *self = (eng_routine_t *)arg;
     PerlInterpreter *interp = self->interp;
+    /* The context switch lives in the threads-only machinery: on
+     * a context-free perl PERL_SET_CONTEXT expands to a body that
+     * names a symbol its libperl does not define, and this entry
+     * point only ever runs on an engine thread. */
+#ifdef USE_ITHREADS
     PERL_SET_CONTEXT(interp);
+#endif
     {
         dTHXa(interp);
         /* This call's own callback, taken out of the clone's
@@ -1510,9 +1516,20 @@ static void *eng_worker_entry(void *arg)
  * routine record linked for a thread that never started leaves
  * every waiter (wait_all, the G6 completion count) waiting
  * forever - the hang half of build 371. */
-static void eng_retire_clone(pTHX, PerlInterpreter *clone)
+static void eng_retire_clone(pTHX_ PerlInterpreter *clone)
 {
+    /* Both context switches sit under the threads guard, for the
+     * same reason as eng_worker_entry's, and the restore names
+     * the caller's saved context rather than bare aTHX - the
+     * pool's own save-and-restore idiom (eng_pool_enter and
+     * eng_pool_leave above) - because where aTHX expands to
+     * nothing the call would receive no expression at all. What
+     * stays outside the guard (dTHXa, perl_destruct, perl_free)
+     * compiles and is correct on a context-free perl. */
+#ifdef USE_ITHREADS
+    PerlInterpreter *mine = PERL_GET_CONTEXT;
     PERL_SET_CONTEXT(clone);
+#endif
     {
         dTHXa(clone);
         /* A retired clone never runs END blocks, for the same
@@ -1521,7 +1538,9 @@ static void eng_retire_clone(pTHX, PerlInterpreter *clone)
         perl_destruct(clone);
     }
     perl_free(clone);
-    PERL_SET_CONTEXT(aTHX);
+#ifdef USE_ITHREADS
+    PERL_SET_CONTEXT(mine);
+#endif
 }
 
 /* eng_go: clone the calling interpreter and run the callback on a
@@ -1535,7 +1554,7 @@ static void eng_retire_clone(pTHX, PerlInterpreter *clone)
  * own entry out under the key this record carries. The record is
  * the thread argument, so the worker marks its own record when
  * the callback completes. */
-static int eng_go(pTHX, unsigned long handoff_key)
+static int eng_go(pTHX_ unsigned long handoff_key)
 {
 #ifdef USE_ITHREADS
     PerlInterpreter *me = aTHX;
@@ -1566,7 +1585,7 @@ static int eng_go(pTHX, unsigned long handoff_key)
     rec = (eng_routine_t *)eng_pool_malloc(sizeof(eng_routine_t));
     if (!rec) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         return -1;
     }
     rec->interp = clone;
@@ -1577,14 +1596,14 @@ static int eng_go(pTHX, unsigned long handoff_key)
     rec->thread = CreateThread(NULL, 0, eng_worker_entry, rec, 0, NULL);
     if (!rec->thread) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         eng_pool_free(rec);
         return -1;
     }
 #else
     if (pthread_create(&rec->thread, NULL, eng_worker_entry, rec) != 0) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         eng_pool_free(rec);
         return -1;
     }
