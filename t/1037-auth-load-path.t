@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use Config ();
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
@@ -30,8 +31,8 @@ my $dump      = File::Spec->catfile( $home, 'inc-dump.txt' );
 
 sub _run_auth {
     my (@args) = @_;
-    my $cmd = join ' ', $perl, "-I'$lib'", "'$dashboard'", @args;
-    my ( $stdout, $stderr, $status ) = capture { system $cmd };
+    my $status;
+    my ( $stdout, $stderr ) = capture { $status = system $perl, "-I$lib", $dashboard, @args };
     return ( $stdout . $stderr, $status >> 8, $status & 127 );
 }
 
@@ -39,7 +40,7 @@ my ( $add_out, $add_exit, $add_signal );
 my ( $list_out, $list_exit, $list_signal );
 {
     local $ENV{HOME}       = $home;
-    local $ENV{PERL5LIB}   = join( ':', $tlib, defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : () );
+    local $ENV{PERL5LIB}   = join( $Config::Config{path_sep}, $tlib, defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : () );
     local $ENV{PERL5OPT}   = '-MLocal::IncSuspectDump';
     local $ENV{DD_INC_DUMP} = $dump;
     ( $add_out, $add_exit, $add_signal ) = _run_auth( 'auth', 'add-user', 'loadpath', 'load-pass-123' );
