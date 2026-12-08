@@ -79,6 +79,77 @@ ok( $pthx_forms >= 10,
 like( $header, qr/eng_handle_count\(pTHX\)/,
     'the legal sole-parameter form (eng_handle_count) still stands and is not a guard offence' );
 
+# Extension, from the first real non-threaded build (Peter's
+# scratch perl: no ithreads, no multiplicity). The build caught
+# the same disease in two further spellings the declarations
+# above do not cover:
+#
+#   3. PERL_SET_CONTEXT(aTHX), at eng_retire_clone's restore
+#      line: aTHX is the macro's argument, and where aTHX
+#      expands to nothing the expansion receives no expression
+#      at all - the build stopped there, before any test ran.
+#      The cure is the header's own pool idiom: save the
+#      caller's context in a variable and restore the variable.
+#
+#   4. On that perl PERL_SET_CONTEXT expands to a body that
+#      references PL_thr_key, a symbol its libperl does not
+#      define, so a context-switch call that compiles can
+#      still kill the load. The calls in the threads-only
+#      machinery (eng_worker_entry's, and both of
+#      eng_retire_clone's) must sit under #ifdef USE_ITHREADS,
+#      the guard their callers already live under; the calls
+#      already under #ifdef MULTIPLICITY (the pool pair) and
+#      the one already under USE_ITHREADS (eng_go's) are the
+#      standing safe examples. This pin asserts the guard's
+#      presence only - whether the built library loads on a
+#      context-free perl is the build's proof, not this
+#      file's, and this file does not claim it.
+
+my $set_athx = () = $header =~ /PERL_SET_CONTEXT\s*\(\s*aTHX\s*\)/g;
+is( $set_athx, 0,
+    'no PERL_SET_CONTEXT call in the header passes bare aTHX as its argument' );
+
+sub _guard_frames_at {
+    my ($text) = @_;
+    my @stack;
+    for my $line ( split /\n/, $text ) {
+        if ( $line =~ /^\s*#\s*ifdef\s+(MULTIPLICITY|USE_ITHREADS)\b/ ) {
+            push @stack, lc($1) . '_true';
+        }
+        elsif ( $line =~ /^\s*#\s*ifndef\s+(MULTIPLICITY|USE_ITHREADS)\b/ ) {
+            push @stack, lc($1) . '_false';
+        }
+        elsif ( $line =~ /^\s*#\s*(?:ifdef|ifndef|if)\b/ ) {
+            push @stack, 'other';
+        }
+        elsif ( $line =~ /^\s*#\s*else\b/ ) {
+            if (@stack) {
+                $stack[-1] =~ s/_true\z/_false/ or $stack[-1] =~ s/_false\z/_true/;
+            }
+        }
+        elsif ( $line =~ /^\s*#\s*endif\b/ ) {
+            pop @stack;
+        }
+    }
+    return \@stack;
+}
+
+my $set_calls = 0;
+my @unguarded;
+while ( $header =~ /PERL_SET_CONTEXT\s*\(/g ) {
+    $set_calls++;
+    my $pos    = $-[0];
+    my $frames = _guard_frames_at( substr( $header, 0, $pos ) );
+    next if grep { $_ eq 'multiplicity_true' || $_ eq 'use_ithreads_true' } @$frames;
+    my $line = 1 + ( substr( $header, 0, $pos ) =~ tr/\n// );
+    push @unguarded, "line $line";
+}
+is( $set_calls, 6,
+    "the scan found the header's six PERL_SET_CONTEXT calls, so the guard pin is not passing vacuously" );
+is( scalar @unguarded, 0,
+    'every PERL_SET_CONTEXT call in the header sits under a multiplicity or ithreads guard' )
+  or diag "unguarded PERL_SET_CONTEXT calls at: @unguarded";
+
 done_testing;
 
 __END__
