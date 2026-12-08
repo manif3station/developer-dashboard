@@ -44,6 +44,26 @@ Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     chmod 0755, $script;
 }
 
+# A command subscription requires the helper-login session on every
+# bind (Michael's part B ruling on Hugo's F1, 8 Dec 2026), so the
+# fixture carries a real helper session, created through the product's
+# own Auth and SessionStore and presented as the dashboard_session
+# cookie, and every subscription below presents it. The gate itself is
+# pinned in t/1051; this file's ACs are about the stream, the sharing
+# and the idle rule, all of which sit behind the gate.
+my $COOKIE;
+{
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::SessionStore;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $auth  = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+    my $store   = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session = $store->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+    $COOKIE = 'dashboard_session=' . $session->{session_id};
+}
+
 # The server is built with a two-second idle window through the module's
 # own configuration seam (the constructor argument here), so AC7 proves
 # the 30-second rule's shape in seconds.
@@ -58,7 +78,7 @@ my $SUB_B = 'ws:cmd:demo:wsfixture.lines?gamma';
 
 sub _subscribe {
     my ($subscription) = @_;
-    my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port);
+    my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
     return undef if !$sock;
     Local::WebSocketProbe::ws_send_text( $sock, $subscription );
     return $sock;
@@ -84,7 +104,7 @@ SKIP: {
         [ 'ws:bogus:thing',       qr/refus|malformed|unknown/i, 'an unknown subscription kind' ],
       )
     {
-        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port);
+        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
         Local::WebSocketProbe::ws_send_text( $sock, $case->[0] );
         my ( undef, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 5 );
         like( $payload // '', $case->[1], "malformed subscription refused: $case->[2]" );
@@ -161,7 +181,7 @@ SKIP: {
 
     my $subscribe2 = sub {
         my ($subscription) = @_;
-        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port2);
+        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port2, cookie => $COOKIE );
         return undef if !$sock;
         Local::WebSocketProbe::ws_send_text( $sock, $subscription );
         return $sock;
