@@ -8,7 +8,7 @@ use Encode ();
 use JSON::XS ();
 use Developer::Dashboard::Version ();
 
-our $VERSION = '6.38';
+our $VERSION = '6.39';
 our @EXPORT  = qw(menu);
 
 require Developer::Dashboard::HtmlEscape;
