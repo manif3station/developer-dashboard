@@ -1436,7 +1436,13 @@ static void *eng_worker_entry(void *arg)
 {
     eng_routine_t *self = (eng_routine_t *)arg;
     PerlInterpreter *interp = self->interp;
+    /* The context switch lives in the threads-only machinery: on
+     * a context-free perl PERL_SET_CONTEXT expands to a body that
+     * names a symbol its libperl does not define, and this entry
+     * point only ever runs on an engine thread. */
+#ifdef USE_ITHREADS
     PERL_SET_CONTEXT(interp);
+#endif
     {
         dTHXa(interp);
         /* This call's own callback, taken out of the clone's
@@ -1512,7 +1518,18 @@ static void *eng_worker_entry(void *arg)
  * forever - the hang half of build 371. */
 static void eng_retire_clone(pTHX_ PerlInterpreter *clone)
 {
+    /* Both context switches sit under the threads guard, for the
+     * same reason as eng_worker_entry's, and the restore names
+     * the caller's saved context rather than bare aTHX - the
+     * pool's own save-and-restore idiom (eng_pool_enter and
+     * eng_pool_leave above) - because where aTHX expands to
+     * nothing the call would receive no expression at all. What
+     * stays outside the guard (dTHXa, perl_destruct, perl_free)
+     * compiles and is correct on a context-free perl. */
+#ifdef USE_ITHREADS
+    PerlInterpreter *mine = PERL_GET_CONTEXT;
     PERL_SET_CONTEXT(clone);
+#endif
     {
         dTHXa(clone);
         /* A retired clone never runs END blocks, for the same
@@ -1521,7 +1538,9 @@ static void eng_retire_clone(pTHX_ PerlInterpreter *clone)
         perl_destruct(clone);
     }
     perl_free(clone);
-    PERL_SET_CONTEXT(aTHX);
+#ifdef USE_ITHREADS
+    PERL_SET_CONTEXT(mine);
+#endif
 }
 
 /* eng_go: clone the calling interpreter and run the callback on a
