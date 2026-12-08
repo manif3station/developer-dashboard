@@ -177,11 +177,7 @@ dd_load_crypto(void)
 
         if (prefix && *prefix) {
             char path[PATH_MAX];
-#  ifdef __APPLE__
-            snprintf(path, sizeof(path), "%s/lib/libcrypto.dylib", prefix);
-#  else
             snprintf(path, sizeof(path), "%s/lib/libcrypto.so", prefix);
-#  endif
             dd_crypto_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         }
         for (index = 0; !dd_crypto_handle && names[index]; index++) {
