@@ -501,9 +501,17 @@ SKIP: {
 {
     # Fix B+C else-branch (Facet 4): a crashed loop (dead pidfile) that left
     # orphaned workers recorded in state must still have those workers swept.
+    # The orphan presents the verifiable worker title a real worker sets in
+    # _run_loop_worker: the item 60 bystander gate kills a recorded pid only
+    # when its title verifies as a worker of the loop, so a fixture orphan
+    # without the title is skipped by design and the sweep never reaches it.
     my $cname  = 'coverage.crashed.loop.orphans';
     my $orphan = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', q{$SIG{TERM} = 'DEFAULT'; select undef, undef, undef, 60;} ],
+        [
+            $^X, '-e',
+            q{my ($wname) = @ARGV; $0 = "d2 collector worker: $wname"; $SIG{TERM} = 'DEFAULT'; select undef, undef, undef, 60;},
+            $cname,
+        ],
         { cwd => $home, env => { HOME => $home }, process_group => 1 },
     );
     die "GoRoutine spawn failed: $!" if !defined $orphan;
