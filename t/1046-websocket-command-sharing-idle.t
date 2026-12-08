@@ -15,7 +15,10 @@ use Local::WebSocketProbe;
 # through the product's own skill layout (a skill directory with an
 # executable under cli/), so the stream runs a real registered dotted
 # command: wsfixture.lines, which echoes its arguments and then prints
-# thirty numbered lines over about six seconds.
+# thirty numbered lines over about six seconds. The file also pins the
+# short subscription form Michael added on 8 Dec 2026:
+# ws:cmd@<dotted.command>?<args>, identical in identity and stream to
+# the full form with the name equal to the command.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
@@ -140,6 +143,61 @@ SKIP: {
     close $b1 if $b1;
 }
 
+# The short form (Michael's grammar addition, 8 Dec 2026):
+# ws:cmd@<dotted.command>?<args> is exactly
+# ws:cmd:<dotted.command>:<dotted.command>?<args> - the command itself
+# serves as the name, and both forms are one subscription with one
+# identity and one stream. Pinned on a dedicated server so the producer
+# totals are exact: the short form runs the command with its arguments
+# forwarded; the explicit form on the same command and arguments joins
+# the same producer; the short form with different arguments is a
+# different identity with its own producer.
+{
+    my $port2 = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port2 } );
+    my $server2 = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
+    my $started2 = $server2 && eval { $server2->start; 1 };
+    ok( $started2, 'the grammar server starts' );
+
+    my $subscribe2 = sub {
+        my ($subscription) = @_;
+        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port2);
+        return undef if !$sock;
+        Local::WebSocketProbe::ws_send_text( $sock, $subscription );
+        return $sock;
+    };
+
+    SKIP: {
+        skip 'grammar server did not start', 6 if !$started2;
+        my $short = $subscribe2->('ws:cmd@wsfixture.lines?zeta');
+        my @short_first = Local::WebSocketProbe::ws_collect_text( $short, 1.2 );
+        ok( ( grep { $_ eq 'args: zeta' } @short_first ),
+            'the short form runs the command with its arguments forwarded' )
+          or diag 'received: ' . join( ' | ', @short_first );
+        is( $server2->producer_count, 1, 'the short form starts one producer' );
+
+        my $explicit = $subscribe2->('ws:cmd:wsfixture.lines:wsfixture.lines?zeta');
+        my @explicit_first = Local::WebSocketProbe::ws_collect_text( $explicit, 0.8 );
+        is( $server2->producer_count, 1,
+            'the explicit form with the name equal to the command shares the same identity (still one producer)' );
+        my %explicit_lines = map { $_ => 1 } grep { /^line \d+$/ } @explicit_first;
+        my @short_more = Local::WebSocketProbe::ws_collect_text( $short, 0.8 );
+        ok( ( grep { $explicit_lines{$_} } grep { /^line \d+$/ } @short_more ),
+            'both forms receive the same stream' );
+
+        my $other = $subscribe2->('ws:cmd@wsfixture.lines?eta');
+        my @other_first = Local::WebSocketProbe::ws_collect_text( $other, 1.0 );
+        is( $server2->producer_count, 2, 'the short form with different arguments is a different identity' );
+        ok( ( grep { $_ eq 'args: eta' } @other_first ),
+            'the different-arguments stream carries its own arguments' );
+        close $short;
+        close $explicit;
+        close $other;
+    }
+    eval { $server2->stop } if $server2;
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+}
+
 eval { $server->stop } if $server;
 done_testing();
 
@@ -164,7 +222,11 @@ seam, the constructor's idle_seconds), the running command is terminated
 as well as the connection closed - proven by the command's own pid being
 dead after the window, not merely by its absence from the registry - and
 a later subscriber starts a fresh producer. The collector half of AC7
-(the collector itself is never stopped) is pinned in t/1045.
+(the collector itself is never stopped) is pinned in t/1045. The short
+form, ws:cmd@<dotted.command>?<args>, is pinned as exactly the full form
+with the name equal to the command: same identity (one producer across
+both forms on the same command and arguments), same stream, and a
+different identity when the arguments differ.
 
 =head1 WHY IT EXISTS
 
