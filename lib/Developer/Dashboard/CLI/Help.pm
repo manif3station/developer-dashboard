@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::Help;
 use strict;
 use warnings;
 
-our $VERSION = '6.39';
+our $VERSION = '6.40';
 
 use Developer::Dashboard::InternalCLI ();
 
