@@ -2598,6 +2598,22 @@ or a value of an unsupported type - dies at the call site, and a
 crossed handle or code snapshot that cannot be materialised or
 rebuilt dies at the receive.
 
+Every value that crosses between interpreters - a channel payload, a
+choose delivery, a context value - is turned into bytes and back by
+the module's own transport codec, a pure-Perl encoding that keeps no
+state of its own, so a cloned worker encodes and decodes entirely
+inside its own interpreter. The codec carries a closed set of
+shapes: undefined values; plain scalars, with byte strings, UTF-8
+strings and numbers kept distinct; array references, hash references
+and scalar references; and any of those blessed, with the class
+carried. Shared and cyclic references keep their identity across the
+encoding. Anything outside the set is refused at the point it is
+offered, and the refusal names what it was handed: a value of an
+unsupported type is refused by its type, and a database handle is
+refused as a database handle. Damaged bytes are refused at the
+receiving end the same way - truncated, trailing or unrecognised
+data dies rather than being guessed at.
+
 =head2 choose
 
 Exported, automatically, like C<go> and C<channel>: after
