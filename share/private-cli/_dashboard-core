@@ -111,8 +111,6 @@ require Developer::Dashboard::Prompt;
 require Developer::Dashboard::CLI::Progress;
 require Developer::Dashboard::RuntimeManager;
 require Developer::Dashboard::SessionStore;
-require Developer::Dashboard::Web::App;
-require Developer::Dashboard::Web::Server;
 
 my $paths = Developer::Dashboard::PathRegistry->new(
     workspace_roots => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
@@ -168,6 +166,15 @@ my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
 my $runtime = Developer::Dashboard::RuntimeManager->new(
     app_builder => sub {
         my (%args) = @_;
+        # The web stack loads here, at the moment a server is actually
+        # built, and nowhere else: Web::Server pulls IO::Socket::SSL
+        # and Net::SSLeay in at compile time, and a command that never
+        # serves (auth, collector, config and the rest) must not carry
+        # that load - on a machine with two libcrypto copies present,
+        # the unneeded load is the clash surface behind the item 71
+        # aborts.
+        require Developer::Dashboard::Web::App;
+        require Developer::Dashboard::Web::Server;
         my $web_settings = $config->web_settings;
         my $web_auth = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
         my $web_pages = Developer::Dashboard::PageStore->new( paths => $paths );
