@@ -153,11 +153,20 @@ sub _apple_frames_at {
                     # only when __APPLE__ is not defined at all.
                     $stack[-1] = 'apple_false';
                 }
+                elsif ( $frame eq 'apple_false' ) {
+
+                    # Symmetrically, an #elif under
+                    # #ifndef __APPLE__ is reached only when
+                    # __APPLE__ IS defined - the #ifndef
+                    # condition was false - whatever the #elif
+                    # condition itself says.
+                    $stack[-1] = 'apple_true';
+                }
                 else {
 
-                    # Otherwise the branch's Apple state is what
-                    # the #elif condition itself states about
-                    # __APPLE__, or unknown when it states none.
+                    # Under a condition that states nothing about
+                    # __APPLE__, the branch's Apple state is what
+                    # the #elif condition states, or unknown.
                     $stack[-1] =
                         $cond =~ /!\s*defined\s*\(?\s*__APPLE__/ ? 'apple_false'
                       : $cond =~ /defined\s*\(?\s*__APPLE__/     ? 'apple_true'
