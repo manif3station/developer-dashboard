@@ -50,9 +50,10 @@ WriteMakefile(
     XS           => { 'xlib/HtmlEscape.xs' => 'xlib/HtmlEscape.c' },
     OBJECT       => 'xlib/HtmlEscape$(OBJ_EXT)',
     depend       => {
-        'xlib/HtmlEscape.c' => 'xlib/GoRoutine012.xs xlib/GoRoutineProcess.xs xlib/GoRoutineEvent.h xlib/GoRoutineProcessNative.h xlib/Native.xs xlib/SystemMenu.xs xlib/SystemMenuNative.h',
-        'xlib/HtmlEscape$(OBJ_EXT)' => 'xlib/GoRoutineEvent.h xlib/SystemMenuNative.h',
+        'xlib/HtmlEscape.c' => 'xlib/GoRoutine012.xs xlib/GoRoutineProcess.xs xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/GoRoutineProcessNative.h xlib/Native.xs xlib/SystemMenu.xs xlib/SystemMenuNative.h',
+        'xlib/HtmlEscape$(OBJ_EXT)' => 'xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/SystemMenuNative.h',
     },
+    INC          => '-Ixlib',
     LIBS         => [ $^O eq 'linux' ? '-ldl' : q{} ],
     CCFLAGS      => $Config{ccflags} . ( $^O eq 'MSWin32' ? q{} : ' -pthread' ),
     ABSTRACT     => 'Project-neutral local developer dashboard runtime',

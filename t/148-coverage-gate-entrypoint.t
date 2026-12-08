@@ -240,7 +240,7 @@ sub invocations {
     like( $ran[1]{arguments}, qr/t\/232-goroutine-process\.t/, 'the instrumented suite includes non-thread tests' );
     unlike(
         $ran[1]{arguments},
-        qr{t/(?:17-web-server-ssl|231-goroutine-integration|237-goroutine-shared-objects|238-goroutine-routine-controls|241-system-menu-runner|244-goroutine-channels|245-goroutine-native-reference-types|248-dashboard-goroutine-exports)\.t},
+        qr{t/(?:17-web-server-ssl|231-goroutine-integration|238-goroutine-routine-controls|241-system-menu-runner|244-goroutine-channels|248-dashboard-goroutine-exports)\.t},
         'the instrumented suite excludes tests that start native GoRoutine threads',
     );
     is_deeply(
@@ -249,11 +249,9 @@ sub invocations {
             '-l',
             't/17-web-server-ssl.t',
             't/231-goroutine-integration.t',
-            't/237-goroutine-shared-objects.t',
             't/238-goroutine-routine-controls.t',
             't/241-system-menu-runner.t',
             't/244-goroutine-channels.t',
-            't/245-goroutine-native-reference-types.t',
             't/248-dashboard-goroutine-exports.t',
         ],
         'the native-thread suite runs every excluded test without coverage instrumentation',
