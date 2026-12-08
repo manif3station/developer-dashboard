@@ -281,6 +281,12 @@ C<d2 ps1>, plus thin wrappers for the
 remaining built-ins that hand off to the shared private
 C<_dashboard-core> runtime.
 
+The shared runtime loads what the command being run needs. A command
+that never serves pages does not load the web stack: the C<d2 auth>
+commands run without C<Developer::Dashboard::Web::App>,
+C<Developer::Dashboard::Web::Server> or the SSL stack behind them,
+so an auth process carries no TLS library it would never use.
+
 The shipped starter bookmark source lives under
 F<share/seeded-pages/>, and the shipped helper scripts live under
 F<share/private-cli/>, so neither bookmark bodies nor helper script bodies
