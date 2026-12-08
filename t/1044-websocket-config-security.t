@@ -97,7 +97,7 @@ my $CHOSEN_PORT;
         require Developer::Dashboard::SessionStore;
         my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
         my $auth  = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
-        $auth->add_user( 'ws-helper', 'ws-helper-password' );
+        $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
         my $store = Developer::Dashboard::SessionStore->new( paths => $paths );
         my $session = $store->create(
             username    => 'ws-helper',
