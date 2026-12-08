@@ -71,3 +71,65 @@ sub auth_chain_affected {
 }
 
 1;
+
+__END__
+
+=pod
+
+=head1 NAME
+
+Local::LibcryptoClashProbe - detect the dual-libcrypto clash before it aborts a test
+
+=head1 PURPOSE
+
+Run a probe child that loads the Auth chain and classify the
+outcome: 'affected' when the child shows the clash signature
+(the unsafe-load libcrypto warning, or death by signal 6),
+'clean' when it completes quietly, and 'error' when it fails
+any other way - a distinction the gates rely on, because an
+ordinary failure must never be masked as a skip.
+
+=head1 WHY IT EXISTS
+
+Item 71: on an affected machine the two pure Auth test files
+die with signal 6 before any subtest can report, so the files
+cannot detect their own situation from inside. The detection
+has to happen in a child process that can die safely, with the
+decision made by the parent - this module is that mechanism,
+in the t/108 gate shape.
+
+=head1 WHEN TO USE
+
+Use at the head of a test file whose own loads can abort on a
+dual-libcrypto machine, before those loads happen. Do not use
+it to skip around ordinary failures: only a positive 'affected'
+classification is a skip reason.
+
+=head1 HOW TO USE
+
+    BEGIN {
+        require Local::LibcryptoClashProbe;
+        if ( Local::LibcryptoClashProbe->auth_chain_affected ) {
+            print "1..0 # SKIP ...\n";
+            exit 0;
+        }
+    }
+
+classify() is also callable directly over a captured child
+result (stderr, exit, signal) for tests of the detector itself.
+
+=head1 WHAT USES IT
+
+The item 71 gates at the head of t/1025-auth-legacy-rehash.t
+and t/57-hunt-auth.t; its decisions are pinned by
+t/1038-libcrypto-clash-probe.t.
+
+=head1 EXAMPLES
+
+The classifications over three captured child results:
+
+    warning on stderr, exit 0   -> affected
+    no output, signal 6         -> affected
+    ordinary die, exit 255      -> error
+
+=cut
