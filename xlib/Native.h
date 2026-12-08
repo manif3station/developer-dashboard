@@ -125,9 +125,22 @@ dd_load_crypto(void)
                 }
                 return 0;
             }
+            /*
+             * The miss is also a veto on this platform: no image in
+             * the loaded list does not mean no copy is coming - the
+             * first copy can sit in dyld's delayed set (libcurl's
+             * TLS dependency in the perl binary's startup closure),
+             * invisible to the image list and to every probe, and a
+             * fresh load here would land the second version beside
+             * it when it materialises. So on Apple the native path
+             * reports unavailable and the pure-Perl fallback serves;
+             * no fresh load runs on any path.
+             */
+            return 0;
         }
 #  endif
 
+#  ifndef __APPLE__
         /*
          * Reuse before loading: if a libcrypto is already loaded in
          * this process (Net::SSLeay's linked copy is the standing
@@ -179,6 +192,7 @@ dd_load_crypto(void)
         }
         dd_evp_sha256 = (dd_evp_sha256_fn)dlsym(dd_crypto_handle, "EVP_sha256");
         dd_pkcs5_pbkdf2_hmac = (dd_pkcs5_pbkdf2_hmac_fn)dlsym(dd_crypto_handle, "PKCS5_PBKDF2_HMAC");
+#  endif
     }
 #endif
 
