@@ -901,7 +901,11 @@ sub _clone_skill_source {
 # timeout, like the dependency steps: a stalled clone is terminated at the
 # bound and reported as a timeout, flagged timed_out so the caller does not
 # fall through to the other branch - the fallback is for a branch miss, and
-# a timeout speaks about the transport, not the branch.
+# a timeout speaks about the transport, not the branch. The git command is
+# resolved through command_in_path_direct first, as the Makefile and
+# Python steps resolve theirs: the runner's Windows spawn does not search
+# PATHEXT, so a git reachable only through a .cmd or .bat shim would
+# otherwise be passed by silently.
 # Input: normalized remote source string, absolute target path, and branch name.
 # Output: success hash ref or branch-specific error hash ref.
 sub _clone_skill_branch {
@@ -909,8 +913,9 @@ sub _clone_skill_branch {
     return { error => 'Missing remote skill branch' } if !defined $branch || $branch eq '';
 
     local $?;    # DD-592: don't expose this subprocess status to the install caller.
+    my $git = command_in_path_direct('git') || 'git';
     my $run = $self->_run_streaming_command(
-        command    => [ 'git', 'clone', '--single-branch', '--branch', $branch, $clone_source, $target_path ],
+        command    => [ $git, 'clone', '--single-branch', '--branch', $branch, $clone_source, $target_path ],
         banner     => "Cloning skill branch $branch from $clone_source",
         timeout_ms => $self->_skill_install_timeout_ms,
     );
