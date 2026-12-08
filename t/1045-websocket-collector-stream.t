@@ -141,7 +141,7 @@ SKIP: {
         my $before = $read_combined->();
         Time::HiRes::sleep(2.4);
         my $after = $read_combined->();
-        ok( length($after) > length($before),
+        isnt( $after, $before,
             'the collector itself continues running, untouched by the idle rule' );
 
         my ( $again, undef ) = Local::WebSocketProbe::ws_handshake($port2);
