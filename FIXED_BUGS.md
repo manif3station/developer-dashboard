@@ -1,5 +1,14 @@
 # Fixed Bugs
 
+## 6.37
+
+- Collector uptime: a state file lost mid-tick is recreated with
+  the loop seed, not the recorded started_at, so the recreated
+  uptime is the loop's real age (PR #183).
+- Saved-ajax Windows reap: the open3 worker is collected through
+  waitpid once process_exited confirms it, instead of a second
+  kill(0) probe against a closing process object (PR #184).
+
 ## 6.36
 
 - d2 init no longer fails silently when the folder cannot be
