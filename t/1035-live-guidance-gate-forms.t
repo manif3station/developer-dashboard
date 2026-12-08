@@ -162,7 +162,7 @@ skipped or improvised.
 
 Run whenever a gate's entry point moves, a script under
 script/ is deleted, or the live guidance files change
-(script/cpan-audit-project, docs/gate-map.md, the maintainer
+(script/cpan-audit-project, the gate map document, the maintainer
 guide, or the POD of the pinned test files).
 
 =head1 HOW TO USE
@@ -184,7 +184,7 @@ commits repoint the five sites.
 
 =head1 EXAMPLES
 
-A failing site reports as: not ok - docs/gate-map.md names
+A failing site reports as: not ok - the gate map names
 no deleted script path, with a diagnostic listing the
 deleted paths the file still names.
 
