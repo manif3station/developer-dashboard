@@ -28,6 +28,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -82,12 +83,38 @@ static eng_chan_t *eng_channels = NULL;
 static eng_mutex_t eng_registry_mutex;
 static int         eng_registry_ready = 0;
 
+static void eng_registry_init(void)
+{
+    ENG_MUTEX_INIT(&eng_registry_mutex);
+    eng_registry_ready = 1;
+}
+
+#ifdef _WIN32
+static INIT_ONCE eng_registry_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK eng_registry_init_once(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    eng_registry_init();
+    return TRUE;
+}
+#else
+static pthread_once_t eng_registry_once = PTHREAD_ONCE_INIT;
+#endif
+
+/* One-time initialisation, here and for the two domains below:
+ * the platform once primitive runs the init exactly once however
+ * many first callers arrive together, and a caller that arrives
+ * while the init runs waits for it, so no caller can lock a
+ * half-initialised mutex or initialise one twice. The shape this
+ * replaces - a plain flag checked with no lock - let two first
+ * callers interleave exactly that way (Q, PR 178). */
 static void eng_ensure_registry(void)
 {
-    if (!eng_registry_ready) {
-        ENG_MUTEX_INIT(&eng_registry_mutex);
-        eng_registry_ready = 1;
-    }
+#ifdef _WIN32
+    InitOnceExecuteOnce(&eng_registry_once, eng_registry_init_once, NULL, NULL);
+#else
+    pthread_once(&eng_registry_once, eng_registry_init);
+#endif
 }
 
 /* ---- the transport owner pool -----------------------------------
@@ -143,8 +170,15 @@ static void *eng_pool_malloc(size_t len)
 
 static void *eng_pool_calloc(size_t count, size_t size)
 {
-    void *p = eng_pool_malloc(count * size);
-    if (p) memset(p, 0, count * size);
+    size_t total;
+    void *p;
+    /* The multiplication is guarded before it happens: a wrapped
+     * product would allocate a small block and then memset the
+     * unwrapped length over it (Q, PR 178). */
+    if (size != 0 && count > SIZE_MAX / size) return NULL;
+    total = count * size;
+    p = eng_pool_malloc(total);
+    if (p) memset(p, 0, total);
     return p;
 }
 
@@ -189,13 +223,32 @@ static eng_cond_t eng_any_cond;
 static unsigned long eng_any_counter = 0;
 static int eng_any_ready = 0;
 
+static void eng_any_init(void)
+{
+    ENG_MUTEX_INIT(&eng_any_mutex);
+    ENG_COND_INIT(&eng_any_cond);
+    eng_any_ready = 1;
+}
+
+#ifdef _WIN32
+static INIT_ONCE eng_any_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK eng_any_init_once(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    eng_any_init();
+    return TRUE;
+}
+#else
+static pthread_once_t eng_any_once = PTHREAD_ONCE_INIT;
+#endif
+
 static void eng_ensure_any(void)
 {
-    if (!eng_any_ready) {
-        ENG_MUTEX_INIT(&eng_any_mutex);
-        ENG_COND_INIT(&eng_any_cond);
-        eng_any_ready = 1;
-    }
+#ifdef _WIN32
+    InitOnceExecuteOnce(&eng_any_once, eng_any_init_once, NULL, NULL);
+#else
+    pthread_once(&eng_any_once, eng_any_init);
+#endif
 }
 
 static void eng_note_change(void)
@@ -243,7 +296,15 @@ static int eng_any_wait(unsigned long seen, long timeout_ms)
 }
 
 /* Find the channel for a name, creating it on first use. The
- * returned channel is NOT locked; callers lock its own mutex. */
+ * returned channel is NOT locked; callers lock its own mutex.
+ * Creation happens OUTSIDE the registry lock: the pool allocation
+ * switches the calling thread to the owner interpreter's context,
+ * and that switch does not belong inside the registry lock's hold
+ * time. The name is duplicated before anything is linked, and a
+ * failed duplication fails the lookup cleanly - a node is never
+ * linked with a NULL name, which the registry walk would strcmp
+ * against (Q, PR 178). A creator that loses the race to link frees
+ * its spare node and returns the node that won. */
 static eng_chan_t *eng_chan_find(const char *name)
 {
     eng_chan_t *ch;
@@ -255,15 +316,30 @@ static eng_chan_t *eng_chan_find(const char *name)
             return ch;
         }
     }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
     ch = (eng_chan_t *)eng_pool_calloc(1, sizeof(eng_chan_t));
-    if (!ch) {
-        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    if (!ch) return NULL;
+    ch->name = eng_pool_strdup(name);
+    if (!ch->name) {
+        eng_pool_free(ch);
         return NULL;
     }
-    ch->name = eng_pool_strdup(name);
     ch->slot = 0;
     ENG_MUTEX_INIT(&ch->mutex);
     ENG_COND_INIT(&ch->cond);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    {
+        eng_chan_t *existing;
+        for (existing = eng_channels; existing; existing = existing->next) {
+            if (strcmp(existing->name, name) == 0) break;
+        }
+        if (existing) {
+            ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+            eng_pool_free(ch->name);
+            eng_pool_free(ch);
+            return existing;
+        }
+    }
     ch->next = eng_channels;
     eng_channels = ch;
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
@@ -391,6 +467,59 @@ static int eng_chan_close(const char *name)
     eng_note_change();
     ENG_MUTEX_UNLOCK(&ch->mutex);
     return ENG_OK;
+}
+
+/* eng_chan_close_sweeper: close a channel from a thread that has
+ * no interpreter (the context sweeper). Nothing here may go
+ * through the owner pool: the pool's context switch needs an
+ * interpreter on the calling thread, and the sweeper has none
+ * (Q, PR 178). When the channel already exists - the ordinary
+ * case, since a watcher creates it by receiving - no allocation
+ * happens at all. A channel the sweeper must create is born
+ * closed and is allocated with the plain allocator: registry
+ * nodes are never freed, so that allocation is never returned to
+ * any interpreter's pool, and its name copy is made the same way
+ * for the same reason. */
+static void eng_chan_close_sweeper(const char *name)
+{
+    eng_chan_t *ch;
+    eng_ensure_registry();
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    for (ch = eng_channels; ch; ch = ch->next) {
+        if (strcmp(ch->name, name) == 0) break;
+    }
+    if (!ch) {
+        ch = (eng_chan_t *)calloc(1, sizeof(eng_chan_t));
+        if (ch) {
+            size_t nl = strlen(name) + 1;
+            ch->name = (char *)malloc(nl);
+            if (!ch->name) {
+                free(ch);
+                ch = NULL;
+            }
+            else {
+                memcpy(ch->name, name, nl);
+                ENG_MUTEX_INIT(&ch->mutex);
+                ENG_COND_INIT(&ch->cond);
+                ch->closed = 1;
+                ch->gen = 1;
+                ch->next = eng_channels;
+                eng_channels = ch;
+            }
+        }
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        if (ch) eng_note_change();
+        return;
+    }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    ENG_MUTEX_LOCK(&ch->mutex);
+    if (!ch->closed) {
+        ch->closed = 1;
+        ch->gen++;
+        ENG_COND_BCAST(&ch->cond);
+        eng_note_change();
+    }
+    ENG_MUTEX_UNLOCK(&ch->mutex);
 }
 
 /* eng_chan_snapshot: read the state choose() reasons about, under
@@ -727,7 +856,7 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
          * hint is empty. */
 #ifdef _WIN32
         strncpy(mode_buf,
-            h->mode_hint[0] ? h->mode_hint : "rw", mode_cap);
+            h->mode_hint[0] ? h->mode_hint : "rw", mode_cap - 1);
 #else
         int flags = fcntl(h->fd, F_GETFL);
         const char *m = "rw";
@@ -738,7 +867,7 @@ static int eng_handle_materialise(pTHX_ long token, int *fd_out,
                 default:       m = "rw"; break;
             }
         }
-        strncpy(mode_buf, m, mode_cap);
+        strncpy(mode_buf, m, mode_cap - 1);
 #endif
         mode_buf[mode_cap - 1] = '\0';
     }
@@ -836,12 +965,31 @@ static double eng_now_epoch(void)
 #endif
 }
 
+static void eng_ctx_init(void)
+{
+    ENG_MUTEX_INIT(&eng_ctx_mutex);
+    eng_ctx_ready = 1;
+}
+
+#ifdef _WIN32
+static INIT_ONCE eng_ctx_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK eng_ctx_init_once(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    eng_ctx_init();
+    return TRUE;
+}
+#else
+static pthread_once_t eng_ctx_once = PTHREAD_ONCE_INIT;
+#endif
+
 static void eng_ctx_ensure(void)
 {
-    if (!eng_ctx_ready) {
-        ENG_MUTEX_INIT(&eng_ctx_mutex);
-        eng_ctx_ready = 1;
-    }
+#ifdef _WIN32
+    InitOnceExecuteOnce(&eng_ctx_once, eng_ctx_init_once, NULL, NULL);
+#else
+    pthread_once(&eng_ctx_once, eng_ctx_init);
+#endif
 }
 
 /* Caller holds eng_ctx_mutex. */
@@ -918,8 +1066,17 @@ static DWORD WINAPI eng_sweeper_entry_win(void *unused)
 
 static void eng_sweeper_start(void)
 {
-    if (eng_sweeper_started) return;
+    /* The started flag is check-and-set under the context mutex:
+     * two first creators arriving together must not each start a
+     * sweeper (the same lazy-init shape as the ensure functions). */
+    eng_ctx_ensure();
+    ENG_MUTEX_LOCK(&eng_ctx_mutex);
+    if (eng_sweeper_started) {
+        ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        return;
+    }
     eng_sweeper_started = 1;
+    ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
 #ifdef _WIN32
     {
         HANDLE h = CreateThread(NULL, 0, eng_sweeper_entry_win, NULL, 0, NULL);
@@ -938,12 +1095,24 @@ static void eng_sweeper_start(void)
 /* The sweeper: every 50 ms, close the done channel of every
  * context whose computed state has turned done and has not been
  * signalled yet. It runs on raw C state only (no interpreter),
- * for the life of the process. */
+ * for the life of the process. The closes happen OUTSIDE the
+ * context mutex: the names of the newly done contexts are
+ * collected under the lock (and marked signalled there, so no
+ * other round re-collects them), the lock is released, and only
+ * then are the channels closed, through the sweeper's own close,
+ * which never touches the owner pool this interpreter-less thread
+ * cannot use (Q, PR 178). The collected names are plain-allocator
+ * copies, made and freed on this thread alone. A name that cannot
+ * be collected stays unsignalled and is retried next round. */
 static void *eng_sweeper_entry(void *unused)
 {
     (void)unused;
     for (;;) {
         eng_ctx_t *ctx;
+        char **due = NULL;
+        size_t due_count = 0;
+        size_t due_cap = 0;
+        size_t i;
 #ifdef _WIN32
         Sleep(50);
 #else
@@ -965,14 +1134,33 @@ static void *eng_sweeper_entry(void *unused)
                 char done_name[1024];
                 size_t nl = strlen(ctx->name);
                 if (nl + 6 < sizeof(done_name)) {
+                    char *copy;
                     memcpy(done_name, ctx->name, nl);
                     memcpy(done_name + nl, ":done", 6);
+                    copy = (char *)malloc(nl + 6);
+                    if (!copy) continue;
+                    memcpy(copy, done_name, nl + 6);
+                    if (due_count == due_cap) {
+                        size_t new_cap = due_cap ? due_cap * 2 : 8;
+                        char **grown = (char **)realloc(due, new_cap * sizeof(char *));
+                        if (!grown) {
+                            free(copy);
+                            continue;
+                        }
+                        due = grown;
+                        due_cap = new_cap;
+                    }
+                    due[due_count++] = copy;
                     ctx->signalled = 1;
-                    eng_chan_close(done_name);
                 }
             }
         }
         ENG_MUTEX_UNLOCK(&eng_ctx_mutex);
+        for (i = 0; i < due_count; i++) {
+            eng_chan_close_sweeper(due[i]);
+            free(due[i]);
+        }
+        free(due);
     }
     return NULL;
 }
@@ -1117,18 +1305,41 @@ static int eng_ctx_get(pTHX_ const char *name, const char *key,
 
 /* ---- engine threads ---------------------------------------------- *
  * Each finite routine runs on an engine thread carrying a cloned
- * interpreter. The callback is handed over through a package scalar:
- * the spawning interpreter stores the code reference in
- * $Developer::Dashboard::GoRoutine::_ENG_CB under the registry lock,
- * clones, and the worker reads its own clone of that scalar. */
+ * interpreter. The callback is handed over per call, never through
+ * a shared slot: the spawning interpreter stores the code reference
+ * in the package hash %Developer::Dashboard::GoRoutine::_ENG_CB_POOL
+ * under a fresh key (eng_handoff_next), clones, and deletes its own
+ * entry; the clone carries the pool with it, and the worker takes
+ * out the entry named by its own record's key. The shape this
+ * replaces - one package scalar, _ENG_CB, written outside any lock
+ * before the clone - let two spawns in flight together deliver
+ * each other's callback wherever the clone's storage for that
+ * scalar is shared with the spawner's (Q, PR 178; Faye's t/1033
+ * callback pin is the contract). */
 
 typedef struct eng_routine {
     eng_thread_t          thread;
     PerlInterpreter      *interp;
+    unsigned long         handoff_key;
     int                   joined;
     int                   finished;
     struct eng_routine   *next;
 } eng_routine_t;
+
+static unsigned long eng_handoff_seq = 0;
+
+/* The next handoff key. Keys are process-wide and never reused,
+ * so two spawns can never name the same pool slot, from whichever
+ * interpreter they were fired. */
+static unsigned long eng_handoff_next(void)
+{
+    unsigned long key;
+    eng_ensure_registry();
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    key = ++eng_handoff_seq;
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    return key;
+}
 
 static eng_routine_t   *eng_routines = NULL;
 /* eng_main_interp, the engine's owner, is defined with the
@@ -1151,11 +1362,25 @@ static DWORD WINAPI eng_worker_entry(void *arg)
 static void *eng_worker_entry(void *arg)
 #endif
 {
-    PerlInterpreter *interp = (PerlInterpreter *)arg;
+    eng_routine_t *self = (eng_routine_t *)arg;
+    PerlInterpreter *interp = self->interp;
     PERL_SET_CONTEXT(interp);
     {
         dTHXa(interp);
-        SV *cb = get_sv("Developer::Dashboard::GoRoutine::_ENG_CB", 0);
+        /* This call's own callback, taken out of the clone's
+         * handoff pool under this record's key; the entry is
+         * deleted here so the clone's pool holds nothing stale. */
+        SV *cb = NULL;
+        {
+            char keybuf[32];
+            HV *pool = get_hv("Developer::Dashboard::GoRoutine::_ENG_CB_POOL", 0);
+            snprintf(keybuf, sizeof(keybuf), "%lu", self->handoff_key);
+            if (pool) {
+                SV **found = hv_fetch(pool, keybuf, (I32)strlen(keybuf), 0);
+                if (found && *found) cb = newSVsv(*found);
+                hv_delete(pool, keybuf, (I32)strlen(keybuf), G_DISCARD);
+            }
+        }
         SV *worker_flag = get_sv("Developer::Dashboard::GoRoutine::_ENG_WORKER", GV_ADD);
         sv_setiv(worker_flag, 1);
         /* A worker never runs END blocks: they belong to the main
@@ -1174,7 +1399,7 @@ static void *eng_worker_entry(void *arg)
             ENTER;
             SAVETMPS;
             PUSHMARK(SP);
-            XPUSHs(cb ? cb : &PL_sv_undef);
+            XPUSHs(cb ? sv_2mortal(cb) : &PL_sv_undef);
             PUTBACK;
             call_pv("Developer::Dashboard::GoRoutine::_ev_invoke_callback",
                     G_DISCARD | G_EVAL);
@@ -1190,13 +1415,12 @@ static void *eng_worker_entry(void *arg)
          * Joining still waits on the thread handle itself, so
          * joiners observe the thread's actual exit, teardown
          * included. */
+        /* The record is this worker's own (it arrived as the
+         * thread argument), so the mark is direct: it no longer
+         * depends on the record having been linked into the list
+         * before the callback completed. */
         ENG_MUTEX_LOCK(&eng_registry_mutex);
-        {
-            eng_routine_t *rec;
-            for (rec = eng_routines; rec; rec = rec->next) {
-                if (rec->interp == interp) { rec->finished = 1; break; }
-            }
-        }
+        self->finished = 1;
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         perl_destruct(interp);
         perl_free(interp);
@@ -1233,9 +1457,13 @@ static void eng_retire_clone(pTHX, PerlInterpreter *clone)
  * no interpreter threads, when the record cannot be allocated, or
  * when the thread cannot be created; on every failure path the
  * clone is retired and nothing is left linked or waiting. The
- * callback SV is taken from the package scalar the XS caller has
- * just set (see _eng_go in the XS). */
-static int eng_go(pTHX)
+ * callback itself never travels through C: the XS caller has
+ * stored it in the handoff pool under handoff_key (see _eng_go in
+ * the XS), the clone carries the pool, and the worker takes its
+ * own entry out under the key this record carries. The record is
+ * the thread argument, so the worker marks its own record when
+ * the callback completes. */
+static int eng_go(pTHX, unsigned long handoff_key)
 {
 #ifdef USE_ITHREADS
     PerlInterpreter *me = aTHX;
@@ -1270,10 +1498,11 @@ static int eng_go(pTHX)
         return -1;
     }
     rec->interp = clone;
+    rec->handoff_key = handoff_key;
     rec->joined = 0;
     rec->finished = 0;
 #ifdef _WIN32
-    rec->thread = CreateThread(NULL, 0, eng_worker_entry, clone, 0, NULL);
+    rec->thread = CreateThread(NULL, 0, eng_worker_entry, rec, 0, NULL);
     if (!rec->thread) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         eng_retire_clone(aTHX, clone);
@@ -1281,7 +1510,7 @@ static int eng_go(pTHX)
         return -1;
     }
 #else
-    if (pthread_create(&rec->thread, NULL, eng_worker_entry, clone) != 0) {
+    if (pthread_create(&rec->thread, NULL, eng_worker_entry, rec) != 0) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
         eng_retire_clone(aTHX, clone);
         eng_pool_free(rec);
@@ -1300,26 +1529,40 @@ static int eng_go(pTHX)
 /* eng_join_all: join every engine thread not yet joined. Called
  * from the main interpreter only; a worker asking to join would
  * deadlock on itself, so from any other interpreter it returns at
- * once. Returns the number of threads joined by this call. */
+ * once. Returns the number of threads joined by this call. The
+ * list is traversed and the joined flags are written only under
+ * the registry mutex (Q, PR 178: the old shape walked a snapshot
+ * taken before the lock was released and wrote the flags outside
+ * it, racing eng_go's prepends). Each thread is JOINED outside
+ * the lock - the worker's exit path takes the registry mutex to
+ * mark itself finished, so holding it across a join would
+ * deadlock - and the loop re-scans from the head after every
+ * join, so a routine spawned while this call was joining is
+ * joined by it too. Records are never freed, so a record found
+ * under the lock stays valid across the join. */
 static long eng_join_all(pTHX)
 {
-    eng_routine_t *rec;
     long joined = 0;
     if (!ENG_ON_MAIN_INTERP) return 0;
-    ENG_MUTEX_LOCK(&eng_registry_mutex);
-    rec = eng_routines;
-    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-    for (; rec; rec = rec->next) {
-        if (!rec->joined) {
-#ifdef _WIN32
-            WaitForSingleObject(rec->thread, INFINITE);
-            CloseHandle(rec->thread);
-#else
-            pthread_join(rec->thread, NULL);
-#endif
-            rec->joined = 1;
-            joined++;
+    eng_ensure_registry();
+    for (;;) {
+        eng_routine_t *rec;
+        ENG_MUTEX_LOCK(&eng_registry_mutex);
+        for (rec = eng_routines; rec; rec = rec->next) {
+            if (!rec->joined) break;
         }
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        if (!rec) break;
+#ifdef _WIN32
+        WaitForSingleObject(rec->thread, INFINITE);
+        CloseHandle(rec->thread);
+#else
+        pthread_join(rec->thread, NULL);
+#endif
+        ENG_MUTEX_LOCK(&eng_registry_mutex);
+        rec->joined = 1;
+        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        joined++;
     }
     return joined;
 }
@@ -1341,15 +1584,22 @@ static long eng_active(pTHX)
     return n;
 }
 
-/* eng_running: how many engine threads are still unjoined. */
+/* eng_running: how many engine threads are still unjoined. The
+ * walk holds the registry mutex throughout, eng_active's shape:
+ * the list is prepended by eng_go and the joined flags are
+ * written by eng_join_all, both under that mutex (Q, PR 178:
+ * this walk used to take no lock at all). */
 static long eng_running(pTHX)
 {
     eng_routine_t *rec;
     long n = 0;
     if (!ENG_ON_MAIN_INTERP) return 0;
+    eng_ensure_registry();
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
     for (rec = eng_routines; rec; rec = rec->next) {
         if (!rec->joined) n++;
     }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
     return n;
 }
 
