@@ -2400,6 +2400,20 @@ Each accepts a path string (secure_file_permissions() and
 secure_path_permissions() take an optional C<executable> boolean) and returns
 that same path on success.
 
+On a real Windows machine the owner-only lock can itself fail: icacls
+exits 13312, "No mapping between account names and security IDs was
+done", on machines whose accounts it cannot resolve. Where the lock
+can be set it is applied as described above, with no warning. Where
+it cannot, securing does not die: every securing path -
+secure_dir_permissions(), secure_file_permissions(),
+secure_path_permissions() on both its file and directory branches,
+and atomic_write_secure() through the staging file it secures before
+its rename - completes with a loud warning naming the path, so
+C<d2 init> completes and its config and state files land. The
+underlying ACL setter still dies when called directly; the degrade
+belongs to the securing paths, and only on Windows - a POSIX chmod
+failure still dies.
+
 =head2 validated_path_segments
 
 Package function that splits one untrusted relative path into its
