@@ -2353,8 +2353,9 @@ sub _python_dependency_command {
 }
 
 # _skill_install_timeout_ms()
-# Returns the bound applied to skill package.json/requirements.txt dependency
-# installs, matching the env-override-with-default pattern this codebase
+# Returns the bound applied to skill dependency installs (package.json,
+# requirements.txt and the Makefile step, each invocation bounded
+# separately), matching the env-override-with-default pattern this codebase
 # already uses for other numeric tunables (e.g.
 # RuntimeManager::_collector_restart_limit). Installs legitimately take
 # longer than a typical action command, so the default is generous compared
@@ -2788,13 +2789,17 @@ sub _install_skill_makefile {
         for my $args (@commands) {
             my $target_name = @{$args} ? join( ' ', @{$args} ) : 'default';
             my $run = $self->_run_streaming_command(
-                command => [ $make, @{$args} ],
-                cwd     => $skill_path,
-                banner  => "Running make $target_name for " . basename($skill_path) . " from $makefile",
+                command    => [ $make, @{$args} ],
+                cwd        => $skill_path,
+                banner     => "Running make $target_name for " . basename($skill_path) . " from $makefile",
+                timeout_ms => $self->_skill_install_timeout_ms,
             );
-            my ( $stdout, $stderr, $exit ) = @{$run}{qw(stdout stderr exit)};
+            my ( $stdout, $stderr, $exit, $timed_out ) = @{$run}{qw(stdout stderr exit timed_out)};
             push @stdout, $stdout if $stdout ne '';
             push @stderr, $stderr if $stderr ne '';
+            if ($timed_out) {
+                die "Timed out running skill Makefile target '$target_name' for $skill_path after " . $self->_skill_install_timeout_ms . "ms";
+            }
             if ( $exit != 0 ) {
                 my $target = 'default';
                 if (@{$args}) {
