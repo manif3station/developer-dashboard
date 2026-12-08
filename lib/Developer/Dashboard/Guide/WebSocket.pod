@@ -32,11 +32,14 @@ read through the same web settings as the web's own port:
 
 Unset, it defaults to 7531. The server binds the web's host
 setting: 127.0.0.1 by default, so the streams are reachable only
-from the same machine. Under a 0.0.0.0 bind the web's helper
-login is required before any subscription is accepted - the
-browser must present the web's own session (the
-C<dashboard_session> cookie), exactly as for the web's pages.
-The security shape is the web's shape, not a new one.
+from the same machine. The web's helper login - the browser
+presenting the web's own session, the C<dashboard_session>
+cookie, exactly as for the web's pages - gates the two
+subscription kinds differently: a command subscription requires
+it on every bind, loopback included, because a command
+subscription runs a real command; a collector subscription
+requires it under a 0.0.0.0 bind. The security shape is the
+web's shape, not a new one.
 
 =head1 Lifecycle
 
