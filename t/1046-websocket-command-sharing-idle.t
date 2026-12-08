@@ -34,6 +34,7 @@ Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     open my $fh, '>', $script or die "cannot write fixture command: $!";
     print {$fh} "#!$^X\n";
     print {$fh} "use strict; use warnings;\n";
+    print {$fh} "print 'pid ', \$\$, \"\\n\";\n";
     print {$fh} "print 'args: ', join( ' ', \@ARGV ), \"\\n\";\n";
     print {$fh} "for my \$i ( 1 .. 30 ) { print \"line \$i\\n\"; select( undef, undef, undef, 0.2 ); }\n";
     close $fh;
@@ -61,7 +62,7 @@ sub _subscribe {
 }
 
 SKIP: {
-    skip 'server did not start', 14 if !$started;
+    skip 'server did not start', 16 if !$started;
 
     # AC5: the command runs once, arguments forwarded, output streamed.
     my $a1 = _subscribe($SUB_A);
@@ -104,20 +105,34 @@ SKIP: {
     ok( ( grep { $_ eq 'args: gamma' } @b_first ), 'the second identity runs its own command' );
     is( $server->producer_count, 2, 'two identities run two producers' );
 
-    # AC7: when the last listener of an identity leaves, the producer is
-    # terminated under the idle rule and the identity is freed.
+    # AC7, the command case (Michael's ruling, 8 Dec 2026): when the
+    # last listener of a command identity has been gone for longer than
+    # the idle window, the running command is terminated as well as the
+    # connection closed, and the identity is freed. Proven on a fresh
+    # identity whose command is still young: the subscriber reads the
+    # command's own pid line, leaves, and after the window the producer
+    # is gone from the registry and the pid itself is dead - the process
+    # was terminated, not merely forgotten.
     close $a1;
     close $a2;
+    my $SUB_C = 'ws:cmd:demo:wsfixture.lines?delta';
+    my $c1 = _subscribe($SUB_C);
+    my @c_first = Local::WebSocketProbe::ws_collect_text( $c1, 1.2 );
+    my ($cmd_pid) = map { /^pid (\d+)$/ ? $1 : () } @c_first;
+    ok( $cmd_pid, 'the command stream names its process pid' )
+      or diag 'received: ' . join( ' | ', @c_first );
+    close $c1;
     my $freed = 0;
     for ( 1 .. 20 ) {
         Time::HiRes::sleep(0.5);
-        if ( $server->producer_count($SUB_A) == 0 ) { $freed = 1; last; }
+        if ( $server->producer_count($SUB_C) == 0 ) { $freed = 1; last; }
     }
-    ok( $freed, 'after the last listener leaves, the producer is terminated under the idle rule' );
+    ok( $freed, 'after the idle window the command producer is terminated and the identity freed' );
+    ok( $cmd_pid && !kill( 0, $cmd_pid ), 'the command process itself is terminated, not just unregistered' );
 
     # AC7: a later subscriber starts a fresh producer, recognisable by
     # the command starting over from its first line.
-    my $a3 = _subscribe($SUB_A);
+    my $a3 = _subscribe($SUB_C);
     my @fresh = Local::WebSocketProbe::ws_collect_text( $a3, 1.2 );
     ok( ( grep { $_ eq 'line 1' } @fresh ), 'a later subscriber starts a fresh producer' )
       or diag 'received: ' . join( ' | ', @fresh );
@@ -141,11 +156,15 @@ the dotted command runs once with the arguments forwarded and its output
 streams to the subscriber, and malformed subscriptions are refused by name.
 AC6 pins producer sharing: one producer per identity, a second subscriber
 joining the same stream and receiving the same lines, and different
-identities producing independently. AC7 pins the idle rule: when an
-identity's last listener leaves, its producer is terminated under the idle
-window (30 seconds in production; two seconds here, set through the module's
-own configuration seam, the constructor's idle_seconds) and a later
-subscriber starts a fresh producer.
+identities producing independently. AC7 pins the idle rule for the command
+case, as Michael ruled it on 8 Dec 2026: when a command identity's last
+listener has been gone for longer than the idle window (30 seconds in
+production; two seconds here, set through the module's own configuration
+seam, the constructor's idle_seconds), the running command is terminated
+as well as the connection closed - proven by the command's own pid being
+dead after the window, not merely by its absence from the registry - and
+a later subscriber starts a fresh producer. The collector half of AC7
+(the collector itself is never stopped) is pinned in t/1045.
 
 =head1 WHY IT EXISTS
 
