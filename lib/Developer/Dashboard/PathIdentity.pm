@@ -3,7 +3,7 @@ package Developer::Dashboard::PathIdentity;
 use strict;
 use warnings;
 
-our $VERSION = '6.39';
+our $VERSION = '6.40';
 
 use Exporter 'import';
 use Cwd qw(abs_path cwd getcwd);

@@ -1,5 +1,17 @@
 # Fixed Bugs
 
+## 6.40
+
+- On macOS a process could still abort at exit when the first
+  libcrypto copy arrived as a linked dependency of a bundle:
+  the loader's probes could not see it, and a second copy was
+  loaded. The loader now enumerates loaded images first and a
+  loaded copy vetoes any fresh load (PR #198); verified on the
+  Mac node before release.
+- The macOS file watcher could block forever waiting on a
+  descriptor that never became ready; its backend wait is now
+  bounded (PR #193).
+
 ## 6.39
 
 - On macOS a process could abort at exit when two libcrypto

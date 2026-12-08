@@ -1,3 +1,23 @@
+6.40  2026-12-08
+
+  - Fix the remaining macOS exit aborts: the crypto loader now
+    enumerates the images already loaded and lets a loaded
+    libcrypto copy veto any fresh load, and the clash probe
+    derives its answer in a child so it cannot report a false
+    clean (PRs #194, #198).
+  - Bound the macOS watcher backend wait, so file watching can
+    no longer park a run on a descriptor that never becomes
+    ready (PR #193).
+  - Forward the file-mode degrading call through the hunt test
+    double, so t/51 runs its full plan again (PR #192).
+  - Retire the metric coverage gate test whose workflow and
+    scripts no longer exist, and let the security metadata
+    gate's live pins run in the proof shape (PRs #196, #197).
+  - Bring the audit gate's expectations in line with the module
+    it names (PR #195), and make t/994 say which rows it counted
+    when it fails (PR #191).
+  - Full suite green on the release master (testing-v1 #666).
+
 6.39  2026-12-08
 
   - Stop the dual-libcrypto abort: the auth load path and the
