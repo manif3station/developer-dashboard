@@ -64,7 +64,7 @@ __END__
 
 =head1 NAME
 
-1039-native-crypto-load-policy.t - pin dd_load_crypto's already-loaded-first load policy
+t/1039-native-crypto-load-policy.t - dd_load_crypto probes already-loaded first
 
 =head1 PURPOSE
 
@@ -74,7 +74,7 @@ process and reuse it before any bare-name dlopen, in that order,
 with the bare-name fallback retained for processes that start
 with no copy loaded.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 Item 71: the bundle's bare-name dlopen can land a second,
 different libcrypto in a process that already holds one (through
@@ -83,14 +83,35 @@ in a process that holds none - the two shapes of the dual-load
 abort. The policy that removes both is a load-order fact in one
 function, so it is pinned where it lives, in the t/13 idiom.
 
-=head1 OWNER
+=head1 WHEN TO USE
 
-Developer Dashboard test suite (t/).
+Run whenever xlib/Native.h's crypto loading changes, whenever
+the PBKDF2 native backend gains a new load path, and when
+reviewing any change to how the bundle obtains OpenSSL.
 
-=head1 SEE ALSO
+=head1 HOW TO USE
 
-t/1040-pbkdf2-preloaded-crypto.t for the behavioural half of
-this pin; t/1037-auth-load-path.t for the core load path;
-t/13-integration-assets.t for the source-pin idiom.
+    prove -v t/1039-native-crypto-load-policy.t
+
+The file extracts the dd_load_crypto body as text and asserts
+the probe's presence, its position ahead of the bare-name
+dlopen, the fallback's survival, and the two symbol resolutions.
+
+=head1 WHAT USES IT
+
+Nothing calls this file; it is a suite test. The function it
+pins, dd_load_crypto in xlib/Native.h, serves the PBKDF2 native
+backend that Developer::Dashboard::Crypto::PBKDF2 probes on its
+first derivation.
+
+=head1 EXAMPLES
+
+Against the source as written before the fix, two assertions
+fail - the probe is absent, so its order cannot hold:
+
+    not ok - dd_load_crypto probes for an already-loaded libcrypto
+    not ok - the already-loaded probe comes before the bare-name dlopen
+
+The fallback and symbol assertions pass before and after.
 
 =cut

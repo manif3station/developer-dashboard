@@ -70,7 +70,7 @@ __END__
 
 =head1 NAME
 
-1037-auth-load-path.t - pin that the d2 auth command path loads no SSL or web stack
+t/1037-auth-load-path.t - the d2 auth command path loads no SSL or web stack
 
 =head1 PURPOSE
 
@@ -80,25 +80,53 @@ assert the command completes while no process in the chain loaded
 IO::Socket::SSL, Net::SSLeay, Dancer2 or the product web stack -
 the unneeded libcrypto surface behind the item 71 aborts.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 Item 71: on a machine with two libcrypto implementations present,
 processes carrying both abort with signal 6. The Auth stack needs
 no SSL and no web stack, yet the staged core loader required both
-into every auth command process. The remedy is a load-path
-behaviour - the auth command working without those loads - and
-this file is its pin: the completion assertions guard the
-function, the witness assertion guards the load.
+into every auth command process, so d2 auth add-user died at exit
+134 with the user uncreated. The remedy is a load-path behaviour -
+the auth command working without those loads - and this file is
+its pin: the completion assertions guard the function, the
+witness assertion guards the load.
 
-=head1 OWNER
+=head1 WHEN TO USE
 
-Developer Dashboard test suite (t/).
+Run whenever the staged core loader's require set changes,
+whenever a helper command's load path is touched, and on any
+machine where an auth command aborts or prints the unsafe-load
+libcrypto warning.
 
-=head1 SEE ALSO
+=head1 HOW TO USE
 
-t/1038-libcrypto-clash-probe.t for the detection half of the
-item 71 remedy; t/1025-auth-legacy-rehash.t and t/57-hunt-auth.t
-for the gated Auth files; t/05-cli-smoke.t for the wider CLI
-surface.
+    prove -v t/1037-auth-load-path.t
+
+The file runs bin/d2 in a fresh temporary HOME with
+Local::IncSuspectDump loaded through PERL5OPT, so every perl in
+the chain records any suspect module it loaded; the last
+assertion reads that record.
+
+=head1 WHAT USES IT
+
+Nothing calls this file; it is a suite test. The witness module
+it drives is t/lib/Local/IncSuspectDump.pm, and the behaviour it
+pins belongs to share/private-cli/_dashboard-core and the
+helpers staged from share/private-cli/.
+
+=head1 EXAMPLES
+
+On an unaffected machine before the load-path fix, the five
+behaviour assertions pass and the witness assertion fails,
+naming the loaded modules:
+
+    IO/Socket/SSL.pm
+    Net/SSLeay.pm
+    Dancer2.pm
+    Developer/Dashboard/Web/App.pm
+    Developer/Dashboard/Web/Server.pm
+
+After the fix the witness record is empty and the file passes
+in full.
 
 =cut

@@ -59,7 +59,7 @@ __END__
 
 =head1 NAME
 
-1040-pbkdf2-preloaded-crypto.t - pin one libcrypto image across a pre-loaded derivation
+t/1040-pbkdf2-preloaded-crypto.t - one libcrypto image across a pre-loaded derivation
 
 =head1 PURPOSE
 
@@ -68,7 +68,7 @@ native adapter, and assert the process still holds exactly one
 libcrypto image and the derivation matches the known
 PBKDF2-HMAC-SHA256 vector.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 Item 71: the dual-libcrypto abort needs two different crypto
 images in one process. The behavioural half of the remedy is
@@ -78,14 +78,31 @@ that true today; on macOS it is the failing case the bundle fix
 removes. The pin states this in its own text so the Linux green
 is never mistaken for the defect being unreachable.
 
-=head1 OWNER
+=head1 WHEN TO USE
 
-Developer Dashboard test suite (t/).
+Run whenever the PBKDF2 native backend or the bundle's crypto
+loading changes, and on any machine where an Auth derivation
+aborts or prints the unsafe-load warning.
 
-=head1 SEE ALSO
+=head1 HOW TO USE
 
-t/1039-native-crypto-load-policy.t for the source half of this
-pin; t/1037-auth-load-path.t for the core load path;
-t/1025-auth-legacy-rehash.t for the Auth derivation in use.
+    prove -v t/1040-pbkdf2-preloaded-crypto.t
+
+The file skips where /proc/self/maps is unavailable; elsewhere
+it loads IO::Socket::SSL, derives once, and counts the distinct
+libcrypto images in its own memory map.
+
+=head1 WHAT USES IT
+
+Nothing calls this file; it is a suite test. The derivation it
+exercises is Developer::Dashboard::Crypto::PBKDF2, the adapter
+behind Developer::Dashboard::Auth's password stretching.
+
+=head1 EXAMPLES
+
+The known vector the derivation must reproduce, one iteration:
+
+    password / salt -> 120fb6cffcf8b32c43e7225256c4f837a86548c9
+                       2ccc35480805987cb70be17b
 
 =cut

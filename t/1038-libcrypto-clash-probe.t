@@ -78,7 +78,7 @@ __END__
 
 =head1 NAME
 
-1038-libcrypto-clash-probe.t - pin the dual-libcrypto detector both ways
+t/1038-libcrypto-clash-probe.t - the dual-libcrypto detector, pinned both ways
 
 =head1 PURPOSE
 
@@ -88,7 +88,7 @@ quiet success classifies as clean; an ordinary failure classifies
 as error and never as affected, so the gates built on the probe
 cannot mask a real defect as a skip.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 Item 71: the two pure Auth test files abort on an affected
 machine before they can report anything, so they gate on this
@@ -98,15 +98,34 @@ purpose; this file pins the detector's decisions against fixture
 children shaped like each outcome, plus the live probe's
 self-agreement.
 
-=head1 OWNER
+=head1 WHEN TO USE
 
-Developer Dashboard test suite (t/).
+Run whenever Local::LibcryptoClashProbe changes, whenever a new
+file takes the clash gate, and when a skip on an affected machine
+needs its reason checked.
 
-=head1 SEE ALSO
+=head1 HOW TO USE
 
-t/1037-auth-load-path.t for the product half of the item 71
-remedy; t/108-cpan-audit-runtime-tools.t for the gate shape this
-follows; t/1025-auth-legacy-rehash.t and t/57-hunt-auth.t for
-the gated files.
+    prove -v t/1038-libcrypto-clash-probe.t
+
+The classification cases run in memory; the fixture cases write
+four small child scripts to a temporary directory and probe each
+through a real child process.
+
+=head1 WHAT USES IT
+
+Nothing calls this file; it is a suite test. The module it pins,
+t/lib/Local/LibcryptoClashProbe.pm, is used by the item 71
+gates at the head of t/1025-auth-legacy-rehash.t and
+t/57-hunt-auth.t.
+
+=head1 EXAMPLES
+
+The four fixture children and the classification each must get:
+
+    warning child  -> affected
+    SIGABRT child  -> affected
+    clean child    -> clean
+    ordinary die   -> error
 
 =cut
