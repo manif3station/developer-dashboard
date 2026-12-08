@@ -2545,7 +2545,7 @@ make_path($second_skill_repo);
       or diag $second_repo_stdout . $second_repo_stderr;
     chdir $cwd_before_second_skill_repo or die "Unable to chdir back to $cwd_before_second_skill_repo: $!";
 }
-my $multi_skill_install = _run("$perl -I'$lib' '$dashboard' skills install -o json 'file://$skill_repo' 'file://$second_skill_repo'");
+my $multi_skill_install = _run("PATH='$fake_bin':\"\$PATH\" $perl -I'$lib' '$dashboard' skills install -o json 'file://$skill_repo' 'file://$second_skill_repo'");
 like( $multi_skill_install, qr/"sources"\s*:\s*\[/, 'd2 skills install accepts more than one explicit source in one command' );
 like( $multi_skill_install, qr/"repo_name"\s*:\s*"demo-skill-two-repo"/, 'd2 skills install reports the later source result in a multi-source install' );
 open my $multi_root_ddfile_fh, '<', $home_root_ddfile or die "Unable to read $home_root_ddfile after multi-source install: $!";
@@ -2574,6 +2574,7 @@ like( $singular_skill_list, qr/"name"\s*:\s*"demo-skill-two-repo"/, 'd2 skill si
 }
 my ( $skill_install_registered_stdout, $skill_install_registered_stderr, $skill_install_registered_exit ) = capture {
     local $ENV{DEVELOPER_DASHBOARD_PROGRESS} = 1;
+    local $ENV{PATH} = join $path_sep, $fake_bin, ( $ENV{PATH} || () );
     system( $perl, '-I', $lib, $dashboard, 'skills', 'install' );
 };
 is( $skill_install_registered_exit >> 8, 0, 'bare d2 skills install exits successfully when the home root ddfile has registered sources' );
@@ -2591,6 +2592,7 @@ like(
 );
 my ( $skill_install_no_update_stdout, $skill_install_no_update_stderr, $skill_install_no_update_exit ) = capture {
     local $ENV{DEVELOPER_DASHBOARD_PROGRESS} = 1;
+    local $ENV{PATH} = join $path_sep, $fake_bin, ( $ENV{PATH} || () );
     system( $perl, '-I', $lib, $dashboard, 'skills', 'install' );
 };
 is( $skill_install_no_update_exit >> 8, 0, 'bare d2 skills install exits successfully when no registered skill version changes' );
