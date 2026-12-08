@@ -40,7 +40,7 @@ my %secure_minimum = (
     'Archive::Zip'           => '1.61',
     'Capture::Tiny'          => '0.24',
     'Compress::Raw::Zlib'    => '2.220',
-    'Cpanel::JSON::XS'       => '4.41',
+    'Cpanel::JSON::XS'       => '4.80',
     'Dancer2'                => '2.3.0',
     'Digest::MD5'            => '2.25',
     'Digest::SHA'            => '5.96',
@@ -155,7 +155,7 @@ unlike( $installer, qr/5\.38\.2/,  'no 5.38.2 remains anywhere in install.sh - t
 unlike( $installer, qr/5\.038002/, 'no 5.038002 remains anywhere in install.sh' );
 like( $main_pod, qr/hardened Perl baseline:\s+C<5\.44>/, 'installation documentation names the hardened Perl baseline' );
 like( $main_pod, qr/perlbrew --notest install perl-5\.44\.0/, 'installation documentation names the hardened rescue Perl' );
-like( $blank_env, qr/\AFROM\s+perl:5\.44-bookworm\@sha256:[0-9a-f]{64}\b/, 'blank-environment E2E uses a digest-pinned hardened Perl image' );
+like( $blank_env, qr/\AFROM\s+perl:5\.44-threaded-bookworm\@sha256:[0-9a-f]{64}\b/, 'blank-environment E2E uses a digest-pinned hardened Perl image' );
 
 ok( -f File::Spec->catfile( $ROOT, 't', 'features', 'dd392-cve-remediation.feature' ), 'BDD feature for DD-392 is tracked' );
 
