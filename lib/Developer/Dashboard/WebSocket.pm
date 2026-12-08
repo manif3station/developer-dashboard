@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '6.40';
 
 use Digest::SHA qw(sha1);
+use Errno ();
 use File::Spec;
 use IO::Select;
 use IO::Socket::INET;
@@ -266,12 +267,14 @@ sub _cmd_identity {
 # _serve($cfg)
 # The go() callback: runs the serving loop until the run context is
 # cancelled, then releases everything and marks the waitgroup done,
-# whatever happened inside.
+# whatever happened inside. A serving-loop failure is surfaced as
+# a warning naming the error, never swallowed silently.
 # Input: configuration hash reference from start().
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
     my $finished = eval { _serve_loop($cfg); 1 };
+    warn "websocket serving loop failed: $@" if !$finished;
     waitgroup( done => $cfg->{wg} );
     return;
 }
@@ -314,6 +317,7 @@ sub _serve_loop {
         dirty     => 1,     # registry snapshot owes publishing
         auth      => $auth,
         sans      => $sans,
+        cfg       => $cfg,
     };
 
     while (1) {
@@ -335,6 +339,7 @@ sub _serve_loop {
             my $client = $state->{clients}{$fd} or next;
             _flush_client( $state, $client );
         }
+        _flush_pending($state);
         _tick_producers( $cfg, $state, $collectors );
         _reap_idle( $cfg, $state );
         if ( $state->{dirty} ) {
@@ -385,8 +390,10 @@ sub _accept_clients {
     while ( my $sock = $state->{listener}->accept ) {
         $sock->blocking(0);
         my $peer = $sock->peerhost;
-        $state->{clients}{ fileno $sock } = {
+        my $fd   = fileno $sock;
+        $state->{clients}{$fd} = {
             sock        => $sock,
+            fd          => $fd,
             phase       => 'handshake',
             in          => '',
             out         => '',
@@ -466,7 +473,7 @@ sub _answer_handshake {
     if ( !defined $key || $key eq '' || $upgrade !~ /websocket/ ) {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
-        my $fd = fileno $client->{sock};
+        my $fd = $client->{fd};
         close $client->{sock};
         delete $state->{clients}{$fd} if defined $fd;
         return;
@@ -517,7 +524,7 @@ sub _refuse_handshake {
       . "Connection: close\r\n\r\n"
       . $body;
     _flush_client( $state, $client );
-    my $fd = fileno $client->{sock};
+    my $fd = $client->{fd};
     close $client->{sock};
     delete $state->{clients}{$fd} if defined $fd;
     return;
@@ -628,8 +635,15 @@ sub _consume_frames {
             $client->{frag_opcode} = undef;
             $client->{frag_data}   = '';
             _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
-            my $fd = fileno $client->{sock};
+            my $fd = $client->{fd};
             return if !defined $fd || !$state->{clients}{$fd};
+        }
+        else {
+            # A reserved opcode (3 to 7, 11 to 15) names no frame this
+            # protocol speaks: a protocol error, closing the
+            # connection like the other frame-layer errors.
+            _drop_client( $cfg, $state, $client );
+            return;
         }
     }
     return;
@@ -736,30 +750,64 @@ sub _queue_text {
 
 # _flush_client($state, $client)
 # Writes as much of the client's out-buffer as the socket takes.
+# Two failures drop the client whole instead of retrying it for
+# ever: the overflow latch (the client's queued output passed the
+# out-buffer bound, so its stream is already being discarded at
+# queue time and the connection can never deliver it whole - the
+# kernel may still accept the backlog into its own buffers, so the
+# latch, not a write error, is the reliable signal), and a write
+# that fails with a real error (a dead socket). A would-block
+# failure under the bound is transient and the buffer is kept for
+# the next slice, so a live but slow client is untouched.
 # Input: serving state and client record.
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
+    if ( $client->{overflow} ) {
+        _drop_client( $state->{cfg} || {}, $state, $client );
+        return;
+    }
     return if !length $client->{out};
     my $written = syswrite( $client->{sock}, $client->{out} );
-    if ( !defined $written ) {
-        $client->{out} = '' if $client->{overflow};
+    if ( !defined $written || $written == 0 ) {
+        my $errno = $! + 0;
+        my $would_block = $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+        _drop_client( $state->{cfg} || {}, $state, $client ) if !$would_block;
         return;
     }
     substr( $client->{out}, 0, $written ) = '';
     return;
 }
 
+# _flush_pending($state)
+# Retries the flush of every client holding buffered output, once
+# per serving slice. Select only reports a socket writable when its
+# kernel buffer has room, so a client whose peer stopped reading
+# would otherwise never be flushed again after the first partial
+# write, and the failed write that ends it would never be seen.
+# Input: serving state.
+# Output: nothing.
+sub _flush_pending {
+    my ($state) = @_;
+    for my $client ( values %{ $state->{clients} } ) {
+        _flush_client( $state, $client ) if length $client->{out};
+    }
+    return;
+}
+
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
 # to (stamping the idle clock on any producer it leaves empty) and
-# from the client table, and closes its socket.
+# from the client table, and closes its socket. The entry is keyed
+# by the fd recorded on the client record at accept time, never by
+# a fresh fileno of the socket, so dropping a client whose socket
+# is already closed still removes its real entry.
 # Input: configuration, serving state, client record.
 # Output: nothing.
 sub _drop_client {
     my ( $cfg, $state, $client ) = @_;
-    my $fd = fileno $client->{sock};
-    return if !$state->{clients}{$fd};
+    my $fd = $client->{fd};
+    return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     for my $identity ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$identity} or next;
@@ -838,7 +886,7 @@ sub _route_subscription {
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
     }
-    my $fd = fileno $client->{sock};
+    my $fd = $client->{fd};
     $producer->{subscribers}{$fd} = $client;
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
