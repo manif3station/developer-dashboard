@@ -719,6 +719,10 @@ sub _new_collector_producer {
         name          => $parsed->{name},
         identity      => $parsed->{identity},
         file          => $file,
+        log_file      => File::Spec->catfile(
+            $cfg->{paths}->collector_dir( $parsed->{name} ),
+            'log',
+        ),
         subscribers   => {},
         last_empty_at => undef,
         running       => undef,
@@ -812,22 +816,89 @@ sub _is_perl_script {
 }
 
 # _recent_block($producer)
-# The recent-lines block for a collector producer: the lines of the
-# combined file's current content (the latest run's output), capped
-# at the last RECENT_LINES lines. The content is remembered as the
-# last delivered content, so the follow poll only delivers a run
-# whose output actually differs.
+# The recent-lines block for a collector producer: the stdout lines
+# of the collector log's most recent entries (the runs already
+# completed when the subscription arrives), with the combined
+# file's current content appended when it is a newer run the log
+# has not recorded yet, capped at the last RECENT_LINES lines. The
+# combined content is remembered as the last delivered content, so
+# the follow poll only delivers a run whose output actually
+# differs. The log carries the recent block because the combined
+# file holds only the single latest run, and that run can be
+# replaced between a subscriber arriving and the block being read;
+# the log's last entries are settled history.
 # Input: producer record.
 # Output: array reference of lines (no trailing newlines).
 sub _recent_block {
     my ($producer) = @_;
+    my @lines = _log_recent_lines($producer);
     my ( $content, $signature ) = _read_collector_content($producer);
-    return [] if !defined $content;
-    $producer->{last_content} = $content;
-    $producer->{last_stat}    = $signature;
-    my @lines = _content_lines($content);
+    if ( defined $content ) {
+        $producer->{last_content} = $content;
+        $producer->{last_stat}    = $signature;
+        my @current = _content_lines($content);
+        if (@current) {
+            my $already = @lines >= @current
+              && join( "\n", @lines[ -@current .. -1 ] ) eq join( "\n", @current );
+            push @lines, @current if !$already;
+        }
+    }
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
     return \@lines;
+}
+
+# _log_recent_lines($producer)
+# Extracts the stdout lines of the collector log's most recent
+# entries: the log is append-only, one formatted entry per run
+# (Collector's append_log_entry), so its tail is the collector's
+# settled output history. Entries are walked from the newest
+# backwards until RECENT_LINES lines are gathered.
+# Input: producer record.
+# Output: list of lines (no trailing newlines), oldest first.
+sub _log_recent_lines {
+    my ($producer) = @_;
+    my $file = $producer->{log_file};
+    return if !defined $file || !-f $file;
+    open my $fh, '<:raw', $file or return;
+    my $size = -s $fh;
+    my $start = $size > 262_144 ? $size - 262_144 : 0;
+    seek $fh, $start, 0;
+    local $/;
+    my $bytes = <$fh>;
+    close $fh;
+    return if !defined $bytes || $bytes eq '';
+    my @raw = split /\n/, $bytes, -1;
+    shift @raw if $start > 0 && @raw;    # the first may be a partial line
+    my @entries;
+    my $current;
+    for my $line (@raw) {
+        if ( $line =~ /^=== collector / ) {
+            $current = [];
+            push @entries, $current;
+            next;
+        }
+        next if !$current;
+        push @{$current}, $line;
+    }
+    my @blocks;
+    for my $entry ( reverse @entries ) {
+        my @stdout;
+        my $in_stdout = 0;
+        for my $line ( @{$entry} ) {
+            if ( $line eq '[stdout]' ) { $in_stdout = 1; next; }
+            if ( $line eq '[stderr]' || $line eq '[error]' ) { $in_stdout = 0; next; }
+            push @stdout, $line if $in_stdout;
+        }
+        pop @stdout while @stdout && $stdout[-1] eq '';
+        for (@stdout) { s/\r\z// }
+        unshift @blocks, \@stdout if @stdout;
+        my $total = 0;
+        $total += @{$_} for @blocks;
+        last if $total >= RECENT_LINES;
+    }
+    my @lines = map { @{$_} } @blocks;
+    splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
+    return @lines;
 }
 
 # _read_collector_content($producer)
@@ -1230,9 +1301,12 @@ collector start reattaches the tail for live subscriptions.
 
 A collector's combined file holds its latest run's output and is
 atomically replaced on every run (Collector's write_result), so
-the collector tail is a replacement watch: the current content is
-delivered as the recent lines on subscription, and each later run
-whose output differs is delivered line by line as it lands.
+the collector tail is a replacement watch: on subscription the
+recent lines come from the collector log's most recent entries
+(the settled history the combined file's single latest run cannot
+guarantee), with the combined file's current content appended
+when it is a newer run, and each later run whose output differs
+is delivered line by line as it lands.
 
 =head1 WHAT USES IT
 
