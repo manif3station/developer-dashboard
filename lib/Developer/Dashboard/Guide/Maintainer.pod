@@ -129,7 +129,7 @@ gate:
   cpanm --no-wget --notest --local-lib-contained ./.perl5 Devel::Cover
   export PERL5LIB="$PWD/.perl5/lib/perl5${PERL5LIB:+:$PERL5LIB}"
   export PATH="$PWD/.perl5/bin:$PATH"
-  perl script/coverage-gate
+  perl -It/lib -MLocal::CoverageGate -e 'exit Local::CoverageGate::main()'
 
 The gate requires 100.0% statement, subroutine, branch, and condition coverage
 for C<lib/>. Its report disables optional C<gcov> output from compiled XS
