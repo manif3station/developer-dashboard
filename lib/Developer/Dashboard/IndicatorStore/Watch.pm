@@ -650,7 +650,13 @@ Example 4: run its deterministic contract test in the Docker dev container.
 =head1 SAFETY
 
 The adapter executes no shell commands and reads no status-file content. It
-does not treat a failed or event-bearing watch as unchanged. Linux paths are
+does not treat a failed or event-bearing watch as unchanged. On macOS, the
+FSEvents read is bounded: C<read_events> waits on the module's own event
+queue, which the module gives no timeout, so the backend runs it under a
+200 millisecond bound. A delivered batch answers at once; if the bound
+expires with the queue still empty, the poll has not learned that nothing
+changed, so C<unchanged> answers as if a change had been seen - the expiry
+is treated conservatively, like an event. Linux paths are
 passed to libc only when they can be represented without lossy byte
 conversion. macOS uses FSEvents when Mac::FSEvents is installed; Windows uses
 wide-character directory notifications through XS. Each optional backend falls
