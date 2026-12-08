@@ -201,10 +201,10 @@ sub ws_send_frame {
     my $mask = '';
     if ($masked) {
         $mask = join( '', map { chr( int( rand(256) ) ) } 1 .. 4 );
-        my $plain = '';
-        $plain .= chr( ord( substr( $payload, $_, 1 ) ) ^ ord( substr( $mask, $_ % 4, 1 ) ) )
-          for 0 .. $len - 1;
-        $body = $plain;
+        if ($len) {
+            my $stream = substr( $mask x ( int( $len / 4 ) + 1 ), 0, $len );
+            $body = $payload ^ $stream;
+        }
     }
     return ws_write_all( $sock, $header . $mask . $body, 30 );
 }
