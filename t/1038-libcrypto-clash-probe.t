@@ -1,0 +1,112 @@
+use strict;
+use warnings;
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin;
+use lib File::Spec->catdir( $FindBin::Bin, 'lib' );
+use Local::LibcryptoClashProbe ();
+use Test::More;
+
+# The detector behind the item 71 gates, pinned both ways. The
+# classification is the whole mechanism: if it called an ordinary
+# failure 'affected', real defects would be masked as skips; if it
+# missed either clash signature, the gated files would still abort
+# on an affected machine. So each signature is pinned on its own,
+# and the ordinary-failure shapes are pinned as NOT affected.
+
+my $probe = 'Local::LibcryptoClashProbe';
+
+# classify(): the pure decision over a captured child result.
+is( $probe->classify( stderr => "perl is loading libcrypto in an unsafe way\n", exit => 0, signal => 0 ),
+    'affected', 'the unsafe-load warning alone classifies a child as affected' );
+is( $probe->classify( stderr => '', exit => 0, signal => 6 ),
+    'affected', 'death by signal 6 alone classifies a child as affected' );
+is( $probe->classify( stderr => '', exit => 0, signal => 0 ),
+    'clean', 'a quiet successful child classifies as clean' );
+is( $probe->classify( stderr => "some other warning\n", exit => 0, signal => 0 ),
+    'clean', 'an unrelated warning does not classify a child as affected' );
+is( $probe->classify( stderr => "Died at fixture line 1.\n", exit => 255, signal => 0 ),
+    'error', 'an ordinary die classifies as error, never as affected' );
+is( $probe->classify( stderr => "Can't locate Foo.pm in \@INC\n", exit => 2, signal => 0 ),
+    'error', 'a load failure classifies as error, never as affected' );
+
+# probe_child(): the same decisions end to end, through real child
+# processes shaped like the three outcomes.
+my $dir = tempdir( CLEANUP => 1 );
+my %fixture = (
+    warning => "print STDERR qq{perl is loading libcrypto in an unsafe way\n}; exit 0;\n",
+    abort   => "kill 6, \$\$;\n",
+    clean   => "print qq{ok\n}; exit 0;\n",
+    die     => "die qq{an ordinary failure\n};\n",
+);
+for my $name ( sort keys %fixture ) {
+    my $path = File::Spec->catfile( $dir, "$name.pl" );
+    open my $fh, '>', $path or die "write $path: $!";
+    print {$fh} $fixture{$name};
+    close $fh;
+    $fixture{$name} = $path;
+}
+is( $probe->probe_child( $^X, $fixture{warning} ), 'affected',
+    'a child printing the unsafe-load warning probes as affected' );
+is( $probe->probe_child( $^X, $fixture{abort} ), 'affected',
+    'a child dying by SIGABRT probes as affected' );
+is( $probe->probe_child( $^X, $fixture{clean} ), 'clean',
+    'a child completing quietly probes as clean' );
+is( $probe->probe_child( $^X, $fixture{die} ), 'error',
+    'a child dying ordinarily probes as error, not affected' );
+
+# The live probe agrees with itself: the Auth-chain child run
+# through probe_child and through auth_chain_affected gives the
+# same answer on whatever machine this runs on. (On this Linux
+# machine both read clean; the pin is the agreement, not the
+# machine's state.)
+my @inc = grep { defined && -d } @INC;
+my $live = $probe->probe_child(
+    $^X, ( map { "-I$_" } @inc ),
+    '-e', 'use Developer::Dashboard::Auth; print qq{probe-ok\n};',
+);
+is( $probe->auth_chain_affected() ? 'affected' : 'not-affected',
+    $live eq 'affected' ? 'affected' : 'not-affected',
+    'the live Auth-chain probe and auth_chain_affected agree' );
+
+done_testing;
+
+__END__
+
+=pod
+
+=head1 NAME
+
+1038-libcrypto-clash-probe.t - pin the dual-libcrypto detector both ways
+
+=head1 PURPOSE
+
+Pin Local::LibcryptoClashProbe's classification: the unsafe-load
+warning and death by signal 6 classify a child as affected; a
+quiet success classifies as clean; an ordinary failure classifies
+as error and never as affected, so the gates built on the probe
+cannot mask a real defect as a skip.
+
+=head1 WHY THIS TEST EXISTS
+
+Item 71: the two pure Auth test files abort on an affected
+machine before they can report anything, so they gate on this
+probe in the t/108 shape. A detector that merely skipped
+everything would meet the letter of a skip and none of its
+purpose; this file pins the detector's decisions against fixture
+children shaped like each outcome, plus the live probe's
+self-agreement.
+
+=head1 OWNER
+
+Developer Dashboard test suite (t/).
+
+=head1 SEE ALSO
+
+t/1037-auth-load-path.t for the product half of the item 71
+remedy; t/108-cpan-audit-runtime-tools.t for the gate shape this
+follows; t/1025-auth-legacy-rehash.t and t/57-hunt-auth.t for
+the gated files.
+
+=cut
