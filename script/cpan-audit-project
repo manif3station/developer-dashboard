@@ -67,9 +67,11 @@ filed against a product whose real CVE position was clean.
 
 To audit the product against a shared tree, use the gate built for that
 question, which walks the transitive runtime closure of the declared chain and
-ignores everything outside it:
+ignores everything outside it. That gate runs in its module form,
+Local::DeclaredChainAudit (t/lib/Local/DeclaredChainAudit.pm), the form the
+tests drive:
 
-    script/cpan-audit-declared-chain "$perl5_root"
+    perl -It/lib -MLocal::DeclaredChainAudit -e 'exit Local::DeclaredChainAudit::main(@ARGV)' "$perl5_root"
 
 To audit an isolated root, build one and point this gate at it, as CI does:
 
@@ -130,7 +132,7 @@ fi
 #
 # That is not a judgement made here. CLAUDE.md already classes host interpreter
 # advisories as environmental rather than release blockers, and
-# script/cpan-audit-declared-chain - the gate this project treats as
+# Local::DeclaredChainAudit - the declared-chain audit this project treats as
 # authoritative - already skips the interpreter outright. Until now the two gates
 # disagreed about scope, and the one that said "in scope" ran FIRST in CI: on
 # 2026-08-16 an advisory against perl 5.44.0 (CVE-2026-15534) failed this step and
@@ -220,7 +222,8 @@ fi
 # 14 days and none over 30. That 18 is the max of a 223-day window - one sample of
 # the tail, not the tail - so 21 is "above the largest gap seen", not a proven
 # ceiling. Keep this in step with DEFAULT_MAX_DB_AGE_DAYS in
-# script/cpan-audit-declared-chain; they are one policy expressed in two languages.
+# Local::DeclaredChainAudit (t/lib/Local/DeclaredChainAudit.pm); they are one
+# policy expressed in two languages.
 db_age_limit="${CPAN_AUDIT_FRESH_DAYS:-21}"
 if ! printf '%s' "$db_age_limit" | grep -qE '^[0-9]+$'; then
   printf 'did not audit: CPAN_AUDIT_FRESH_DAYS is set to %s, which is not a whole number of days\n' "$db_age_limit" >&2
@@ -311,7 +314,7 @@ fi
 # DISTRIBUTIONS installed in the isolated root. The interpreter is not one of
 # them: this product does not ship perl, cannot patch it, and CLAUDE.md classes
 # host interpreter advisories as environmental - a position
-# script/cpan-audit-declared-chain already takes by skipping perl outright.
+# Local::DeclaredChainAudit already takes by skipping perl outright.
 #
 # ANSI is stripped first. CI output is coloured (ESC[31mperl (have ...) and a
 # matcher that worked on the plain local form would pass every test here and fail
@@ -350,7 +353,7 @@ fi
 # and has no advisory lines at all. Collapsing the two is the exact confusion
 # status 4 was created to end (DD-517).
 if printf '%s\n' "$plain_verdict" | grep -qE '^[A-Za-z0-9_:-]+ \(have [^)]*\) has [0-9]+ advisor'; then
-  printf '%s\n' 'no advisory against any distribution in this root; the only findings are against the perl interpreter, which this gate does not judge - see script/cpan-audit-declared-chain'
+  printf '%s\n' 'no advisory against any distribution in this root; the only findings are against the perl interpreter, which this gate does not judge - see Local::DeclaredChainAudit'
   exit 0
 fi
 
