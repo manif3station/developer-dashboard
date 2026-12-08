@@ -16,6 +16,10 @@ typedef void *dd_library_handle;
 static dd_library_handle dd_crypto_handle = NULL;
 #endif
 
+#ifdef __APPLE__
+#  include <mach-o/dyld.h>
+#endif
+
 #if defined(__linux__)
 #  include <fcntl.h>
 #  include <sys/inotify.h>
@@ -73,6 +77,56 @@ dd_load_crypto(void)
         };
         const char *prefix = getenv("OPENSSL_PREFIX");
         int index;
+
+#  ifdef __APPLE__
+        /*
+         * Item 75: decide against the image actually loaded. The
+         * system libcrypto on the Mac node loads under its own
+         * versioned name (libcrypto.46.dylib, arriving with
+         * libssl.48 in the ordinary load graph), which neither an
+         * RTLD_DEFAULT resolution nor a bare-name RTLD_NOLOAD probe
+         * can see; the fall-through then loaded a second system
+         * copy (libcrypto.35.dylib) and the pair aborted the
+         * process. So enumerate the loaded images first. A libcrypto
+         * found there is the only copy this process may use: serve
+         * from its own handle, or report the native path
+         * unavailable. A loaded copy vetoes every fresh load - a
+         * second copy is never the remedy for an unusable first one.
+         */
+        {
+            const char *loaded_name = NULL;
+            uint32_t image_index;
+            uint32_t image_count = _dyld_image_count();
+            for (image_index = 0; image_index < image_count; image_index++) {
+                const char *image_name = _dyld_get_image_name(image_index);
+                const char *base;
+                if (!image_name) {
+                    continue;
+                }
+                base = strrchr(image_name, '/');
+                base = base ? base + 1 : image_name;
+                if (strncmp(base, "libcrypto", 9) == 0 && strstr(base, ".dylib")) {
+                    loaded_name = image_name;
+                    break;
+                }
+            }
+            if (loaded_name) {
+                dd_library_handle loaded = dlopen(loaded_name, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+                if (loaded) {
+                    dd_evp_sha256 = (dd_evp_sha256_fn)dlsym(loaded, "EVP_sha256");
+                    dd_pkcs5_pbkdf2_hmac = (dd_pkcs5_pbkdf2_hmac_fn)dlsym(loaded, "PKCS5_PBKDF2_HMAC");
+                    if (dd_evp_sha256 && dd_pkcs5_pbkdf2_hmac) {
+                        dd_crypto_handle = loaded;
+                        return 1;
+                    }
+                    dd_evp_sha256 = NULL;
+                    dd_pkcs5_pbkdf2_hmac = NULL;
+                    dlclose(loaded);
+                }
+                return 0;
+            }
+        }
+#  endif
 
         /*
          * Reuse before loading: if a libcrypto is already loaded in
