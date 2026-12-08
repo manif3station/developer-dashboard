@@ -47,12 +47,13 @@ WriteMakefile(
     NAME         => 'Developer::Dashboard',
     MIN_PERL_VERSION => '5.038',
     VERSION_FROM => 'lib/Developer/Dashboard/Version.pm',
-    XS           => { 'HtmlEscape.xs' => 'HtmlEscape.c' },
-    OBJECT       => 'HtmlEscape$(OBJ_EXT)',
+    XS           => { 'xlib/HtmlEscape.xs' => 'xlib/HtmlEscape.c' },
+    OBJECT       => 'xlib/HtmlEscape$(OBJ_EXT)',
     depend       => {
-        'HtmlEscape.c' => 'GoRoutine012.xs GoRoutineProcess.xs GoRoutineEvent.h GoRoutineProcessNative.h Native.xs SystemMenu.xs SystemMenuNative.h',
-        'HtmlEscape$(OBJ_EXT)' => 'GoRoutineEvent.h SystemMenuNative.h',
+        'xlib/HtmlEscape.c' => 'xlib/GoRoutine012.xs xlib/GoRoutineProcess.xs xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/GoRoutineProcessNative.h xlib/Native.xs xlib/SystemMenu.xs xlib/SystemMenuNative.h',
+        'xlib/HtmlEscape$(OBJ_EXT)' => 'xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/SystemMenuNative.h',
     },
+    INC          => '-Ixlib',
     LIBS         => [ $^O eq 'linux' ? '-ldl' : q{} ],
     CCFLAGS      => $Config{ccflags} . ( $^O eq 'MSWin32' ? q{} : ' -pthread' ),
     ABSTRACT     => 'Project-neutral local developer dashboard runtime',
@@ -292,9 +293,18 @@ sub postamble {
           "\t\$(RM_F) $helper_target",
           q{};
     }
+    # The XS sources live in xlib/ (R577 tidy-up). MakeMaker's .c.o
+    # suffix rule carries no -o flag, so compiling xlib/HtmlEscape.c
+    # the suffix way would drop the object in the current directory
+    # instead of beside its source; this rule names the output.
+    my $xs_rule = join "\n",
+      'xlib/HtmlEscape$(OBJ_EXT) : xlib/HtmlEscape.c',
+      "\t\$(CCCMD) \$(CCCDLFLAGS) \"-I\$(PERL_INC)\" \$(PASTHRU_DEFINE) \$(DEFINE) -o \$@ xlib/HtmlEscape.c",
+      q{};
     return "FULLPERL = \$(PERL) $runner\n\n"
       . $share_postamble
       . $helper_rules
+      . $xs_rule
       . <<'END_POSTAMBLE';
 .PHONY: clean-local-perl5lib-runner
 clean :: clean-local-perl5lib-runner
