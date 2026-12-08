@@ -1510,7 +1510,7 @@ static void *eng_worker_entry(void *arg)
  * routine record linked for a thread that never started leaves
  * every waiter (wait_all, the G6 completion count) waiting
  * forever - the hang half of build 371. */
-static void eng_retire_clone(pTHX, PerlInterpreter *clone)
+static void eng_retire_clone(pTHX_ PerlInterpreter *clone)
 {
     PERL_SET_CONTEXT(clone);
     {
@@ -1535,7 +1535,7 @@ static void eng_retire_clone(pTHX, PerlInterpreter *clone)
  * own entry out under the key this record carries. The record is
  * the thread argument, so the worker marks its own record when
  * the callback completes. */
-static int eng_go(pTHX, unsigned long handoff_key)
+static int eng_go(pTHX_ unsigned long handoff_key)
 {
 #ifdef USE_ITHREADS
     PerlInterpreter *me = aTHX;
@@ -1566,7 +1566,7 @@ static int eng_go(pTHX, unsigned long handoff_key)
     rec = (eng_routine_t *)eng_pool_malloc(sizeof(eng_routine_t));
     if (!rec) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         return -1;
     }
     rec->interp = clone;
@@ -1577,14 +1577,14 @@ static int eng_go(pTHX, unsigned long handoff_key)
     rec->thread = CreateThread(NULL, 0, eng_worker_entry, rec, 0, NULL);
     if (!rec->thread) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         eng_pool_free(rec);
         return -1;
     }
 #else
     if (pthread_create(&rec->thread, NULL, eng_worker_entry, rec) != 0) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
-        eng_retire_clone(aTHX, clone);
+        eng_retire_clone(aTHX_ clone);
         eng_pool_free(rec);
         return -1;
     }
