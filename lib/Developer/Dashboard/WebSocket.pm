@@ -1270,8 +1270,10 @@ auditable place (the t/1043 source pin reads this file for them).
 =head1 WHEN TO USE
 
 The web control layer (RuntimeManager) starts and stops this server
-with the web service. Direct use is for tests and tools that need a
-server bound to a fixture home's web settings.
+with the web service, so its lifecycle follows the web's start, stop
+and restart: a restart is a stop and a start, and the listener is
+released and rebound with the web's. Direct use is for tests and
+tools that need a server bound to a fixture home's web settings.
 
 =head1 HOW TO USE
 
@@ -1284,6 +1286,18 @@ server bound to a fixture home's web settings.
   my $total = $server->producer_count;
   my $one   = $server->producer_count('ws:collector:demo');
   $server->stop;             # releases the listener
+
+Construction requires the paths registry and dies without it;
+idle_seconds is optional and must be a non-negative number. start
+binds the listener before anything is served, and a bind failure
+dies there, synchronously, rather than leaving a half-started
+server behind.
+
+The handshake is the RFC 6455 opening handshake: the accept value
+is the base64 SHA-1 of the client's key with the protocol GUID.
+Client frames are unmasked as they are read, fragmented messages
+are reassembled across continuation frames, a ping is answered
+with a pong, and a close frame ends the connection.
 
 The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
