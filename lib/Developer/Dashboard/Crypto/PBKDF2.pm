@@ -91,8 +91,13 @@ is served from that image's own handle when its entry points resolve, and
 otherwise the native path reports unavailable and the portable Perl
 implementation serves. No fresh load follows on any path - a second copy
 is never the remedy for an unusable first one, because two C<libcrypto>
-copies in one process are the dual-load clash macOS aborts on. A fresh
-load remains only for the case where no copy is loaded at all.
+copies in one process are the dual-load clash macOS aborts on. On macOS
+an enumeration that finds no image is also a stop, not a fall-through:
+the first copy can sit in dyld's delayed set, invisible to the image
+list and to every probe, and a fresh load would land a second version
+beside it when it materialises - so there too the native path reports
+unavailable. A fresh load remains only where the platform is not macOS
+and no copy is loaded at all.
 
 =head1 WHEN TO USE
 
