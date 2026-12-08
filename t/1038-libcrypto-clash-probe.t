@@ -70,6 +70,28 @@ is( $probe->auth_chain_affected() ? 'affected' : 'not-affected',
     $live eq 'affected' ? 'affected' : 'not-affected',
     'the live Auth-chain probe and auth_chain_affected agree' );
 
+# The derive-trigger pins (item 75). The clash fires on the
+# first derivation, not on loading the chain, so the probe child
+# must derive before it reports - a child that only loads
+# reports a false clean on exactly the machines the gate exists
+# for. The doubles sit at the derivation funnel itself,
+# Developer::Dashboard::Crypto::PBKDF2: every Auth derivation
+# passes through it, and only a derivation can fire the clashing
+# one. Each double's directory goes first in the @INC the probe
+# child is built from.
+my $fires_dir = File::Spec->catdir( $FindBin::Bin, 'lib-clash-fires' );
+my $quiet_dir = File::Spec->catdir( $FindBin::Bin, 'lib-clash-quiet' );
+{
+    local @INC = ( $fires_dir, @INC );
+    ok( $probe->auth_chain_affected(),
+        'a clash that fires on derivation is reported affected, not a false clean' );
+}
+{
+    local @INC = ( $quiet_dir, @INC );
+    ok( !$probe->auth_chain_affected(),
+        'a child that derives cleanly still reports clean' );
+}
+
 done_testing;
 
 __END__
