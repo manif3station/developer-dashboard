@@ -74,6 +74,40 @@ dd_load_crypto(void)
         const char *prefix = getenv("OPENSSL_PREFIX");
         int index;
 
+        /*
+         * Reuse before loading: if a libcrypto is already loaded in
+         * this process (Net::SSLeay's linked copy is the standing
+         * case), resolve the two symbols from that image and load
+         * nothing. A bare-name dlopen here could land a second,
+         * different libcrypto beside the loaded one, and two copies
+         * in one process is the dual-load clash macOS aborts on
+         * (item 71). The RTLD_DEFAULT resolution covers a copy
+         * loaded under any path; the RTLD_NOLOAD probe by name
+         * covers one whose symbols stayed local.
+         */
+        dd_evp_sha256 = (dd_evp_sha256_fn)dlsym(RTLD_DEFAULT, "EVP_sha256");
+        dd_pkcs5_pbkdf2_hmac = (dd_pkcs5_pbkdf2_hmac_fn)dlsym(RTLD_DEFAULT, "PKCS5_PBKDF2_HMAC");
+        if (dd_evp_sha256 && dd_pkcs5_pbkdf2_hmac) {
+            return 1;
+        }
+        dd_evp_sha256 = NULL;
+        dd_pkcs5_pbkdf2_hmac = NULL;
+        for (index = 0; names[index]; index++) {
+            dd_library_handle loaded = dlopen(names[index], RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+            if (!loaded) {
+                continue;
+            }
+            dd_evp_sha256 = (dd_evp_sha256_fn)dlsym(loaded, "EVP_sha256");
+            dd_pkcs5_pbkdf2_hmac = (dd_pkcs5_pbkdf2_hmac_fn)dlsym(loaded, "PKCS5_PBKDF2_HMAC");
+            if (dd_evp_sha256 && dd_pkcs5_pbkdf2_hmac) {
+                dd_crypto_handle = loaded;
+                return 1;
+            }
+            dd_evp_sha256 = NULL;
+            dd_pkcs5_pbkdf2_hmac = NULL;
+            dlclose(loaded);
+        }
+
         if (prefix && *prefix) {
             char path[PATH_MAX];
 #  ifdef __APPLE__
