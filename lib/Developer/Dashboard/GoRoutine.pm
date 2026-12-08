@@ -2823,6 +2823,13 @@ a child leaves the parent's value untouched. Values are
 read-only by convention, as in Go: set is for the routine that
 creates the scope, before the routines that read it start.
 
+A context value crosses between interpreters encoded by the module's
+transport codec, and must be plain data the codec carries:
+undefined, a plain scalar, or a reference - to an array, a hash or a
+scalar, or a blessed reference, whose class is carried - nested as
+deeply as needed; a value outside that set is refused by name when
+it is set.
+
 =head2 pump
 
 Not exported: call it as C<Developer::Dashboard::GoRoutine::pump>.
