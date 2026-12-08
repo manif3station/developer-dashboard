@@ -389,7 +389,7 @@ unlike( $pbkdf2_module, qr/FFI::(?:Platypus|CheckLib)/, 'PBKDF2 runtime module d
 unlike( $watch_module, qr/FFI::(?:Platypus|CheckLib)/, 'watch runtime module does not load an FFI package' );
 
 my %runtime_prereq_minimum = (
-    'JSON::XS'               => '4.04',
+    'JSON::XS'               => '4.05',
     'YAML::XS'               => '0.903.0',
     'TOML::Parser'           => '0',
     'Capture::Tiny'          => '0.24',
@@ -403,9 +403,9 @@ my %runtime_prereq_minimum = (
     'IO::Compress::Gzip'     => '2.220',
     'IO::Uncompress::Gunzip' => '2.220',
     'Cpanel::JSON::XS'       => '4.80',
-    'Dancer2'                => '2.2.0',
+    'Dancer2'                => '2.3.0',
     'YAML'                   => '1.30',
-    'Plack'                  => '1.0056',
+    'Plack'                  => '1.0057',
     'Socket'                 => '2.041',
     'Starman'                => '0.4019',
     'Storable'               => '3.41',
@@ -415,6 +415,7 @@ my %runtime_prereq_minimum = (
     'HTTP::Request'          => '0',
     'LWP::Protocol::https'   => '6.07',
     'LWP::UserAgent'         => '6.83',
+    'libnet'                 => '3.17',
     'Template'               => '3.103',
     'URI'                    => '5.36',
     'URI::Escape'            => '5.36',
@@ -449,6 +450,31 @@ for my $uri_module (qw(URI URI::Escape)) {
         defined $declared && $declared ne '0' && version->parse($declared) >= version->parse('5.36'),
         "the canonical runtime floor for $uri_module is at least 5.36, so the declared chain cannot permit CVE-2026-19953"
     ) or diag( "canonical floor for $uri_module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
+}
+
+# The same hole, closed for the modules the baseline security scan ruled on:
+# Plack 1.0056 was never indexed (its modules still declared 1.0055), so a
+# floor at 1.0056 cannot deliver the CVE-2026-115825 fix - the first usable
+# fixed release is 1.0057. Dancer2 2.3.0 carries the YAML serializer security
+# fix from 2.2.1 and the JSON serializer leak fix. JSON::XS 4.05 fixes seven
+# advisories, including a heap out-of-bounds write in the JSON engine, above
+# the 4.04 floor. libnet is declared explicitly at 3.17 because it otherwise
+# arrives only transitively, through the LWP chain at 3.15, below the 3.17
+# fix for CVE-2026-40558 (Net::FTP PASV steering) - an undeclared dependency
+# carries no floor at all. Starman is held at 0.4019, the fixed version for
+# the four October Starman CVEs; it joins this block because the security
+# table in t/108 lagged the install floors at 0.4018 (finding E1), the same
+# drift shape as the Plack gate. The loop above would pass just as happily if
+# these floors were lowered in this table and every manifest together, so
+# the table values themselves are held at or above the fixed releases here,
+# in the DD-789 shape.
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ], [ 'Starman', '0.4019' ] ) {
+    my ( $module, $fixed ) = @$secured_module;
+    my $declared = $runtime_prereq_minimum{$module};
+    ok(
+        defined $declared && $declared ne '0' && version->parse($declared) >= version->parse($fixed),
+        "the canonical runtime floor for $module is at least $fixed, so the declared chain cannot permit a release below the security fix"
+    ) or diag( "canonical floor for $module is " . ( defined $declared ? "'$declared'" : 'undefined' ) );
 }
 for my $helper (qw(_dashboard-core jq yq tomq propq iniq csvq xmlq of open-file workspace path paths ps1 encode decode indicator collector config auth api ask init cpan page action docker serve stop restart shell doctor housekeeper skills which upgrade)) {
     ok( -f _repo_path( 'share', 'private-cli', $helper ), "share/private-cli/$helper is shipped as a private helper asset" );
