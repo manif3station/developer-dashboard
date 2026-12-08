@@ -1512,9 +1512,10 @@ exercise it directly.
 =head1 SAFETY
 
 The listener binds the web host setting and defaults to loopback,
-like the web itself. Under a non-loopback bind, subscriptions are
-gated on the web's own session check. Command subscriptions run
-real commands with the caller's privileges, which is why the gate
-exists: the security shape is the web's shape, not a new one.
+like the web itself. Command subscriptions run real commands with
+the caller's privileges, so they are gated on the web's own
+session check on every bind, loopback included; collector
+subscriptions are gated on that check under a non-loopback bind.
+The security shape is the web's shape, not a new one.
 
 =cut
