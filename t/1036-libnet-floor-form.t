@@ -118,6 +118,45 @@ ok( ( $cpanfile->{perl} // '' ) eq '5.40.5'
         && ( $distini->{perl} // '' ) eq '5.40.5',
     'the perl floor stands at 5.40.5 in cpanfile, Makefile.PL and dist.ini' );
 
+# 4. The second unresolvable name in the released 6.37
+# metadata: R483ExtraModule, a test-phase requirement the
+# AutoPrereqs scanner harvested from a test file that writes
+# the module itself into a temp lib and requires it. It
+# stands in no source carrier; the correction tells the
+# scanner to skip it in dist.ini. The skip names it in the
+# section's own pattern form (an anchored name, or one
+# alternative of an anchored group).
+my $distini_text = _read('dist.ini');
+my @skips;
+my $in_auto = 0;
+for my $line ( split /\n/, $distini_text ) {
+    if ( $line =~ /^\[/ ) {
+        $in_auto = ( $line =~ /^\[AutoPrereqs\]\s*$/ ) ? 1 : 0;
+        next;
+    }
+    next if !$in_auto;
+    if ( $line =~ /^skip\s*=\s*(\S+)\s*$/ ) {
+        push @skips, $1;
+    }
+}
+my $skip_names_extra = 0;
+for my $pattern (@skips) {
+    my $p = $pattern;
+    $p =~ s/^\^//;
+    $p =~ s/\$$//;
+    my @names = ($p);
+    if ( $p =~ /^\(\?:(.*)\)$/ ) {
+        @names = split /\|/, $1;
+    }
+    $skip_names_extra = 1 if grep { $_ eq 'R483ExtraModule' } @names;
+}
+ok( $skip_names_extra,
+    'dist.ini AutoPrereqs carries a skip naming R483ExtraModule' );
+ok( !exists $cpanfile->{'R483ExtraModule'}
+        && !exists $makefile->{'R483ExtraModule'}
+        && !exists $distini->{'R483ExtraModule'},
+    'no source carrier declares R483ExtraModule as a prerequisite' );
+
 done_testing();
 
 __END__
@@ -132,7 +171,11 @@ Pins the declared form of the item 63 libnet floor: no file
 in the floor set may declare a prerequisite on the bare name
 libnet, and cpanfile, Makefile.PL and dist.ini must each
 declare the same floor as Net::Cmd at 3.17, with the rest of
-the verified floor set unchanged and in agreement.
+the verified floor set unchanged and in agreement. It also
+pins the second unresolvable name in the released metadata:
+R483ExtraModule, which no source carrier declares, must be
+named by a skip in the dist.ini AutoPrereqs section, and no
+source carrier may declare it as a prerequisite.
 
 =head1 WHY IT EXISTS
 
@@ -178,6 +221,8 @@ undefined while the bare libnet declaration stands.
 No bare libnet prerequisite anywhere in the floor set;
 Net::Cmd declared at 3.17 in cpanfile, Makefile.PL and
 dist.ini; the Plack, Dancer2, JSON::XS, Starman and perl
-floors unchanged and agreed across the three files.
+floors unchanged and agreed across the three files; the
+dist.ini AutoPrereqs section skipping R483ExtraModule, and
+no source carrier declaring that name.
 
 =cut
