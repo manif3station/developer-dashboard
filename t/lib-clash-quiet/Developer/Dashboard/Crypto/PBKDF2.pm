@@ -11,7 +11,7 @@ use warnings;
 sub native_available { return 1 }
 
 sub derive_sha256 {
-    return '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b';
+    return 'f120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b';
 }
 
 1;
