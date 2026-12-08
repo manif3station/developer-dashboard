@@ -56,7 +56,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
-plan tests => 14;
+plan tests => 15;
 
 require Developer::Dashboard::PathRegistry;
 
@@ -152,6 +152,8 @@ sub _slurp {
     ok( $lived, 'state-write degrade: an atomic secure write lives when the lock call fails' );
     is( $returned, $dest, 'state-write degrade: the write returns its destination' );
     is( _slurp($dest), "{\"state\":1}\n", 'state-write degrade: the destination lands with its content intact' );
+    my $warning_text = join( "\n", @warnings );
+    like( $warning_text, qr/could not be locked/i, 'state-write degrade: the warning names that the file could not be locked' );
 }
 
 # The doctor path: secure_path_permissions takes the raw mechanisms
