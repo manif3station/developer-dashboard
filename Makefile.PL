@@ -81,7 +81,7 @@ WriteMakefile(
         'JSON::XS'              => '4.05',
         'LWP::Protocol::https'  => '6.07',
         'LWP::UserAgent'        => '6.83',
-        'libnet'                => '3.17',
+        'Net::Cmd'              => '3.17',
         'Mozilla::CA'           => '20261020',
         'YAML'                  => '1.30',
         'YAML::XS'              => '0.903.0',

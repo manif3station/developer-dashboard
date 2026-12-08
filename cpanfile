@@ -34,7 +34,7 @@ requires 'HTTP::Tiny', '0.096';
 requires 'HTTP::Request';
 requires 'LWP::Protocol::https', '6.07';
 requires 'LWP::UserAgent', '6.83';
-requires 'libnet', '3.17';
+requires 'Net::Cmd', '3.17';
 # Prevent historical and 2026-10 CA-bundle vulnerability resolutions.
 requires 'Mozilla::CA', '20261020';
 requires 'Template', '3.103';
