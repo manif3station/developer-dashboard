@@ -785,7 +785,12 @@ sub _drop_client {
 # Answers one subscription message: a named refusal frame for a
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
-# identity's producer (created on first subscription).
+# identity's producer (created on first subscription). The security
+# gate: a command subscription requires the helper-login session on
+# every bind (a command runs with caller arguments, so the loopback
+# bind is no exception), and under a 0.0.0.0 bind every subscription
+# requires it; a collector subscription on a loopback bind is the
+# one shape that runs without a session.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
@@ -797,14 +802,14 @@ sub _route_subscription {
         _flush_client( $state, $client );
         return;
     }
-    if ( $cfg->{wide_open} ) {
+    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
         my $session = $sessions->from_cookie(
             $client->{cookie},
             remote_addr => $client->{peer},
         );
         if ( !$session ) {
             _queue_text( $client,
-                'Subscription refused: the helper login is required before any subscription is accepted under a 0.0.0.0 bind' );
+                'Subscription refused: the helper login is required before this subscription is accepted' );
             _flush_client( $state, $client );
             return;
         }
@@ -1456,9 +1461,11 @@ client inside every bound is unaffected.
 The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
-127.0.0.1 by default; under a 0.0.0.0 bind the helper login (the
-web's own session, presented as the dashboard_session cookie) is
-required before any subscription is accepted.
+127.0.0.1 by default. The helper login (the web's own session,
+presented as the dashboard_session cookie) is required before a
+command subscription is accepted on every bind, and before any
+subscription under a 0.0.0.0 bind; a collector subscription on a
+loopback bind runs without it.
 
 Subscriptions arrive as one text frame after the handshake.
 Refusals are named, never silent: a malformed subscription, an
