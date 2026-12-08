@@ -2574,6 +2574,13 @@ is consumed by the receive, and a second materialisation of
 the same sent value dies. A handle with no descriptor to
 register cannot cross and dies at the send.
 
+A handle that crosses arrives in its true mode: where the sender's
+platform can read the mode from the descriptor, that mode crosses
+with it; where it cannot, the receiver settles the mode against the
+descriptor itself, and a handle no mode opens is refused by name at
+the crossing. Its position is synchronised with the sender's at the
+crossing.
+
 A database handle never crosses itself. It stays in the
 interpreter that opened it, under a registration that lives
 for the rest of the process, and the receiver gets a proxy.
