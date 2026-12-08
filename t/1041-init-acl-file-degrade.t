@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 
-# t/1037-init-acl-file-degrade.t
+# t/1041-init-acl-file-degrade.t
 #
 # Task 3 (Michael, through Ryan): the CPAN Testers reports for 6.38
 # (guids ebb9966a-f313-11f1-8ab1-a0f4811e8511 on Perl 5.42.3 and
@@ -212,7 +212,7 @@ __END__
 
 =head1 NAME
 
-t/1037-init-acl-file-degrade.t - the file-securing degrade for the
+t/1041-init-acl-file-degrade.t - the file-securing degrade for the
 Windows owner-only ACL lock failure (Task 3).
 
 =head1 PURPOSE
@@ -245,7 +245,7 @@ doctor's repair path changes how it secures paths.
 
 =head1 HOW TO USE
 
-  prove -Ilib t/1037-init-acl-file-degrade.t
+  prove -Ilib t/1041-init-acl-file-degrade.t
 
 The file drives the Windows branch through the same seam t/1012
 uses: the Platform helpers PathRegistry imported are replaced, the
@@ -264,14 +264,14 @@ degrade behind it, and the Jenkins proof runs it beside t/1012.
 
 Example 1:
 
-  prove -lv t/1037-init-acl-file-degrade.t
+  prove -lv t/1041-init-acl-file-degrade.t
 
 Run the file-securing degrade contract by itself while changing
 the securing paths.
 
 Example 2:
 
-  prove -Ilib t/1012-test-mode-acl-gate.t t/1037-init-acl-file-degrade.t
+  prove -Ilib t/1012-test-mode-acl-gate.t t/1041-init-acl-file-degrade.t
 
 Run the ACL gate and the file degrade together: the setter stays
 fail-closed for direct callers while the securing paths degrade.
