@@ -352,9 +352,11 @@ audit.
 
 =head1 WHAT USES IT
 
-C<.github/workflows/test.yml> runs it on every push and pull request.
-C<t/34-scorecard-guardrails.t> asserts that wiring still exists, and
-C<t/142-action-pin-provenance.t> exercises this script's own logic.
+Nothing runs it automatically in this tree: the GitHub workflows were
+consolidated away in 7f63776b, and C<t/34-scorecard-guardrails.t> pins
+their absence. C<t/142-action-pin-provenance.t> exercises this module's
+logic against synthetic workflow fixtures, and it can be run by hand
+against any directory of workflow files.
 
 =head1 OFFLINE TESTING
 
