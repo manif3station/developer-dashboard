@@ -56,6 +56,57 @@ ok( $probe_at >= 0 && $bare_at > $probe_at,
 like( $body, qr/EVP_sha256/, 'dd_load_crypto still resolves EVP_sha256' );
 like( $body, qr/PKCS5_PBKDF2_HMAC/, 'dd_load_crypto still resolves PKCS5_PBKDF2_HMAC' );
 
+# Item 75 extension. The item 71 probe above is blind to the
+# first copy this fleet actually meets: on the Mac node the copy
+# already in the process is a system libcrypto loaded under its
+# own versioned name (libcrypto.46.dylib, arriving with
+# libssl.48 in the ordinary load graph), which neither a
+# bare-name RTLD_NOLOAD probe ("libcrypto.3.dylib" - a name no
+# loaded image carries) nor an RTLD_DEFAULT resolution can see.
+# The fall-through then loads libcrypto.35.dylib, a different
+# version of the same system library, and the pair aborts the
+# process. The policy these assertions pin, in order:
+#
+#   3. Enumerate the loaded images (the dyld image list) to find
+#      a libcrypto by the name it actually loaded under, before
+#      any fresh load.
+#   4. If an image is already loaded, no fresh load follows on
+#      any path: service comes from that image's own handle, or
+#      the native path reports unavailable - a second copy is
+#      never the remedy for an unusable first one.
+#   5. The fresh load remains for the no-image case (assertion 2
+#      above and the guard below).
+#
+# Against the master source the enumeration assertions fail:
+# dd_load_crypto never looks at the loaded-image list at all.
+
+my $enum_at       = index( $body, '_dyld_get_image_name' );
+my $enum_count_at = index( $body, '_dyld_image_count' );
+ok( $enum_at >= 0 && $enum_count_at >= 0,
+    'dd_load_crypto enumerates the loaded images to find a libcrypto by its real name' );
+
+# The first fresh load: a dlopen of a crypto name without
+# RTLD_NOLOAD - the bare-name load, or the OPENSSL_PREFIX path.
+my $fresh_at = -1;
+while ( $body =~ /dlopen\(\s*(?:names\[index\]|path)\s*,[^)]*\)/gs ) {
+    next if $& =~ /RTLD_NOLOAD/;
+    $fresh_at = $-[0];
+    last;
+}
+ok( $fresh_at >= 0,
+    'the fresh dlopen is retained in dd_load_crypto for the no-image case' );
+ok( $enum_at >= 0 && $fresh_at > $enum_at,
+    'the loaded-image enumeration comes before any fresh dlopen, in that order' );
+
+my $between = ( $enum_at >= 0 && $fresh_at > $enum_at )
+  ? substr( $body, $enum_at, $fresh_at - $enum_at )
+  : '';
+ok( $between =~ /\bif\b/ && $between =~ /\breturn\b/,
+    'a loaded image can end dd_load_crypto without loading: a conditional return stands between the enumeration and the fresh load' );
+
+ok( $body =~ /dlopen\(\s*(?!names\[)(?!path\b)[A-Za-z_][A-Za-z0-9_]*\s*,[^)]*RTLD_NOLOAD/s,
+    'an already-loaded image is opened by its own handle (a RTLD_NOLOAD dlopen of the enumerated name, not of a guessed one)' );
+
 done_testing;
 
 __END__
@@ -72,7 +123,12 @@ Read xlib/Native.h and pin the load policy of the XS bundle's
 crypto loader: probe for a libcrypto already loaded in the
 process and reuse it before any bare-name dlopen, in that order,
 with the bare-name fallback retained for processes that start
-with no copy loaded.
+with no copy loaded. The item 75 extension pins the stronger
+form the Mac node required: the loaded images are enumerated
+so a copy is found by the name it actually loaded under, a
+loaded copy vetoes any fresh load (service from its own
+handle, or the native path reports unavailable), and the fresh
+load remains only for the no-image case.
 
 =head1 WHY IT EXISTS
 
