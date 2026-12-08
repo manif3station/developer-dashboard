@@ -87,7 +87,7 @@ __END__
 
 =head1 NAME
 
-t/1043-goroutine-engine-pthx-form.t - the GoRoutine engine header speaks the portable pTHX_ idiom
+t/1053-goroutine-engine-pthx-form.t - the GoRoutine engine header speaks the portable pTHX_ idiom
 
 =head1 PURPOSE
 

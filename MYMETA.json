@@ -1,0 +1,99 @@
+{
+   "abstract" : "Project-neutral local developer dashboard runtime",
+   "author" : [
+      "Developer Dashboard Contributors"
+   ],
+   "dynamic_config" : 0,
+   "generated_by" : "ExtUtils::MakeMaker version 7.70, CPAN::Meta::Converter version 2.150010",
+   "license" : [
+      "mit"
+   ],
+   "meta-spec" : {
+      "url" : "http://search.cpan.org/perldoc?CPAN::Meta::Spec",
+      "version" : 2
+   },
+   "name" : "Developer-Dashboard",
+   "no_index" : {
+      "directory" : [
+         "t",
+         "inc"
+      ]
+   },
+   "prereqs" : {
+      "build" : {
+         "requires" : {
+            "ExtUtils::MakeMaker" : "0"
+         }
+      },
+      "configure" : {
+         "requires" : {
+            "ExtUtils::MakeMaker" : "0",
+            "File::ShareDir::Install" : "0"
+         }
+      },
+      "runtime" : {
+         "requires" : {
+            "Archive::Tar" : "3.10",
+            "Archive::Zip" : "1.61",
+            "Capture::Tiny" : "0.24",
+            "Compress::Raw::Zlib" : "2.220",
+            "Cpanel::JSON::XS" : "4.80",
+            "Crypt::URandom" : "0.55",
+            "Cwd" : "0",
+            "Dancer2" : "v2.3.0",
+            "Digest::MD5" : "2.25",
+            "Digest::SHA" : "5.96",
+            "File::Basename" : "0",
+            "File::Find" : "0",
+            "File::Path" : "0",
+            "File::Spec" : "0",
+            "File::Temp" : "0",
+            "Filter::Simple" : "0",
+            "Getopt::Long" : "0",
+            "HTML::Parser" : "3.84",
+            "HTTP::Date" : "6.08",
+            "HTTP::Parser::XS" : "0.18",
+            "HTTP::Request" : "0",
+            "HTTP::Tiny" : "0.096",
+            "IO::Compress::Gzip" : "2.220",
+            "IO::Uncompress::Gunzip" : "2.220",
+            "JSON::XS" : "4.05",
+            "LWP::Protocol::https" : "6.07",
+            "LWP::UserAgent" : "6.83",
+            "MIME::Base64" : "0",
+            "Mozilla::CA" : "20261020",
+            "Net::Cmd" : "3.17",
+            "POSIX" : "0",
+            "Plack" : "1.0057",
+            "Pod::Text" : "v6.1.1",
+            "Socket" : "2.041",
+            "Starman" : "0.4019",
+            "Storable" : "3.41",
+            "String::Compare::ConstantTime" : "0.321",
+            "TOML::Parser" : "0",
+            "Template" : "3.103",
+            "Time::HiRes" : "0",
+            "URI" : "5.36",
+            "URI::Escape" : "5.36",
+            "XML::Parser" : "2.48",
+            "YAML" : "1.30",
+            "YAML::XS" : "v0.903.0",
+            "perl" : "5.040005",
+            "strict" : "0",
+            "warnings" : "0"
+         }
+      },
+      "test" : {
+         "requires" : {
+            "Devel::Cover" : "0",
+            "Test::Harness" : "3.48"
+         }
+      }
+   },
+   "release_status" : "stable",
+   "resources" : {
+      "homepage" : "https://github.mf/manif3station/developer-dashboard"
+   },
+   "version" : "6.40",
+   "x_serialization_backend" : "JSON::PP version 4.16"
+}
