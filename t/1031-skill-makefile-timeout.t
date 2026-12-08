@@ -86,14 +86,19 @@ local $ENV{PATH} = "$fake_bin$path_sep" . ( $ENV{PATH} || '' );
 
 # A fixture skill whose only dependency manifest is a Makefile with
 # no-op targets, in a git checkout so the install takes the local
-# source path.
-my $repo = File::Spec->catdir( $home, 'make-timeout-skill' );
-make_path( File::Spec->catdir( $repo, 'config' ) );
-_spew( File::Spec->catfile( $repo, '.env' ), "VERSION=1.00\n" );
-_spew( File::Spec->catfile( $repo, 'config', 'config.json' ), "{}\n" );
-_spew( File::Spec->catfile( $repo, 'Makefile' ),
-    ".PHONY: all test install clean\nall:\n\t\@:\ntest:\n\t\@:\ninstall:\n\t\@:\nclean:\n\t\@:\n" );
-{
+# source path. Each block installs its OWN skill: the hang block's
+# helper runs concurrently with the slow block by design, and two
+# installs sharing one skill directory collide on Windows, where a
+# directory a child process sits in cannot be removed (proof 415,
+# tests 4 and 5, both Windows legs).
+sub _make_fixture {
+    my ($name) = @_;
+    my $repo = File::Spec->catdir( $home, $name );
+    make_path( File::Spec->catdir( $repo, 'config' ) );
+    _spew( File::Spec->catfile( $repo, '.env' ), "VERSION=1.00\n" );
+    _spew( File::Spec->catfile( $repo, 'config', 'config.json' ), "{}\n" );
+    _spew( File::Spec->catfile( $repo, 'Makefile' ),
+        ".PHONY: all test install clean\nall:\n\t\@:\ntest:\n\t\@:\ninstall:\n\t\@:\nclean:\n\t\@:\n" );
     my $cwd = Cwd::getcwd();
     chdir $repo or die "Unable to chdir to $repo: $!";
     my ( $out, $err, $exit ) = capture {
@@ -106,7 +111,12 @@ _spew( File::Spec->catfile( $repo, 'Makefile' ),
     };
     chdir $cwd or die "Unable to chdir back to $cwd: $!";
     die "fixture git setup failed: $err" if $exit != 0;
+    return $repo;
 }
+
+my $repo      = _make_fixture('make-timeout-skill');
+my $repo_slow = _make_fixture('make-slow-skill');
+my $repo_hang = _make_fixture('make-hang-skill');
 
 my $paths   = Developer::Dashboard::PathRegistry->new( home => $home );
 my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
@@ -166,7 +176,7 @@ close $fh or die "Unable to close $result_file: $!";
 exit 0;
 PERL
 
-my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-I$root/lib", $helper, $home, $repo, $result_file ], {} );
+my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-I$root/lib", $helper, $home, $repo_hang, $result_file ], {} );
 my $started  = Time::HiRes::time();
 my $deadline = $started + 45;
 my $exited   = 0;
@@ -197,10 +207,10 @@ _stub( 'make',
     "#!/bin/sh\necho ran >> make-runs.log\nsleep 1.5\nexit 0\n",
     "\@echo off\necho ran >> make-runs.log\nping -n 2 127.0.0.1 >nul\nexit /b 0\n" );
 {
-    my $result = $manager->install( 'file://' . $repo );
+    my $result = $manager->install( 'file://' . $repo_slow );
     ok( !$result->{error}, 'a slow make under the bound on every invocation still installs: the bound is per invocation, not one deadline for the chain' )
       or diag $result->{error};
-    my $log = File::Spec->catfile( $paths->skills_root, 'make-timeout-skill', 'make-runs.log' );
+    my $log = File::Spec->catfile( $paths->skills_root, 'make-slow-skill', 'make-runs.log' );
     my @runs;
     if ( open my $fh, '<', $log ) {
         @runs = <$fh>;
