@@ -143,6 +143,28 @@ sub _apple_frames_at {
         elsif ( $line =~ /^\s*#\s*(?:ifdef|ifndef|if)\b/ ) {
             push @stack, 'other';
         }
+        elsif ( $line =~ /^\s*#\s*elif\b(.*)$/ ) {
+            if (@stack) {
+                my $cond  = $1;
+                my $frame = $stack[-1];
+                if ( $frame eq 'apple_true' ) {
+
+                    # An #elif under #ifdef __APPLE__ is reached
+                    # only when __APPLE__ is not defined at all.
+                    $stack[-1] = 'apple_false';
+                }
+                else {
+
+                    # Otherwise the branch's Apple state is what
+                    # the #elif condition itself states about
+                    # __APPLE__, or unknown when it states none.
+                    $stack[-1] =
+                        $cond =~ /!\s*defined\s*\(?\s*__APPLE__/ ? 'apple_false'
+                      : $cond =~ /defined\s*\(?\s*__APPLE__/     ? 'apple_true'
+                      :                                           'other';
+                }
+            }
+        }
         elsif ( $line =~ /^\s*#\s*else\b/ ) {
             if (@stack) {
                 $stack[-1] =
