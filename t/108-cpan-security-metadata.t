@@ -53,7 +53,7 @@ my %secure_minimum = (
     'JSON::XS'               => '4.05',
     'LWP::Protocol::https'   => '6.07',
     'LWP::UserAgent'         => '6.83',
-    'libnet'                 => '3.17',
+    'Net::Cmd'               => '3.17',
     'Plack'                  => '1.0057',
     'Pod::Text'              => '6.1.1',
     'Socket'                 => '2.041',
@@ -95,13 +95,14 @@ for my $module ( sort keys %secure_minimum ) {
 # indexed, so it cannot deliver the CVE-2026-115825 fix), Dancer2 2.3.0
 # (the release carrying the YAML and JSON serializer security fixes),
 # JSON::XS 4.05 (seven advisories, including a heap out-of-bounds write in
-# the JSON engine) and libnet 3.17 (declared explicitly because it otherwise
-# arrives only transitively at 3.15, below the CVE-2026-40558 Net::FTP PASV
+# the JSON engine) and Net::Cmd 3.17 (the libnet floor declared through the
+# module the libnet distribution ships, because libnet otherwise arrives
+# only transitively at 3.15, below the CVE-2026-40558 Net::FTP PASV
 # fix) and Starman 0.4019 (the fixed version for the four October Starman
 # CVEs; this table's own Starman entry lagged the carriers at 0.4018 until
 # finding E1, and is repaired in the table above) - in the shape t/15 uses
 # for its DD-789 floors.
-for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ], [ 'Starman', '0.4019' ] ) {
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'Net::Cmd', '3.17' ], [ 'Starman', '0.4019' ] ) {
     my ( $module, $fixed ) = @$secured_module;
     my $declared = $secure_minimum{$module};
     ok(
