@@ -144,7 +144,7 @@ sub _slurp {
     like( $out, qr/not an isolated/i, 'gate says the root is not isolated' );
     like(
         $out,
-        qr/cpan-audit-declared-chain/,
+        qr/Local::DeclaredChainAudit/,
         'gate names the instrument that does answer the question for a shared tree'
     );
     my $display_root = $outside;
@@ -168,9 +168,10 @@ sub _slurp {
 }
 
 # A root INSIDE the repository working tree is what CI builds and audits
-# (.github/workflows/test.yml runs the gate against local/lib/perl5), so the
-# precondition must never fire there - a guard that red-lines CI is worse than
-# the misreading it set out to prevent.
+# (the Jenkins proof builds an isolated root at local/lib/perl5 and runs
+# the gate against it), so the precondition must never fire there - a
+# guard that red-lines CI is worse than the misreading it set out to
+# prevent.
 {
     my $inside = File::Spec->catdir( $ROOT, '.t110-isolated-root' );
     remove_tree($inside) if -d $inside;
@@ -199,7 +200,7 @@ sub _slurp {
     ok( defined $cve_row, 'gate map still carries a CVE FREE row to check' );
     like(
         $cve_row // '',
-        qr/cpan-audit-declared-chain/,
+        qr/Local::DeclaredChainAudit/,
         'gate map sends a shared tree to the instrument whose subject is the product'
     );
     unlike(
@@ -273,7 +274,7 @@ It runs with the suite. Extend it when the isolation precondition changes -
 particularly if the definition of an isolated root is tightened, since the
 in-tree case below is what stops such a change from red-lining CI. The last
 block pins the gate map's CVE FREE row: that it exists, that it sends a
-shared tree to cpan-audit-declared-chain, that it no longer instructs the
+shared tree to Local::DeclaredChainAudit, that it no longer instructs the
 refused invocation, and that it documents exit 3 as the refusal status. The
 opt-in variable is exercised in this file, and the same block pins the
 gate map's naming of it as the explicit opt-in for an isolated root that
@@ -297,7 +298,7 @@ covers the gate's other preconditions.
 Refusing a shared tree, which is the case that caused DD-499:
 
   bash script/cpan-audit-project "$HOME/perl5/lib/perl5"
-  # exit 3, naming cpan-audit-declared-chain as the right instrument
+  # exit 3, naming Local::DeclaredChainAudit as the right instrument
 
 Auditing the isolated root CI builds:
 
