@@ -24,7 +24,11 @@ use File::Spec;
 #
 # auth_chain_affected() runs the live probe: a child perl loading
 # exactly the Auth chain the gated files load, under the same @INC
-# the caller runs with. It returns true only for 'affected'.
+# the caller runs with, and deriving once through the chain's
+# derivation funnel - the clash is derive-triggered (item 75), so
+# a child that only loads would report a false clean on exactly
+# the machines the gate exists for. It returns true only for
+# 'affected'.
 
 my $WARNING_PATTERN = qr/loading libcrypto in an unsafe way/;
 
@@ -65,7 +69,11 @@ sub auth_chain_affected {
         '-e',
         'use Developer::Dashboard::Auth; use Developer::Dashboard::FileRegistry;'
           . ' use Developer::Dashboard::JSON qw(json_encode json_decode);'
-          . ' use Developer::Dashboard::PathRegistry; print qq{probe-ok\n};',
+          . ' use Developer::Dashboard::PathRegistry;'
+          . ' use Developer::Dashboard::Crypto::PBKDF2;'
+          . ' Developer::Dashboard::Crypto::PBKDF2->derive_sha256('
+          . ' password => q{probe}, salt => q{probe-salt}, iterations => 1 );'
+          . ' print qq{probe-ok\n};',
     );
     return $class->probe_child(@command) eq 'affected' ? 1 : 0;
 }
@@ -82,12 +90,13 @@ Local::LibcryptoClashProbe - detect the dual-libcrypto clash before it aborts a 
 
 =head1 PURPOSE
 
-Run a probe child that loads the Auth chain and classify the
-outcome: 'affected' when the child shows the clash signature
-(the unsafe-load libcrypto warning, or death by signal 6),
-'clean' when it completes quietly, and 'error' when it fails
-any other way - a distinction the gates rely on, because an
-ordinary failure must never be masked as a skip.
+Run a probe child that loads the Auth chain and derives once
+through its derivation funnel, and classify the outcome:
+'affected' when the child shows the clash signature (the
+unsafe-load libcrypto warning, or death by signal 6), 'clean'
+when it completes quietly, and 'error' when it fails any other
+way - a distinction the gates rely on, because an ordinary
+failure must never be masked as a skip.
 
 =head1 WHY IT EXISTS
 
