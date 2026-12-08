@@ -149,3 +149,73 @@ sub slurp {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1025-auth-legacy-rehash.t - pins for the legacy password record upgrade on login (security finding 3)
+
+=head1 PURPOSE
+
+Pin the ruled behaviour for legacy password records: a legacy
+record that logs in successfully is a PBKDF2 record afterwards at
+210,000 iterations and still verifies; a failed legacy login
+leaves the record unchanged; PBKDF2 records are untouched; role
+and username are preserved exactly through the upgrade; no
+add_user validations run on the upgrade path; the upgraded
+record's salt is fresh, never the legacy salt; and when the
+upgrade write itself fails, the login still succeeds, the record
+stays legacy and a warning naming the failed upgrade is emitted.
+Timing is not pinned - that omission is a ruling, not a gap.
+
+=head1 WHY IT EXISTS
+
+Finding 3 of Hugo's baseline security scan: legacy single-round
+SHA-256 helper password records were still accepted with no
+upgrade on login, and a legacy record was cheaper to verify than
+the absent-user decoy, so it stayed distinguishable by timing.
+The ruled remedy is a rehash to the PBKDF2 scheme on each
+successful legacy login, best-effort so a failed write never
+locks the user out.
+
+=head1 WHEN TO USE
+
+Run it when changing Auth.pm's verify path, the legacy upgrade
+helper, either password hash scheme, or the user record store.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1025-auth-legacy-rehash.t
+
+The file builds its user records in a temporary home and drives
+the real verify path, including a forced write failure for the
+best-effort pins, so it takes some seconds and touches nothing
+outside its temporary directories.
+
+=head1 WHAT USES IT
+
+The finding 3 fix line: these pins written against the
+developer's implementation branch first, the joined head then
+proven on all five Jenkins legs before the pull request merged.
+
+=head1 EXAMPLES
+
+A legacy record for a user logs in with the correct password:
+afterwards the stored record carries the PBKDF2 scheme at 210,000
+iterations with a salt different from the legacy salt, and the
+same password still verifies against it.
+
+The upgrade write is forced to fail during a successful legacy
+login: the login still succeeds, the stored record is still the
+legacy record byte for byte, and the captured warnings include
+the line naming the failed upgrade.
+
+=head1 EXPECTED STATE
+
+On master before the fix, exactly five of the eighteen tests fail
+- the missing-upgrade reds - and the fence pins pass. On the
+joined branch the whole file passes, and the neighbouring auth
+suites stay green.
+
+=cut
