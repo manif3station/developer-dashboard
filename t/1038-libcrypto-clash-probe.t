@@ -58,13 +58,22 @@ is( $probe->probe_child( $^X, $fixture{die} ), 'error',
 
 # The live probe agrees with itself: the Auth-chain child run
 # through probe_child and through auth_chain_affected gives the
-# same answer on whatever machine this runs on. (On this Linux
-# machine both read clean; the pin is the agreement, not the
-# machine's state.)
+# same answer on whatever machine this runs on. The inline child
+# is the same probe - same chain, and the same single derivation
+# (item 75) - so the agreement is between like and like. (On this
+# Linux machine both read clean; the pin is the agreement, not
+# the machine's state.)
 my @inc = grep { defined && -d } @INC;
 my $live = $probe->probe_child(
     $^X, ( map { "-I$_" } @inc ),
-    '-e', 'use Developer::Dashboard::Auth; print qq{probe-ok\n};',
+    '-e',
+    'use Developer::Dashboard::Auth; use Developer::Dashboard::FileRegistry;'
+      . ' use Developer::Dashboard::JSON qw(json_encode json_decode);'
+      . ' use Developer::Dashboard::PathRegistry;'
+      . ' use Developer::Dashboard::Crypto::PBKDF2;'
+      . ' Developer::Dashboard::Crypto::PBKDF2->derive_sha256('
+      . ' password => q{probe}, salt => q{probe-salt}, iterations => 1 );'
+      . ' print qq{probe-ok\n};',
 );
 is( $probe->auth_chain_affected() ? 'affected' : 'not-affected',
     $live eq 'affected' ? 'affected' : 'not-affected',
