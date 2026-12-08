@@ -630,6 +630,7 @@ The deep topics live in their own guides:
 
 - [Developer::Dashboard::Guide::Pages](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APages) - creating and working with saved pages
 - [Developer::Dashboard::Guide::Collectors](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ACollectors) - working with collectors
+- [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) - live streams over WebSocket
 - [Developer::Dashboard::Guide::Docker](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ADocker) - Docker Compose workflows
 - [Developer::Dashboard::Guide::Prompt](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APrompt) - prompt integration
 - [Developer::Dashboard::Guide::Access](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AAccess) - browser access model and API keys

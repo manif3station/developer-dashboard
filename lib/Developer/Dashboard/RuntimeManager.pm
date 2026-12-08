@@ -104,6 +104,7 @@ sub start_web {
         local $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
         local $0 = $self->_web_process_title( $host, $port );
         my $server = $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl );
+        $self->_start_websocket_companion;
         return $server->run;
     }
 
@@ -127,6 +128,54 @@ sub start_web {
         workers => $workers,
         ssl     => $ssl,
     );
+}
+
+# _start_websocket_companion()
+# Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
+# alongside the foreground web service, so the websocket lifecycle
+# follows the web: it starts with the web, on the web settings'
+# websocket port, and its listener is released when the web stops.
+# A companion that cannot start is reported as a warning and never
+# fails the web start itself.
+# Input: none.
+# Output: true when the companion is running, false when it is not.
+sub _start_websocket_companion {
+    my ($self) = @_;
+    return 1 if $self->{websocket_server};
+    my $started = eval {
+        require Developer::Dashboard::WebSocket;
+        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        $server->start;
+        $self->{websocket_server} = $server;
+        1;
+    };
+    if ( !$started ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        warn "Dashboard websocket companion did not start: $error\n";
+        return 0;
+    }
+    return 1;
+}
+
+# _stop_websocket_companion()
+# Stops the WebSocket companion started by _start_websocket_companion,
+# releasing its listener. A no-op when this process holds none (the
+# usual case for a control process stopping a background web child:
+# the companion lives and dies inside the web process itself).
+# Input: none.
+# Output: true value.
+sub _stop_websocket_companion {
+    my ($self) = @_;
+    my $server = delete $self->{websocket_server};
+    return 1 if !$server;
+    my $stopped = eval { $server->stop; 1 };
+    if ( !$stopped ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        warn "Dashboard websocket companion did not stop cleanly: $error\n";
+    }
+    return 1;
 }
 
 # serve_ssl_backend_foreground(%args)
@@ -507,6 +556,7 @@ sub stop_web {
             label   => 'Stop dashboard web service',
         }
     );
+    $self->_stop_websocket_companion;
     my $saved_state = $self->web_state || {};
     my $running = $self->running_web;
     my $state = $running ? { %{$saved_state}, %{$running} } : $saved_state;

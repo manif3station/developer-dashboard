@@ -679,6 +679,8 @@ The deep topics live in their own guides:
 
 =item * L<Developer::Dashboard::Guide::Collectors> - working with collectors
 
+=item * L<Developer::Dashboard::Guide::WebSocket> - live streams over WebSocket
+
 =item * L<Developer::Dashboard::Guide::Docker> - Docker Compose workflows
 
 =item * L<Developer::Dashboard::Guide::Prompt> - prompt integration
