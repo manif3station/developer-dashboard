@@ -31,8 +31,34 @@ my $native_available = eval {
     require Inline::C;
     1;
 };
+my $native_skip_reason
+    = 'Inline::C and a compiler are optional benchmark dependencies';
+if ($native_available) {
+
+    # Presence is not enough: a machine can carry Inline::C
+    # with a toolchain that cannot compile, and the benchmark
+    # then fails instead of skipping (item 71, from the Mac
+    # investigation). Probe with a trivial Inline compile in a
+    # scratch directory; if it cannot complete, skip with that
+    # reason.
+    my $compile_ok = eval {
+        require File::Temp;
+        my $probe_dir = File::Temp::tempdir( CLEANUP => 1 );
+        local $ENV{PERL_INLINE_DIRECTORY} = $probe_dir;
+        capture {
+            Inline->bind(
+                C => 'int d2_item71_probe(void) { return 42; }' );
+        };
+        1;
+    };
+    if ( !$compile_ok ) {
+        $native_available   = 0;
+        $native_skip_reason
+            = 'Inline::C is present but a trivial Inline compile cannot complete on this machine';
+    }
+}
 SKIP: {
-    skip 'Inline::C and a compiler are optional benchmark dependencies', 9
+    skip $native_skip_reason, 9
       if !$native_available;
     my ( $bench_out, $bench_err, $bench_exit ) = _run('--runs', '1');
     is( $bench_exit, 0, 'small native escaping benchmark completes' );
