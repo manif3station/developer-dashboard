@@ -317,7 +317,9 @@ sub _serve_loop {
             }
         }
         for my $sock ( @{ $ready_w || [] } ) {
-            my $client = $state->{clients}{ fileno $sock } or next;
+            my $fd = fileno $sock;
+            next if !defined $fd;
+            my $client = $state->{clients}{$fd} or next;
             _flush_client( $state, $client );
         }
         _tick_producers( $cfg, $state, $collectors );
@@ -395,6 +397,7 @@ sub _accept_clients {
 sub _read_client {
     my ( $cfg, $state, $sock, $collectors, $sessions, $dispatcher ) = @_;
     my $fd     = fileno $sock;
+    return if !defined $fd;
     my $client = $state->{clients}{$fd} or return;
     my $chunk  = '';
     my $n      = sysread( $sock, $chunk, 16_384 );
@@ -438,8 +441,9 @@ sub _answer_handshake {
     if ( !defined $key || $key eq '' || $upgrade !~ /websocket/ ) {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
+        my $fd = fileno $client->{sock};
         close $client->{sock};
-        delete $state->{clients}{ fileno $client->{sock} };
+        delete $state->{clients}{$fd} if defined $fd;
         return;
     }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
@@ -494,7 +498,8 @@ sub _consume_frames {
             $client->{frag_opcode} = undef;
             $client->{frag_data}   = '';
             _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
-            return if !$state->{clients}{ fileno $client->{sock} };
+            my $fd = fileno $client->{sock};
+            return if !defined $fd || !$state->{clients}{$fd};
         }
     }
     return;
