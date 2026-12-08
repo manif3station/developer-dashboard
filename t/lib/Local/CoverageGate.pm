@@ -207,15 +207,6 @@ sub _checkout_root {
 }
 
 
-# Purpose: run the four-metric coverage gate end to end inside one environment.
-# Input: the raw @ARGV list - optional --database, --dry-run and --help, plus
-#        optional test paths which default to the whole t/ tree.
-# Output: an exit code - 0 every metric at 100.0, 1 a genuine shortfall, 2 the
-#         gate could not run or could not read its report, 3 the coverage
-#         instrument could not read its own database, 4 another gate already
-#         holds the database and this run refused rather than corrupt it, 5 the
-#         tree moved while the suite ran so the number describes no single state
-#         of it.
 # Purpose: run the gate, restoring the caller's working directory. The
 # script form owned its process, so its chdir into the repository root
 # ended with the process; in module form the caller (a test) keeps
@@ -232,6 +223,15 @@ sub main {
     return $rc;
 }
 
+# Purpose: run the four-metric coverage gate end to end inside one environment.
+# Input: the raw @ARGV list - optional --database, --dry-run and --help, plus
+#        optional test paths which default to the whole t/ tree.
+# Output: an exit code - 0 every metric at 100.0, 1 a genuine shortfall, 2 the
+#         gate could not run or could not read its report, 3 the coverage
+#         instrument could not read its own database, 4 another gate already
+#         holds the database and this run refused rather than corrupt it, 5 the
+#         tree moved while the suite ran so the number describes no single state
+#         of it.
 sub _gate_main {
     my @argv = @_;
 
