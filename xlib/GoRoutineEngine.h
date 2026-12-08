@@ -469,17 +469,47 @@ static int eng_chan_close(const char *name)
     return ENG_OK;
 }
 
+/* ---- the interpreter-less allocator shield ----------------------
+ * In XS code the plain allocator names are not plain: XSUB.h
+ * defines malloc, calloc, realloc and free as PerlMem calls,
+ * which dispatch through the CALLING THREAD'S interpreter - the
+ * remapping the owner pool exists because of. A thread with no
+ * interpreter therefore cannot allocate through those names at
+ * all: the dispatch loads the memory-interface pointer through a
+ * NULL context and the process dies (build 427, the sandbox leg:
+ * the restructured sweeper's first collect-step malloc, faulting
+ * in eng_sweeper_entry at the interface load). The old sweeper
+ * survived only because the pool switched its thread onto the
+ * main interpreter first - the switch Q rightly banned. So the
+ * sweeper and its close run under this shield: the allocator
+ * macros are saved and undefined for these functions alone and
+ * restored after them, so their calls bind to the CRT allocator
+ * the names promise. What they allocate lives and dies entirely
+ * in the CRT heap: the collected names are made and freed on the
+ * sweeper thread alone, and a sweeper-created channel node is
+ * never freed by anyone, so no CRT allocation is ever returned
+ * to an interpreter's pool. On a platform where the names are
+ * not remapped the shield changes nothing. */
+#pragma push_macro("malloc")
+#pragma push_macro("calloc")
+#pragma push_macro("realloc")
+#pragma push_macro("free")
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
 /* eng_chan_close_sweeper: close a channel from a thread that has
- * no interpreter (the context sweeper). Nothing here may go
- * through the owner pool: the pool's context switch needs an
- * interpreter on the calling thread, and the sweeper has none
- * (Q, PR 178). When the channel already exists - the ordinary
- * case, since a watcher creates it by receiving - no allocation
- * happens at all. A channel the sweeper must create is born
- * closed and is allocated with the plain allocator: registry
- * nodes are never freed, so that allocation is never returned to
- * any interpreter's pool, and its name copy is made the same way
- * for the same reason. */
+ * no interpreter (the context sweeper), under the shield above.
+ * Nothing here may go through the owner pool: the pool's context
+ * switch needs an interpreter on the calling thread, and the
+ * sweeper has none (Q, PR 178). When the channel already exists -
+ * the ordinary case, since a watcher creates it by receiving -
+ * no allocation happens at all. A channel the sweeper must
+ * create is born closed and is allocated with the CRT allocator:
+ * registry nodes are never freed, so that allocation is never
+ * returned to any interpreter's pool, and its name copy is made
+ * the same way for the same reason. */
 static void eng_chan_close_sweeper(const char *name)
 {
     eng_chan_t *ch;
@@ -521,6 +551,11 @@ static void eng_chan_close_sweeper(const char *name)
     }
     ENG_MUTEX_UNLOCK(&ch->mutex);
 }
+
+#pragma pop_macro("malloc")
+#pragma pop_macro("calloc")
+#pragma pop_macro("realloc")
+#pragma pop_macro("free")
 
 /* eng_chan_snapshot: read the state choose() reasons about, under
  * the channel's own lock: queue length, closed flag, generation,
@@ -1123,9 +1158,19 @@ static void eng_sweeper_start(void)
  * other round re-collects them), the lock is released, and only
  * then are the channels closed, through the sweeper's own close,
  * which never touches the owner pool this interpreter-less thread
- * cannot use (Q, PR 178). The collected names are plain-allocator
- * copies, made and freed on this thread alone. A name that cannot
- * be collected stays unsignalled and is retried next round. */
+ * cannot use (Q, PR 178). The collected names are CRT-allocator
+ * copies under the interpreter-less shield (see
+ * eng_chan_close_sweeper), made and freed on this thread alone.
+ * A name that cannot be collected stays unsignalled and is
+ * retried next round. */
+#pragma push_macro("malloc")
+#pragma push_macro("calloc")
+#pragma push_macro("realloc")
+#pragma push_macro("free")
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
 static void *eng_sweeper_entry(void *unused)
 {
     (void)unused;
@@ -1186,6 +1231,11 @@ static void *eng_sweeper_entry(void *unused)
     }
     return NULL;
 }
+
+#pragma pop_macro("malloc")
+#pragma pop_macro("calloc")
+#pragma pop_macro("realloc")
+#pragma pop_macro("free")
 
 /* eng_ctx_create: register a context. parent may be NULL.
  * Returns 0 on success. Starts the sweeper on first use. */
