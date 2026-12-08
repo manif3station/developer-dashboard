@@ -2614,6 +2614,16 @@ refused as a database handle. Damaged bytes are refused at the
 receiving end the same way - truncated, trailing or unrecognised
 data dies rather than being guessed at.
 
+Every allocation the transport makes - for a channel, for the
+registry, for the data a send carries - and every free that follows
+is made under the engine owner's recorded context: the engine
+switches to its owner's interpreter for the single allocation or
+free, and back, and the switched region holds that call and nothing
+else. An allocation and its free therefore always meet in the same
+pool, whichever worker's interpreter performs them, and a cloned
+worker serialising through the transport never leaves memory in a
+pool its free cannot reach.
+
 =head2 choose
 
 Exported, automatically, like C<go> and C<channel>: after
@@ -2829,6 +2839,12 @@ undefined, a plain scalar, or a reference - to an array, a hash or a
 scalar, or a blessed reference, whose class is carried - nested as
 deeply as needed; a value outside that set is refused by name when
 it is set.
+
+A context and the values it holds live under the same discipline:
+the context's entry, its name and the buffer that holds a value are
+allocated and freed under the engine owner's recorded context, like
+every other transport allocation, so a value set in one routine is
+held in the owner's pool and read back whole in another.
 
 =head2 pump
 
