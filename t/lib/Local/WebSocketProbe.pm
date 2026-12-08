@@ -3,7 +3,6 @@ package Local::WebSocketProbe;
 use strict;
 use warnings;
 
-use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
 use IO::Select;
