@@ -415,7 +415,7 @@ my %runtime_prereq_minimum = (
     'HTTP::Request'          => '0',
     'LWP::Protocol::https'   => '6.07',
     'LWP::UserAgent'         => '6.83',
-    'libnet'                 => '3.17',
+    'Net::Cmd'               => '3.17',
     'Template'               => '3.103',
     'URI'                    => '5.36',
     'URI::Escape'            => '5.36',
@@ -468,7 +468,7 @@ for my $uri_module (qw(URI URI::Escape)) {
 # these floors were lowered in this table and every manifest together, so
 # the table values themselves are held at or above the fixed releases here,
 # in the DD-789 shape.
-for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'libnet', '3.17' ], [ 'Starman', '0.4019' ] ) {
+for my $secured_module ( [ 'Plack', '1.0057' ], [ 'Dancer2', '2.3.0' ], [ 'JSON::XS', '4.05' ], [ 'Net::Cmd', '3.17' ], [ 'Starman', '0.4019' ] ) {
     my ( $module, $fixed ) = @$secured_module;
     my $declared = $runtime_prereq_minimum{$module};
     ok(
