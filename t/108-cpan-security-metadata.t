@@ -9,8 +9,8 @@ use FindBin qw($RealBin);
 use Test::More;
 use version ();
 
-plan skip_all => 'checkout-only dependency/security metadata gate; release tarballs exclude .github and cpan-audit fixtures'
-    if !-f '.github/workflows/test.yml' || !-f 'SECURITY_CHECKS.md';
+plan skip_all => 'checkout-only dependency/security metadata gate; release tarballs exclude the security fixtures'
+    if !-f 'SECURITY_CHECKS.md';
 plan skip_all => 'cpan-audit is not installed; advisory fixture checks require the audit tool'
     if !-x '/usr/bin/cpan-audit' && !`command -v cpan-audit 2>/dev/null`;
 
@@ -31,7 +31,6 @@ my $cpanfile = _slurp('cpanfile');
 my $dist     = _slurp('dist.ini');
 my $audit    = _slurp( File::Spec->catfile( 'script', 'cpan-audit-project' ) );
 my $exclude  = _slurp('cpan-audit-exclusions.txt');
-my $workflow = _slurp( File::Spec->catfile( '.github', 'workflows', 'test.yml' ) );
 my $installer = _slurp('install.sh');
 my $main_pod = _slurp( File::Spec->catfile( 'lib', 'Developer', 'Dashboard.pm' ) );
 my $blank_env = _slurp( File::Spec->catfile( 'integration', 'blank-env', 'Dockerfile' ) );
@@ -41,7 +40,7 @@ my %secure_minimum = (
     'Archive::Zip'           => '1.61',
     'Capture::Tiny'          => '0.24',
     'Compress::Raw::Zlib'    => '2.220',
-    'Cpanel::JSON::XS'       => '4.41',
+    'Cpanel::JSON::XS'       => '4.80',
     'Dancer2'                => '2.3.0',
     'Digest::MD5'            => '2.25',
     'Digest::SHA'            => '5.96',
@@ -132,14 +131,13 @@ is_deeply(
     'only exact reviewed advisory IDs with matching executable guards are excluded',
 );
 
-like( $workflow, qr/perl-version:\s*'5\.44'/, 'CI exercises the hardened Perl baseline' );
-like( $workflow, qr/name:\s*Audit isolated dependency root \(RELEASE GATE\)/,
-    'CI treats vulnerable distributions in the isolated project root as release blockers' );
-like( $workflow, qr/cpanm\s+--installdeps\s+--notest\s+-L\s+local\s+\./, 'CI installs project dependencies into an isolated local root' );
-like( $workflow, qr/script\/cpan-audit-project\s+local\/lib\/perl5/, 'CI executes the project audit gate against that isolated root' );
-like( $workflow, qr/script\/cpan-audit-declared-chain\s+local\/lib\/perl5/, 'CI audits the transitive closure of the declared chain, not only the modules cpanfile names' );
-like( $workflow, qr/echo\s+"\$GITHUB_WORKSPACE\/audit-local\/bin"\s+>>\s+"\$GITHUB_PATH"/, 'CI adds cpan-audit to the preserved runner PATH' );
-unlike( $workflow, qr/PATH:\s*\$\{\{\s*env\.PATH\s*\}\}/, 'CI does not replace the runner PATH with an unavailable env context value' );
+# The GitHub workflow expectations that stood here are retired (item 77):
+# they pinned .github/workflows/test.yml, which the tree no longer
+# carries - the workflows were consolidated away in 7f63776b and Jenkins
+# is the CI this tree runs on. A pin over a file that does not exist can
+# never run, and while the old coupled guard stood, its absence also
+# silenced every live pin in this file. The audit gate's CI wiring is
+# exercised by the Jenkins proofs; nothing here asserts it any more.
 like( $installer, qr/PERLBREW_PERL="\$\{DD_INSTALL_PERLBREW_PERL:-perl-5\.44\.0\}"/, 'bootstrap fallback builds the hardened Perl 5.44 runtime' );
 like( $installer, qr/MIN_PERL_VERSION='5\.040005'/, 'bootstrap accepts host Perl releases from 5.40.5 and only builds the perlbrew fallback below that floor' );
 
@@ -157,7 +155,7 @@ unlike( $installer, qr/5\.38\.2/,  'no 5.38.2 remains anywhere in install.sh - t
 unlike( $installer, qr/5\.038002/, 'no 5.038002 remains anywhere in install.sh' );
 like( $main_pod, qr/hardened Perl baseline:\s+C<5\.44>/, 'installation documentation names the hardened Perl baseline' );
 like( $main_pod, qr/perlbrew --notest install perl-5\.44\.0/, 'installation documentation names the hardened rescue Perl' );
-like( $blank_env, qr/\AFROM\s+perl:5\.44-bookworm\@sha256:[0-9a-f]{64}\b/, 'blank-environment E2E uses a digest-pinned hardened Perl image' );
+like( $blank_env, qr/\AFROM\s+perl:5\.44-threaded-bookworm\@sha256:[0-9a-f]{64}\b/, 'blank-environment E2E uses a digest-pinned hardened Perl image' );
 
 ok( -f File::Spec->catfile( $ROOT, 't', 'features', 'dd392-cve-remediation.feature' ), 'BDD feature for DD-392 is tracked' );
 
