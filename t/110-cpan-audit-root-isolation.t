@@ -168,9 +168,10 @@ sub _slurp {
 }
 
 # A root INSIDE the repository working tree is what CI builds and audits
-# (.github/workflows/test.yml runs the gate against local/lib/perl5), so the
-# precondition must never fire there - a guard that red-lines CI is worse than
-# the misreading it set out to prevent.
+# (the Jenkins proof builds an isolated root at local/lib/perl5 and runs
+# the gate against it), so the precondition must never fire there - a
+# guard that red-lines CI is worse than the misreading it set out to
+# prevent.
 {
     my $inside = File::Spec->catdir( $ROOT, '.t110-isolated-root' );
     remove_tree($inside) if -d $inside;
