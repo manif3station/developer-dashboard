@@ -58,17 +58,48 @@ is( $probe->probe_child( $^X, $fixture{die} ), 'error',
 
 # The live probe agrees with itself: the Auth-chain child run
 # through probe_child and through auth_chain_affected gives the
-# same answer on whatever machine this runs on. (On this Linux
-# machine both read clean; the pin is the agreement, not the
-# machine's state.)
+# same answer on whatever machine this runs on. The inline child
+# is the same probe - same chain, and the same single derivation
+# (item 75) - so the agreement is between like and like. (On this
+# Linux machine both read clean; the pin is the agreement, not
+# the machine's state.)
 my @inc = grep { defined && -d } @INC;
 my $live = $probe->probe_child(
     $^X, ( map { "-I$_" } @inc ),
-    '-e', 'use Developer::Dashboard::Auth; print qq{probe-ok\n};',
+    '-e',
+    'use Developer::Dashboard::Auth; use Developer::Dashboard::FileRegistry;'
+      . ' use Developer::Dashboard::JSON qw(json_encode json_decode);'
+      . ' use Developer::Dashboard::PathRegistry;'
+      . ' use Developer::Dashboard::Crypto::PBKDF2;'
+      . ' Developer::Dashboard::Crypto::PBKDF2->derive_sha256('
+      . ' password => q{probe}, salt => q{probe-salt}, iterations => 1 );'
+      . ' print qq{probe-ok\n};',
 );
 is( $probe->auth_chain_affected() ? 'affected' : 'not-affected',
     $live eq 'affected' ? 'affected' : 'not-affected',
     'the live Auth-chain probe and auth_chain_affected agree' );
+
+# The derive-trigger pins (item 75). The clash fires on the
+# first derivation, not on loading the chain, so the probe child
+# must derive before it reports - a child that only loads
+# reports a false clean on exactly the machines the gate exists
+# for. The doubles sit at the derivation funnel itself,
+# Developer::Dashboard::Crypto::PBKDF2: every Auth derivation
+# passes through it, and only a derivation can fire the clashing
+# one. Each double's directory goes first in the @INC the probe
+# child is built from.
+my $fires_dir = File::Spec->catdir( $FindBin::Bin, 'lib-clash-fires' );
+my $quiet_dir = File::Spec->catdir( $FindBin::Bin, 'lib-clash-quiet' );
+{
+    local @INC = ( $fires_dir, @INC );
+    ok( $probe->auth_chain_affected(),
+        'a clash that fires on derivation is reported affected, not a false clean' );
+}
+{
+    local @INC = ( $quiet_dir, @INC );
+    ok( !$probe->auth_chain_affected(),
+        'a child that derives cleanly still reports clean' );
+}
 
 done_testing;
 
