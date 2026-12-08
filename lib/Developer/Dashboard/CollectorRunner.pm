@@ -716,7 +716,13 @@ sub _run_loop_child {
     # the moment it began and restores that moment on any tick whose
     # recorded state has lost it; a recorded started_at (the parent's
     # seed, or a value a later writer set) is preserved exactly as
-    # read, never overwritten by the loop's own.
+    # read, never overwritten by the loop's own. The choice is
+    # settled again at write time: a tick whose started_at came
+    # from the recorded state passes the loop's seed with its
+    # write as the fallback, so a state file lost or torn between
+    # the tick's read and its write is recreated holding the seed
+    # (the loop's real age), while a record still standing keeps
+    # its recorded value exactly.
     my $loop_started_at = _now_iso8601( tz => "local" );
 
     while (1) {
@@ -724,6 +730,9 @@ sub _run_loop_child {
         my $recorded_state = eval { $self->loop_state($name) };
         $recorded_state = {} if ref($recorded_state) ne 'HASH';
         my $started_at = $recorded_state->{started_at} || $loop_started_at;
+        my $started_at_fallback = $recorded_state->{started_at}
+          ? $loop_started_at
+          : undef;
         $self->_write_loop_state(
             $name,
             {
@@ -741,6 +750,7 @@ sub _run_loop_child {
                 active_runs  => scalar keys %active_workers,
                 active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
                 started_at   => $started_at,
+                ( defined $started_at_fallback ? ( _started_at_fallback => $started_at_fallback ) : () ),
                 heartbeat_at => _now_iso8601( tz => "local" ),
             }
         );
@@ -774,6 +784,7 @@ sub _run_loop_child {
                         active_runs  => scalar keys %active_workers,
                         active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
                         started_at   => $started_at,
+                        ( defined $started_at_fallback ? ( _started_at_fallback => $started_at_fallback ) : () ),
                         heartbeat_at => _now_iso8601( tz => "local" ),
                         error        => $error,
                     }
@@ -2007,16 +2018,32 @@ sub _pending_loop_state_file {
 # _write_loop_state($name, $data)
 # Atomically writes loop lifecycle metadata for a collector.
 # Input: collector name string and partial state hash reference.
+# The data may carry one directive key, _started_at_fallback, which
+# is consumed here and never written: a caller whose data started_at
+# was read from the recorded state passes its own seed under that
+# key, and when the state on disk at this write has no started_at
+# of its own (the file was lost or torn since the caller's read),
+# the written state takes the fallback instead of the recorded value
+# carried across the loss. While the record stands, the fallback
+# never fires.
 # Output: merged state hash reference.
 sub _write_loop_state {
     my ( $self, $name, $data ) = @_;
     my $file = $self->_statefile($name);
     my $existing = eval { $self->loop_state($name) } || {};
+    my %data = %{ $data || {} };
+    my $started_at_fallback = delete $data{_started_at_fallback};
     my %state = (
         %$existing,
-        %{ $data || {} },
+        %data,
         name => $name,
     );
+    if (   defined $started_at_fallback
+        && !defined $existing->{started_at}
+        && defined $state{started_at} )
+    {
+        $state{started_at} = $started_at_fallback;
+    }
     my $tmp = $self->_pending_loop_state_file($file);
     open my $fh, '>', $tmp or die "Unable to write $tmp: $!";
     print {$fh} json_encode( \%state );
