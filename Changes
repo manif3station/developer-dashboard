@@ -1,3 +1,15 @@
+6.39  2026-12-08
+
+  - Stop the dual-libcrypto abort: the auth load path and the
+    bundle loader no longer let two libcrypto copies load into
+    one process (PR #189).
+  - Degrade the file-securing paths when the Windows
+    owner-only lock fails, instead of failing the operation
+    (PR #190).
+  - Fix the three fixable Mac test findings in the integration
+    assets, the live-guidance gate forms and the inline HTML
+    benchmark (PR #188).
+
 6.38  2026-12-08
 
   - Fix the 6.37 install failure: the dependency floor is

@@ -1,5 +1,15 @@
 # Fixed Bugs
 
+## 6.39
+
+- On macOS a process could abort at exit when two libcrypto
+  copies had loaded (the auth path and the bundle loader each
+  pulled one in). The load paths now keep a single copy
+  (PR #189); verified on the Mac leg before release.
+- File-securing operations failed outright when the Windows
+  owner-only lock could not be taken; they now degrade
+  instead (PR #190).
+
 ## 6.38
 
 - Release 6.37 could not be installed by cpanm: the dependency
