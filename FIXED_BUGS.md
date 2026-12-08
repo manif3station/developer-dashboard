@@ -1,5 +1,14 @@
 # Fixed Bugs
 
+## 6.38
+
+- Release 6.37 could not be installed by cpanm: the dependency
+  floor named the libnet distribution instead of a module
+  (MetaCPAN module lookup 404), and the built META carried a
+  second unresolvable name, R483ExtraModule, harvested from a
+  test fixture. The floor is now declared through Net::Cmd and
+  the harvested name is skipped under [AutoPrereqs] (PR #187).
+
 ## 6.37
 
 - Collector uptime: a state file lost mid-tick is recreated with
