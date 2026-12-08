@@ -127,13 +127,61 @@ __END__
 
 t/1029-psgi-entrypoint-host.t - pins for the app.psgi bind host default
 
-=head1 DESCRIPTION
+=head1 PURPOSE
 
-Finding B1 of Hugo's last-minute scan on PR 172: app.psgi computed its
-own host fallback of 0.0.0.0 and passed it explicitly to
-Web::Server->new, bypassing the loopback constructor default on the
-PSGI startup path. These pins hold the entrypoint to the same ruling as
-every other launch path: loopback by default, an explicitly configured
-host honoured exactly.
+Pin the PSGI entrypoint's default host: with
+DEVELOPER_DASHBOARD_WEB_HOST unset, the host app.psgi passes to
+the web server settles on 127.0.0.1; with the variable set, that
+value is honoured exactly. The entrypoint must not carry its own
+all-interfaces fallback that bypasses the server's loopback
+constructor default on this startup path.
+
+=head1 WHY IT EXISTS
+
+Finding B1 of Hugo's last-minute scan on the bind pull request:
+app.psgi computed its own host fallback of 0.0.0.0 and passed it
+explicitly into the server constructor, so the loopback default
+the bind ruling established at every other layer never engaged
+on the PSGI startup path, and the entrypoint bound all
+interfaces by default.
+
+=head1 WHEN TO USE
+
+Run it when changing how app.psgi constructs its web server, or
+how the DEVELOPER_DASHBOARD_WEB_HOST variable is read anywhere
+in the startup path.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1029-psgi-entrypoint-host.t
+
+The file loads app.psgi in a subprocess under a temporary home
+with the server constructor stubbed to capture its arguments, so
+nothing ever binds a port; each case asserts the load is clean
+and then reads the captured host back.
+
+=head1 WHAT USES IT
+
+The B1 fix line on the bind branch: these pins first, the
+developer's one-line fallback fix against them, then the Jenkins
+proofs on every leg, including the portable-launch re-proof
+after the first fixture shape failed under the Windows shell.
+
+=head1 EXAMPLES
+
+With DEVELOPER_DASHBOARD_WEB_HOST unset in the subprocess
+environment, the captured host passed to the server constructor
+is 127.0.0.1.
+
+With DEVELOPER_DASHBOARD_WEB_HOST set to 192.0.2.44, the
+captured host is 192.0.2.44 exactly - the explicit value wins
+over the loopback default, unchanged.
+
+=head1 EXPECTED STATE
+
+On the bind branch before the fix, the unset case fails with the
+captured host reading 0.0.0.0 and the other three tests pass.
+After the fix the whole file passes on every leg, beside the
+bind suites it was proven with.
 
 =cut
