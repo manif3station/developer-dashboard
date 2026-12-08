@@ -94,7 +94,7 @@ while ( $body =~ /dlopen\(\s*(?:names\[index\]|path)\s*,[^)]*\)/gs ) {
     last;
 }
 ok( $fresh_at >= 0,
-    'the fresh dlopen is retained in dd_load_crypto for the no-image case' );
+    'a fresh dlopen is retained in dd_load_crypto for the non-Apple no-image case' );
 ok( $enum_at >= 0 && $fresh_at > $enum_at,
     'the loaded-image enumeration comes before any fresh dlopen, in that order' );
 
@@ -106,6 +106,80 @@ ok( $between =~ /\bif\b/ && $between =~ /\breturn\b/,
 
 ok( $body =~ /dlopen\(\s*(?!names\[)(?!path\b)[A-Za-z_][A-Za-z0-9_]*\s*,[^)]*RTLD_NOLOAD/s,
     'an already-loaded image is opened by its own handle (a RTLD_NOLOAD dlopen of the enumerated name, not of a guessed one)' );
+
+# Second item 75 extension, on the ruling that followed the
+# loader fix's Mac proof. The enumeration cannot see a copy
+# dyld has parked: on the Mac node the perl binary's own
+# startup closure loads libcrypto.46 with libcurl, dyld moves
+# it to its delayed set before any perl code runs, and a
+# delayed image stands in no list the loader can read - so the
+# enumeration reported no image, the fall-through fresh load
+# landed libcrypto.35 beside it, and the pair aborted the
+# process when the parked copy initialised at exit. The
+# ruling: on Apple, "not visibly loaded" is "not proven
+# absent". Where the enumeration finds no image, no fresh load
+# follows on Apple at all - neither the bare system name nor
+# the OPENSSL_PREFIX path, because a parked copy initialises
+# at exit whichever second copy is chosen - and the native
+# path reports unavailable, leaving the derivation to the
+# pure-Perl fallback. The non-Apple path is untouched: its
+# preference order, fresh load included, stands.
+#
+# The pin is structural, in this file's idiom: a small
+# preprocessor-scope tracker walks the body's directives and
+# evaluates, at any position, whether the enclosing
+# conditional scope excludes Apple.
+
+sub _apple_frames_at {
+    my ($text) = @_;
+    my @stack;
+    for my $line ( split /\n/, $text ) {
+        if ( $line =~ /^\s*#\s*ifdef\s+__APPLE__\b/ ) {
+            push @stack, 'apple_true';
+        }
+        elsif ( $line =~ /^\s*#\s*ifndef\s+__APPLE__\b/ ) {
+            push @stack, 'apple_false';
+        }
+        elsif ( $line =~ /^\s*#\s*(?:ifdef|ifndef|if)\b/ ) {
+            push @stack, 'other';
+        }
+        elsif ( $line =~ /^\s*#\s*else\b/ ) {
+            if (@stack) {
+                $stack[-1] =
+                    $stack[-1] eq 'apple_true'  ? 'apple_false'
+                  : $stack[-1] eq 'apple_false' ? 'apple_true'
+                  :                               'other';
+            }
+        }
+        elsif ( $line =~ /^\s*#\s*endif\b/ ) {
+            pop @stack;
+        }
+    }
+    return \@stack;
+}
+
+my @fresh_positions;
+while ( $body =~ /dlopen\([^)]*\)/gs ) {
+    next if $& =~ /RTLD_NOLOAD/;
+    push @fresh_positions, $-[0];
+}
+my $unguarded = 0;
+for my $pos (@fresh_positions) {
+    my $frames = _apple_frames_at( substr( $body, 0, $pos ) );
+    $unguarded++ if !grep { $_ eq 'apple_false' } @$frames;
+}
+ok( @fresh_positions > 0 && $unguarded == 0,
+    'every fresh dlopen in dd_load_crypto sits in a scope that excludes Apple: no fresh load can run on Apple' );
+
+my $apple_unavailable = 0;
+while ( $body =~ /\breturn 0\b/g ) {
+    next if $-[0] < $enum_at;
+    my $frames = _apple_frames_at( substr( $body, 0, $-[0] ) );
+    next if grep { $_ eq 'apple_false' } @$frames;
+    $apple_unavailable++ if grep { $_ eq 'apple_true' } @$frames;
+}
+ok( $apple_unavailable >= 2,
+    'the Apple flow reports unavailable on both loaded-image outcomes: the veto return and the no-image return' );
 
 done_testing;
 
@@ -127,8 +201,13 @@ with no copy loaded. The item 75 extension pins the stronger
 form the Mac node required: the loaded images are enumerated
 so a copy is found by the name it actually loaded under, a
 loaded copy vetoes any fresh load (service from its own
-handle, or the native path reports unavailable), and the fresh
-load remains only for the no-image case.
+handle, or the native path reports unavailable). The second
+item 75 extension pins the parked-copy ruling: on Apple the
+enumeration cannot prove a system libcrypto absent, because a
+copy dyld has parked in its delayed set stands in no readable
+list, so where no image is enumerated no fresh load may run
+on Apple at all and the native path reports unavailable; the
+fresh load remains only for the non-Apple no-image case.
 
 =head1 WHY IT EXISTS
 
