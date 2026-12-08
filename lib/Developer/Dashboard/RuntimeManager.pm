@@ -79,7 +79,7 @@ sub new {
 # Output: server return value in foreground mode or child pid in background mode.
 sub start_web {
     my ( $self, %args ) = @_;
-    my $host = '0.0.0.0';
+    my $host = '127.0.0.1';
     if ( defined $args{host} ) {
         $host = $args{host};
     }
@@ -164,7 +164,7 @@ sub serve_ssl_backend_foreground {
 # Output: listener process id; dies with the child status if startup fails.
 sub _start_web_background {
     my ( $self, %args ) = @_;
-    my $host = defined $args{host} ? $args{host} : '0.0.0.0';
+    my $host = defined $args{host} ? $args{host} : '127.0.0.1';
     my $port = defined $args{port} ? $args{port} : 7890;
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
@@ -246,7 +246,7 @@ sub _start_web_background {
 # Output: detached serve pid integer after the listener is confirmed ready.
 sub _start_web_windows_background {
     my ( $self, %args ) = @_;
-    my $host = defined $args{host} ? $args{host} : '0.0.0.0';
+    my $host = defined $args{host} ? $args{host} : '127.0.0.1';
     my $port = defined $args{port} ? $args{port} : 7890;
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
@@ -442,7 +442,7 @@ sub running_web {
         return {
             %$state,
             pid          => $proc->{pid},
-            host         => $state->{host} || '0.0.0.0',
+            host         => $state->{host} || '127.0.0.1',
             port         => $state->{port} || 7890,
             process_name => $proc->{args},
             status       => 'running',
@@ -966,7 +966,7 @@ sub start_named_collector {
 # Output: hash reference describing the started web pid/result and collector actions.
 sub serve_all {
     my ( $self, %args ) = @_;
-    my $host = '0.0.0.0';
+    my $host = '127.0.0.1';
     $host = $args{host} if defined $args{host};
     my $port = 7890;
     $port = $args{port} if defined $args{port};
@@ -1223,7 +1223,7 @@ sub stop_all {
 # Output: hash reference describing stopped and restarted processes.
 sub restart_all {
     my ( $self, %args ) = @_;
-    my $host = '0.0.0.0';
+    my $host = '127.0.0.1';
     if ( defined $args{host} ) {
         $host = $args{host};
     }
@@ -1323,7 +1323,7 @@ sub stop_target {
 sub restart_target {
     my ( $self, %args ) = @_;
     my $scope = $args{scope} || 'all';
-    my $host = defined $args{host} ? $args{host} : '0.0.0.0';
+    my $host = defined $args{host} ? $args{host} : '127.0.0.1';
     my $port = defined $args{port} ? $args{port} : 7890;
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
@@ -4187,7 +4187,7 @@ sub _restart_time_budget {
 # Output: restarted web pid.
 sub _restart_web_with_retry {
     my ( $self, %args ) = @_;
-    my $host = '0.0.0.0';
+    my $host = '127.0.0.1';
     if ( defined $args{host} ) {
         $host = $args{host};
     }
@@ -4744,6 +4744,17 @@ signals internally so minimal Perl builds that reject named signals still stop
 managed processes correctly. Cron loops are monitored by their scheduler
 heartbeat rather than the age of the last scheduled job execution, so a valid
 quiet period does not trigger repeated restart warnings.
+
+One discovery limitation rides on the web host default. C<running_web>
+reports a discovered web process from its recorded state or its process
+title; where neither carries a host - a process found by scanning, with no
+parseable title and no host in its state - the process is reported at the
+default host, C<127.0.0.1>. An operator who explicitly configured a
+non-default host, such as C<0.0.0.0>, and whose running listener is discovered
+by that scan-fallback path will therefore see it reported as C<127.0.0.1>, and
+the check that decides whether the running service already satisfies a start
+request may fail to recognise it, starting a second listener on the same port
+instead of reusing the one already running.
 
 =head1 METHODS
 

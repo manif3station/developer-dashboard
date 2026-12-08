@@ -4468,6 +4468,32 @@ sub _gate_lines {
     like( $source, qr/hooks\/.*deepest.*first/is,     'AC-9: bin/d2 POD states the deepest-first run order' );
     like( $source, qr/\[\[STOP\]\].*exit(?:s)? (?:non-zero|1)/is, 'AC-9: bin/d2 POD states the main-gate stop contract' );
 }
+
+# The build 655 finding (third sighting: builds 371 and 647 before it):
+# _run returns the command's stdout and stderr merged, and every
+# json_decode call site in this file parses that merged string, so any
+# warning a command writes to stderr corrupts the parse. Build 655
+# stopped at the d2 stop -o json assertion on the Windows x64 leg when
+# the folder-locking degrade warning (PathRegistry _apply_dir_mode_
+# degrading, R566: a warn on stderr by design) fired during the stop.
+# This pin reproduces the mechanism deterministically on any leg: a
+# command that prints its JSON on stdout and warns on stderr, run
+# through the same helper the d2 JSON assertions use, must still
+# parse. The warning text below is the incident's own shape as the
+# fixture; the demand is on the merge, not on any particular text.
+{
+    my $pin_home   = tempdir( CLEANUP => 1 );
+    my $pin_script = File::Spec->catfile( $pin_home, 'warn-and-json.pl' );
+    open my $pin_fh, '>', $pin_script or die $!;
+    print {$pin_fh} "print qq({\"stopped\":true});\n"
+      . "warn qq(Warning: folder could not be locked to owner-only: pin\\n);\n";
+    close $pin_fh;
+    my $pin_raw    = _run_in_home( $pin_home, "'$perl' '$pin_script'" );
+    my $pin_parsed = eval { json_decode($pin_raw) };
+    ok( $pin_parsed && $pin_parsed->{stopped},
+        'a JSON command whose stderr carries a warning still parses through the t/05 run helper' )
+      or diag 'parse died: ' . $@ . 'helper output (stdout only) was: ' . $pin_raw;
+}
 done_testing;
 
 sub _write_zip_entries {
@@ -4502,7 +4528,11 @@ sub _helper_is_executable {
     return -x $path;
 }
 
-sub _run {
+# _run_capture($cmd)
+# The one capture path behind _run: runs the fragment, asserts the
+# command succeeded (or reports the timeout kill), and returns the
+# decoded stdout and stderr as separate values.
+sub _run_capture {
     my ($cmd) = @_;
     my $child_perl5opt = join ' ', grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, $ENV{HARNESS_PERL_SWITCHES} );
     my $runtime_command = (
@@ -4533,7 +4563,24 @@ sub _run {
     else {
         is( $exit_code, 0, "command succeeded: $cmd" );
     }
-    return decode( 'UTF-8', $stdout . $stderr );
+    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ) );
+}
+
+# _run($cmd)
+# Runs one command fragment through _run_capture and returns its
+# STDOUT only. The return used to be stdout and stderr merged, and
+# every json_decode call site in this file parsed that merged
+# string, so any warning a command wrote to stderr corrupted the
+# parse - the shape that stopped builds 371, 647 and 655, when the
+# folder-locking degrade warning (PathRegistry, R566: a warn on
+# stderr by design) fired during a d2 stop on the Windows leg.
+# stderr stays available, unparsed, through _run_capture for any
+# caller that needs it as diagnostics; no caller gets it glued onto
+# a machine-readable stream again.
+sub _run {
+    my ($cmd) = @_;
+    my ($stdout) = _run_capture($cmd);
+    return $stdout;
 }
 
 sub _run_in_dir {

@@ -18,7 +18,8 @@ use Developer::Dashboard::GoRoutine;
 # the event-loop header still only waits and never clones, and
 # the old thread/clone header of the pre-redesign engine is gone.
 my @engine_files = (
-    File::Spec->catfile( $FindBin::Bin, '..', 'GoRoutineEvent.h' ),
+    File::Spec->catfile( $FindBin::Bin, '..', 'xlib', 'GoRoutine012.xs' ),
+    File::Spec->catfile( $FindBin::Bin, '..', 'xlib', 'GoRoutineEvent.h' ),
 );
 for my $engine_file (@engine_files) {
     open my $engine_fh, '<', $engine_file
