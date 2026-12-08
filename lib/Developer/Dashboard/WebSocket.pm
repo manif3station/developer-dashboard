@@ -27,6 +27,8 @@ use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn
 use constant WS_GUID   => '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 use constant RECENT_LINES     => 50;
 use constant MAX_FRAME_PAYLOAD => 4_194_304;
+use constant MAX_HANDSHAKE_BYTES => 16_384;
+use constant MAX_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
@@ -286,12 +288,21 @@ sub _serve_loop {
     require Developer::Dashboard::Collector;
     require Developer::Dashboard::SessionStore;
     require Developer::Dashboard::SkillDispatcher;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::Config;
     require File::Temp;
 
     my $paths       = $cfg->{paths};
     my $collectors  = Developer::Dashboard::Collector->new( paths => $paths );
     my $sessions    = Developer::Dashboard::SessionStore->new( paths => $paths );
     my $dispatcher  = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
+    my $auth        = Developer::Dashboard::Auth->new(
+        paths => $paths,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+    );
+    my $web_settings = Developer::Dashboard::Config->for_paths($paths)->web_settings;
+    my $sans = $web_settings->{ssl_subject_alt_names} || [];
     my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
@@ -301,6 +312,8 @@ sub _serve_loop {
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
         dirty     => 1,     # registry snapshot owes publishing
+        auth      => $auth,
+        sans      => $sans,
     };
 
     while (1) {
@@ -407,8 +420,12 @@ sub _read_client {
     }
     $client->{in} .= $chunk;
     if ( $client->{phase} eq 'handshake' ) {
-        return if index( $client->{in}, "\r\n\r\n" ) < 0;
-        _answer_handshake( $state, $client );
+        if ( index( $client->{in}, "\r\n\r\n" ) < 0 ) {
+            _drop_client( $cfg, $state, $client )
+              if length $client->{in} > MAX_HANDSHAKE_BYTES;
+            return;
+        }
+        _answer_handshake( $cfg, $state, $client );
         return if !$state->{clients}{$fd} || $client->{phase} ne 'open';
         return if !length $client->{in};
     }
@@ -416,17 +433,25 @@ sub _read_client {
     return;
 }
 
-# _answer_handshake($state, $client)
+# _answer_handshake($cfg, $state, $client)
 # Answers one complete upgrade request: a 101 with the RFC 6455
 # accept value when the request is a websocket upgrade carrying a
-# key, and a plain 400 otherwise. The session cookie is remembered
-# for the subscription gate.
-# Input: serving state and the client record (its in-buffer holds
-#        the request head; any bytes past the head stay buffered as
-#        frame bytes).
+# key, and a plain 400 otherwise. Before the upgrade, the web
+# layer's own trust checks run on every bind, because a WebSocket
+# is not same-origin-bound: the Host must be a trusted local alias
+# through Auth's semantics, and a cross-site Origin (or Referer,
+# its legacy fallback) is refused - both with a named 403 refusal,
+# never a silent drop. Requests carrying neither Origin nor Referer
+# are non-browser clients and pass the source check, mirroring the
+# web layer. The session cookie is remembered for the subscription
+# gate. A client that takes the open count past MAX_CLIENTS is
+# dropped on the usual drop path after its 101 is flushed.
+# Input: configuration, serving state and the client record (its
+#        in-buffer holds the request head; any bytes past the head
+#        stay buffered as frame bytes).
 # Output: nothing.
 sub _answer_handshake {
-    my ( $state, $client ) = @_;
+    my ( $cfg, $state, $client ) = @_;
     my $end = index( $client->{in}, "\r\n\r\n" );
     my $head = substr( $client->{in}, 0, $end );
     $client->{in} = substr( $client->{in}, $end + 4 );
@@ -446,6 +471,23 @@ sub _answer_handshake {
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
+    my $host = $headers{host};
+    if ( defined $host && $host ne ''
+        && !$state->{auth}->host_is_local_alias(
+            host                 => $host,
+            extra_loopback_hosts => $state->{sans},
+        ) )
+    {
+        _refuse_handshake( $state, $client, 'untrusted Host' );
+        return;
+    }
+    my ( $source, $source_kind ) = _browser_source( \%headers );
+    if ( $source ne ''
+        && !_source_is_same_site( $state, $source, $host ) )
+    {
+        _refuse_handshake( $state, $client, "cross-site $source_kind" );
+        return;
+    }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
     $client->{out} .=
         "HTTP/1.1 101 Switching Protocols\r\n"
@@ -454,7 +496,91 @@ sub _answer_handshake {
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
     _flush_client( $state, $client );
+    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
+    _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
     return;
+}
+
+# _refuse_handshake($state, $client, $cause)
+# Answers a handshake with a named 403 refusal and closes the
+# connection: the refusal always names its cause, never a silent
+# drop.
+# Input: serving state, the client record, and the cause text.
+# Output: nothing.
+sub _refuse_handshake {
+    my ( $state, $client, $cause ) = @_;
+    my $body = "Handshake refused: $cause\n";
+    $client->{out} .=
+        "HTTP/1.1 403 Forbidden\r\n"
+      . "Content-Type: text/plain; charset=utf-8\r\n"
+      . 'Content-Length: ' . length($body) . "\r\n"
+      . "Connection: close\r\n\r\n"
+      . $body;
+    _flush_client( $state, $client );
+    my $fd = fileno $client->{sock};
+    close $client->{sock};
+    delete $state->{clients}{$fd} if defined $fd;
+    return;
+}
+
+# _browser_source($headers)
+# Picks the header that names the browser context a handshake came
+# from, mirroring the web layer: Origin wins when present, Referer
+# is the legacy fallback.
+# Input: headers hash reference.
+# Output: (source value, 'Origin' or 'Referer'); the value is empty
+#         when the request carries neither.
+sub _browser_source {
+    my ($headers) = @_;
+    my $origin = $headers->{origin};
+    return ( $origin, 'Origin' ) if defined $origin && !ref $origin && $origin ne '';
+    my $referer = $headers->{referer};
+    return ( $referer, 'Referer' ) if defined $referer && !ref $referer && $referer ne '';
+    return ( '', 'Origin' );
+}
+
+# _source_is_same_site($state, $source, $host)
+# Decides whether one Origin or Referer value names this dashboard
+# itself, mirroring the web layer's same-site rule: the serialized
+# authority must equal the request's own Host header, or the source
+# host must be a trusted local alias through Auth. An opaque "null"
+# origin never matches.
+# Input: serving state, the source header value, and the request's
+#        Host header.
+# Output: boolean true when the source is this dashboard's own.
+sub _source_is_same_site {
+    my ( $state, $source, $host ) = @_;
+    my $authority = _source_authority($source);
+    return 0 if !defined $authority;
+    my $request_host = defined $host && !ref $host ? lc $host : '';
+    $request_host =~ s/^\s+//;
+    $request_host =~ s/\s+$//;
+    return 1 if $request_host ne '' && lc($authority) eq $request_host;
+    return 1 if $state->{auth}->host_is_local_alias(
+        host                 => $authority,
+        extra_loopback_hosts => $state->{sans},
+    );
+    return 0;
+}
+
+# _source_authority($value)
+# Extracts the host[:port] authority from one Origin or Referer
+# header value, mirroring the web layer: everything from the first
+# path, query or fragment delimiter is dropped, and the opaque
+# "null" origin and values with embedded userinfo or whitespace are
+# unparsable, which callers treat as foreign.
+# Input: raw header string.
+# Output: authority string, or undef when unparsable.
+sub _source_authority {
+    my ($value) = @_;
+    return undef if !defined $value;
+    $value =~ s/^\s+//;
+    $value =~ s/\s+$//;
+    return undef if $value eq '' || lc($value) eq 'null';
+    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
+    my $authority = $1;
+    return undef if $authority =~ /[\@\s]/;
+    return $authority;
 }
 
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
@@ -471,7 +597,7 @@ sub _consume_frames {
     while (1) {
         my ( $consumed, $fin, $opcode, $payload ) = _parse_frame( $client->{in} );
         last if !defined $consumed;
-        if ( $consumed < 0 ) {    # a frame beyond the payload cap
+        if ( $consumed < 0 ) {    # beyond the payload cap, or a protocol error
             _drop_client( $cfg, $state, $client );
             return;
         }
@@ -492,6 +618,10 @@ sub _consume_frames {
                 $client->{frag_opcode} = $opcode;
                 $client->{frag_data}   = '';
             }
+            if ( length( $client->{frag_data} ) + length($payload) > MAX_FRAME_PAYLOAD ) {
+                _drop_client( $cfg, $state, $client );
+                return;
+            }
             $client->{frag_data} .= $payload;
             next if !$fin;
             my $message = $client->{frag_data};
@@ -506,18 +636,25 @@ sub _consume_frames {
 }
 
 # _parse_frame($buffer)
-# Parses one RFC 6455 frame from the head of the buffer.
+# Parses one RFC 6455 frame from the head of the buffer. The
+# reading is strict, as the RFC requires of a server: a client frame
+# with any RSV bit set, or without the mask bit, is a protocol
+# error, reported the same way as a frame beyond the payload cap.
 # Input: the client's in-buffer.
 # Output: an empty list when the frame is incomplete; (-1) when the
-#         declared payload exceeds the cap; otherwise (bytes
-#         consumed, fin flag, opcode, unmasked payload).
+#         frame is a protocol error or its declared payload exceeds
+#         the cap; otherwise (bytes consumed, fin flag, opcode,
+#         unmasked payload).
 sub _parse_frame {
     my ($buffer) = @_;
     return if length $buffer < 2;
     my ( $b1, $b2 ) = unpack 'CC', substr( $buffer, 0, 2 );
     my $fin     = $b1 & 0x80 ? 1 : 0;
+    my $rsv     = ( $b1 >> 4 ) & 0x07;
     my $opcode  = $b1 & 0x0F;
     my $masked  = $b2 & 0x80 ? 1 : 0;
+    return -1 if $rsv;
+    return -1 if !$masked;
     my $length  = $b2 & 0x7F;
     my $offset  = 2;
     if ( $length == 126 ) {
@@ -1297,7 +1434,24 @@ The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
 Client frames are unmasked as they are read, fragmented messages
 are reassembled across continuation frames, a ping is answered
-with a pong, and a close frame ends the connection.
+with a pong, and a close frame ends the connection. The frame
+reading is strict: a client frame with any RSV bit set, or without
+the mask bit, is a protocol error and closes the connection.
+
+Because a WebSocket is not same-origin-bound, the handshake also
+performs the web layer's own trust checks on every bind: the Host
+must be a trusted local alias through Auth's semantics, and a
+cross-site Origin (or Referer, its legacy fallback) is refused -
+both as a named 403 refusal. Requests carrying neither header are
+non-browser clients and pass the source check, mirroring the web
+layer.
+
+The listener bounds what an unauthenticated caller can make it
+hold: the handshake head is capped at 16 KB, a reassembled
+fragmented message is capped in total at the 4 MB single-frame
+payload cap, and at most 64 clients are held open at once - in
+each case the excess is dropped on the usual drop path, and a
+client inside every bound is unaffected.
 
 The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
@@ -1330,7 +1484,7 @@ is delivered line by line as it lands.
 =head1 WHAT USES IT
 
 RuntimeManager starts and stops the server with the web service.
-The item 80 pins (t/1043 to t/1047, through Local::WebSocketProbe)
+The item 80 pins (t/1043 to t/1050, through Local::WebSocketProbe)
 exercise it directly.
 
 =head1 EXAMPLES
