@@ -1,3 +1,23 @@
+6.37  2026-12-08
+
+  - Add the GoRoutine concurrency family: a pure C engine under
+    the XS module, with named channels, choose, waitgroups and
+    Go-style contexts (PR #178).
+  - Collector list gains Schedule and Uptime columns (PR #175).
+  - Default every web launch path to the loopback interface when
+    no host is given (PR #172).
+  - Rehash legacy password records to PBKDF2 on successful login
+    (PR #173).
+  - Verify worker identity before the stop sweep kills a recorded
+    pid (PR #171).
+  - Bound the skill install git clone and Makefile steps by the
+    skill install timeout (PRs #176, #177).
+  - Dependency floor pins: the supported dependency set is pinned
+    and the bootstrap moves to Perl 5.40.5 (PR #185).
+  - Repo tidy-up: the section C files and the 23 script/ files
+    whose work moved to t/lib leave the tree (PRs #156 to #169,
+    #186).
+
 6.36  2026-12-04
 
   - Add d2 of rg support, like d2 of grep (PR #140).
