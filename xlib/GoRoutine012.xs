@@ -295,7 +295,7 @@ _eng_go(callback)
         HV *pool = get_hv("Developer::Dashboard::GoRoutine::_ENG_CB_POOL", GV_ADD);
         snprintf(keybuf, sizeof(keybuf), "%lu", key);
         hv_store(pool, keybuf, (I32)strlen(keybuf), newSVsv(callback), 0);
-        RETVAL = eng_go(aTHX, key);
+        RETVAL = eng_go(aTHX_ key);
         hv_delete(pool, keybuf, (I32)strlen(keybuf), G_DISCARD);
     }
   OUTPUT:
