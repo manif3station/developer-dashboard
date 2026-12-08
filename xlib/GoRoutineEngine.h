@@ -680,6 +680,13 @@ static eng_wg_t *eng_waitgroups = NULL;
 
 #define ENG_NEGATIVE  -5
 
+/* Find the waitgroup for a name, creating it on first use, in
+ * eng_chan_find's restructured shape (the Q fix cycle's second
+ * commission: this find carried the same allocation and unchecked
+ * strdup under the registry lock). Creation happens outside the
+ * lock, a failed duplication fails the lookup cleanly with
+ * nothing linked, and a creator that loses the link race frees
+ * its spare node and returns the node that won. */
 static eng_wg_t *eng_wg_find(pTHX_ const char *name)
 {
     eng_wg_t *wg;
@@ -691,15 +698,30 @@ static eng_wg_t *eng_wg_find(pTHX_ const char *name)
             return wg;
         }
     }
+    ENG_MUTEX_UNLOCK(&eng_registry_mutex);
     wg = (eng_wg_t *)eng_pool_calloc(1, sizeof(eng_wg_t));
-    if (!wg) {
-        ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+    if (!wg) return NULL;
+    wg->name = eng_pool_strdup(name);
+    if (!wg->name) {
+        eng_pool_free(wg);
         return NULL;
     }
-    wg->name = eng_pool_strdup(name);
     wg->count = 0;
     ENG_MUTEX_INIT(&wg->mutex);
     ENG_COND_INIT(&wg->cond);
+    ENG_MUTEX_LOCK(&eng_registry_mutex);
+    {
+        eng_wg_t *existing;
+        for (existing = eng_waitgroups; existing; existing = existing->next) {
+            if (strcmp(existing->name, name) == 0) break;
+        }
+        if (existing) {
+            ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+            eng_pool_free(wg->name);
+            eng_pool_free(wg);
+            return existing;
+        }
+    }
     wg->next = eng_waitgroups;
     eng_waitgroups = wg;
     ENG_MUTEX_UNLOCK(&eng_registry_mutex);
