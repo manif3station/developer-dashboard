@@ -19,6 +19,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
@@ -146,6 +147,7 @@ my $dead_port = Local::WebSocketProbe::free_port();
 
 my %obs;
 SKIP: {
+    skip 'node is not available on this machine', 20 if !command_in_path('node');
     skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
 
     my $dir = tempdir( CLEANUP => 1 );
@@ -268,7 +270,10 @@ minimal window stub and driven against the real WebSocket server,
 asserting one socket for three subscriptions, per-identity
 routing, unsubscribe and resubscribe semantics over the new
 server verb, and unaided reconnect with state hooks after the
-socket is killed. The driver's later phases carry the coverage
+socket is killed. The driver block skips cleanly, naming node, on
+a machine with no node binary on PATH, so a CPAN tester without
+node collects a skip rather than twenty failures. The driver's
+later phases carry the coverage
 scenarios Ryan ruled on 9 Dec 2026 after the first V8 coverage
 account of the library (82.2 percent of its lines, five functions
 never entered): the status command routed through the library,
