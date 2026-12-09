@@ -247,6 +247,14 @@ sub _csp_with_connect_src {
     $host = scalar( $env->{SERVER_NAME} // '' ) if !defined $host || $host eq '';
     $host = _endpoint_host($host);
     return $policy if $host eq '';
+    # The host is embedded into the policy verbatim, so it must
+    # stay inside the hostname character class: a delimiter-
+    # bearing Host (a semicolon or an asterisk needs no space to
+    # survive) could otherwise inject a directive of its own
+    # into the served policy (Q's finding on PR 207, CWE-116).
+    # An out-of-class host draws the policy exactly as shipped,
+    # unwidened.
+    return $policy if $host !~ /\A[A-Za-z0-9.\-:\[\]]+\z/;
     my $app      = $backend->{app};
     my $settings = $app && $app->can('_web_settings') ? $app->_web_settings : {};
     my $port     = $settings->{websocket_port} || 7531;
