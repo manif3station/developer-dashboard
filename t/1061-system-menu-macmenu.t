@@ -497,6 +497,128 @@ ok( $refresh_ok, 'live: the runner refreshes the running menu from the store' );
 ok( _wait_for_worker_counts( 1, 0 ), 'live: after the move to ok and a refresh, the worker holds good 1 and collecting 0, with no restart' );
 ok( $live_runner->stop, 'live: stop still ends the menu worker cleanly' );
 
+# Stale store record (ruled with the live settlements): the
+# projection intersects the opted-in collectors with their store
+# states, so a store record left behind by a since-removed
+# collector - no collector in the config owns it - counts nothing
+# and lists nothing.
+my $stale = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config,
+    indicators => [
+        { name => 'tests.status',   icon => 'T', label => 'tests.status',   status => 'running' },
+        { name => 'removed.status', icon => 'R', label => 'removed.status', status => 'ok' },
+    ],
+    platform => 'macos',
+);
+is_deeply(
+    ( $stale->[0] || {} )->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'stale record: a store record for a removed collector counts nothing',
+);
+is_deeply(
+    [ map { $_->{name} } @{ ( $stale->[0] || {} )->{menu} || [] } ],
+    ['tests.status'],
+    'stale record: a store record for a removed collector lists nothing',
+);
+
+# Membership is fixed at service start (ruled): the click list
+# holds the opted-in set as the service starts. What updates
+# live is the title counts and each listed collector's status.
+# A mid-service change to the opt-in set - build.status gaining
+# macmenu in the config the runner holds - does not alter the
+# list until the service restarts; a fresh runner over the
+# changed config lists it.
+my $frozen_dir    = tempdir( CLEANUP => 1 );
+my $frozen_worker = File::Spec->catfile( $frozen_dir, 'fake-frozen-worker.pl' );
+my $frozen_seen   = File::Spec->catfile( $frozen_dir, 'items.log' );
+{
+    open my $fh, '>', $frozen_worker or die "Unable to write fake frozen worker '$frozen_worker': $!";
+    print {$fh} "use strict;\nuse warnings;\nmy (\$out) = \@ARGV;\nlocal \$/;\nmy \$json = <STDIN>;\nopen my \$ofh, '>>', \$out or die \$!;\nprint {\$ofh} \$json, \"\\n\";\nclose \$ofh;\nwhile (1) { sleep 5 }\n"
+      or die "Unable to write fake frozen worker '$frozen_worker': $!";
+    close $fh or die "Unable to close fake frozen worker '$frozen_worker': $!";
+}
+
+sub _last_frozen_summary {
+    return undef if !-f $frozen_seen;
+    open my $fh, '<', $frozen_seen or return undef;
+    my @lines = <$fh>;
+    close $fh;
+    my $last = pop @lines;
+    return undef if !defined $last || $last eq '';
+    my $items = eval { JSON::XS->new->utf8->decode($last) } or return undef;
+    return $items->[0];
+}
+
+sub _wait_for_frozen {
+    my ($check) = @_;
+    for my $attempt ( 1 .. 50 ) {
+        my $seen = _last_frozen_summary();
+        return $seen if $seen && $check->($seen);
+        select( undef, undef, undef, 0.1 );
+    }
+    return undef;
+}
+
+my @frozen_collectors = (
+    { name => 'build.status', indicator => { icon => 'B' } },
+    { name => 'tests.status', indicator => { macmenu => JSON::XS::true, icon => 'T' } },
+);
+my $frozen_config = { collectors => \@frozen_collectors };
+_set_status( 'tests.status', 'running' );
+_set_status( 'build.status', 'ok' );
+my $frozen_runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $frozen_config,
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $frozen_worker, $frozen_seen ],
+);
+ok( $frozen_runner->start, 'frozen membership: the menu worker starts over the starting opt-in set' );
+my $at_start = _wait_for_frozen( sub { $_[0]->{counts} && $_[0]->{counts}{collecting} == 1 } );
+is_deeply(
+    [ map { $_->{name} } @{ ( $at_start || {} )->{menu} || [] } ],
+    ['tests.status'],
+    'frozen membership: at start the list holds tests.status only',
+);
+
+# Mid-service: build.status gains macmenu in the very config the
+# runner holds, and tests.status finishes well. A refresh must
+# move the counts and the listed status, and must not admit
+# build.status to the list.
+$frozen_collectors[0]{indicator}{macmenu} = JSON::XS::true;
+_set_status( 'tests.status', 'ok' );
+my $frozen_refresh_ok = eval { $frozen_runner->refresh; 1 };
+ok( $frozen_refresh_ok, 'frozen membership: the runner refreshes after the mid-service opt-in change' );
+my $after_change = _wait_for_frozen( sub { $_[0]->{counts} && $_[0]->{counts}{good} == 1 } );
+ok( $after_change, 'frozen membership: the title counts still update live (good 1 after tests.status finishes well)' );
+is_deeply(
+    [ map { $_->{name} } @{ ( $after_change || {} )->{menu} || [] } ],
+    ['tests.status'],
+    'frozen membership: build.status, opted in mid-service, does not join the list until a restart',
+);
+is( ( ( $after_change || {} )->{menu} || [] )->[0]{status}, 'ok',
+    'frozen membership: the listed collector status updates live to ok' );
+ok( $frozen_runner->stop, 'frozen membership: stop ends the worker' );
+
+my $restarted_runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $frozen_config,
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $frozen_worker, $frozen_seen ],
+);
+ok( $restarted_runner->start, 'frozen membership: a restarted service starts over the changed opt-in set' );
+my $after_restart = _wait_for_frozen(
+    sub {
+        my @names = map { $_->{name} } @{ $_[0]->{menu} || [] };
+        return @names == 2 && $_[0]->{counts} && $_[0]->{counts}{good} == 2;
+    }
+);
+is_deeply(
+    [ map { $_->{name} } @{ ( $after_restart || {} )->{menu} || [] } ],
+    [ 'build.status', 'tests.status' ],
+    'frozen membership: after the restart the list holds both opted-in collectors in configuration order',
+);
+ok( $restarted_runner->stop, 'frozen membership: the restarted worker stops cleanly' );
+
 done_testing();
 
 __END__
