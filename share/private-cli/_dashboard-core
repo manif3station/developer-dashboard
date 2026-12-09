@@ -1441,7 +1441,15 @@ elsif ( $cmd eq 'web-foreground' ) {
     exit 0;
 }
 elsif ( $cmd eq 'system-menu-foreground' ) {
-    die "Usage: d2 system-menu-foreground\n" if @ARGV;
+    # The runner hands the worker the items file's path and then the
+    # serving process's pid as the final arguments: the worker's life
+    # is tied to that service, and on that lifetime exit the worker
+    # removes the items file, as the runner's clean stop does.
+    my $service_pid = @ARGV ? pop @ARGV : undef;
+    my $items_path  = @ARGV ? pop @ARGV : undef;
+    die "Usage: d2 system-menu-foreground [items-file service-pid]\n" if @ARGV;
+    die "system-menu-foreground service pid must be a process id\n"
+      if defined $service_pid && $service_pid !~ /\A\d+\z/;
     require JSON::XS;
     require Developer::Dashboard::System::Menu;
     local $/;
@@ -1452,13 +1460,98 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     die "system-menu-foreground requires a menu items array\n"
       if ref($items) ne 'ARRAY';
     my $menu = Developer::Dashboard::System::Menu::menu();
+
+    # Item 86: a lone summary item (the D2 item with its counts and its
+    # collector list) is translated into one status item whose title is
+    # the summary title and whose menu entries read icon, label and
+    # status. The worker then follows the collectors' live sources
+    # itself - the collectors' own status records, since loop
+    # outcomes never reach the indicator store: a repeating timer
+    # recomputes the summary from those records - membership stays
+    # exactly the set it was handed - and pushes the changed titles
+    # through the menu's icon update. The same poll watches the
+    # service pid it was handed at spawn: when that process dies,
+    # the worker stops its menu, removes the items file as the
+    # runner's clean stop does, and ends, so the item never
+    # outlives the service. A failed poll skips a beat; it never
+    # takes the menu down.
+    my $wire_items = $items;
+    my $poll;
+    if (   @{$items} == 1
+        && ref( $items->[0] ) eq 'HASH'
+        && ref( $items->[0]{counts} ) eq 'HASH'
+        && ref( $items->[0]{menu} ) eq 'ARRAY' )
+    {
+        require Developer::Dashboard::SystemMenu;
+        require Time::HiRes;
+        my $summary = $items->[0];
+        my $entry_text = sub {
+            my ($entry) = @_;
+            return join ' ', grep { defined $_ && $_ ne '' }
+              ( $entry->{icon}, $entry->{label}, $entry->{status} );
+        };
+        $wire_items = [
+            {
+                name => 'D2',
+                icon => $summary->{title},
+                menu => [
+                    map { +{ name => $_->{name}, icon => $entry_text->($_) } }
+                      @{ $summary->{menu} }
+                ],
+            }
+        ];
+        my $current = $summary;
+        $poll = sub {
+            if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
+                $menu->stop;
+                unlink $items_path if defined $items_path && $items_path ne '';
+                return;
+            }
+            my $next = eval {
+                my @sources;
+                for my $entry ( @{ $current->{menu} } ) {
+                    my $name   = $entry->{name};
+                    my $record = eval { $collectors->read_status($name) } || {};
+                    push @sources,
+                      {
+                        name           => $name,
+                        running        => $record->{running},
+                        last_exit_code => $record->{last_exit_code},
+                      };
+                }
+                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources );
+            } or return;
+            if ( $next->{title} ne $current->{title} ) {
+                if ( my $root = $menu->item('D2') ) {
+                    $root->icon( $next->{title} );
+                }
+            }
+            for my $index ( 0 .. $#{ $next->{menu} } ) {
+                my $before = $entry_text->( $current->{menu}[$index] );
+                my $after  = $entry_text->( $next->{menu}[$index] );
+                next if $after eq $before;
+                if ( my $child = $menu->item( $next->{menu}[$index]{name} ) ) {
+                    $child->icon($after);
+                }
+            }
+            $current = $next;
+        };
+    }
+
     # A TERM/INT from the parent (the menu runner stopping the worker)
     # asks the menu to stop cleanly: the run loop sees active=0, exits,
     # and the native helper is stopped. Without this the child would die
     # at once and leave the helper running.
     local $SIG{TERM} = sub { $menu->stop; };
     local $SIG{INT}  = sub { $menu->stop; };
-    $menu->run($items);
+    if ($poll) {
+        local $SIG{ALRM} = sub { $poll->(); };
+        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
+        $menu->run($wire_items);
+    }
+    else {
+        $menu->run($wire_items);
+    }
     exit 0;
 }
 elsif ( $cmd eq 'web-ssl-backend-foreground' ) {

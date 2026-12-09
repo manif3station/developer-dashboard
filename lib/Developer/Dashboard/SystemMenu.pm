@@ -6,6 +6,195 @@ use JSON::XS ();
 
 our $VERSION = '6.45';
 
+my %BUCKET_FOR_STATUS = (
+    ok      => 'good',
+    error   => 'done',
+    running => 'collecting',
+);
+
+# _is_boolean($value)
+# Reports whether a configuration value is an accepted boolean: a JSON
+# boolean or the plain scalars 0 and 1, mirroring the platform selector
+# validation the shipped projection has always applied.
+# Input: the value to test.
+# Output: true when the value is an accepted boolean.
+sub _is_boolean {
+    my ($value) = @_;
+    return 0 if !defined $value;
+    return JSON::XS::is_bool($value) if ref($value);
+    return $value =~ /\A(?:0|1)\z/ ? 1 : 0;
+}
+
+# _bucket_counts(@entries)
+# Counts menu entries into the four summary buckets by their status word:
+# ok is good, error is done, running is collecting, and anything else -
+# including missing, the store's word for a collector that has never run -
+# is not started. The four buckets partition the entries, so the counts
+# always sum to the number of entries.
+# Input: menu entry hashes carrying a status.
+# Output: hash reference with good, done, collecting and not_started counts.
+sub _bucket_counts {
+    my (@entries) = @_;
+    my %counts = ( good => 0, done => 0, collecting => 0, not_started => 0 );
+    for my $entry (@entries) {
+        my $status = defined $entry->{status} ? $entry->{status} : '';
+        $counts{ $BUCKET_FOR_STATUS{$status} || 'not_started' }++;
+    }
+    return \%counts;
+}
+
+# _summary_title($counts)
+# Renders the summary item's title: D2 followed by the four counts in
+# bucket order (good, done, collecting, not started).
+# Input: bucket counts hash reference.
+# Output: the title string.
+sub _summary_title {
+    my ($counts) = @_;
+    return join ' ', 'D2', @{$counts}{qw(good done collecting not_started)};
+}
+
+# _macos_summary_items($config, $states)
+# Builds the macOS menu from the collectors themselves (item 86): the
+# collectors that opted in through a true macmenu key inside their own
+# indicator hash, joined with their current indicator states. The
+# top-level indicators array plays no part on this platform in either
+# direction. Returns an empty array when no collector opted in, so no
+# D2 item exists at all, and otherwise exactly one summary item whose
+# menu lists the opted-in collectors in configuration order.
+# Input: merged config hash and indicator-state array.
+# Output: ordered array reference holding zero or one summary item.
+sub _macos_summary_items {
+    my ( $config, $states ) = @_;
+
+    my $collectors = $config->{collectors};
+    die "collectors configuration must be an array reference\n"
+      if defined $collectors && ref($collectors) ne 'ARRAY';
+    return [] if !defined $collectors;
+
+    my %state_by_name;
+    for my $state ( @{$states} ) {
+        next if ref($state) ne 'HASH';
+        next if !defined $state->{name} || ref( $state->{name} ) || $state->{name} eq '';
+        $state_by_name{ $state->{name} } = $state;
+    }
+
+    my @entries;
+    my %included;
+    for my $collector ( @{$collectors} ) {
+        die "collector configuration entries must be hash references\n"
+          if ref($collector) ne 'HASH';
+        my $name = $collector->{name};
+        die "collector configuration name must be a non-empty string\n"
+          if !defined $name || ref($name) || $name eq '';
+        my $indicator = $collector->{indicator};
+        next if !defined $indicator;
+        die "collector '$name' indicator settings must be a hash reference\n"
+          if ref($indicator) ne 'HASH';
+        next if !exists $indicator->{macmenu} || !defined $indicator->{macmenu};
+        die "collector '$name' macmenu selector must be boolean\n"
+          if !_is_boolean( $indicator->{macmenu} );
+        next if !$indicator->{macmenu};
+
+        my $record_name = defined $indicator->{name} && !ref( $indicator->{name} ) && $indicator->{name} ne ''
+          ? $indicator->{name}
+          : $name;
+        next if $included{$record_name}++;
+        my $state = $state_by_name{$record_name};
+        push @entries,
+          {
+            name => $record_name,
+            icon => $state && defined $state->{icon} && !ref( $state->{icon} )
+              ? $state->{icon}
+              : defined $indicator->{icon} && !ref( $indicator->{icon} ) ? $indicator->{icon} : '',
+            label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne ''
+              ? $state->{label}
+              : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne ''
+              ? $indicator->{label}
+              : $record_name,
+            status => $state && defined $state->{status} && !ref( $state->{status} ) && $state->{status} ne ''
+              ? $state->{status}
+              : 'missing',
+          };
+    }
+    return [] if !@entries;
+
+    my $counts = _bucket_counts(@entries);
+    return [
+        {
+            name   => 'D2',
+            counts => $counts,
+            title  => _summary_title($counts),
+            menu   => \@entries,
+        }
+    ];
+}
+
+# _derived_status($source)
+# Derives one collector's summary status word from its live source
+# record - the collector's own status record, in its own shape
+# (running, last_exit_code). The record's running flag says a run
+# is in flight, and that alone means collecting, whatever the last
+# completed run did; otherwise the last completed exit code
+# decides, zero for ok and non-zero for error; with no completed
+# run the collector has not started. (The loop state is not a
+# source: on a cycling collector it reads running permanently,
+# whatever its runs do.)
+# Input: source record hash reference, or undef when none exists.
+# Output: one of running, ok, error, missing.
+sub _derived_status {
+    my ($source) = @_;
+    return 'missing' if ref($source) ne 'HASH';
+    if ( defined $source->{running} && $source->{running} ) {
+        return 'running' if !ref( $source->{running} ) ? $source->{running} ne '0' : 1;
+    }
+    return 'missing'
+      if !defined $source->{last_exit_code} || ref( $source->{last_exit_code} )
+      || $source->{last_exit_code} !~ /\A\d+\z/;
+    return $source->{last_exit_code} == 0 ? 'ok' : 'error';
+}
+
+# refresh_summary($summary, $sources)
+# Recomputes a macOS summary item against the listed collectors' live
+# source records, keeping the summary's membership and order exactly
+# as they stand: only each listed collector's derived status, and
+# through it the counts and the title, move. The menu worker uses
+# this to follow state changes while the service runs, without any
+# membership change taking effect before a restart. (Under serve,
+# loop outcomes never reach the indicator store, so the worker reads
+# the same live sources the dashboard reads rather than the store.)
+# Input: a summary item from items_for_platform and a source-record array.
+# Output: a new summary item hash reference.
+sub refresh_summary {
+    my ( $class, $summary, $sources ) = @_;
+    die "summary must be a hash reference\n" if ref($summary) ne 'HASH';
+    die "source records must be an array reference\n" if ref($sources) ne 'ARRAY';
+    die "summary menu must be an array reference\n" if ref( $summary->{menu} ) ne 'ARRAY';
+
+    my %source_by_name;
+    for my $source ( @{$sources} ) {
+        next if ref($source) ne 'HASH';
+        next if !defined $source->{name} || ref( $source->{name} ) || $source->{name} eq '';
+        $source_by_name{ $source->{name} } = $source;
+    }
+
+    my @entries;
+    for my $entry ( @{ $summary->{menu} } ) {
+        push @entries,
+          {
+            %{$entry},
+            status => _derived_status( $source_by_name{ $entry->{name} } ),
+          };
+    }
+
+    my $counts = _bucket_counts(@entries);
+    return {
+        name   => 'D2',
+        counts => $counts,
+        title  => _summary_title($counts),
+        menu   => \@entries,
+    };
+}
+
 # items_for_platform(%args)
 # Projects configured indicator declarations and current indicator states into
 # the platform menu entries, without loading any native UI dependency.
@@ -17,6 +206,12 @@ sub items_for_platform {
     die "indicators must be an array reference\n" if ref( $args{indicators} ) ne 'ARRAY';
     die "platform must be a non-empty string\n"
       if !defined $args{platform} || ref( $args{platform} ) || $args{platform} eq '';
+
+    # On macOS the menu is the collectors' own summary (item 86): the
+    # per-collector macmenu opt-in is the sole route in, and the
+    # top-level indicators array governs the other platforms only.
+    return _macos_summary_items( $args{config}, $args{indicators} )
+      if $args{platform} eq 'macos';
 
     my $configured = $args{config}{indicators};
     die "indicators configuration must be an array reference\n"
@@ -112,12 +307,27 @@ commands must not start a blocking menu loop.
     );
 
 The method returns an ordered array reference containing C<name> and C<icon>
-for each configured indicator whose selector for the requested C<macos>,
-C<windows>, or C<ubuntu> platform is enabled and has a current state. A missing
-or false selector disables that item. Other platform names return an empty
-array reference. Invalid configuration types and non-boolean values for any
+for each configured indicator whose selector for the requested C<windows> or
+C<ubuntu> platform is enabled and has a current state. A missing or false
+selector disables that item. Other platform names return an empty array
+reference. Invalid configuration types and non-boolean values for any
 supported platform selector are errors, even when the current host is not that
 platform.
+
+For C<macos> the projection is the collectors' own summary instead: the
+collectors that opted in through a true C<macmenu> key inside their own
+indicator hash, joined with their current states. The top-level indicators
+array plays no part on macOS in either direction. The result is an empty
+array when no collector opted in, and otherwise exactly one summary item,
+C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
+[...] }>, whose menu lists the opted-in collectors in configuration order
+with their icon, label and status. The counts bucket the listed collectors
+by the store's status words: C<ok> is good, C<error> is done, C<running> is
+collecting, and C<missing> is not started. C<refresh_summary> recomputes such
+a summary against the listed collectors' live source records - their own
+status records' running flags and last completed exit codes - with its
+membership unchanged, which is how the running menu worker follows state
+changes between service starts.
 
 Pass the already merged configuration, current indicator records from
 C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
