@@ -203,6 +203,11 @@ function loadLibrary(transport) {
   sock1.close();
   await sleep(1600);
   const sock2 = FakeWS.last;
+  // The reconnected fake socket must be opened before its
+  // sent record means anything: FakeWS fires onopen only from
+  // openNow(), and the library sends resubscriptions from its
+  // onopen handler (driver defect found by Robin, 9 Dec 2026).
+  if (sock2 && sock2 !== sock1) { sock2.openNow(); await sleep(300); }
   const resent1 = sock2 && sock2 !== sock1 ? sock2.sent.slice() : [];
   const liveAfterHeartbeat = resent1.indexOf('ws:liveness') >= 0 && resent1.indexOf('ws:collector:flowA') >= 0;
   if (sock2 && sock2 !== sock1) {
@@ -213,6 +218,7 @@ function loadLibrary(transport) {
   if (sock2 && sock2 !== sock1) sock2.close();
   await sleep(1600);
   const sock3 = FakeWS.last;
+  if (sock3 && sock3 !== sock2) { sock3.openNow(); await sleep(300); }
   const resent2 = sock3 && sock3 !== sock2 ? sock3.sent.slice() : [];
   const notLiveAfterRefusal = resent2.indexOf('ws:liveness') < 0 && resent2.indexOf('ws:collector:flowA') >= 0;
   obs('phaseC', { heartbeatDelivered, liveAfterHeartbeat, refusalDelivered, notLiveAfterRefusal });
