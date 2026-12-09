@@ -231,6 +231,28 @@ sub _subscription_form {
     return $form;
 }
 
+# _envelope_form($producer)
+# The identity a producer's frames travel under (item 87): the
+# canonical subscription spelling of the producer's identity.
+# Where the subscription's name is the command itself, that is
+# the short form (ws:cmd@<dotted>) - the two spellings of that
+# identity are one subscription, and the short form is its
+# canonical name. Every other identity travels under its
+# registry string, which is the explicit spelling its
+# subscribers used.
+# Input: producer record.
+# Output: the identity string for the envelope.
+sub _envelope_form {
+    my ($producer) = @_;
+    return _subscription_form($producer) if $producer->{kind} ne 'cmd';
+    return _subscription_form($producer) if $producer->{internal_status};
+    return _subscription_form($producer)
+      if defined $producer->{name}
+      && defined $producer->{command}
+      && $producer->{name} eq $producer->{command};
+    return $producer->{identity};
+}
+
 # _send_refusal($state, $client, $identity, $message)
 # Queues one named send refusal to the sending connection and
 # flushes it, enveloped under the identity it answers (item 87)
@@ -276,19 +298,27 @@ sub _handle_send {
     my ( $identity, $form, $payload );
     for my $held ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$held} or next;
-        my $candidate = _subscription_form($producer);
-        my $rest_payload;
-        if ( $rest eq $candidate ) {
-            $rest_payload = '';
+        # The send names the identity in the grammar the client
+        # used: either canonical spelling of the identity - the
+        # short subscription form or the registry string (the
+        # explicit spelling) - names the same subscription.
+        my @candidates = ( _subscription_form($producer) );
+        push @candidates, $producer->{identity}
+          if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
+        for my $candidate (@candidates) {
+            my $rest_payload;
+            if ( $rest eq $candidate ) {
+                $rest_payload = '';
+            }
+            elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
+                $rest_payload = substr( $rest, length($candidate) + 1 );
+            }
+            else {
+                next;
+            }
+            next if defined $form && length($candidate) <= length($form);
+            ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
         }
-        elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
-            $rest_payload = substr( $rest, length($candidate) + 1 );
-        }
-        else {
-            next;
-        }
-        next if defined $form && length($candidate) <= length($form);
-        ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
     }
     if ( !defined $identity ) {
         my ($token) = split /\s+/, $rest, 2;
@@ -1184,25 +1214,25 @@ sub _route_subscription {
     }
     my ( $parsed, $refusal ) = _parse_subscription($raw);
     if ( !$parsed ) {
-        # No identity exists to answer for: the frame never became
-        # a subscription, so the answer is the connection-level
-        # protocol error (item 87), never an envelope and never
-        # dressed as a subscription refusal. A frame that does not
-        # open with the ws: scheme is not a supported operation at
-        # all; one that does names its grammar problem.
-        my $problem;
+        # Two failure shapes (item 87). A frame that does not open
+        # with the ws: scheme is not a subscription attempt at all:
+        # it draws the one bare connection-level protocol error. A
+        # subscription-shaped frame that fails the grammar names
+        # an identity, so its refusal travels in an envelope under
+        # the identity it answers - the frame's own string, minus
+        # any arguments part it carried.
         if ( $raw !~ /\Aws:/ ) {
             my ($token) = split /\s+/, $raw;
-            $problem = "Protocol error: invalid frame - '"
-              . ( defined $token ? $token : '' )
-              . "' is not a supported operation";
+            _queue_text( $client,
+                "Protocol error: invalid frame - '"
+                  . ( defined $token ? $token : '' )
+                  . "' is not a supported operation" );
         }
         else {
-            my $reason = $refusal;
-            $reason =~ s/\ASubscription refused: //;
-            $problem = "Protocol error: invalid frame - $reason";
+            my $attempted = $raw;
+            $attempted =~ s/\?.*\z//s;
+            _queue_envelope( $client, $attempted, $refusal );
         }
-        _queue_text( $client, $problem );
         _flush_client( $state, $client );
         return;
     }
@@ -1266,7 +1296,7 @@ sub _route_subscription {
     delete $client->{ended_subs}{$identity};
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _subscription_form($producer), $_ )
+        _queue_envelope( $client, _envelope_form($producer), $_ )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
@@ -1275,7 +1305,7 @@ sub _route_subscription {
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
             _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _subscription_form($producer), $payload );
+            _queue_envelope( $client, _envelope_form($producer), $payload );
             _flush_client( $state, $client );
         }
     }
@@ -1283,7 +1313,7 @@ sub _route_subscription {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _subscription_form($producer), $_ )
+        _queue_envelope( $client, _envelope_form($producer), $_ )
           for @$values;
         _flush_client( $state, $client );
     }
@@ -1940,7 +1970,7 @@ sub _broadcast {
     my ( $state, $producer, $payload, $own_output ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
-    my $wire = _envelope( _subscription_form($producer), $payload );
+    my $wire = _envelope( _envelope_form($producer), $payload );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
