@@ -109,6 +109,7 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 SKIP: {
     skip 'the library was not served, so the driver cannot run', 5 if !$served;
     skip 'node is not available on this machine', 5 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 5 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
