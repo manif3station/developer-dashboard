@@ -2028,7 +2028,7 @@ Refusals are named, never silent: a malformed subscription, an
 unknown collector, arguments on a collector subscription, an
 unknown command and a security refusal each answer with a text
 frame naming the cause, and so does a frame that is neither a
-subscription nor the unsubscribe verb, with the connection
+subscription nor one of the two verbs, with the connection
 staying open. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
@@ -2050,6 +2050,21 @@ last listener leaving hands the producer to the idle rule as
 usual. An identity the connection does not hold is refused by
 name, and the connection stays open. Subscribing again on the
 same connection re-primes the stream.
+
+A connection sends input to a command it holds with the send
+verb, a text frame of the form C<send E<lt>identityE<gt>
+E<lt>payloadE<gt>>, resolved against the identities the
+connection holds, longest match wins. The payload is written as
+bytes to the running command's own stdin; only command
+subscriptions take input. The refusals are named, with the
+connection staying open: an identity not held; an identity that
+takes no input (collector streams, the status streams and the
+internal producers); a command that has already ended, kept
+distinct from not held while the connection lives; and a full
+input queue. Input is buffered per producer up to 64 KiB and a
+payload larger than the bound is refused whole. On Windows a
+command's stdin stays on devnull and send draws the named
+platform no-input refusal.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -2110,7 +2125,9 @@ exercise it directly.
 The listener binds the web host setting and defaults to loopback,
 like the web itself. Command subscriptions run real commands with
 the caller's privileges, so they are gated on the web's own
-session check on every bind, loopback included; collector
+session check on every bind, loopback included, and sending
+input to a command inherits that gate, because a connection can
+send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
 gated on that check under a non-loopback bind. The security
 shape is the web's shape, not a new one.
