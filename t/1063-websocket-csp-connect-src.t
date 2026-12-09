@@ -82,6 +82,17 @@ sub served_csp {
     return $csp;
 }
 
+sub served_csp_host {
+    my ( $psgi_app, $url, $host ) = @_;
+    my $csp;
+    Local::PSGITest::test_psgi $psgi_app, sub {
+        my ($cb) = @_;
+        my $res = $cb->( GET $url, Host => $host );
+        $csp = $res->header('Content-Security-Policy');
+    };
+    return $csp;
+}
+
 # One whole scenario inside its own home: build the app and the
 # server chain with the given websocket_port, serve the asset
 # page under two request hosts, and serve it again through a
@@ -121,7 +132,9 @@ sub scenario {
         paths           => $paths,
     );
     my $csp_direct = served_csp( $direct_app, 'http://dash.test:7891/js/websocket.js' );
-    return ( $csp_main, $csp_other, $csp_direct );
+    my $csp_semi  = served_csp_host( $psgi_app, 'http://127.0.0.1:7891/js/websocket.js', 'evil.com;script-src:*' );
+    my $csp_comma = served_csp_host( $psgi_app, 'http://127.0.0.1:7891/js/websocket.js', 'evil.com,script-src:*' );
+    return ( $csp_main, $csp_other, $csp_direct, $csp_semi, $csp_comma );
 }
 
 my %SHIPPED = (
@@ -134,8 +147,11 @@ my %SHIPPED = (
     'form-action'     => [qw('self')],
 );
 
+my $SHIPPED_DEFAULT =
+    q{default-src 'self' 'unsafe-inline' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'};
+
 # The main case: websocket_port 7539, page requested as dash.test.
-my ( $csp, $csp_other, $csp_direct ) = scenario(7539);
+my ( $csp, $csp_other, $csp_direct, $csp_semi, $csp_comma ) = scenario(7539);
 ok( defined $csp && length $csp, 'the served page carries a Content-Security-Policy header' );
 my $d = parse_csp($csp);
 ok( $d->{'connect-src'}, 'the policy carries a connect-src directive' );
@@ -178,6 +194,16 @@ is_deeply(
     [ "'self'", 'ws://dash.test:7539', 'wss://dash.test:7539' ],
     'the directly built DancerApp serves the same connect-src as the server chain'
 );
+
+# The Q finding (PR 207, CWE-116): the widening embeds the
+# request Host in the policy, so a Host carrying CSP delimiter
+# characters outside the hostname class must receive the policy
+# UNWIDENED - byte-identical to the shipped default, no
+# connect-src added - never a policy with an injected directive.
+is( $csp_semi, $SHIPPED_DEFAULT,
+    'a Host carrying a semicolon receives the shipped policy byte-identical, unwidened' );
+is( $csp_comma, $SHIPPED_DEFAULT,
+    'a Host carrying a comma receives the shipped policy byte-identical, unwidened' );
 
 done_testing();
 
