@@ -95,6 +95,25 @@ my $app = Developer::Dashboard::Web::App->new(
 );
 
 my $JSON = JSON::PP->new;
+
+# Item 87 re-pin helper: the payloads of the envelopes for one
+# identity, in arrival order. A frame that is not an envelope for
+# that identity becomes the sentinel string, so shape assertions
+# fail on it by name.
+my $JSON_ANY = JSON::PP->new->allow_nonref;
+sub payloads_of {
+    my ( $identity, @frames ) = @_;
+    my @out;
+    for my $frame (@frames) {
+        my $env = eval { $JSON_ANY->decode($frame) };
+        push @out,
+          ( $env && ref $env eq 'HASH' && ( $env->{identity} // '' ) eq $identity
+              && defined $env->{payload} && !ref $env->{payload} )
+          ? $env->{payload}
+          : '__NOT_AN_ENVELOPE__';
+    }
+    return @out;
+}
 sub ajax_payload {
     my $response = $app->handle(
         path        => '/system/status',
@@ -149,6 +168,12 @@ sub read_snapshot {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 2 );
         next if !defined $payload;
         my $decoded = eval { $JSON->decode($payload) };
+        # Item 87 re-pin: the snapshot travels as the payload of the
+        # frame envelope, so the snapshot shape is read there, and
+        # only there - a bare snapshot frame is not a snapshot.
+        $decoded = ( $decoded && ref($decoded) eq 'HASH' && exists $decoded->{identity} )
+          ? $decoded->{payload}
+          : undef;
         return $decoded
           if $decoded && ref($decoded) eq 'HASH' && $decoded->{array} && $decoded->{hash};
         return { refusal => $payload } if $payload =~ /refus/i;
@@ -204,7 +229,7 @@ SKIP: {
     # status stream: its frames are that collector's log lines.
     my ( $all, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $all, 'ws:collector:all' );
-    my @lines = Local::WebSocketProbe::ws_collect_text( $all, 5 );
+    my @lines = payloads_of( 'ws:collector:all', Local::WebSocketProbe::ws_collect_text( $all, 5 ) );
     ok( ( grep { /^alltick \d+$/ } @lines ) >= 1,
         'ws:collector:all streams the log of the collector named all' )
       or diag 'received: ' . join( ' | ', @lines );

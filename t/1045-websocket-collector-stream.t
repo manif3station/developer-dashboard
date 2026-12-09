@@ -14,10 +14,35 @@ use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 
+use JSON::PP ();
+my $JSON = JSON::PP->new->allow_nonref;
+
+# The payloads of the envelopes for one identity, in arrival order.
+# A frame that is not an envelope for that identity becomes the
+# sentinel string, so shape assertions fail on it by name.
+sub payloads_of {
+    my ( $identity, @frames ) = @_;
+    my @out;
+    for my $frame (@frames) {
+        my $env = eval { $JSON->decode($frame) };
+        push @out,
+          ( $env && ref $env eq 'HASH' && ( $env->{identity} // '' ) eq $identity
+              && defined $env->{payload} && !ref $env->{payload} )
+          ? $env->{payload}
+          : '__NOT_AN_ENVELOPE__';
+    }
+    return @out;
+}
+
 # Item 80, AC4: the collector stream. A registered collector's log is
 # tailed with follow: recent lines first, then new lines as written. An
 # unknown collector is refused by name, and arguments on a collector
 # subscription are refused.
+#
+# Item 87 re-pin: producer frames travel inside the frame envelope, so
+# the line assertions below read the payload of the envelope carrying
+# this subscription's identity; a frame that is not such an envelope
+# maps to a sentinel and fails the line assertions by name.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
@@ -72,7 +97,7 @@ SKIP: {
     ok( $sock, 'a client connects' );
     my $subscribed_at = time();
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.demo' );
-    my @lines = Local::WebSocketProbe::ws_collect_text( $sock, 5 );
+    my @lines = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $sock, 5 ) );
     ok( scalar(@lines) >= 2, 'the subscription delivers lines' )
       or diag 'received: ' . join( ' | ', @lines );
     my @ticks = grep { /^tick \d+$/ } @lines;
@@ -119,7 +144,7 @@ SKIP: {
         skip 'short-idle server did not start', 4 if !$started2;
         my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port2);
         Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.demo' );
-        my @lines = Local::WebSocketProbe::ws_collect_text( $sock, 2 );
+        my @lines = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $sock, 2 ) );
         ok( ( grep { /^tick \d+$/ } @lines ), 'the collector subscription delivers on the short-idle server' );
         close $sock;
 
@@ -146,7 +171,7 @@ SKIP: {
 
         my ( $again, undef ) = Local::WebSocketProbe::ws_handshake($port2);
         Local::WebSocketProbe::ws_send_text( $again, 'ws:collector:ws.demo' );
-        my @fresh = Local::WebSocketProbe::ws_collect_text( $again, 2 );
+        my @fresh = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $again, 2 ) );
         ok( ( grep { /^tick \d+$/ } @fresh ), 'a later subscriber starts a fresh tail' );
         close $again;
     }

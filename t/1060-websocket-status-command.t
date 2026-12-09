@@ -132,17 +132,20 @@ sub parse_snapshots {
     my (@frames) = @_;
     my @snapshots;
     my $current;
+    # Item 87 re-pin: every producer frame is an envelope, and the
+    # summary object and each row object travel as envelope payloads
+    # (their nature kept), so the snapshot is assembled from payloads.
     for my $frame (@frames) {
-        for my $line ( split /\n/, $frame ) {
-            my $obj = eval { $JSON->decode($line) };
-            next if !$obj || ref($obj) ne 'HASH';
-            if ( summary_concepts($obj) >= 4 ) {
-                $current = { summary => $obj, rows => {} };
-                push @snapshots, $current;
-            }
-            elsif ( $current && defined $obj->{identity} ) {
-                $current->{rows}{ $obj->{identity} } = $obj;
-            }
+        my $env = eval { $JSON->decode($frame) };
+        next if !$env || ref($env) ne 'HASH' || !exists $env->{identity};
+        my $obj = $env->{payload};
+        next if !$obj || ref($obj) ne 'HASH';
+        if ( summary_concepts($obj) >= 4 ) {
+            $current = { summary => $obj, rows => {} };
+            push @snapshots, $current;
+        }
+        elsif ( $current && defined $obj->{identity} ) {
+            $current->{rows}{ $obj->{identity} } = $obj;
         }
     }
     return @snapshots;
