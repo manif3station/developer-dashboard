@@ -61,6 +61,14 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
     indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
     paths      => $paths,
 );
+
+# Fixture teardown: every loop this file starts is reaped at
+# interpreter end, pass or fail. A collector daemon left behind
+# outlives its temporary home and loads the box the proofs are
+# timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+
 my $job = {
     name     => 'indrun',
     command  => q{perl -e "print qq(indrun tick ), time(), qq(\n)"},
@@ -78,6 +86,7 @@ my $loop_pid;
     };
     $loop_pid = $runner->start_loop($job);
 }
+push @started_loops, 'indrun';
 ok( $loop_pid, 'the fixture collector loop starts' );
 Time::HiRes::sleep(2.4);
 
@@ -171,6 +180,12 @@ sub await_frame_matching {
     }
     return undef;
 }
+sub last_output_text {
+    my ($row) = @_;
+    return '' if !$row;
+    my $lo = $row->{last_output};
+    return ref($lo) eq 'HASH' ? ( $lo->{text} // $lo->{line} // '' ) : ( $lo // '' );
+}
 
 SKIP: {
     skip 'server did not start', 29 if !$started;
@@ -215,9 +230,15 @@ SKIP: {
     my $indrun_row = $first ? $first->{rows}{'ws:collector:indrun'} : undef;
     like( $indrun_row->{owner} // '', qr{pages/home},
         'S6: a Referer handshake shows its page in the owner field' );
-    my $lo = $indrun_row ? $indrun_row->{last_output} : undef;
-    my $lo_text = ref($lo) eq 'HASH' ? ( $lo->{text} // $lo->{line} // '' ) : ( $lo // '' );
-    like( $lo_text, qr/indrun tick/,
+    # The last_output read awaits a snapshot whose indrun row
+    # shows a tick: the first snapshot can land before the
+    # collector's first tick reaches its output file, leaving
+    # last_output empty at that instant - a race in the read,
+    # repaired in the J5 shape on Ryan's ruling (9 Dec 2026).
+    my $tick_snap = await_snapshot( $S, 10,
+        sub { last_output_text( $_[0]{rows}{'ws:collector:indrun'} ) =~ /indrun tick/ } );
+    like( $tick_snap ? last_output_text( $tick_snap->{rows}{'ws:collector:indrun'} ) : '',
+        qr/indrun tick/,
         'S2: last_output carries the producer own output, the collector tick line' );
     my $own_row = $first ? $first->{rows}{$STATUS_ID} : undef;
     ok( defined $own_row->{owner} && length $own_row->{owner} && $own_row->{owner} !~ /pages\/home/,
@@ -261,8 +282,18 @@ SKIP: {
     my @prime = read_frames_for( $C3, 4 );
     ok( grep( /indrun tick/, @prime ) >= 1, 'verb setup: the collector subscription primes and flows' );
     Local::WebSocketProbe::ws_send_text( $C3, 'unsubscribe ws:collector:indrun' );
+    # Frames already in flight when the verb lands are tolerated:
+    # a tick written before the unsubscribe can still be on its
+    # way to the socket. The drain window lets those land; the
+    # silence window after it is what the assertion judges - a
+    # producer still running would tick through it every second.
+    # (The same read race as J5 and the S2 last_output read,
+    # repaired on Ryan's ruling, 9 Dec 2026.)
+    my @in_flight = read_frames_for( $C3, 2 );
     my @after_unsub = read_frames_for( $C3, 3 );
-    ok( !grep( /refus/i, @after_unsub ) && !grep( /indrun tick/, @after_unsub ),
+    ok( !grep( /refus/i, @in_flight )
+          && !grep( /refus/i, @after_unsub )
+          && !grep( /indrun tick/, @after_unsub ),
         'the unsubscribe verb is accepted in silence and the stream stops' );
     my $producer_gone = 0;
     for ( 1 .. 12 ) {
