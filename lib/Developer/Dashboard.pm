@@ -172,8 +172,9 @@ Windows.
 
 =head2 Installation
 
-Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine from a checkout with:
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with:
 
+  curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
   ./install.sh
 
 Bootstrap a blank Windows PowerShell host from a checkout or the current shell with:
