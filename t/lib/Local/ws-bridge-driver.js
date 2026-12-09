@@ -1,0 +1,583 @@
+// ws-bridge-driver.js - item 84 bridge behaviour driver (t/1059).
+//
+// Loads the SERVED /js/websocket.js library into Node with a
+// minimal window/location stub and drives it against the real
+// WebSocket server the Perl wrapper started. Every observation is
+// printed as one line: OBS {json}. The wrapper asserts on them.
+//
+// Phase 1 is the original J2 to J4 scenario. Phases 2 to 7 are
+// the coverage scenarios Ryan ruled on 9 Dec 2026 after the V8
+// measurement (82.2 percent of the library's lines, five
+// functions never entered): status through the library, refusal
+// broadcast, default endpoint derivation, close and
+// unsubscribeAll, error and handler isolation, and the verb arms.
+// Each later phase loads a FRESH copy of the library (its state
+// lives in the load's closure) over a chosen transport: the
+// instrumented built-in client, a cookie-carrying raw client for
+// the session-gated status command, or a recording fake for the
+// endpoint derivation shapes no real server can answer.
+//
+// Usage: node ws-bridge-driver.js <ws-url> <library-file> [cookie] [dead-port]
+'use strict';
+
+const fs = require('fs');
+const net = require('net');
+const crypto = require('crypto');
+
+const url = process.argv[2];
+const libFile = process.argv[3];
+const cookie = process.argv[4] || '';
+const deadPort = parseInt(process.argv[5] || '0', 10);
+const source = fs.readFileSync(libFile, 'utf8');
+
+function obs(obj) {
+  process.stdout.write('OBS ' + JSON.stringify(obj) + '\n');
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// --- transports -------------------------------------------------
+
+// The built-in client, instrumented: the number of underlying
+// sockets the library opens is directly observable, and the
+// current socket is reachable so a phase can kill it.
+const RealWS = globalThis.WebSocket;
+let socketCount = 0;
+let currentSocket = null;
+class CountingWS extends RealWS {
+  constructor(...args) {
+    super(...args);
+    socketCount += 1;
+    currentSocket = this;
+  }
+}
+
+// A minimal RFC 6455 client over a raw socket presenting the
+// fixture session cookie at the handshake - the built-in client
+// cannot set handshake headers, and the status command sits
+// behind the helper-login gate on every bind.
+class CookieWS {
+  constructor(target) {
+    this.readyState = 0;
+    this._buf = Buffer.alloc(0);
+    this._frag = [];
+    const u = new URL(target);
+    const key = crypto.randomBytes(16).toString('base64');
+    const sock = net.connect(parseInt(u.port, 10), u.hostname);
+    this._sock = sock;
+    let handshook = false;
+    sock.on('connect', () => {
+      sock.write(
+        'GET ' + (u.pathname || '/') + ' HTTP/1.1\r\n' +
+        'Host: ' + u.host + '\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: ' + key + '\r\n' +
+        'Sec-WebSocket-Version: 13\r\n' +
+        'Cookie: ' + cookie + '\r\n\r\n'
+      );
+    });
+    sock.on('data', (chunk) => {
+      this._buf = Buffer.concat([this._buf, chunk]);
+      if (!handshook) {
+        const end = this._buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const head = this._buf.slice(0, end).toString('latin1');
+        this._buf = this._buf.slice(end + 4);
+        handshook = true;
+        this.readyState = 1;
+        if (!/ 101 /.test(head.split('\r\n')[0] + ' ')) {
+          if (this.onerror) this.onerror(new Error('handshake refused: ' + head.split('\r\n')[0]));
+          return;
+        }
+        if (this.onopen) this.onopen();
+      }
+      this._drain();
+    });
+    sock.on('error', (err) => { if (this.onerror) this.onerror(err); });
+    sock.on('close', () => {
+      this.readyState = 3;
+      if (this.onclose) this.onclose();
+    });
+  }
+  _drain() {
+    for (;;) {
+      if (this._buf.length < 2) return;
+      const b0 = this._buf[0];
+      const b1 = this._buf[1];
+      const fin = (b0 & 0x80) !== 0;
+      const opcode = b0 & 0x0f;
+      let len = b1 & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (this._buf.length < 4) return;
+        len = this._buf.readUInt16BE(2);
+        off = 4;
+      } else if (len === 127) {
+        if (this._buf.length < 10) return;
+        len = Number(this._buf.readBigUInt64BE(2));
+        off = 10;
+      }
+      if (this._buf.length < off + len) return;
+      const payload = this._buf.slice(off, off + len);
+      this._buf = this._buf.slice(off + len);
+      if (opcode === 8) {
+        this.close();
+        return;
+      }
+      if (opcode === 9) continue;
+      this._frag.push(payload);
+      if (fin) {
+        const whole = Buffer.concat(this._frag).toString('utf8');
+        this._frag = [];
+        if (this.onmessage) this.onmessage({ data: whole });
+      }
+    }
+  }
+  send(text) {
+    const data = Buffer.from(String(text), 'utf8');
+    const mask = crypto.randomBytes(4);
+    let head;
+    if (data.length < 126) {
+      head = Buffer.from([0x81, 0x80 | data.length]);
+    } else if (data.length < 65536) {
+      head = Buffer.alloc(4);
+      head[0] = 0x81;
+      head[1] = 0x80 | 126;
+      head.writeUInt16BE(data.length, 2);
+    } else {
+      head = Buffer.alloc(10);
+      head[0] = 0x81;
+      head[1] = 0x80 | 127;
+      head.writeBigUInt64BE(BigInt(data.length), 2);
+    }
+    const masked = Buffer.from(data);
+    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+    this._sock.write(Buffer.concat([head, mask, masked]));
+  }
+  close() {
+    try { this._sock.destroy(); } catch (err) {}
+    this.readyState = 3;
+  }
+}
+
+// A recording fake: captures the URL the library constructs and
+// never opens, for the endpoint shapes (https scheme, default
+// port) no plain server can answer.
+const fakeUrls = [];
+let lastFake = null;
+class FakeWS {
+  constructor(target) {
+    fakeUrls.push(String(target));
+    lastFake = this;
+    this.readyState = 0;
+  }
+  send() {}
+  close() {}
+}
+
+// Load a fresh copy of the library over a chosen transport and
+// page stub, and return its D2WS. The library keeps its state in
+// the load's closure, so each load starts clean.
+function loadLibrary(transport, location) {
+  globalThis.window = globalThis;
+  globalThis.location = location;
+  globalThis.WebSocket = transport;
+  delete globalThis.D2WS;
+  (0, eval)(source);
+  return globalThis.D2WS;
+}
+
+function recorder(bucket) {
+  return function (frame) {
+    const raw = typeof frame === 'string' ? frame : frame && frame.raw;
+    const json = frame && typeof frame === 'object' ? frame.json : null;
+    bucket.push({ raw: String(raw == null ? '' : raw), json: json || null, at: Date.now() });
+  };
+}
+
+const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' };
+
+(async () => {
+  // --- Phase 1: J2 to J4, the original scenario. ---------------
+  const frames = { A: [], B: [], S: [] };
+  const states = [];
+  const D2WS = loadLibrary(CountingWS, HTTP_PAGE);
+  if (!D2WS) {
+    obs({ fatal: 'the library did not define D2WS' });
+    process.exit(0);
+  }
+  if (typeof D2WS.onstate === 'function') {
+    D2WS.onstate((state) => states.push(String(state)));
+  }
+  D2WS.connect({ url });
+
+  D2WS.subscribe('ws:collector:flowA', recorder(frames.A));
+  D2WS.subscribe('ws:collectors', recorder(frames.S));
+  D2WS.subscribe('ws:collector:flowB', recorder(frames.B));
+  await sleep(3500);
+
+  obs({ check: 'one_socket_for_three_subscriptions', sockets: socketCount });
+  obs({
+    check: 'collector_frames_routed',
+    aTicks: frames.A.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+    bTicks: frames.B.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,
+  });
+  obs({
+    check: 'no_cross_delivery',
+    aSawSnapshot: frames.A.some((f) => f.raw.indexOf('"hash"') >= 0),
+    sSawTick: frames.S.some((f) => f.raw.indexOf('tick') >= 0),
+    sSnapshots: frames.S.filter((f) => f.raw.indexOf('"hash"') >= 0).length,
+  });
+
+  // The pulse fixture's long tick cycles its indicator row
+  // between in-flight and done, so the collectors producer pushes
+  // real {prog, status} row frames - the routed shape only a live
+  // transition produces. Wait for one to reach the handlers.
+  {
+    const deadline = Date.now() + 15000;
+    let rowPushes = 0;
+    while (Date.now() < deadline) {
+      rowPushes = frames.S.filter(
+        (f) => f.json && typeof f.json.prog === 'string' && typeof f.json.status === 'string'
+      ).length;
+      if (rowPushes >= 1) break;
+      await sleep(500);
+    }
+    obs({ check: 'row_shape_routed', rowPushes });
+  }
+
+  // Unsubscribe A: its delivery stops while B keeps flowing.
+  D2WS.unsubscribe('ws:collector:flowA');
+  const aAtUnsub = frames.A.length;
+  const bAtUnsub = frames.B.length;
+  await sleep(2500);
+  obs({
+    check: 'unsubscribe_stops_delivery',
+    aGrew: frames.A.length - aAtUnsub,
+    bGrew: frames.B.length - bAtUnsub,
+  });
+
+  // The server was built with a 2 second idle window: once A's
+  // producer has idled out, resubscribe restarts it and the
+  // re-prime replays ticks written while unsubscribed.
+  const unsubWindowStart = Math.floor((Date.now() - 2500) / 1000);
+  await sleep(4000);
+  const aBeforeResub = frames.A.length;
+  const resubAt = Date.now();
+  D2WS.resubscribe('ws:collector:flowA');
+  await sleep(3000);
+  const newA = frames.A.slice(aBeforeResub);
+  const primedEpochs = newA
+    .map((f) => {
+      const m = f.raw.match(/flowA tick (\d+)/);
+      return m ? parseInt(m[1], 10) : null;
+    })
+    .filter((e) => e !== null);
+  obs({
+    check: 'resubscribe_reprimes',
+    newFrames: newA.length,
+    sawTickFromUnsubscribedWindow: primedEpochs.some(
+      (e) => e >= unsubWindowStart && e * 1000 < resubAt - 1000
+    ),
+  });
+
+  // Kill the socket under the library: it must reconnect and
+  // re-subscribe everything live on its own.
+  const bBeforeKill = frames.B.length;
+  const sBeforeKill = frames.S.length;
+  const statesBeforeKill = states.length;
+  if (currentSocket) currentSocket.close();
+  await sleep(6000);
+  obs({
+    check: 'reconnect_after_drop',
+    sockets: socketCount,
+    statesAfterDrop: states.slice(statesBeforeKill),
+    bGrew: frames.B.length - bBeforeKill,
+    sGrew: frames.S.length - sBeforeKill,
+  });
+  D2WS.close();
+
+  // --- Phase 2: the status command through the library. --------
+  // The session-gated identity routed by shape to its own
+  // handlers, over the cookie transport; the snapshot's
+  // newline-joined frame must arrive as several deliveries
+  // (route's split path), and the collectors identity must not
+  // receive the status shapes, nor the status identity the
+  // collectors snapshot.
+  if (cookie) {
+    const st = [];
+    const col = [];
+    const lib = loadLibrary(CookieWS, HTTP_PAGE);
+    lib.connect({ url });
+    lib.subscribe('ws:cmd@d2.ws.status', recorder(st));
+    lib.subscribe('ws:collectors', recorder(col));
+    await sleep(3500);
+    const summaries = st.filter((f) => f.json && typeof f.json.server_uptime_seconds === 'number');
+    const rows = st.filter((f) => f.json && typeof f.json.identity === 'string');
+    obs({
+      check: 'status_routed_through_library',
+      summaries: summaries.length,
+      rows: rows.length,
+      splitDeliveries: st.length,
+      collectorsSnapshots: col.filter((f) => f.raw.indexOf('"hash"') >= 0).length,
+      statusSawCollectorsSnapshot: st.some((f) => f.raw.indexOf('"hash"') >= 0),
+    });
+    // A JSON object matching none of the routed shapes: the
+    // library's fallthrough delivers it to BOTH JSON identities
+    // (and not to the producing command's own handlers, which
+    // shape routing never addresses).
+    const cmdBucket = [];
+    const stBefore = st.length;
+    const colBefore = col.length;
+    lib.subscribe('ws:cmd@jsonfix.plain', recorder(cmdBucket));
+    await sleep(3000);
+    const isPlain = (f) => f.json && f.json.note === 'plain object';
+    obs({
+      check: 'unknown_json_to_both',
+      statusGot: st.slice(stBefore).some(isPlain),
+      collectorsGot: col.slice(colBefore).some(isPlain),
+      cmdGot: cmdBucket.some(isPlain),
+    });
+    lib.close();
+  }
+
+  // --- Phase 3: refusal broadcast. ------------------------------
+  // A command subscription without the session is refused by the
+  // server; the library delivers a refusal frame to EVERY live
+  // handler, wherever the page listens.
+  {
+    const a = [];
+    const b = [];
+    const s = [];
+    const cmd = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url });
+    lib.subscribe('ws:collector:flowA', recorder(a));
+    lib.subscribe('ws:collector:flowB', recorder(b));
+    lib.subscribe('ws:collectors', recorder(s));
+    await sleep(2500);
+    lib.subscribe('ws:cmd@wsfixture.echo', recorder(cmd));
+    await sleep(1500);
+    const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
+    obs({
+      check: 'refusal_broadcast',
+      a: refused(a),
+      b: refused(b),
+      s: refused(s),
+      cmd: refused(cmd),
+    });
+    // D2WS.send itself: at this head the server has no send verb
+    // (that is item 85), so the frame is refused as an unknown
+    // subscription string and the refusal broadcasts like any
+    // other - the library verb is exercised, and what the server
+    // does with it today is observed, not assumed.
+    const aBefore = a.length;
+    lib.send('ws:collector:flowA', 'hello');
+    await sleep(1200);
+    obs({
+      check: 'send_verb_refused_today',
+      newRefusalAtA: a.slice(aBefore).some((f) => /refused/i.test(f.raw)),
+    });
+    lib.close();
+  }
+
+  // --- Phase 4: default endpoint derivation. ------------------
+  // The fake captures constructed URLs: https page -> wss with
+  // the default port; a page with no hostname falls back to
+  // 127.0.0.1. Then the real derivation: connect with only a
+  // port, over the real transport, and a tick must flow.
+  {
+    fakeUrls.length = 0;
+    const libHttps = loadLibrary(FakeWS, { protocol: 'https:', hostname: 'dash.example', host: 'dash.example', href: 'https://dash.example/' });
+    libHttps.connect();
+    const libFallback = loadLibrary(FakeWS, { protocol: 'http:', host: '', href: 'http:///' });
+    libFallback.connect({ port: 7599 });
+    const port = new URL(url).port;
+    const ticks = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ port: parseInt(port, 10) });
+    lib.subscribe('ws:collector:flowA', recorder(ticks));
+    await sleep(3000);
+    obs({
+      check: 'default_endpoint',
+      httpsUrl: fakeUrls[0] || '',
+      fallbackUrl: fakeUrls[1] || '',
+      realTicks: ticks.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+    });
+    lib.close();
+  }
+
+  // --- Phase 5: close and unsubscribeAll. -----------------------
+  {
+    const a = [];
+    const b = [];
+    const st5 = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.onstate((state) => st5.push(String(state)));
+    lib.connect({ url });
+    lib.subscribe('ws:collector:flowA', recorder(a));
+    lib.subscribe('ws:collector:flowB', recorder(b));
+    await sleep(3000);
+    lib.unsubscribeAll();
+    const aAt = a.length;
+    const bAt = b.length;
+    await sleep(2300);
+    const grewAfterAll = { a: a.length - aAt, b: b.length - bAt };
+    lib.resubscribe('ws:collector:flowA');
+    await sleep(2500);
+    const resumed = a.length - aAt;
+    const socketsAtClose = socketCount;
+    const statesAtClose = st5.length;
+    lib.close();
+    await sleep(3300);
+    obs({
+      check: 'close_and_unsubscribe_all',
+      aGrewAfterUnsubAll: grewAfterAll.a,
+      bGrewAfterUnsubAll: grewAfterAll.b,
+      resumedAfterResub: resumed,
+      socketsAfterClose: socketCount - socketsAtClose,
+      statesAfterClose: st5.slice(statesAtClose),
+    });
+  }
+
+  // --- Phase 6: error path and handler isolation. ---------------
+  {
+    const healthy = [];
+    const st6 = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.onstate(() => { throw new Error('state handler boom'); });
+    lib.onstate((state) => st6.push(String(state)));
+    lib.connect({ url });
+    lib.subscribe('ws:collector:flowA', () => { throw new Error('handler boom'); });
+    lib.subscribe('ws:collector:flowA', recorder(healthy));
+    await sleep(3000);
+    obs({
+      check: 'handler_isolation',
+      healthyTicks: healthy.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+      statesRecorded: st6.length,
+    });
+    lib.close();
+
+    if (deadPort) {
+      const stErr = [];
+      const before = socketCount;
+      const libErr = loadLibrary(CountingWS, HTTP_PAGE);
+      libErr.onstate((state) => stErr.push(String(state)));
+      libErr.connect({ url: 'ws://127.0.0.1:' + deadPort });
+      libErr.subscribe('ws:collector:flowA', () => {});
+      await sleep(4200);
+      const attemptsAtResub = socketCount - before;
+      // Resubscribe while no socket is open: the verb's
+      // open-a-socket arm, exercised against the dead endpoint -
+      // the library must keep retrying, not wedge or throw.
+      libErr.resubscribe('ws:collector:flowA');
+      await sleep(2500);
+      obs({
+        check: 'error_path',
+        attempts: socketCount - before,
+        attemptsAtResub: attemptsAtResub,
+        states: stErr,
+      });
+      libErr.close();
+    }
+  }
+
+  // --- Phase 7: the verb arms. ----------------------------------
+  {
+    const a1 = [];
+    const a2 = [];
+    const b = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(1200);
+    const socketsBefore = socketCount;
+    lib.subscribe('ws:collector:flowB', recorder(b));
+    await sleep(2500);
+    const recA = recorder(a1);
+    lib.subscribe('ws:collector:flowA', recA);
+    lib.subscribe('ws:collector:flowA', recA);
+    lib.subscribe('ws:collector:flowA', recorder(a2));
+    await sleep(2300);
+    const a1Ticks = a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
+    const a2Ticks = a2.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
+    lib.unsubscribe('ws:collector:never-held');
+    lib.resubscribe('ws:collector:never-held');
+    const bAt = b.length;
+    lib.resubscribe('ws:collector:flowA');
+    await sleep(2300);
+    obs({
+      check: 'verb_arms',
+      openSubscribeTicks: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,
+      socketsStillOne: socketCount - socketsBefore,
+      dedupeA1: a1Ticks,
+      dedupeA2: a2Ticks,
+      bKeptFlowing: b.length - bAt,
+      aAfterLiveResub: a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length - a1Ticks,
+      sawRefusal: a1.concat(a2, b).some((f) => /refused/i.test(f.raw)),
+    });
+    lib.close();
+  }
+
+  // --- Phase 9: hostile transport arms. -------------------------
+  // Arms no well-behaved transport reaches, driven at the seams
+  // the library itself uses. A non-string message at onmessage:
+  // a browser surfaces a binary frame this way, and this server
+  // never sends one, so the String(data) arm is exercised here
+  // and labelled as a seam drive. A socket whose close() throws,
+  // under both D2WS.close and the error handler: neither guarded
+  // close may let the throw escape.
+  {
+    const texts = [];
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url });
+    lib.subscribe('ws:collector:flowA', recorder(texts));
+    await sleep(2500);
+    if (currentSocket && currentSocket.onmessage) {
+      currentSocket.onmessage({ data: 42 });
+    }
+    await sleep(400);
+    const seamRaw = texts.some((f) => f.raw === '42');
+    lib.close();
+
+    class ThrowCloseWS extends FakeWS {
+      close() { throw new Error('close boom'); }
+    }
+    let closeThrew = false;
+    let errorThrew = false;
+    const libT = loadLibrary(ThrowCloseWS, HTTP_PAGE);
+    try {
+      libT.connect({ url });
+      libT.close();
+    } catch (err) { closeThrew = true; }
+    const libE = loadLibrary(ThrowCloseWS, HTTP_PAGE);
+    try {
+      libE.connect({ url });
+      if (lastFake && lastFake.onerror) lastFake.onerror(new Error('seam error'));
+    } catch (err) { errorThrew = true; }
+    obs({ check: 'hostile_arms', seamRaw, closeThrew, errorThrew });
+  }
+
+  // --- Phase 8: the bootstrap arm. ------------------------------
+  // Loaded with no window defined, the library must bind to
+  // globalThis itself (its Node-side arm).
+  {
+    delete globalThis.window;
+    delete globalThis.D2WS;
+    globalThis.WebSocket = CountingWS;
+    globalThis.location = HTTP_PAGE;
+    (0, eval)(source);
+    obs({
+      check: 'bootstrap_without_window',
+      defined: typeof globalThis.D2WS === 'object' && typeof globalThis.D2WS.subscribe === 'function',
+    });
+    globalThis.window = globalThis;
+  }
+
+  obs({ check: 'done' });
+  process.exit(0);
+})().catch((err) => {
+  obs({ fatal: String(err && err.stack ? err.stack : err) });
+  process.exit(0);
+});

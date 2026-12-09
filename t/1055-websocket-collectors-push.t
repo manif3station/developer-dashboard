@@ -58,6 +58,13 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 
+# Fixture teardown: every loop this file starts is reaped at
+# interpreter end, pass or fail. A collector daemon left behind
+# outlives its temporary home and loads the box the proofs are
+# timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+
 # indrun's tick prints, then sleeps three seconds, so its in-flight
 # window is wide enough to observe before the completion lands.
 # indstop is registered and never started: its row must never move.
@@ -125,6 +132,7 @@ sub start_loop {
         return Time::HiRes::sleep($seconds) if !defined $seconds;
         return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
     };
+    push @started_loops, $job->{name};
     return $runner->start_loop($job);
 }
 
