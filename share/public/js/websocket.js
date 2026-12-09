@@ -126,7 +126,12 @@
       // still proved the connection alive (noteFrame above).
       return;
     }
-    if (env.identity === LIVENESS_IDENTITY) return;
+    // The liveness identity carries two payload shapes: the
+    // heartbeat (an object payload) is consumed here as a beat
+    // and nothing more, while a string payload is an answer to a
+    // subscribe attempt on the reserved identity and takes the
+    // ordinary path below, refusal handling included.
+    if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
     var payload = env.payload;
     if (typeof payload === 'string') {
       if (/^(Subscription|Send) refused:/.test(payload)) {
