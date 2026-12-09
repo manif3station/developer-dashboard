@@ -1,5 +1,14 @@
 # Fixed Bugs
 
+## 6.47
+
+- The security policy named a contact address that did not
+  reach the maintainers, so a vulnerability report sent
+  there would have gone unread. The address is corrected.
+- The WebSocket browser library swallowed exceptions
+  thrown by page callbacks, so a failing callback failed
+  silently with nothing reported. Callback errors are now
+  surfaced.
 ## 6.44
 
 - Stopping a command stream signalled the command alone;

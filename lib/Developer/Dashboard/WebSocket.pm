@@ -2,7 +2,7 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
-our $VERSION = '6.46';
+our $VERSION = '6.47';
 
 use Digest::SHA qw(sha1);
 use Errno ();

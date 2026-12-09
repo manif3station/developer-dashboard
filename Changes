@@ -1,3 +1,12 @@
+6.47  2026-12-09
+
+  - Correct the security contact address in the shipped
+    security policy, so vulnerability reports reach the
+    maintainers.
+  - The browser library no longer swallows exceptions
+    thrown by page callbacks: a callback error is now
+    reported instead of vanishing silently.
+
 6.46  2026-12-09
 
   - Add browser input to live command subscriptions: a page
