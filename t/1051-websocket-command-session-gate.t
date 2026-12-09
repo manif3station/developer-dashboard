@@ -26,6 +26,16 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 use JSON::PP ();
 my $JSON = JSON::PP->new->allow_nonref;
 
+# The two parts of a frame envelope, or the sentinel pair.
+sub envelope_parts {
+    my ($frame) = @_;
+    my $env = eval { $JSON->decode( $frame // '' ) };
+    return ( undef, '__NOT_AN_ENVELOPE__' )
+      if !$env || ref $env ne 'HASH' || !exists $env->{identity};
+    return ( $env->{identity},
+        defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
+}
+
 # Item 87 re-pin helper: the payloads of the envelopes for one
 # identity, in arrival order. A frame that is not an envelope for
 # that identity becomes the sentinel string, so shape assertions
@@ -129,13 +139,16 @@ sub _subscribe_on {
     ok( $started, 'the loopback server starts for the part B gate checks' );
 
     SKIP: {
-        skip 'loopback server did not start', 5 if !$started;
+        skip 'loopback server did not start', 6 if !$started;
 
         my $anon = _subscribe_on( $port, $CMD, 0 );
         my ( undef, $refusal ) = Local::WebSocketProbe::ws_recv_frame( $anon, 5 );
-        like( $refusal // '', qr/refus/i,
+        my ( $anon_identity, $anon_cause ) = envelope_parts($refusal);
+        is( $anon_identity // '', $CMD,
+            'loopback: the gate refusal envelope names the identity it answers' );
+        like( $anon_cause, qr/refus/i,
             'loopback: a command subscription without a session is refused' );
-        like( $refusal // '', qr/login|helper|session/i,
+        like( $anon_cause, qr/login|helper|session/i,
             'loopback: the refusal names the helper login as the cause' );
         is( $server->producer_count($CMD), 0,
             'loopback: no producer starts for the refused command subscription' );
@@ -166,11 +179,14 @@ sub _subscribe_on {
     ok( $started, 'the wide-bind server starts for the part B gate checks' );
 
     SKIP: {
-        skip 'wide server did not start', 2 if !$started;
+        skip 'wide server did not start', 3 if !$started;
 
         my $anon = _subscribe_on( $wide_port, 'ws:cmd:demo:wsfixture.lines?gamma', 0 );
         my ( undef, $refusal ) = Local::WebSocketProbe::ws_recv_frame( $anon, 5 );
-        like( $refusal // '', qr/login|helper|session/i,
+        my ( $wide_identity, $wide_cause ) = envelope_parts($refusal);
+        is( $wide_identity // '', 'ws:cmd:demo:wsfixture.lines?gamma',
+            'wide bind: the gate refusal envelope names the identity it answers' );
+        like( $wide_cause, qr/login|helper|session/i,
             'wide bind: a command subscription without a session is refused, naming the login' );
         close $anon;
 

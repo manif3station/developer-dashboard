@@ -33,6 +33,16 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 use JSON::PP ();
 my $JSON = JSON::PP->new->allow_nonref;
 
+# The two parts of a frame envelope, or the sentinel pair.
+sub envelope_parts {
+    my ($frame) = @_;
+    my $env = eval { $JSON->decode( $frame // '' ) };
+    return ( undef, '__NOT_AN_ENVELOPE__' )
+      if !$env || ref $env ne 'HASH' || !exists $env->{identity};
+    return ( $env->{identity},
+        defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
+}
+
 # The payloads of the envelopes for one identity, in arrival order.
 # A frame that is not an envelope for that identity becomes the
 # sentinel string, so shape assertions fail on it by name.
@@ -125,17 +135,28 @@ SKIP: {
     ok( ( grep { /^line \d+$/ } @first ), 'the command output streams as lines' );
     is( $server->producer_count($SUB_A), 1, 'exactly one producer runs for the identity' );
 
-    # AC5: malformed subscriptions are refused by name.
+    # AC5: malformed subscriptions are refused by name. Item 87
+    # shapes: a frame that is not a subscription at all draws the
+    # protocol error (the t/1067 shape); a subscription-shaped frame
+    # that fails draws a refusal envelope naming the identity as
+    # sent, its payload naming the cause.
     for my $case (
-        [ 'hello',                qr/refus|malformed|invalid/i, 'a string with no ws scheme' ],
-        [ 'ws:cmd:onlyname',      qr/refus|malformed|invalid/i, 'a cmd subscription with no command' ],
-        [ 'ws:bogus:thing',       qr/refus|malformed|unknown/i, 'an unknown subscription kind' ],
+        [ 'hello',           'protocol', qr/^Protocol error:/, 'a string with no ws scheme' ],
+        [ 'ws:cmd:onlyname', 'envelope', qr/refus|malformed|invalid/i, 'a cmd subscription with no command' ],
+        [ 'ws:bogus:thing',  'envelope', qr/refus|malformed|unknown/i, 'an unknown subscription kind' ],
       )
     {
         my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
         Local::WebSocketProbe::ws_send_text( $sock, $case->[0] );
         my ( undef, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 5 );
-        like( $payload // '', $case->[1], "malformed subscription refused: $case->[2]" );
+        if ( $case->[1] eq 'protocol' ) {
+            like( $payload // '', $case->[2], "unsupported frame answered: $case->[3]" );
+        }
+        else {
+            my ( $identity, $cause ) = envelope_parts($payload);
+            ok( ( $identity // '' ) eq $case->[0] && $cause =~ $case->[2],
+                "malformed subscription refused in an envelope naming it: $case->[3]" );
+        }
         close $sock;
     }
 
