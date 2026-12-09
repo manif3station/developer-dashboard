@@ -136,9 +136,9 @@ row per live identity:
 
 =item * C<owner> - the page whose subscription created the producer, taken from the handshake's Referer (a page path such as C<pages/home>); a handshake without a Referer shows the endpoint label instead.
 
-=item * C<service> - what kind of producer it is: a collector log, a command, or one of the server's internal streams.
+=item * C<service> - what the producer serves: a collector stream names its collector, a command stream names its command, and the C<ws:collectors> stream reads C<collectors>.
 
-=item * C<activity> - the producer's current activity, as the producer last reported it.
+=item * C<activity> - what the producer is doing: C<tail> for a collector stream, C<status> for the collectors status stream, and for a command stream the command together with its arguments when it has any.
 
 =item * C<subscribed> - when the producer was created, by its first subscription.
 
@@ -150,7 +150,7 @@ row per live identity:
 
 =item * C<last_output> - the producer's most recent output, with the time it was written.
 
-=item * C<producer_state> - where the producer stands in its lifecycle, including termination under the idle rule.
+=item * C<producer_state> - where the producer stands: C<running>; a command stopping under the idle rule reads C<terminating>, then C<ended> once its process is gone; a collector that is not running reads C<stopped>.
 
 =item * C<producer_pid> - the producer process's pid.
 
@@ -191,7 +191,7 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =over 4
 
-=item * C<D2WS.connect()> - opens the page's one socket. Every subscription on the page shares it. The library derives its default endpoint and its scheme from the page itself: the scheme comes from the page protocol (C<ws:> for an C<http:> page, C<wss:> for C<https:>), so a page never names a scheme.
+=item * C<D2WS.connect()> - opens the page's one socket. Every subscription on the page shares it. The library derives its default endpoint and its scheme from the page itself: the scheme comes from the page protocol (C<ws:> for an C<http:> page, C<wss:> for C<https:>), so a page never names a scheme. The port defaults to 7531 and can be given in the call, as in C<D2WS.connect({ port: 7531 })>.
 
 =item * C<D2WS.subscribe(identity, handler)> - subscribes and routes that identity's frames to the handler, and only there; other identities' frames never reach it.
 
