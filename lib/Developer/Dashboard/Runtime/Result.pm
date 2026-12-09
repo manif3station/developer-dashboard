@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use utf8;
 
-our $VERSION = '6.44';
+our $VERSION = '6.45';
 
 use Encode qw(encode);
 use File::Basename qw(basename dirname);
