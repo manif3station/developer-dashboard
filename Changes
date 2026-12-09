@@ -1,3 +1,11 @@
+6.43  2026-12-09
+
+  - Fix the distribution contents: only bin/d2 ships in the
+    tarball. The built distribution also carried
+    bin/sync-readme-from-pod, a maintainer tool that belongs
+    to the repository only; it is now excluded from the
+    gathered files (PR #205).
+
 6.42  2026-12-09
 
   - Add collector indicators over WebSocket: the collectors
