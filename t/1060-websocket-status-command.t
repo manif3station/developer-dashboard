@@ -173,7 +173,7 @@ sub await_frame_matching {
 }
 
 SKIP: {
-    skip 'server did not start', 26 if !$started;
+    skip 'server did not start', 29 if !$started;
 
     # S1: the session gate applies to the built-in command as to
     # every cmd subscription.
@@ -295,6 +295,30 @@ SKIP: {
     like( $j5 // '', qr/^Subscription refused:/, 'J5: a non-grammar frame draws the named refusal frame' );
     my $still = await_snapshot( $S, 8, sub { $_[0]{rows}{$STATUS_ID} } );
     ok( $still, 'J5: the connection and its subscription continue after the refusal' );
+
+    # Q finding on PR 207 (Ryan, verified in the code at b0f66579):
+    # _new_collectors_producer builds its record with no identity
+    # field while _status_row reads $producer->{identity} for
+    # every row, so a live ws:collectors row carried identity as
+    # null. The pins missed it because no scenario held a
+    # collectors subscription beside the status one, and the
+    # parser files rows by identity - a null-identity row is
+    # dropped before any assertion can see it. Held together
+    # here: the collectors row must be present, keyed by an
+    # identity that is defined and equal to ws:collectors, and
+    # complete in its fields like every other row.
+    my $C4 = connect_client();
+    Local::WebSocketProbe::ws_send_text( $C4, 'ws:collectors' );
+    my $with_collectors = await_snapshot( $S, 10,
+        sub { $_[0]{rows}{'ws:collectors'} } );
+    ok( $with_collectors, 'Q: a snapshot taken beside a live ws:collectors subscription carries its row' );
+    my $collectors_row = $with_collectors ? $with_collectors->{rows}{'ws:collectors'} : undef;
+    ok( $collectors_row && defined $collectors_row->{identity} && $collectors_row->{identity} eq 'ws:collectors',
+        'Q: the collectors row identity is defined and equal to ws:collectors, never null' );
+    my @missing_q = $collectors_row ? grep { !exists $collectors_row->{$_} } @ROW_FIELDS : @ROW_FIELDS;
+    is( scalar @missing_q, 0, 'Q: the collectors row carries every planned field' )
+      or diag "collectors row missing fields: @missing_q";
+    close $C4;
 
     # S5: two status listeners share one producer; when both leave,
     # the idle rule terminates it.
