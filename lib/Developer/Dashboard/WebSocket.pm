@@ -983,12 +983,19 @@ sub _new_collectors_producer {
 # never drift apart.
 # Input: serving state.
 # Output: the payload hash reference, or undef when it cannot be
-#         built this pass.
+#         built this pass. A builder failure is never silent: it
+#         warns, naming the error, and the caller sends nothing.
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        warn "websocket status payload failed: $error";
+        return undef;
+    }
     return $payload && ref($payload) eq 'HASH' ? $payload : undef;
 }
 
