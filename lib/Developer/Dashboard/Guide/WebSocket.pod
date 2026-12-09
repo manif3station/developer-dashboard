@@ -254,6 +254,16 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =back
 
+A page callback that throws does not fail silently. When a
+subscription handler throws, the bridge reports it on the
+browser console with C<console.error>, naming the exception
+and the subscription identity; a state hook that throws is
+reported the same way, naming the exception and the state.
+The throw is contained: the other handlers for the same
+identity still receive the frame, the other state hooks
+still see the state, and the connection is unaffected. A
+delivery that does not throw produces no diagnostic.
+
 A page watching a collector's log is the whole pattern:
 
   D2WS.connect();
