@@ -1,0 +1,341 @@
+use strict;
+use warnings;
+
+use File::Spec;
+use FindBin qw($Bin);
+use JSON::PP ();
+use Test::More;
+use Time::HiRes ();
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+
+# Item 84 part 2 (Ryan's plan of record, 9 Dec 2026; rulings on
+# Faye's reflection the same day), pinned through the probe
+# harness in the item 80 pattern:
+# - S1 to S7 for the built-in ws:cmd@d2.ws.status subscription:
+#   the session gate, the snapshot's summary and per-identity rows
+#   with every planned field, the 2 second cadence (a zero CPU
+#   reading on an idle producer is acceptable), live membership,
+#   one shared producer with the idle rule, the owner field from
+#   the handshake Referer against the endpoint label, and the
+#   status identity's own row.
+# - The unsubscribe verb (ruling (b)): "unsubscribe <identity>"
+#   removes the identity from the connection at once, an unknown
+#   identity draws a named refusal and the connection stays open,
+#   and the last listener leaving hands the identity to the
+#   existing idle machinery; resubscribe then re-primes.
+# - J5 as revised: a non-grammar frame on an open subscription
+#   draws the server's named refusal as a deliverable frame and
+#   the connection stays open - the bridge invents no input
+#   channel, and neither does this pin.
+
+my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $port = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+
+my $store  = Developer::Dashboard::Collector->new( paths => $paths );
+my $runner = Developer::Dashboard::CollectorRunner->new(
+    collectors => $store,
+    files      => $files,
+    indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+    paths      => $paths,
+);
+my $job = {
+    name     => 'indrun',
+    command  => q{perl -e "print qq(indrun tick ), time(), qq(\n)"},
+    cwd      => 'home',
+    interval => 1,
+};
+$store->write_job($job);
+my $loop_pid;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::CollectorRunner::sleep = sub {
+        my ($seconds) = @_;
+        return Time::HiRes::sleep($seconds) if !defined $seconds;
+        return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
+    };
+    $loop_pid = $runner->start_loop($job);
+}
+ok( $loop_pid, 'the fixture collector loop starts' );
+Time::HiRes::sleep(2.4);
+
+my $COOKIE;
+{
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+    $COOKIE = 'dashboard_session=' . $session->{session_id};
+}
+
+my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
+my $started = $server && eval { $server->start; 1 };
+ok( $started, 'the WebSocket server starts with a 2 second idle window' );
+
+my $JSON = JSON::PP->new->allow_nonref;
+my $STATUS_ID = 'ws:cmd@d2.ws.status';
+my @ROW_FIELDS = qw(identity owner service activity subscribed uptime_seconds
+  receivers cpu_percent memory_percent last_output producer_state producer_pid);
+
+sub connect_client {
+    my (%opts) = @_;
+    my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port, %opts );
+    return $sock;
+}
+sub summary_concepts {
+    my ($obj) = @_;
+    return 0 if !$obj || ref($obj) ne 'HASH' || exists $obj->{identity};
+    my $inner = $obj;
+    for my $key ( keys %$obj ) {
+        if ( ( $key =~ /server|summary/ ) && ref( $obj->{$key} ) eq 'HASH' ) { $inner = $obj->{$key}; last; }
+    }
+    my $found = 0;
+    for my $concept (qw(uptime subscription receiver cpu memor)) {
+        $found++ if grep { /$concept/i } keys %$inner;
+    }
+    return $found;
+}
+sub parse_snapshots {
+    my (@frames) = @_;
+    my @snapshots;
+    my $current;
+    for my $frame (@frames) {
+        for my $line ( split /\n/, $frame ) {
+            my $obj = eval { $JSON->decode($line) };
+            next if !$obj || ref($obj) ne 'HASH';
+            if ( summary_concepts($obj) >= 4 ) {
+                $current = { summary => $obj, rows => {} };
+                push @snapshots, $current;
+            }
+            elsif ( $current && defined $obj->{identity} ) {
+                $current->{rows}{ $obj->{identity} } = $obj;
+            }
+        }
+    }
+    return @snapshots;
+}
+sub read_frames_for {
+    my ( $sock, $seconds ) = @_;
+    my @frames;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my ( undef, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
+        push @frames, $payload if defined $payload;
+    }
+    return @frames;
+}
+sub await_snapshot {
+    my ( $sock, $seconds, $accept ) = @_;
+    my @frames;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my ( undef, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
+        push @frames, $payload if defined $payload;
+        my @snapshots = parse_snapshots(@frames);
+        for my $snapshot (@snapshots) {
+            return $snapshot if $accept->($snapshot);
+        }
+    }
+    return undef;
+}
+
+SKIP: {
+    skip 'server did not start', 26 if !$started;
+
+    # S1: the session gate applies to the built-in command as to
+    # every cmd subscription.
+    my $anon = connect_client();
+    Local::WebSocketProbe::ws_send_text( $anon, $STATUS_ID );
+    my ( undef, $refusal ) = Local::WebSocketProbe::ws_recv_frame( $anon, 5 );
+    like( $refusal // '', qr/refus/i, 'S1: the status command refuses a sessionless subscription' );
+    close $anon;
+
+    # The status client proper, and the collector client whose
+    # handshake carries a Referer (S6's material).
+    my $S = connect_client( cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $S, $STATUS_ID );
+    my $C1 = connect_client( referer => 'http://127.0.0.1:7890/pages/home' );
+    Local::WebSocketProbe::ws_send_text( $C1, 'ws:collector:indrun' );
+
+    # S2 and S7: a first snapshot promptly, complete in its fields,
+    # carrying the status identity's own row and the collector's.
+    my $first = await_snapshot( $S, 8, sub { $_[0]{rows}{$STATUS_ID} && $_[0]{rows}{'ws:collector:indrun'} } );
+    ok( $first, 'S2: a first snapshot arrives promptly with both live identities' );
+    is( summary_concepts( $first->{summary} ), 5,
+        'S2: the summary carries uptime, subscriptions, receivers, CPU and memory' )
+      if $first;
+    my $fields_missing = 0;
+    if ($first) {
+        for my $row ( values %{ $first->{rows} } ) {
+            for my $field (@ROW_FIELDS) {
+                $fields_missing++ if !exists $row->{$field};
+            }
+            my @lo = grep { /^last_output/ } keys %$row;
+            $fields_missing++
+              if !( @lo >= 2 || ref( $row->{last_output} ) eq 'HASH' );
+        }
+    }
+    is( $fields_missing, 0, 'S2: every row carries every planned field, last_output with its time' );
+    ok( $first && $first->{rows}{$STATUS_ID}, 'S7: the status identity lists its own row' );
+
+    # S6: the owner field separates the two handshake shapes.
+    my $indrun_row = $first ? $first->{rows}{'ws:collector:indrun'} : undef;
+    like( $indrun_row->{owner} // '', qr{pages/home},
+        'S6: a Referer handshake shows its page in the owner field' );
+    my $own_row = $first ? $first->{rows}{$STATUS_ID} : undef;
+    ok( defined $own_row->{owner} && length $own_row->{owner} && $own_row->{owner} !~ /pages\/home/,
+        'S6: a handshake without a Referer shows the endpoint label instead' );
+
+    # S3: the cadence - a second summary about 2 seconds on, with
+    # the status row's uptime advanced (CPU may honestly read 0).
+    my $t0 = time();
+    my @two = read_frames_for( $S, 7 );
+    my @snaps = parse_snapshots(@two);
+    ok( scalar(@snaps) >= 1, 'S3: snapshots repeat without any client traffic' );
+    my $uptime_moved = 0;
+    if ( $first && @snaps ) {
+        my $before = $first->{rows}{$STATUS_ID}{uptime_seconds} // 0;
+        my $after  = $snaps[-1]{rows}{$STATUS_ID}{uptime_seconds} // 0;
+        $uptime_moved = $after > $before;
+    }
+    ok( $uptime_moved, 'S3: the status row uptime advances between snapshots' );
+
+    # S4: membership and receivers move live.
+    my $C2 = connect_client();
+    Local::WebSocketProbe::ws_send_text( $C2, 'ws:collector:indrun' );
+    my $two_receivers = await_snapshot( $S, 8,
+        sub { ( $_[0]{rows}{'ws:collector:indrun'}{receivers} // 0 ) == 2 } );
+    ok( $two_receivers, 'S4: a second listener moves the row receivers to 2' );
+    Local::WebSocketProbe::ws_send_text( $C2, 'unsubscribe ws:collector:indrun' );
+    my $one_receiver = await_snapshot( $S, 8,
+        sub { ( $_[0]{rows}{'ws:collector:indrun'}{receivers} // 0 ) == 1 } );
+    ok( $one_receiver, 'S4: the unsubscribe verb drops the receivers back to 1 at once' );
+    close $C2;
+    close $C1;
+    my $gone = await_snapshot( $S, 8, sub { !$_[0]{rows}{'ws:collector:indrun'} } );
+    ok( $gone, 'S4: an identity whose listeners have all left disappears from the rows' );
+
+    # The unsubscribe verb itself: accept, refusal, idle, re-prime.
+    my $C3 = connect_client();
+    Local::WebSocketProbe::ws_send_text( $C3, 'ws:collector:indrun' );
+    my @prime = read_frames_for( $C3, 4 );
+    ok( grep( /indrun tick/, @prime ) >= 1, 'verb setup: the collector subscription primes and flows' );
+    Local::WebSocketProbe::ws_send_text( $C3, 'unsubscribe ws:collector:indrun' );
+    my @after_unsub = read_frames_for( $C3, 3 );
+    ok( !grep( /refus/i, @after_unsub ) && !grep( /indrun tick/, @after_unsub ),
+        'the unsubscribe verb is accepted in silence and the stream stops' );
+    my $producer_gone = 0;
+    for ( 1 .. 12 ) {
+        if ( $server->producer_count('ws:collector:indrun') == 0 ) { $producer_gone = 1; last; }
+        Time::HiRes::sleep(0.5);
+    }
+    ok( $producer_gone, 'the last listener leaving hands the producer to the idle machinery' );
+    Local::WebSocketProbe::ws_send_text( $C3, 'unsubscribe ws:collector:indrun' );
+    my ( undef, $verb_refusal ) = Local::WebSocketProbe::ws_recv_frame( $C3, 5 );
+    like( $verb_refusal // '', qr/refus/i, 'an unsubscribe for an identity not held is refused by name' );
+    like( $verb_refusal // '', qr{ws:collector:indrun}, 'the refusal names the identity' );
+    Local::WebSocketProbe::ws_send_text( $C3, 'ws:collector:indrun' );
+    my @reprime = read_frames_for( $C3, 5 );
+    ok( grep( /indrun tick/, @reprime ) >= 1,
+        'the connection stayed open through the refusal, and resubscribe re-primes' );
+    close $C3;
+
+    # J5 as revised: free text on an open subscription draws the
+    # named refusal as a deliverable frame; the stream continues.
+    Local::WebSocketProbe::ws_send_text( $S, 'hello world' );
+    my ( undef, $j5 ) = Local::WebSocketProbe::ws_recv_frame( $S, 5 );
+    like( $j5 // '', qr/^Subscription refused:/, 'J5: a non-grammar frame draws the named refusal frame' );
+    my $still = await_snapshot( $S, 8, sub { $_[0]{rows}{$STATUS_ID} } );
+    ok( $still, 'J5: the connection and its subscription continue after the refusal' );
+
+    # S5: two status listeners share one producer; when both leave,
+    # the idle rule terminates it.
+    my $S2 = connect_client( cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $S2, $STATUS_ID );
+    Time::HiRes::sleep(1);
+    is( $server->producer_count($STATUS_ID), 1, 'S5: two status listeners share one producer' );
+    close $S;
+    close $S2;
+    my $status_gone = 0;
+    for ( 1 .. 14 ) {
+        if ( $server->producer_count($STATUS_ID) == 0 ) { $status_gone = 1; last; }
+        Time::HiRes::sleep(0.5);
+    }
+    ok( $status_gone, 'S5: the shared producer terminates under the idle rule once listener-less' );
+}
+
+$server->stop if $server && $started;
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1060-websocket-status-command.t - the built-in d2.ws.status subscription and the unsubscribe verb
+
+=head1 PURPOSE
+
+Pins item 84 part 2 (S1 to S7), the unsubscribe verb added by
+Ryan's ruling (b) on the item 84 reflection, and J5 in its
+revised shape, all against the real WebSocket server through the
+probe harness: the status command's snapshot shape and cadence,
+live membership, producer sharing and idle termination, the
+owner field's two handshake shapes, the verb's accept, refusal
+and idle follow-through, and the refusal frame a non-grammar
+frame draws.
+
+=head1 WHY IT EXISTS
+
+The status subscription is the observability surface for the
+whole WebSocket feature, and its figures are read by operators
+to judge the server itself - so its rows, its receivers counts
+and its cadence are pinned as measured behaviour, and the
+unsubscribe verb it depends on for honest receiver counts is
+pinned in the same file.
+
+=head1 WHEN TO USE
+
+Run when changing the built-in command registry, the status
+producer, the subscription grammar or the producer lifecycle.
+
+=head1 HOW TO USE
+
+Run with prove from the repository root. The file builds its own
+fixture home, a helper session through the product's own Auth
+and SessionStore, and a server with a 2 second idle window so
+the idle rules are observable inside a test's patience.
+
+=head1 WHAT USES IT
+
+The item 84 TDD branch; Robin's status command, unsubscribe verb
+and producer instrumentation are verified against it.
+
+=head1 EXAMPLES
+
+At the item 84 base there is no d2.ws.status command and no
+unsubscribe verb: the status subscription is refused as an
+unknown command, and the verb frame draws a malformed
+subscription refusal, so the snapshot, membership and verb
+assertions fail on the missing machinery.
+
+=head1 EXPECTED STATE
+
+Red at the item 84 base; green once the built-in command and the
+verb are implemented to the plan and Ryan's rulings.
+
+=cut
