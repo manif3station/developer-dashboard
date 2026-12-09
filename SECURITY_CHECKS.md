@@ -83,6 +83,8 @@ Verify at least these controls and their nearby siblings whenever relevant:
 
 ```bash
 rg -n "LWP::Simple|HTTP::Tiny|JSON::PP|capture_merged" bin lib t
+# Pre-push scan for credential-shaped strings.
+rg -n "password=|dsn=" bin lib README.md doc t
 rg -n "X-Content-Type-Options|nosniff|Content-Security-Policy|X-Frame-Options|Referrer-Policy|SameSite=Strict|HttpOnly" lib doc SECURITY.md
 rg -n "Transient token URLs are disabled|_transient_url_tokens_allowed|verify_user|login_response|_session_cookie" lib/Developer/Dashboard/Web lib/Developer/Dashboard/Auth.pm
 rg -n "DBI->connect|\\$dbh->prepare\\(\\$sql\\)|table_info|column_info" bin/dashboard lib t
