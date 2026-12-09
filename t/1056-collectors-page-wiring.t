@@ -44,6 +44,16 @@ like( $block, qr/onclose|addEventListener\(\s*.close./,
 unlike( $block, qr{/system/status}, 'the top-status script no longer names the Ajax status endpoint (AC4)' );
 unlike( $block, qr/fetch\(/, 'the top-status script performs no Ajax fetch at all (AC4)' );
 
+# Q finding on PR 203 (Ryan, 9 Dec 2026): the connection line
+# hardcodes the ws scheme, so on a page served over HTTPS - the
+# product's SSL front-proxy shape - the browser blocks the socket
+# as mixed content and the indicators never update. The script must
+# derive the scheme from the page's own protocol, wss on an https
+# page and ws on a plain one.
+unlike( $block, qr/['"]ws:\/\//, 'the connection line hardcodes no ws scheme (mixed content)' );
+like( $block, qr/location\.protocol/, 'the scheme is derived from the page protocol' );
+like( $block, qr/wss/, 'the derived scheme has a wss form for https pages' );
+
 done_testing();
 
 __END__
