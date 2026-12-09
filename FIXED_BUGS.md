@@ -1,5 +1,12 @@
 # Fixed Bugs
 
+## 6.43
+
+- The built distribution tarball carried bin/sync-readme-from-pod,
+  a maintainer script, alongside bin/d2. Only bin/d2 is to be
+  released. dist.ini now excludes the script from the gathered
+  files; it stays in the repository as a tool.
+
 ## 6.41
 
 - The GoRoutine engine header did not compile on a perl
