@@ -27,6 +27,7 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 class CookieWebSocket {
   constructor(wsUrl) {
+    CookieWebSocket.lastInstance = this;
     this.readyState = 0;
     this._listeners = {};
     this._buf = Buffer.alloc(0);
@@ -159,6 +160,19 @@ function tallyRefusals(lines) {
   await sleep(6000);
   obs('phase1A', tallyStream(a1, 'AAA line', 'BBB line'));
   obs('phase1B', tallyStream(b1, 'BBB line', 'AAA line'));
+
+  // Phase 1b: a collectors snapshot subscription and a command
+  // subscription interleaved on the same socket - each kind
+  // lands only on its own handler.
+  const col = [], cmd = [];
+  lib1.subscribe('ws:collectors', recorder(col));
+  lib1.subscribe(AAA, recorder(cmd));
+  await sleep(4000);
+  const colSnaps = col.filter((e) => e.json && Array.isArray(e.json.array)).length;
+  const colLeaks = col.filter((e) => e.raw.indexOf('AAA line') >= 0 || e.raw.indexOf('BBB line') >= 0).length;
+  const cmdLines = cmd.filter((e) => e.raw.indexOf('AAA line') >= 0).length;
+  const cmdLeaks = cmd.filter((e) => e.json && Array.isArray(e.json.array)).length;
+  obs('phase1Mix', { colSnaps, colLeaks, cmdLines, cmdLeaks });
   lib1.close();
   await sleep(300);
 
@@ -174,5 +188,29 @@ function tallyRefusals(lines) {
   obs('phase2A', tallyRefusals(a2));
   obs('phase2B', tallyRefusals(b2));
   lib2.close();
+  await sleep(300);
+
+  // Phase 3: an attributed refusal marks its subscription
+  // not-live - after an unexpected socket drop and the
+  // library's reconnect, the refused identity is not re-sent
+  // (no second refusal), while a live identity is re-sent and
+  // keeps streaming.
+  currentCookie = process.argv[4] || '';
+  const lib3 = loadLibrary();
+  const nope = [], live = [];
+  lib3.connect({ url });
+  lib3.subscribe('ws:cmd@wsroute.nope', recorder(nope));
+  lib3.subscribe(AAA, recorder(live));
+  await sleep(3000);
+  const refusalsBefore = nope.filter((e) => /refus/i.test(e.raw)).length;
+  const linesBefore = live.filter((e) => e.raw.indexOf('AAA line') >= 0).length;
+  if (CookieWebSocket.lastInstance && CookieWebSocket.lastInstance._sock) {
+    CookieWebSocket.lastInstance._sock.destroy();
+  }
+  await sleep(5000);
+  const refusalsAfter = nope.filter((e) => /refus/i.test(e.raw)).length;
+  const linesAfter = live.filter((e) => e.raw.indexOf('AAA line') >= 0).length;
+  obs('phase3', { refusalsBefore, refusalsAfter, linesBefore, linesAfter });
+  lib3.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

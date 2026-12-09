@@ -53,6 +53,8 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
@@ -88,6 +90,35 @@ for my $cmd ( [ 'aaa', 'AAA' ], [ 'bbb', 'BBB' ] ) {
     chmod 0755, File::Spec->catfile( $skill_dir, 'cli', $name );
 }
 
+my $store  = Developer::Dashboard::Collector->new( paths => $paths );
+my $runner = Developer::Dashboard::CollectorRunner->new(
+    collectors => $store,
+    files      => $files,
+    indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+    paths      => $paths,
+);
+my $job = {
+    name      => 'indrun',
+    command   => q{perl -e "print qq(indrun tick ), time(), qq(\n)"},
+    cwd       => 'home',
+    interval  => 1,
+    indicator => { name => 'indrun', icon => 'I', priority => 1 },
+};
+$store->write_job($job);
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::CollectorRunner::sleep = sub {
+        my ($seconds) = @_;
+        return Time::HiRes::sleep($seconds) if !defined $seconds;
+        return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
+    };
+    $runner->start_loop($job);
+    push @started_loops, 'indrun';
+}
+Time::HiRes::sleep(2.4);
+
 my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
 $auth->add_user( username => 'ws-helper', password => 'ws-helper-password', role => 'helper' );
 my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
@@ -114,8 +145,8 @@ my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 6 if !$served;
-    skip 'node is not available on this machine', 6 if !command_in_path('node');
+    skip 'the library was not served, so the driver cannot run', 13 if !$served;
+    skip 'node is not available on this machine', 13 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -148,6 +179,17 @@ SKIP: {
         'refusal routing: the aaa handler receives only the refusal answering aaa, naming it' );
     ok( ( $p2b->{refusals} // 0 ) == 1 && ( $p2b->{named} && $p2b->{named}[0] eq 'ws:cmd@wsroute.bbb' ),
         'refusal routing: the bbb handler receives only the refusal answering bbb, naming it' );
+    my $mix = $obs{phase1Mix} || {};
+    ok( ( $mix->{colSnaps} // 0 ) >= 1, 'mixed kinds: the collectors handler receives the snapshot payload' );
+    ok( ( $mix->{colLeaks} // 99 ) == 0, 'mixed kinds: the collectors handler receives no command lines' );
+    ok( ( $mix->{cmdLines} // 0 ) >= 3, 'mixed kinds: the command handler receives its lines beside the snapshot stream' );
+    ok( ( $mix->{cmdLeaks} // 99 ) == 0, 'mixed kinds: the command handler receives no snapshot payloads' );
+    my $p3 = $obs{phase3} || {};
+    ok( ( $p3->{refusalsBefore} // 0 ) == 1, 'not-live: the refused identity draws its refusal before the drop' );
+    ok( ( $p3->{refusalsAfter} // 99 ) == 1,
+        'not-live: after the reconnect the refused identity is not re-sent - no second refusal' );
+    ok( ( $p3->{linesAfter} // 0 ) > ( $p3->{linesBefore} // 0 ),
+        'not-live: the live identity is re-sent on reconnect and keeps streaming' );
 }
 
 done_testing();
