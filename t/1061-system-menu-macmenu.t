@@ -325,6 +325,35 @@ my $idle_runner = Developer::Dashboard::SystemMenu::Runner->new(
 );
 is( $idle_runner->start, undef, 'I7: with no opt-in, the runner starts no menu worker at all' );
 
+# The click list follows the collectors' configuration order, so
+# the menu is stable between opens rather than reshuffling: two
+# opted-in collectors appear in the order the config declares
+# them, and the counts cover both.
+my @ordered_collectors = (
+    { name => 'zeta.status',  indicator => { macmenu => JSON::XS::true, icon => 'Z' } },
+    { name => 'alpha.status', indicator => { macmenu => JSON::XS::true, icon => 'A' } },
+);
+$store->sync_collectors( \@ordered_collectors );
+_set_status( 'zeta.status',  'ok' );
+_set_status( 'alpha.status', 'error' );
+my @ordered_states = $store->list_indicators;
+my $ordered = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => { collectors => \@ordered_collectors },
+    indicators => \@ordered_states,
+    platform   => 'macos',
+);
+my $ordered_summary = $ordered->[0] || {};
+is_deeply(
+    [ map { $_->{name} } @{ $ordered_summary->{menu} || [] } ],
+    [ 'zeta.status', 'alpha.status' ],
+    'the click list follows configuration order, not name order',
+);
+is_deeply(
+    $ordered_summary->{counts},
+    { good => 1, done => 1, collecting => 0, not_started => 0 },
+    'the counts cover both opted-in collectors in their buckets (ok is good, error is done)',
+);
+
 done_testing();
 
 __END__
