@@ -56,10 +56,11 @@ A page opens a WebSocket connection to the stream server and,
 after the handshake, sends one text frame naming what it wants
 to watch. The answer is a stream of frames carrying the
 output, each one enveloped under the identity it belongs to,
-as L<Frames and Routing> describes. Refusals are named, never silent: a malformed
-subscription, an unknown collector, arguments on a collector
-subscription, an unknown command and a security refusal each
-answer with a text frame naming the cause.
+as L<Frames and Routing> describes. Refusals are named, never
+silent: a malformed subscription, an unknown collector,
+arguments on a collector subscription, an unknown command
+and a security refusal each answer with an envelope naming
+the identity refused, its payload naming the cause.
 
 =head2 A collector's log
 
