@@ -339,22 +339,26 @@ sub refusal_with {
     my $pcookie   = 'dashboard_session=' . $psession->{session_id};
 
     my $pserver = Developer::Dashboard::WebSocket->new( paths => $ppaths, idle_seconds => 30 );
-    $pserver->start;
-    my ( $c, undef ) = Local::WebSocketProbe::ws_handshake( $pport, cookie => $pcookie );
-    Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
-    Local::WebSocketProbe::ws_collect_text( $c, 8 );
-    Local::WebSocketProbe::ws_send_text( $c, "send $ECHO_A hello platform" );
-    my @hits;
-    my $deadline = time() + 6;
-    while ( time() < $deadline ) {
-        my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $c, 1 );
-        next if !defined $opcode || $opcode != 1;
-        push @hits, $payload if refusal_with( $payload, qr/platform|windows/i );
+    my $pstarted = eval { $pserver->start; 1 };
+    ok( $pstarted, 'platform gate: the dedicated server started' );
+  SKIP: {
+        skip 'platform server did not start', 1 if !$pstarted;
+        my ( $c, undef ) = Local::WebSocketProbe::ws_handshake( $pport, cookie => $pcookie );
+        Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
+        Local::WebSocketProbe::ws_collect_text( $c, 8 );
+        Local::WebSocketProbe::ws_send_text( $c, "send $ECHO_A hello platform" );
+        my @hits;
+        my $deadline = time() + 6;
+        while ( time() < $deadline ) {
+            my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $c, 1 );
+            next if !defined $opcode || $opcode != 1;
+            push @hits, $payload if refusal_with( $payload, qr/platform|windows/i );
+        }
+        ok( @hits >= 1, 'platform gate: under is_windows the send draws the named platform no-input refusal' );
+        Local::WebSocketProbe::ws_send_close($c);
+        close $c;
     }
-    ok( @hits >= 1, 'platform gate: under is_windows the send draws the named platform no-input refusal' );
-    Local::WebSocketProbe::ws_send_close($c);
-    close $c;
-    $pserver->stop;
+    $pserver->stop if $pstarted;
 }
 
 $server->stop;

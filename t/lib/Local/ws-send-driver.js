@@ -115,7 +115,12 @@ global.window = window;
 global.WebSocket = CookieWebSocket;
 global.location = window.location;
 const src = fs.readFileSync(libFile, 'utf8');
-eval(src);
+try {
+  eval(src);
+} catch (err) {
+  obs('error', 'eval-failed: ' + String(err && err.message ? err.message : err));
+  process.exit(0);
+}
 const D2WS = window.D2WS || global.D2WS;
 if (!D2WS) { obs('error', 'no-d2ws'); process.exit(0); }
 
