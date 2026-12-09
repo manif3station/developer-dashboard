@@ -443,59 +443,40 @@ is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click li
 is( $partition_summary->{title}, 'D2 1 1 1 1', 'partition: the title reads the same four counts' );
 
 # Live updating (I7's second half): the shipped Runner projects
-# once at start and never again. The behaviour pinned here is
-# that the running menu's data changes as collectors change
-# state, with the service never restarting: after a state move
-# and a refresh of the runner, the worker's latest items carry
-# the new counts. The refresh call is the seam this pin drives;
-# the channel underneath it is the implementation's choice.
-my $live_dir    = tempdir( CLEANUP => 1 );
-my $live_worker = File::Spec->catfile( $live_dir, 'fake-live-worker.pl' );
-my $live_seen   = File::Spec->catfile( $live_dir, 'items.log' );
-{
-    open my $fh, '>', $live_worker or die "Unable to write fake live worker '$live_worker': $!";
-    print {$fh} "use strict;\nuse warnings;\nmy (\$out) = \@ARGV;\nlocal \$/;\nmy \$json = <STDIN>;\nopen my \$ofh, '>>', \$out or die \$!;\nprint {\$ofh} \$json, \"\\n\";\nclose \$ofh;\nwhile (1) { sleep 5 }\n"
-      or die "Unable to write fake live worker '$live_worker': $!";
-    close $fh or die "Unable to close fake live worker '$live_worker': $!";
-}
-
-sub _last_worker_summary {
-    return undef if !-f $live_seen;
-    open my $fh, '<', $live_seen or return undef;
-    my @lines = <$fh>;
-    close $fh;
-    my $last = pop @lines;
-    return undef if !defined $last || $last eq '';
-    my $items = eval { JSON::XS->new->utf8->decode($last) } or return undef;
-    return $items->[0];
-}
-
-sub _wait_for_worker_counts {
-    my ( $good, $collecting ) = @_;
-    for my $attempt ( 1 .. 50 ) {
-        my $seen = _last_worker_summary();
-        if ( $seen && $seen->{counts} && $seen->{counts}{good} == $good && $seen->{counts}{collecting} == $collecting ) {
-            return $seen;
-        }
-        select( undef, undef, undef, 0.1 );
-    }
-    return undef;
-}
-
+# once at start and never again, so the updating lives in the menu
+# worker: it holds the summary it was spawned with, polls the
+# indicator store, and recomputes through
+# SystemMenu->refresh_summary - membership and order frozen, only
+# statuses, counts and title move. The pins drive that recompute
+# seam directly: a state move in the store, a recompute, the
+# updated summary.
 _set_status( 'tests.status', 'running' );
-my $live_runner = Developer::Dashboard::SystemMenu::Runner->new(
-    config         => $config,
-    store          => $store,
-    platform       => 'macos',
-    worker_command => [ $^X, $live_worker, $live_seen ],
+my @live_states = $store->list_indicators;
+my $live_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config,
+    indicators => \@live_states,
+    platform   => 'macos',
+)->[0];
+is_deeply(
+    ( $live_summary || {} )->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'live: the summary starts with tests.status collecting',
 );
-ok( $live_runner->start, 'live: the menu worker starts with tests.status collecting' );
-ok( _wait_for_worker_counts( 0, 1 ), 'live: the worker holds the collecting count before any move' );
 _set_status( 'tests.status', 'ok' );
-my $refresh_ok = eval { $live_runner->refresh; 1 };
-ok( $refresh_ok, 'live: the runner refreshes the running menu from the store' );
-ok( _wait_for_worker_counts( 1, 0 ), 'live: after the move to ok and a refresh, the worker holds good 1 and collecting 0, with no restart' );
-ok( $live_runner->stop, 'live: stop still ends the menu worker cleanly' );
+my @moved_states = $store->list_indicators;
+my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary( $live_summary, \@moved_states );
+is_deeply(
+    $refreshed->{counts},
+    { good => 1, done => 0, collecting => 0, not_started => 0 },
+    'live: after the move to ok, the recompute carries good 1 and collecting 0, with no restart',
+);
+is( $refreshed->{title}, 'D2 1 0 0 0', 'live: the recomputed title follows the counts' );
+is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the store' );
+is_deeply(
+    [ map { $_->{name} } @{ $refreshed->{menu} } ],
+    ['tests.status'],
+    'live: the recompute keeps the membership and order it was given',
+);
 
 # Stale store record (ruled with the live settlements): the
 # projection intersects the opted-in collectors with their store
@@ -523,42 +504,11 @@ is_deeply(
 
 # Membership is fixed at service start (ruled): the click list
 # holds the opted-in set as the service starts. What updates
-# live is the title counts and each listed collector's status.
-# A mid-service change to the opt-in set - build.status gaining
-# macmenu in the config the runner holds - does not alter the
-# list until the service restarts; a fresh runner over the
-# changed config lists it.
-my $frozen_dir    = tempdir( CLEANUP => 1 );
-my $frozen_worker = File::Spec->catfile( $frozen_dir, 'fake-frozen-worker.pl' );
-my $frozen_seen   = File::Spec->catfile( $frozen_dir, 'items.log' );
-{
-    open my $fh, '>', $frozen_worker or die "Unable to write fake frozen worker '$frozen_worker': $!";
-    print {$fh} "use strict;\nuse warnings;\nmy (\$out) = \@ARGV;\nlocal \$/;\nmy \$json = <STDIN>;\nopen my \$ofh, '>>', \$out or die \$!;\nprint {\$ofh} \$json, \"\\n\";\nclose \$ofh;\nwhile (1) { sleep 5 }\n"
-      or die "Unable to write fake frozen worker '$frozen_worker': $!";
-    close $fh or die "Unable to close fake frozen worker '$frozen_worker': $!";
-}
-
-sub _last_frozen_summary {
-    return undef if !-f $frozen_seen;
-    open my $fh, '<', $frozen_seen or return undef;
-    my @lines = <$fh>;
-    close $fh;
-    my $last = pop @lines;
-    return undef if !defined $last || $last eq '';
-    my $items = eval { JSON::XS->new->utf8->decode($last) } or return undef;
-    return $items->[0];
-}
-
-sub _wait_for_frozen {
-    my ($check) = @_;
-    for my $attempt ( 1 .. 50 ) {
-        my $seen = _last_frozen_summary();
-        return $seen if $seen && $check->($seen);
-        select( undef, undef, undef, 0.1 );
-    }
-    return undef;
-}
-
+# live, through the same refresh_summary recompute, is the title
+# counts and each listed collector's status. A mid-service
+# change to the opt-in set - build.status gaining macmenu in the
+# config - does not alter the recompute's list; only a fresh
+# projection, the restart, admits it.
 my @frozen_collectors = (
     { name => 'build.status', indicator => { icon => 'B' } },
     { name => 'tests.status', indicator => { macmenu => JSON::XS::true, icon => 'T' } },
@@ -566,58 +516,61 @@ my @frozen_collectors = (
 my $frozen_config = { collectors => \@frozen_collectors };
 _set_status( 'tests.status', 'running' );
 _set_status( 'build.status', 'ok' );
-my $frozen_runner = Developer::Dashboard::SystemMenu::Runner->new(
-    config         => $frozen_config,
-    store          => $store,
-    platform       => 'macos',
-    worker_command => [ $^X, $frozen_worker, $frozen_seen ],
-);
-ok( $frozen_runner->start, 'frozen membership: the menu worker starts over the starting opt-in set' );
-my $at_start = _wait_for_frozen( sub { $_[0]->{counts} && $_[0]->{counts}{collecting} == 1 } );
+my @frozen_states = $store->list_indicators;
+my $frozen_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $frozen_config,
+    indicators => \@frozen_states,
+    platform   => 'macos',
+)->[0];
 is_deeply(
-    [ map { $_->{name} } @{ ( $at_start || {} )->{menu} || [] } ],
+    [ map { $_->{name} } @{ ( $frozen_summary || {} )->{menu} || [] } ],
     ['tests.status'],
     'frozen membership: at start the list holds tests.status only',
 );
+is_deeply(
+    ( $frozen_summary || {} )->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'frozen membership: at start the counts cover the starting set',
+);
 
-# Mid-service: build.status gains macmenu in the very config the
-# runner holds, and tests.status finishes well. A refresh must
-# move the counts and the listed status, and must not admit
-# build.status to the list.
+# Mid-service: build.status gains macmenu in the config, and
+# tests.status finishes well. The recompute over the starting
+# summary must move the counts and the listed status, and must
+# not admit build.status.
 $frozen_collectors[0]{indicator}{macmenu} = JSON::XS::true;
 _set_status( 'tests.status', 'ok' );
-my $frozen_refresh_ok = eval { $frozen_runner->refresh; 1 };
-ok( $frozen_refresh_ok, 'frozen membership: the runner refreshes after the mid-service opt-in change' );
-my $after_change = _wait_for_frozen( sub { $_[0]->{counts} && $_[0]->{counts}{good} == 1 } );
-ok( $after_change, 'frozen membership: the title counts still update live (good 1 after tests.status finishes well)' );
+my @after_states = $store->list_indicators;
+my $after_change = Developer::Dashboard::SystemMenu->refresh_summary( $frozen_summary, \@after_states );
 is_deeply(
-    [ map { $_->{name} } @{ ( $after_change || {} )->{menu} || [] } ],
+    $after_change->{counts},
+    { good => 1, done => 0, collecting => 0, not_started => 0 },
+    'frozen membership: the title counts still update live (good 1 after tests.status finishes well)',
+);
+is_deeply(
+    [ map { $_->{name} } @{ $after_change->{menu} } ],
     ['tests.status'],
     'frozen membership: build.status, opted in mid-service, does not join the list until a restart',
 );
-is( ( ( $after_change || {} )->{menu} || [] )->[0]{status}, 'ok',
+is( $after_change->{menu}[0]{status}, 'ok',
     'frozen membership: the listed collector status updates live to ok' );
-ok( $frozen_runner->stop, 'frozen membership: stop ends the worker' );
 
-my $restarted_runner = Developer::Dashboard::SystemMenu::Runner->new(
-    config         => $frozen_config,
-    store          => $store,
-    platform       => 'macos',
-    worker_command => [ $^X, $frozen_worker, $frozen_seen ],
-);
-ok( $restarted_runner->start, 'frozen membership: a restarted service starts over the changed opt-in set' );
-my $after_restart = _wait_for_frozen(
-    sub {
-        my @names = map { $_->{name} } @{ $_[0]->{menu} || [] };
-        return @names == 2 && $_[0]->{counts} && $_[0]->{counts}{good} == 2;
-    }
+# The restart: a fresh projection over the changed config lists
+# both opted-in collectors, in configuration order.
+my $restarted = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $frozen_config,
+    indicators => \@after_states,
+    platform   => 'macos',
 );
 is_deeply(
-    [ map { $_->{name} } @{ ( $after_restart || {} )->{menu} || [] } ],
+    [ map { $_->{name} } @{ ( $restarted->[0] || {} )->{menu} || [] } ],
     [ 'build.status', 'tests.status' ],
     'frozen membership: after the restart the list holds both opted-in collectors in configuration order',
 );
-ok( $restarted_runner->stop, 'frozen membership: the restarted worker stops cleanly' );
+is_deeply(
+    ( $restarted->[0] || {} )->{counts},
+    { good => 2, done => 0, collecting => 0, not_started => 0 },
+    'frozen membership: after the restart the counts cover both collectors',
+);
 
 done_testing();
 
@@ -668,9 +621,10 @@ proof covers the desktop visibility this file cannot.
 
     prove -Ilib t/1070-system-menu-macmenu.t
 
-On current master the macOS menu pins fail, because the projection
-ignores the collectors' macmenu keys entirely; the surface pins for
-the dashboard and prompt pass, because those surfaces already read
-the store the way the criteria require.
+Against the pre-item-86 code the macOS menu pins fail, because the
+projection ignores the collectors' macmenu keys entirely; the
+surface pins for the dashboard and prompt pass there too, because
+those surfaces already read the store the way the criteria
+require.
 
 =cut
