@@ -144,6 +144,8 @@ is_deeply(
     { good => 0, done => 0, collecting => 1, not_started => 0 },
     'I1: the four counts cover tests.status only (collecting), build.status contributes zero',
 );
+is( $summary->{title}, 'D2 0 0 1 0',
+    'I1: the item title reads D2 then the four counts in bucket order, so the health is visible at a glance without a click' );
 is_deeply(
     $summary->{menu},
     [
@@ -353,6 +355,8 @@ is_deeply(
     { good => 1, done => 1, collecting => 0, not_started => 0 },
     'the counts cover both opted-in collectors in their buckets (ok is good, error is done)',
 );
+is( $ordered_summary->{title}, 'D2 1 1 0 0',
+    'the title moves with the counts: D2 then good, done, collecting, not started' );
 
 done_testing();
 
