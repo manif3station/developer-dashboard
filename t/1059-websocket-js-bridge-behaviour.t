@@ -266,14 +266,14 @@ t/1059-websocket-js-bridge-behaviour.t - the bridge library behaves against the 
 
 Pins item 84 criteria J2, J3 and J4 as behaviour, not source: the
 served /js/websocket.js library is loaded into Node with a
-minimal window stub and driven against the real WebSocket server.
-The driver block skips cleanly, naming node, on a machine with no
-node binary on PATH, so a CPAN tester without node collects a
-skip rather than twenty failures,
+minimal window stub and driven against the real WebSocket server,
 asserting one socket for three subscriptions, per-identity
 routing, unsubscribe and resubscribe semantics over the new
 server verb, and unaided reconnect with state hooks after the
-socket is killed. The driver's later phases carry the coverage
+socket is killed. The driver block skips cleanly, naming node, on
+a machine with no node binary on PATH, so a CPAN tester without
+node collects a skip rather than twenty failures. The driver's
+later phases carry the coverage
 scenarios Ryan ruled on 9 Dec 2026 after the first V8 coverage
 account of the library (82.2 percent of its lines, five functions
 never entered): the status command routed through the library,
