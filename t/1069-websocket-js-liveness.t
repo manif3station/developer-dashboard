@@ -1,0 +1,213 @@
+use strict;
+use warnings;
+
+# NAME: websocket-js-liveness - item 87 acceptance pins,
+# client half: the stale threshold and the dashboard
+# reflection of connected versus stale.
+#
+# PURPOSE: Pin the client half of the liveness contract.
+# The library tracks the last frame time on the connection
+# and marks it stale through onstate after 45 seconds of
+# silence (three missed 15 second heartbeats, pinned on the
+# wire in t/1068); a frame arriving after the stale mark
+# clears it. The dashboard page reflects the state in its
+# indicators area through a dedicated element, so "connected,
+# nothing to report" and "not working" no longer look the
+# same.
+#
+# WHY IT EXISTS: The silent-indicators observation against
+# the 6.44 release: the collectors stream speaks only on
+# lifecycle changes, so a healthy page and a dead connection
+# are indistinguishable. The heartbeat floor (t/1068) makes
+# silence meaningful; this pin makes the page show it.
+#
+# THE STALE MARK IS THE LIBRARY-SIDE VIEW: a liveness frame
+# queued behind a producer burst in a slow client's buffer
+# is invisible to the library until it arrives, so under
+# congestion a live connection can read stale at 45 seconds
+# while the server counts it healthy. That asymmetry is
+# accepted and stated here rather than discovered later:
+# the stale mark means "this page has seen nothing for 45
+# seconds", and the three-missed-beats threshold is what
+# absorbs ordinary bursts.
+#
+# WHEN TO USE: Run when the bridge state handling, the
+# liveness threshold or the indicators wiring changes.
+#
+# HOW TO USE: prove -Ilib t/1069-websocket-js-liveness.t
+#
+# WHAT USES IT: The item 87 TDD branch and the AMD64 proof
+# over it.
+#
+# EXAMPLES: The driver holds a real connection with no
+# subscriptions for 22 seconds (heartbeat traffic only) and
+# sees open, never stale; over a silent fake transport it
+# sees the stale state land between 43 and 52 seconds, then
+# clear when a frame is delivered.
+#
+# EXPECTED STATE: Red at the item 85 head: the library has
+# no stale state and the page no state element, so the stale
+# and page assertions fail while the open control passes. On
+# the implemented head every assertion passes. On a machine
+# with no node binary the driver block skips, naming node.
+
+use Capture::Tiny qw(capture);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use JSON::PP ();
+use Test::More;
+use Time::HiRes ();
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PageRuntime;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Prompt;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+use Developer::Dashboard::WebSocket;
+
+my $JSON = JSON::PP->new->allow_nonref;
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+
+sub _write {
+    my ( $path, $content ) = @_;
+    open my $fh, '>', $path or die "write $path: $!";
+    print {$fh} $content;
+    close $fh;
+}
+
+my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+$auth->add_user( username => 'ws-helper', password => 'ws-helper-password', role => 'helper' );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $session  = $sessions->create( username => 'ws-helper', role => 'helper', remote_addr => '127.0.0.1' );
+my $cookie   = 'dashboard_session=' . $session->{session_id};
+
+my $pages = Developer::Dashboard::PageStore->new( paths => $paths );
+my $app   = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $pages,
+    prompt   => Developer::Dashboard::Prompt->new(
+        paths      => $paths,
+        indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+    ),
+    runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+    sessions => $sessions,
+);
+
+my $response = $app->handle(
+    path => '/js/websocket.js', query => '', remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1:7890' } );
+my ( $rstatus, undef, $rbody ) = $response ? @$response : ();
+my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
+ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
+
+# The dashboard reflection: the page carries a state element
+# in its indicators area and wires the bridge state into it.
+my $page_response = $app->handle(
+    path => '/', query => '', remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1:7890' } );
+my ( $pstatus, undef, $pbody ) = $page_response ? @$page_response : ();
+my $page = ( $pstatus // 0 ) == 200 ? ( $pbody // '' ) : '';
+ok( $page =~ /id="status-ws-state"/, 'dashboard: the indicators area carries a connection state element' );
+ok( $page =~ /D2WS\.onstate/, 'dashboard: the page wires the bridge connection state into the indicators area' );
+ok( $page =~ /status-ws-state/ && $page =~ /stale/,
+    'dashboard: the page distinguishes the stale state in that element' );
+
+SKIP: {
+    skip 'the library was not served, so the driver cannot run', 4 if !$served;
+    skip 'node is not available on this machine', 4 if !command_in_path('node');
+
+    my $dir = tempdir( CLEANUP => 1 );
+    _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
+    my $port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 300 );
+    $server->start;
+    my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-liveness-driver.js' );
+    my $libfile = File::Spec->catfile( $dir, 'websocket.js' );
+    my ($out) = capture {
+        system( 'timeout', '150', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie );
+    };
+    $server->stop;
+
+    my %obs;
+    for my $line ( split /\n/, $out // '' ) {
+        next if $line !~ /^OBS (\S+) (\{.*\})$/;
+        my $obj = eval { $JSON->decode($2) };
+        $obs{$1} = $obj if $obj;
+    }
+    my $pa = $obs{phaseA} || {};
+    ok( $pa->{openSeen}, 'liveness: a heartbeat-only connection reports itself open' );
+    ok( !$pa->{staleSeen}, 'liveness: heartbeat traffic alone never marks the connection stale' );
+    my $pb = $obs{phaseB} || {};
+    ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
+        'stale: 45 seconds of silence marks the connection stale' );
+    ok( $pb->{recovered}, 'stale: the next frame after the stale mark clears it' );
+    my $pc = $obs{phaseC} || {};
+    ok( !$pc->{heartbeatDelivered} && $pc->{liveAfterHeartbeat},
+        'liveness identity: a heartbeat envelope is consumed as a beat only - not delivered, and the subscription stays live' );
+    ok( $pc->{refusalDelivered} && $pc->{notLiveAfterRefusal},
+        'liveness identity: a refusal envelope is delivered to its handler and marks the subscription not-live' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+websocket-js-liveness - item 87 acceptance pins, client half: the stale threshold and dashboard reflection
+
+=head1 PURPOSE
+
+Pin the library's stale marking (onstate after 45 seconds
+of silence, cleared by the next frame) and the dashboard
+page's reflection of connected versus stale in a dedicated
+indicators element.
+
+=head1 WHY IT EXISTS
+
+The heartbeat floor makes silence meaningful only if the
+client marks it and the page shows it; otherwise a healthy
+dashboard and a dead connection still look the same.
+
+=head1 WHEN TO USE
+
+Run when the bridge state handling, the liveness threshold
+or the indicators wiring changes.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1069-websocket-js-liveness.t
+
+=head1 WHAT USES IT
+
+The item 87 TDD branch and the AMD64 proof over it. The
+wire half is pinned in t/1068.
+
+=head1 EXAMPLES
+
+The driver sees open and never stale over heartbeat-only
+traffic, stale land between 43 and 52 seconds over a silent
+transport, and the mark clear when a frame arrives.
+
+=head1 EXPECTED STATE
+
+Red at the item 85 head on the stale and page assertions,
+the open control passing; green whole on the implemented
+head. The driver block skips, naming node, on a machine
+with no node binary.
+
+=cut

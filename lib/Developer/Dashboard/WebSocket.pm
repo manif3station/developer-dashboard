@@ -231,14 +231,39 @@ sub _subscription_form {
     return $form;
 }
 
-# _send_refusal($state, $client, $message)
+# _envelope_form($producer)
+# The identity a producer's frames travel under (item 87): the
+# canonical subscription spelling of the producer's identity.
+# Where the subscription's name is the command itself, that is
+# the short form (ws:cmd@<dotted>) - the two spellings of that
+# identity are one subscription, and the short form is its
+# canonical name. Every other identity travels under its
+# registry string, which is the explicit spelling its
+# subscribers used.
+# Input: producer record.
+# Output: the identity string for the envelope.
+sub _envelope_form {
+    my ($producer) = @_;
+    return _subscription_form($producer) if $producer->{kind} ne 'cmd';
+    return _subscription_form($producer) if $producer->{internal_status};
+    return _subscription_form($producer)
+      if defined $producer->{name}
+      && defined $producer->{command}
+      && $producer->{name} eq $producer->{command};
+    return $producer->{identity};
+}
+
+# _send_refusal($state, $client, $identity, $message)
 # Queues one named send refusal to the sending connection and
-# flushes it; the connection always stays open.
-# Input: serving state, client record, refusal text.
+# flushes it, enveloped under the identity it answers (item 87)
+# so the client delivers it to that subscription alone; the
+# connection always stays open.
+# Input: serving state, client record, subscription string form,
+#        refusal text.
 # Output: nothing.
 sub _send_refusal {
-    my ( $state, $client, $message ) = @_;
-    _queue_text( $client, $message );
+    my ( $state, $client, $identity, $message ) = @_;
+    _queue_envelope( $client, $identity, $message );
     _flush_client( $state, $client );
     return;
 }
@@ -270,22 +295,41 @@ sub _send_refusal {
 # Output: nothing.
 sub _handle_send {
     my ( $cfg, $state, $client, $rest ) = @_;
+    if ( $rest !~ /\S/ ) {
+        # A send frame with no identity token at all cannot be
+        # parsed as a send: there is no identity to answer for,
+        # so it belongs to the protocol-error class - one bare
+        # connection-level frame, never an enveloped refusal
+        # (an envelope needs an identity to name).
+        _queue_text( $client,
+            "Protocol error: invalid frame - a send frame must name an identity" );
+        _flush_client( $state, $client );
+        return;
+    }
     my ( $identity, $form, $payload );
     for my $held ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$held} or next;
-        my $candidate = _subscription_form($producer);
-        my $rest_payload;
-        if ( $rest eq $candidate ) {
-            $rest_payload = '';
+        # The send names the identity in the grammar the client
+        # used: either canonical spelling of the identity - the
+        # short subscription form or the registry string (the
+        # explicit spelling) - names the same subscription.
+        my @candidates = ( _subscription_form($producer) );
+        push @candidates, $producer->{identity}
+          if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
+        for my $candidate (@candidates) {
+            my $rest_payload;
+            if ( $rest eq $candidate ) {
+                $rest_payload = '';
+            }
+            elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
+                $rest_payload = substr( $rest, length($candidate) + 1 );
+            }
+            else {
+                next;
+            }
+            next if defined $form && length($candidate) <= length($form);
+            ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
         }
-        elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
-            $rest_payload = substr( $rest, length($candidate) + 1 );
-        }
-        else {
-            next;
-        }
-        next if defined $form && length($candidate) <= length($form);
-        ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
     }
     if ( !defined $identity ) {
         my ($token) = split /\s+/, $rest, 2;
@@ -299,30 +343,30 @@ sub _handle_send {
             # true one there, since the command could never have
             # taken input at all.
             if ( $cfg->{windows} && $parsed->{kind} eq 'cmd' ) {
-                _send_refusal( $state, $client,
+                _send_refusal( $state, $client, $token,
                     'Send refused: command input is not available on this platform (Windows)' );
                 return;
             }
-            _send_refusal( $state, $client,
+            _send_refusal( $state, $client, $token,
                 "Send refused: the command for '$token' has ended" );
             return;
         }
-        _send_refusal( $state, $client,
+        _send_refusal( $state, $client, $token,
             "Send refused: this connection does not hold a subscription to '$token'" );
         return;
     }
     my $producer = $state->{producers}{$identity};
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
-        _send_refusal( $state, $client, "Send refused: '$form' takes no input" );
+        _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
     }
     if ( $cfg->{windows} ) {
-        _send_refusal( $state, $client,
+        _send_refusal( $state, $client, $form,
             'Send refused: command input is not available on this platform (Windows)' );
         return;
     }
     if ( !$producer->{pid} || $producer->{terminating_at} ) {
-        _send_refusal( $state, $client,
+        _send_refusal( $state, $client, $form,
             "Send refused: the command for '$form' has ended" );
         return;
     }
@@ -330,7 +374,7 @@ sub _handle_send {
     if ( length($bytes) > INPUT_QUEUE_MAX
         || length( $producer->{in_queue} // '' ) + length($bytes) > INPUT_QUEUE_MAX )
     {
-        _send_refusal( $state, $client,
+        _send_refusal( $state, $client, $form,
             "Send refused: the input queue for '$form' is full" );
         return;
     }
@@ -565,6 +609,7 @@ sub _serve_loop {
         _flush_pending($state);
         _tick_producers( $cfg, $state, $collectors );
         _reap_idle( $cfg, $state );
+        _tick_liveness($state);
         if ( $state->{dirty} ) {
             _publish_registry( $cfg, $state );
             $state->{dirty} = 0;
@@ -626,6 +671,8 @@ sub _accept_clients {
             frag_data   => '',
             subs        => {},
             ended_subs  => {},
+            last_sent_at => time(),
+            liveness_seq => 0,
         };
     }
     return;
@@ -964,12 +1011,38 @@ sub _queue_frame {
 }
 
 # _queue_text($client, $text)
-# Queues one text frame.
+# Queues one text frame. Every queued frame stamps the client's
+# last-sent time: the liveness tick measures the connection's
+# silence from it, so any traffic at all holds the heartbeat off.
 # Input: client record and payload text.
 # Output: nothing.
 sub _queue_text {
     my ( $client, $text ) = @_;
+    $client->{last_sent_at} = time();
     _queue_frame( $client, 1, $text );
+    return;
+}
+
+# _envelope($identity, $payload)
+# The one wire shape (item 87): a JSON object carrying the
+# subscription identity a frame belongs to and its payload, the
+# payload keeping its nature - a text line stays a string, a JSON
+# snapshot stays a JSON value, never double-encoded as text. A
+# client routes on the identity alone.
+# Input: subscription string form and the payload value.
+# Output: the envelope as JSON text.
+sub _envelope {
+    my ( $identity, $payload ) = @_;
+    return json_encode( { identity => $identity, payload => $payload } );
+}
+
+# _queue_envelope($client, $identity, $payload)
+# Queues one enveloped frame to one client.
+# Input: client record, subscription string form, payload value.
+# Output: nothing.
+sub _queue_envelope {
+    my ( $client, $identity, $payload ) = @_;
+    _queue_text( $client, _envelope( $identity, $payload ) );
     return;
 }
 
@@ -1016,6 +1089,34 @@ sub _flush_pending {
     my ($state) = @_;
     for my $client ( values %{ $state->{clients} } ) {
         _flush_client( $state, $client ) if length $client->{out};
+    }
+    return;
+}
+
+# _tick_liveness($state)
+# The connection heartbeat (item 87): a connection that has had
+# no frame queued to it for 15 seconds receives one liveness
+# envelope under the reserved ws:liveness identity, its payload
+# an object carrying a per-connection rising sequence number.
+# Any other traffic resets the clock (every queue stamps
+# last_sent_at), so a busy connection never sees a beat, and the
+# reserved identity is never a subscription - it sits outside
+# the subscription grammar, so no client can subscribe to it.
+# A client can therefore treat 45 seconds of total silence as a
+# stale connection. Only established connections are beaten on:
+# a socket still in its handshake phase is not in the frame
+# protocol yet.
+# Input: serving state.
+# Output: nothing.
+sub _tick_liveness {
+    my ($state) = @_;
+    my $now = time();
+    for my $client ( values %{ $state->{clients} } ) {
+        next if $client->{phase} ne 'open';
+        next if $now - ( $client->{last_sent_at} // $now ) < 15;
+        _queue_envelope( $client, 'ws:liveness',
+            { seq => ++$client->{liveness_seq} } );
+        _flush_client( $state, $client );
     }
     return;
 }
@@ -1116,7 +1217,7 @@ sub _route_subscription {
             delete $client->{subs}{$identity};
         }
         else {
-            _queue_text( $client,
+            _queue_envelope( $client, $target,
                 "Subscription refused: this connection is not subscribed to '$target'" );
             _flush_client( $state, $client );
         }
@@ -1124,7 +1225,25 @@ sub _route_subscription {
     }
     my ( $parsed, $refusal ) = _parse_subscription($raw);
     if ( !$parsed ) {
-        _queue_text( $client, $refusal );
+        # Two failure shapes (item 87). A frame that does not open
+        # with the ws: scheme is not a subscription attempt at all:
+        # it draws the one bare connection-level protocol error. A
+        # subscription-shaped frame that fails the grammar names
+        # an identity, so its refusal travels in an envelope under
+        # the identity it answers - the frame's own string, minus
+        # any arguments part it carried.
+        if ( $raw !~ /\Aws:/ ) {
+            my ($token) = split /\s+/, $raw;
+            _queue_text( $client,
+                "Protocol error: invalid frame - '"
+                  . ( defined $token ? $token : '' )
+                  . "' is not a supported operation" );
+        }
+        else {
+            my $attempted = $raw;
+            $attempted =~ s/\?.*\z//s;
+            _queue_envelope( $client, $attempted, $refusal );
+        }
         _flush_client( $state, $client );
         return;
     }
@@ -1136,7 +1255,7 @@ sub _route_subscription {
             remote_addr => $client->{peer},
         );
         if ( !$session ) {
-            _queue_text( $client,
+            _queue_envelope( $client, $raw,
                 'Subscription refused: the helper login is required before this subscription is accepted' );
             _flush_client( $state, $client );
             return;
@@ -1148,7 +1267,7 @@ sub _route_subscription {
         if ( $parsed->{kind} eq 'collector' ) {
             my $job = eval { $collectors->read_job( $parsed->{name} ) };
             if ( !$job ) {
-                _queue_text( $client, "Subscription refused: unknown collector '$parsed->{name}'" );
+                _queue_envelope( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
                 _flush_client( $state, $client );
                 return;
             }
@@ -1163,7 +1282,7 @@ sub _route_subscription {
         else {
             my ( $created, $error ) = _new_command_producer( $cfg, $parsed, $dispatcher );
             if ( !$created ) {
-                _queue_text( $client, $error );
+                _queue_envelope( $client, $raw, $error );
                 _flush_client( $state, $client );
                 return;
             }
@@ -1188,7 +1307,8 @@ sub _route_subscription {
     delete $client->{ended_subs}{$identity};
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_text( $client, $_ ) for @{ $producer->{recent} };
+        _queue_envelope( $client, _envelope_form($producer), $_ )
+          for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
     if ( $producer->{kind} eq 'collectors' ) {
@@ -1196,14 +1316,16 @@ sub _route_subscription {
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
             _stamp_output( $producer, json_encode($payload) );
-            _queue_text( $client, json_encode($payload) );
+            _queue_envelope( $client, _envelope_form($producer), $payload );
             _flush_client( $state, $client );
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
-        my $snapshot = _status_snapshot( $cfg, $state );
-        _stamp_output( $producer, $snapshot );
-        _queue_text( $client, $snapshot );
+        my $values = _status_snapshot_values( $cfg, $state );
+        _stamp_output( $producer,
+            join( "\n", map { json_encode_with_options($_) } @$values ) );
+        _queue_envelope( $client, _envelope_form($producer), $_ )
+          for @$values;
         _flush_client( $state, $client );
     }
     return;
@@ -1278,9 +1400,11 @@ sub _owner_label {
 }
 
 # _tick_status($cfg, $state, $producer)
-# One status producer pass: a fresh snapshot every 2 seconds,
-# broadcast to every subscriber as one frame of newline-joined
-# JSON lines (the summary line, then one row per live identity).
+# One status producer pass: a fresh snapshot every 2 seconds.
+# Each snapshot value (the summary, then one row per live
+# identity) travels as its own enveloped frame (item 87); the
+# producer's output stamp keeps the snapshot's joined text form,
+# exactly as the pre-envelope wire carried it.
 # Input: configuration, serving state, producer record.
 # Output: nothing.
 sub _tick_status {
@@ -1288,21 +1412,22 @@ sub _tick_status {
     my $now = time();
     return if $now - $producer->{last_snapshot_at} < 2;
     $producer->{last_snapshot_at} = $now;
-    my $snapshot = _status_snapshot( $cfg, $state );
-    _broadcast( $state, $producer, $snapshot, 1 );
+    my $values = _status_snapshot_values( $cfg, $state );
+    _stamp_output( $producer, join( "\n", map { json_encode_with_options($_) } @$values ) );
+    _broadcast( $state, $producer, $_ ) for @$values;
     return;
 }
 
-# _status_snapshot($cfg, $state)
-# Assembles one status snapshot: the server summary object (its
-# uptime, the live subscription count, the total receivers, and
-# the hosting process's CPU and memory figures), then one row
-# per live subscription identity, including the status identity's
-# own row. Figures are measured, never invented; a figure the
-# platform cannot give reads null.
+# _status_snapshot_values($cfg, $state)
+# Assembles one status snapshot as its values: the server summary
+# object (its uptime, the live subscription count, the total
+# receivers, and the hosting process's CPU and memory figures),
+# then one row per live subscription identity, including the
+# status identity's own row. Figures are measured, never invented;
+# a figure the platform cannot give reads null.
 # Input: configuration and serving state.
-# Output: the snapshot as newline-joined JSON lines.
-sub _status_snapshot {
+# Output: array reference of hash references.
+sub _status_snapshot_values {
     my ( $cfg, $state ) = @_;
     my $now = time();
     my $total_receivers = 0;
@@ -1316,14 +1441,22 @@ sub _status_snapshot {
         server_cpu_percent    => $server_cpu,
         server_memory_percent => $server_mem,
     };
-    # Each line is one compact JSON value (the option encoder with
-    # pretty off): the stream is line-delimited by design, so a
-    # snapshot's lines must never themselves span lines.
-    my @lines = ( json_encode_with_options($summary) );
+    my @values = ($summary);
     for my $identity ( sort keys %{ $state->{producers} } ) {
-        push @lines, json_encode_with_options( _status_row( $cfg, $state, $state->{producers}{$identity}, $now ) );
+        push @values, _status_row( $cfg, $state, $state->{producers}{$identity}, $now );
     }
-    return join "\n", @lines;
+    return \@values;
+}
+
+# _status_snapshot($cfg, $state)
+# The snapshot in its joined text form, kept for the status
+# producer's output stamp (see _tick_status).
+# Input: configuration and serving state.
+# Output: the snapshot as newline-joined JSON lines.
+sub _status_snapshot {
+    my ( $cfg, $state ) = @_;
+    my $values = _status_snapshot_values( $cfg, $state );
+    return join "\n", map { json_encode_with_options($_) } @$values;
 }
 
 # _status_row($cfg, $state, $producer, $now)
@@ -1834,17 +1967,23 @@ sub _poll_tail {
     return @lines;
 }
 
-# _broadcast($state, $producer, $line)
-# Sends one line as a text frame to every subscriber of a producer,
-# flushing each. A subscriber whose out-buffer has overflowed is
-# dropped.
-# Input: serving state, producer record, line text.
+# _broadcast($state, $producer, $payload)
+# Sends one payload to every subscriber of a producer, flushing
+# each, inside the item 87 envelope naming the producer's
+# subscription form. The payload keeps its nature (a text line
+# stays a string, a JSON snapshot stays a value). The output stamp
+# is taken from the payload's own text form BEFORE the wrap, so
+# the status rows keep carrying the raw line. A subscriber whose
+# out-buffer has overflowed is dropped.
+# Input: serving state, producer record, payload value.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $line, $own_output ) = @_;
-    _stamp_output( $producer, $line ) if $own_output;
+    my ( $state, $producer, $payload, $own_output ) = @_;
+    _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
+      if $own_output;
+    my $wire = _envelope( _envelope_form($producer), $payload );
     for my $client ( values %{ $producer->{subscribers} } ) {
-        _queue_text( $client, $line );
+        _queue_text( $client, $wire );
         _flush_client( $state, $client );
     }
     return;
@@ -1913,13 +2052,13 @@ sub _tick_collectors {
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
         $producer->{last_rows} = $rows;
-        _broadcast( $state, $producer, json_encode($payload), 1 );
+        _broadcast( $state, $producer, $payload, 1 );
         return;
     }
     for my $name (@names_now) {
         next if $rows->{$name} eq $producer->{last_rows}{$name};
         $producer->{last_rows}{$name} = $rows->{$name};
-        _broadcast( $state, $producer, $rows->{$name}, 1 );
+        _broadcast( $state, $producer, $payload->{hash}{$name}, 1 );
     }
     return;
 }

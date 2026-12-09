@@ -202,16 +202,16 @@ SKIP: {
           && !$st->{statusSawCollectorsSnapshot},
         'the status command routes through the library to its own handlers, snapshot split and identities apart' )
       or diag 'status phase: ' . join( ', ', map { "$_=$st->{$_}" } sort keys %$st );
-    my $rf = $obs{refusal_broadcast} // {};
-    ok( $rf->{a} && $rf->{b} && $rf->{s} && $rf->{cmd},
-        'a refused subscription is delivered to every live handler' )
+    my $rf = $obs{refusal_attributed} // {};
+    ok( !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd},
+        'a refused subscription is delivered only to the handler of the identity it answers' )
       or diag 'refusal phase: ' . join( ', ', map { "$_=$rf->{$_}" } sort keys %$rf );
-    my $uj = $obs{unknown_json_to_both} // {};
-    ok( $uj->{statusGot} && $uj->{collectorsGot} && !$uj->{cmdGot},
-        'a JSON frame matching no routed shape reaches both JSON identities and not the producing command' )
-      or diag 'unknown-json phase: ' . join( ', ', map { "$_=$uj->{$_}" } sort keys %$uj );
-    ok( ( $obs{send_verb_refused_today}{newRefusalAtA} // 0 ) == 1,
-        'D2WS.send emits its frame; at this head the server refuses it and the refusal broadcasts' );
+    my $uj = $obs{plain_json_routed_by_identity} // {};
+    ok( !$uj->{statusGot} && !$uj->{collectorsGot} && $uj->{cmdGot},
+        'a JSON frame is routed by its envelope identity alone, to the producing command and nowhere else' )
+      or diag 'plain-json phase: ' . join( ', ', map { "$_=$uj->{$_}" } sort keys %$uj );
+    ok( ( $obs{send_refusal_attributed}{newRefusalAtA} // 0 ) == 1,
+        'D2WS.send emits its frame; the no-input refusal answers on the sending identity alone' );
     my $ep = $obs{default_endpoint} // {};
     ok( ( $ep->{httpsUrl} // '' ) eq 'wss://dash.example:7531'
           && ( $ep->{fallbackUrl} // '' ) eq 'ws://127.0.0.1:7599'
@@ -247,8 +247,8 @@ SKIP: {
     ok( ( $obs{row_shape_routed}{rowPushes} // 0 ) >= 1,
         'a live indicator transition pushes a prog/status row frame through the library to the collectors handlers' );
     my $ha = $obs{hostile_arms} // {};
-    ok( $ha->{seamRaw} && !$ha->{closeThrew} && !$ha->{errorThrew},
-        'the hostile arms: a non-string message is stringified and routed, and a throwing socket close escapes neither close nor the error handler' )
+    ok( !$ha->{seamDelivered} && !$ha->{closeThrew} && !$ha->{errorThrew},
+        'the hostile arms: a non-string message is stringified, matches no envelope and is delivered nowhere, and a throwing socket close escapes neither close nor the error handler' )
       or diag 'hostile phase: ' . join( ', ', map { "$_=$ha->{$_}" } sort keys %$ha );
 }
 
@@ -277,8 +277,8 @@ later phases carry the coverage
 scenarios Ryan ruled on 9 Dec 2026 after the first V8 coverage
 account of the library (82.2 percent of its lines, five functions
 never entered): the status command routed through the library,
-the unknown-JSON fallthrough, refusal broadcast, D2WS.send as the
-server treats it at this head, default endpoint derivation,
+the plain-JSON routing, refusal attribution, D2WS.send and its
+attributed refusal, default endpoint derivation,
 close and unsubscribeAll, the error path, handler isolation, the
 verb arms, and the no-window bootstrap - bringing the measured
 line coverage of share/public/js/websocket.js to 100 percent of

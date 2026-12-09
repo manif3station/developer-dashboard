@@ -160,6 +160,20 @@ sub conn {
     return $sock;
 }
 
+# Item 87 re-pin: producer frames travel inside the frame
+# envelope, so matchers see the envelope's payload; a frame that
+# is not an envelope (a refusal) is seen as itself.
+use JSON::PP ();
+my $JSON = JSON::PP->new->allow_nonref;
+sub unwrapped {
+    my ($frame) = @_;
+    my $env = eval { $JSON->decode( $frame // '' ) };
+    return ( $env && ref $env eq 'HASH' && exists $env->{identity}
+          && defined $env->{payload} && !ref $env->{payload} )
+      ? $env->{payload}
+      : $frame;
+}
+
 sub drain_matching {
     my ( $sock, $seconds, $wanted ) = @_;
     my @hits;
@@ -167,7 +181,8 @@ sub drain_matching {
     while ( time() < $deadline ) {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
         next if !defined $opcode || $opcode != 1;
-        push @hits, $payload if $wanted->($payload);
+        my $effective = unwrapped($payload);
+        push @hits, $effective if $wanted->($effective);
     }
     return \@hits;
 }
@@ -183,7 +198,7 @@ sub refusal_with {
     my $c = conn( cookie => $COOKIE );
     Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
     Local::WebSocketProbe::ws_send_text( $c, $ECHO_B );
-    my @args = Local::WebSocketProbe::ws_collect_text( $c, 8 );
+    my @args = map { unwrapped($_) } Local::WebSocketProbe::ws_collect_text( $c, 8 );
     ok( ( grep { /^args:\s*$/m } @args ), 'setup: the plain echo producer is streaming' );
     ok( ( grep { /^args: x=1$/m } @args ), 'setup: the args echo producer is streaming' );
 
@@ -259,7 +274,7 @@ sub refusal_with {
     my $c = conn( cookie => $COOKIE );
     Local::WebSocketProbe::ws_send_text( $c, 'ws:collector:indrun' );
     Local::WebSocketProbe::ws_send_text( $c, $SHORT );
-    my @lived = Local::WebSocketProbe::ws_collect_text( $c, 8 );
+    my @lived = map { unwrapped($_) } Local::WebSocketProbe::ws_collect_text( $c, 8 );
     ok( ( grep { /short lived/ } @lived ), 'I6 setup: the short command streamed its line' );
     my $ended = 0;
     for my $try ( 1 .. 10 ) {

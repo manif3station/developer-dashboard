@@ -131,13 +131,28 @@ sub conn {
     return $sock;
 }
 
+# Item 87 re-pin: producer frames travel inside the frame
+# envelope, so the tick matchers read the envelope's payload,
+# and only there - a bare tick frame maps to the sentinel.
+use JSON::PP ();
+my $JSON = JSON::PP->new->allow_nonref;
+sub unwrapped {
+    my ($frame) = @_;
+    my $env = eval { $JSON->decode( $frame // '' ) };
+    return ( $env && ref $env eq 'HASH' && exists $env->{identity}
+          && defined $env->{payload} && !ref $env->{payload} )
+      ? $env->{payload}
+      : '__NOT_AN_ENVELOPE__';
+}
+
 sub await_tick {
     my ( $sock, $seconds ) = @_;
     my $deadline = time() + $seconds;
     while ( time() < $deadline ) {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
         next if !defined $opcode || $opcode != 1 || !defined $payload;
-        if ( $payload =~ /tree tick parent=(\d+) child=(\d+)/ ) {
+        my $text = unwrapped($payload);
+        if ( $text =~ /tree tick parent=(\d+) child=(\d+)/ ) {
             push @known_pids, $1, $2;
             return ( $1 + 0, $2 + 0 );
         }
@@ -152,7 +167,7 @@ sub drain {
     while ( time() < $deadline ) {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
         next if !defined $opcode || $opcode != 1;
-        $frames++ if defined $payload && $payload =~ /tree tick/;
+        $frames++ if defined $payload && unwrapped($payload) =~ /tree tick/;
     }
     return $frames;
 }

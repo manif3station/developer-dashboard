@@ -23,6 +23,37 @@ use Developer::Dashboard::IndicatorStore;
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
+use JSON::PP ();
+my $JSON = JSON::PP->new->allow_nonref;
+
+# The two parts of a frame envelope, or the sentinel pair.
+sub envelope_parts {
+    my ($frame) = @_;
+    my $env = eval { $JSON->decode( $frame // '' ) };
+    return ( undef, '__NOT_AN_ENVELOPE__' )
+      if !$env || ref $env ne 'HASH' || !exists $env->{identity};
+    return ( $env->{identity},
+        defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
+}
+
+# Item 87 re-pin helper: the payloads of the envelopes for one
+# identity, in arrival order. A frame that is not an envelope for
+# that identity becomes the sentinel string, so shape assertions
+# fail on it by name.
+sub payloads_of {
+    my ( $identity, @frames ) = @_;
+    my @out;
+    for my $frame (@frames) {
+        my $env = eval { $JSON->decode($frame) };
+        push @out,
+          ( $env && ref $env eq 'HASH' && ( $env->{identity} // '' ) eq $identity
+              && defined $env->{payload} && !ref $env->{payload} )
+          ? $env->{payload}
+          : '__NOT_AN_ENVELOPE__';
+    }
+    return @out;
+}
+
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -108,26 +139,29 @@ sub _subscribe_on {
     ok( $started, 'the loopback server starts for the part B gate checks' );
 
     SKIP: {
-        skip 'loopback server did not start', 5 if !$started;
+        skip 'loopback server did not start', 6 if !$started;
 
         my $anon = _subscribe_on( $port, $CMD, 0 );
         my ( undef, $refusal ) = Local::WebSocketProbe::ws_recv_frame( $anon, 5 );
-        like( $refusal // '', qr/refus/i,
+        my ( $anon_identity, $anon_cause ) = envelope_parts($refusal);
+        is( $anon_identity // '', $CMD,
+            'loopback: the gate refusal envelope names the identity it answers' );
+        like( $anon_cause, qr/refus/i,
             'loopback: a command subscription without a session is refused' );
-        like( $refusal // '', qr/login|helper|session/i,
+        like( $anon_cause, qr/login|helper|session/i,
             'loopback: the refusal names the helper login as the cause' );
         is( $server->producer_count($CMD), 0,
             'loopback: no producer starts for the refused command subscription' );
         close $anon;
 
         my $logged = _subscribe_on( $port, 'ws:cmd:demo:wsfixture.lines?beta', 1 );
-        my @lines = Local::WebSocketProbe::ws_collect_text( $logged, 2 );
+        my @lines = payloads_of( 'ws:cmd:demo:wsfixture.lines?beta', Local::WebSocketProbe::ws_collect_text( $logged, 2 ) );
         ok( ( grep { $_ eq 'args: beta' } @lines ),
             'loopback: a command subscription with a valid session runs' );
         close $logged;
 
         my $coll = _subscribe_on( $port, 'ws:collector:ws.demo', 0 );
-        my @ticks = Local::WebSocketProbe::ws_collect_text( $coll, 2 );
+        my @ticks = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $coll, 2 ) );
         ok( ( grep { /^tick \d+$/ } @ticks ),
             'loopback: a collector subscription without a session still streams (its shape is unchanged)' );
         close $coll;
@@ -145,16 +179,19 @@ sub _subscribe_on {
     ok( $started, 'the wide-bind server starts for the part B gate checks' );
 
     SKIP: {
-        skip 'wide server did not start', 2 if !$started;
+        skip 'wide server did not start', 3 if !$started;
 
         my $anon = _subscribe_on( $wide_port, 'ws:cmd:demo:wsfixture.lines?gamma', 0 );
         my ( undef, $refusal ) = Local::WebSocketProbe::ws_recv_frame( $anon, 5 );
-        like( $refusal // '', qr/login|helper|session/i,
+        my ( $wide_identity, $wide_cause ) = envelope_parts($refusal);
+        is( $wide_identity // '', 'ws:cmd:demo:wsfixture.lines?gamma',
+            'wide bind: the gate refusal envelope names the identity it answers' );
+        like( $wide_cause, qr/login|helper|session/i,
             'wide bind: a command subscription without a session is refused, naming the login' );
         close $anon;
 
         my $logged = _subscribe_on( $wide_port, 'ws:cmd:demo:wsfixture.lines?delta', 1 );
-        my @lines = Local::WebSocketProbe::ws_collect_text( $logged, 2 );
+        my @lines = payloads_of( 'ws:cmd:demo:wsfixture.lines?delta', Local::WebSocketProbe::ws_collect_text( $logged, 2 ) );
         ok( ( grep { $_ eq 'args: delta' } @lines ),
             'wide bind: a command subscription with a valid session runs' );
         close $logged;

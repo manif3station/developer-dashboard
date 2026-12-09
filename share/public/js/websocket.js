@@ -20,22 +20,29 @@
 // where raw is the frame text and json is the parsed JSON value
 // when the frame parses as JSON, otherwise null.
 //
-// Routing: the server's streams carry no identity tag, so JSON
-// frames are routed by their shape (the all-collectors snapshot
-// and its row pushes to the ws:collectors handlers, the status
-// command's summary and rows to its handlers) and text frames go
-// to the handlers of the live text-stream identities (collector
-// and command streams). A page holding one text subscription -
-// the normal case - therefore routes exactly; a page holding
-// several text streams sees their lines together and tells them
-// apart by their content, as the streams themselves carry it.
-// Refusal frames are delivered to every live handler, so a
-// refused action is visible wherever the page listens.
+// Routing: every frame the server sends on a subscription
+// travels in a JSON envelope carrying the subscription's
+// identity and its payload, the payload keeping its nature (a
+// text line stays a string, a JSON snapshot stays a value). The
+// library routes on the envelope identity alone and delivers
+// the payload unwrapped, so each handler hears only its own
+// subscription. A refusal travels in an envelope naming the
+// identity it answers: it is delivered to that subscription's
+// handlers (with the envelope itself as the frame's json, so the
+// caller can see which identity was refused) and marks the
+// subscription not-live, so a reconnect does not re-send it.
+// The one frame that is not an envelope is the connection-level
+// protocol error, which answers to no identity and is delivered
+// nowhere. The server also sends a liveness envelope under the
+// reserved ws:liveness identity when a connection has been
+// quiet for 15 seconds; any frame at all resets this library's
+// clock, and 45 seconds of silence marks the connection stale
+// through onstate until the next frame clears it.
 (function (global) {
   'use strict';
 
-  var STATUS_IDENTITY = 'ws:cmd@d2.ws.status';
-  var COLLECTORS_IDENTITY = 'ws:collectors';
+  var LIVENESS_IDENTITY = 'ws:liveness';
+  var STALE_AFTER_MS = 45000;
 
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
@@ -45,6 +52,20 @@
   var reconnectTimer = null;
   var connectOptions = {};
   var hasConnected = false;
+  var lastFrameAt = 0;
+  var stale = false;
+  var staleTimer = null;
+
+  // The stale clock needs an interval timer. A browser window
+  // always has one; a harness window may not, so fall back to
+  // the ambient global timer when the window lacks its own -
+  // and if neither exists the clock simply never starts.
+  var setIntervalFn = typeof global.setInterval === 'function'
+    ? global.setInterval
+    : (typeof setInterval === 'function' ? setInterval : null);
+  var clearIntervalFn = typeof global.clearInterval === 'function'
+    ? global.clearInterval
+    : (typeof clearInterval === 'function' ? clearInterval : null);
 
   function scheme() {
     return global.location && global.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -71,46 +92,61 @@
     });
   }
 
-  function routeLine(line) {
-    var json = null;
-    try { json = JSON.parse(line); } catch (err) { json = null; }
-    var frame = { raw: line, json: json };
-    if (json && typeof json === 'object') {
-      if (Array.isArray(json.array) && json.hash) { deliver(COLLECTORS_IDENTITY, frame); return; }
-      if (typeof json.prog === 'string' && typeof json.status === 'string') { deliver(COLLECTORS_IDENTITY, frame); return; }
-      if (typeof json.identity === 'string' || typeof json.server_uptime_seconds === 'number') { deliver(STATUS_IDENTITY, frame); return; }
-      deliver(COLLECTORS_IDENTITY, frame);
-      deliver(STATUS_IDENTITY, frame);
-      return;
+  function noteFrame() {
+    lastFrameAt = Date.now();
+    if (stale) {
+      stale = false;
+      fireState('open');
     }
-    if (/refused/i.test(line)) {
-      Object.keys(subscriptions).forEach(function (identity) { deliver(identity, frame); });
-      return;
+  }
+
+  function checkStale() {
+    if (!socket || socket.readyState !== 1 || stale || !lastFrameAt) return;
+    if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
+      stale = true;
+      fireState('stale');
     }
-    Object.keys(subscriptions).forEach(function (identity) {
-      if (identity === COLLECTORS_IDENTITY || identity === STATUS_IDENTITY) return;
-      deliver(identity, frame);
-    });
+  }
+
+  function deliverRefusal(identity, frame) {
+    deliver(identity, frame);
+    var sub = subscriptions[identity];
+    if (sub) sub.live = false;
   }
 
   function route(data) {
     var raw = typeof data === 'string' ? data : String(data);
-    // A frame is the unit: most frames are one value (a text line
-    // or one JSON document, possibly pretty-printed across
-    // lines), so route the frame whole first. The status
-    // command's snapshot is the one multi-value frame - newline-
-    // joined compact JSON lines - and it is routed line by line
-    // when the whole frame does not parse as one JSON document.
-    var json = null;
-    try { json = JSON.parse(raw); } catch (err) { json = null; }
-    if (json && typeof json === 'object') { routeLine(raw); return; }
-    if (raw.indexOf('\n') >= 0) {
-      raw.split('\n').forEach(function (line) {
-        if (line.length) routeLine(line);
+    noteFrame();
+    var env = null;
+    try { env = JSON.parse(raw); } catch (err) { env = null; }
+    if (!env || typeof env !== 'object' || typeof env.identity !== 'string'
+        || !Object.prototype.hasOwnProperty.call(env, 'payload')) {
+      // Not an envelope: the connection-level protocol error. It
+      // answers to no identity, so it is delivered nowhere; it
+      // still proved the connection alive (noteFrame above).
+      return;
+    }
+    // The liveness identity carries two payload shapes: the
+    // heartbeat (an object payload) is consumed here as a beat
+    // and nothing more, while a string payload is an answer to a
+    // subscribe attempt on the reserved identity and takes the
+    // ordinary path below, refusal handling included.
+    if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
+    var payload = env.payload;
+    if (typeof payload === 'string') {
+      if (/^(Subscription|Send) refused:/.test(payload)) {
+        deliverRefusal(env.identity, { raw: payload, json: env });
+        return;
+      }
+      var json = null;
+      try { json = JSON.parse(payload); } catch (err) { json = null; }
+      deliver(env.identity, {
+        raw: payload,
+        json: json && typeof json === 'object' ? json : null
       });
       return;
     }
-    routeLine(raw);
+    deliver(env.identity, { raw: JSON.stringify(payload), json: payload });
   }
 
   function sendRaw(text) {
@@ -124,6 +160,9 @@
     socket = ws;
     ws.onopen = function () {
       connecting = false;
+      lastFrameAt = Date.now();
+      stale = false;
+      if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
       Object.keys(subscriptions).forEach(function (identity) {
@@ -134,6 +173,8 @@
     ws.onclose = function () {
       if (socket === ws) socket = null;
       connecting = false;
+      stale = false;
+      if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
       fireState('reconnecting');
@@ -184,6 +225,8 @@
     },
     close: function () {
       closedByUser = true;
+      stale = false;
+      if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (socket) {
         var ws = socket;

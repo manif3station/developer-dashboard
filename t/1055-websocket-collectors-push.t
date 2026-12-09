@@ -155,6 +155,12 @@ sub read_until {
         push @seen, $payload;
         my $decoded = eval { $JSON->decode($payload) };
         next if !$decoded || ref($decoded) ne 'HASH';
+        # Item 87 re-pin: the snapshot and row shapes travel as the
+        # payload of the frame envelope, so they are read there, and
+        # only there - a bare shape frame is not a push.
+        next if !exists $decoded->{identity};
+        $decoded = $decoded->{payload};
+        next if !$decoded || ref($decoded) ne 'HASH';
         return ( $decoded, \@seen ) if $want->($decoded);
     }
     return ( undef, \@seen );

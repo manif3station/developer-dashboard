@@ -1,0 +1,227 @@
+// ws-liveness-driver.js - item 87 liveness driver (client
+// half). Phase A runs the served library against the real
+// server with no subscriptions: the connection must report
+// itself open and never stale while the server's heartbeat
+// floor keeps frames arriving. Phase B runs the library over
+// a silent fake transport: after 45 seconds without a frame
+// the library must mark the connection stale through onstate,
+// and a frame arriving afterwards must clear the stale mark.
+//
+// Usage: node ws-liveness-driver.js <ws-url> <library-file> <cookie>
+// Output: lines of "OBS <phase> <json>".
+
+'use strict';
+const fs = require('fs');
+
+const [, , url, libFile, cookie] = process.argv;
+const source = fs.readFileSync(libFile, 'utf8');
+
+function obs(name, value) { process.stdout.write('OBS ' + name + ' ' + JSON.stringify(value) + '\n'); }
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// The real-socket transport, in the ws-send-driver.js shape:
+// RFC 6455 over a raw socket, presenting the session cookie.
+const net = require('net');
+const crypto = require('crypto');
+class CookieWebSocket {
+  constructor(wsUrl) {
+    this.readyState = 0;
+    this._listeners = {};
+    this._buf = Buffer.alloc(0);
+    this._frag = [];
+    const m = /^ws:\/\/([^/:]+):(\d+)(\/.*)$/.exec(wsUrl);
+    if (!m) throw new Error('unsupported url ' + wsUrl);
+    const key = crypto.randomBytes(16).toString('base64');
+    this._sock = net.connect(Number(m[2]), m[1], () => {
+      const lines = [
+        'GET ' + m[3] + ' HTTP/1.1',
+        'Host: ' + m[1] + ':' + m[2],
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: ' + key,
+        'Sec-WebSocket-Version: 13',
+      ];
+      if (cookie) lines.push('Cookie: ' + cookie);
+      lines.push('', '');
+      this._sock.write(lines.join('\r\n'));
+    });
+    let handshaken = false;
+    this._sock.on('data', (chunk) => {
+      this._buf = Buffer.concat([this._buf, chunk]);
+      if (!handshaken) {
+        const idx = this._buf.indexOf('\r\n\r\n');
+        if (idx < 0) return;
+        const head = this._buf.slice(0, idx).toString('latin1');
+        if (!/^HTTP\/1\.1 101/.test(head)) { this._emit('error', new Error('handshake: ' + head.split('\r\n')[0])); return; }
+        this._buf = this._buf.slice(idx + 4);
+        handshaken = true;
+        this.readyState = 1;
+        this._emit('open', {});
+      }
+      for (;;) {
+        if (this._buf.length < 2) return;
+        const fin = (this._buf[0] & 0x80) !== 0;
+        const opcode = this._buf[0] & 0x0f;
+        let len = this._buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) { if (this._buf.length < 4) return; len = this._buf.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (this._buf.length < 10) return; len = Number(this._buf.readBigUInt64BE(2)); off = 10; }
+        if (this._buf.length < off + len) return;
+        const payload = this._buf.slice(off, off + len);
+        this._buf = this._buf.slice(off + len);
+        if (opcode === 9) { continue; }
+        if (opcode === 8) { this.readyState = 3; this._emit('close', {}); return; }
+        if (opcode === 1 || opcode === 2 || opcode === 0) {
+          this._frag.push(payload);
+          if (fin) {
+            const data = Buffer.concat(this._frag).toString('utf8');
+            this._frag = [];
+            this._emit('message', { data });
+          }
+        }
+      }
+    });
+    this._sock.on('error', (err) => this._emit('error', err));
+    this._sock.on('close', () => { if (this.readyState !== 3) { this.readyState = 3; this._emit('close', {}); } });
+  }
+  _emit(type, event) {
+    const prop = this['on' + type];
+    if (typeof prop === 'function') { try { prop.call(this, event); } catch (err) {} }
+    for (const fn of this._listeners[type] || []) { try { fn.call(this, event); } catch (err) {} }
+  }
+  addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+  removeEventListener(type, fn) {
+    const arr = this._listeners[type] || [];
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  send(data) {
+    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    const mask = crypto.randomBytes(4);
+    let head;
+    if (payload.length < 126) { head = Buffer.from([0x81, 0x80 | payload.length]); }
+    else if (payload.length < 65536) { head = Buffer.alloc(4); head[0] = 0x81; head[1] = 0x80 | 126; head.writeUInt16BE(payload.length, 2); }
+    else { head = Buffer.alloc(10); head[0] = 0x81; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(payload.length), 2); }
+    const masked = Buffer.from(payload);
+    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+    this._sock.write(Buffer.concat([head, mask, masked]));
+  }
+  close() { try { this._sock.destroy(); } catch (err) {} this.readyState = 3; }
+}
+
+class FakeWS {
+  constructor(target) {
+    FakeWS.last = this;
+    this.readyState = 0;
+    this.sent = [];
+    this._listeners = {};
+  }
+  addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+  removeEventListener(type, fn) {
+    const arr = this._listeners[type] || [];
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  _fire(type, event) {
+    const prop = this['on' + type];
+    if (typeof prop === 'function') { try { prop.call(this, event); } catch (err) {} }
+    for (const fn of this._listeners[type] || []) { try { fn.call(this, event); } catch (err) {} }
+  }
+  send(data) { this.sent.push(String(data)); }
+  close() { this.readyState = 3; this._fire('close', {}); }
+  openNow() { this.readyState = 1; this._fire('open', {}); }
+  deliver(data) { this._fire('message', { data }); }
+}
+
+const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' };
+
+function loadLibrary(transport) {
+  globalThis.window = globalThis;
+  globalThis.location = HTTP_PAGE;
+  globalThis.WebSocket = transport;
+  delete globalThis.D2WS;
+  (0, eval)(source);
+  return globalThis.D2WS;
+}
+
+(async () => {
+  // Phase A: real server, no subscriptions - heartbeat floor.
+  const libA = loadLibrary(CookieWebSocket);
+  const statesA = [];
+  libA.onstate((s) => statesA.push(s));
+  libA.connect({ url });
+  await sleep(22000);
+  obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0 });
+  libA.close();
+  await sleep(300);
+
+  // Phase B: silent fake transport - the stale threshold and
+  // recovery on the next frame.
+  const libB = loadLibrary(FakeWS);
+  const statesB = [];
+  const t0 = Date.now();
+  let staleAt = -1;
+  let recovered = false;
+  let recoveryState = null;
+  libB.onstate((s) => {
+    statesB.push(s);
+    if (s === 'stale' && staleAt < 0) staleAt = (Date.now() - t0) / 1000;
+    else if (staleAt >= 0 && s !== 'stale' && !recovered) { recovered = true; recoveryState = s; }
+  });
+  libB.connect({ url: 'ws://127.0.0.1:9/ws' });
+  FakeWS.last.openNow();
+  while (Date.now() - t0 < 52000 && staleAt < 0) { await sleep(250); }
+  if (staleAt >= 0) {
+    FakeWS.last.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
+    await sleep(3000);
+  }
+  obs('phaseB', { staleAt, recovered, recoveryState, states: statesB });
+  libB.close();
+  await sleep(300);
+
+  // Phase C: the liveness identity's two payload shapes, over
+  // the fake transport. A heartbeat envelope (object payload
+  // carrying seq) is consumed as a beat only: it is not
+  // delivered to the identity's handler, and the subscription
+  // stays live across a reconnect. A refusal envelope (string
+  // payload) under the same identity is delivered to its
+  // handler and marks the subscription not-live: on the next
+  // reconnect it is not re-sent, while a live subscription is.
+  // The tell is the payload shape (PR 221 ruling, 9 Dec 2026).
+  const libC = loadLibrary(FakeWS);
+  const livBucket = [];
+  const flowBucket = [];
+  const record = (bucket) => (frame) => { bucket.push(typeof frame === 'string' ? frame : String((frame && frame.raw) || '')); };
+  libC.connect({ url: 'ws://127.0.0.1:9/ws' });
+  FakeWS.last.openNow();
+  libC.subscribe('ws:liveness', record(livBucket));
+  libC.subscribe('ws:collector:flowA', record(flowBucket));
+  const sock1 = FakeWS.last;
+  sock1.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
+  await sleep(300);
+  const heartbeatDelivered = livBucket.length > 0;
+  sock1.close();
+  await sleep(1600);
+  const sock2 = FakeWS.last;
+  // The reconnected fake socket must be opened before its
+  // sent record means anything: FakeWS fires onopen only from
+  // openNow(), and the library sends resubscriptions from its
+  // onopen handler (driver defect found by Robin, 9 Dec 2026).
+  if (sock2 && sock2 !== sock1) { sock2.openNow(); await sleep(300); }
+  const resent1 = sock2 && sock2 !== sock1 ? sock2.sent.slice() : [];
+  const liveAfterHeartbeat = resent1.indexOf('ws:liveness') >= 0 && resent1.indexOf('ws:collector:flowA') >= 0;
+  if (sock2 && sock2 !== sock1) {
+    sock2.deliver(JSON.stringify({ identity: 'ws:liveness', payload: 'Subscription refused: the liveness identity is reserved and cannot be subscribed' }));
+    await sleep(300);
+  }
+  const refusalDelivered = livBucket.some((t) => /refused/i.test(t));
+  if (sock2 && sock2 !== sock1) sock2.close();
+  await sleep(1600);
+  const sock3 = FakeWS.last;
+  if (sock3 && sock3 !== sock2) { sock3.openNow(); await sleep(300); }
+  const resent2 = sock3 && sock3 !== sock2 ? sock3.sent.slice() : [];
+  const notLiveAfterRefusal = resent2.indexOf('ws:liveness') < 0 && resent2.indexOf('ws:collector:flowA') >= 0;
+  obs('phaseC', { heartbeatDelivered, liveAfterHeartbeat, refusalDelivered, notLiveAfterRefusal });
+  libC.close();
+  process.exit(0);
+})().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
