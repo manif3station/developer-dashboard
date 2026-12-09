@@ -53,6 +53,14 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
     indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
     paths      => $paths,
 );
+
+# Fixture teardown: every loop this file starts is reaped at
+# interpreter end, pass or fail. A collector daemon left behind
+# outlives its temporary home and loads the box the proofs are
+# timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+
 my @jobs;
 for my $name (qw(flowA flowB)) {
     my $job = {
@@ -74,6 +82,7 @@ for my $name (qw(flowA flowB)) {
         };
         $pid = $runner->start_loop($job);
     }
+    push @started_loops, $name;
     ok( $pid, "the fixture collector $name starts" );
 }
 Time::HiRes::sleep(2.4);

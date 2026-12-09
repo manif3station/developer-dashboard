@@ -47,6 +47,13 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 
+# Fixture teardown: every loop this file starts is reaped at
+# interpreter end, pass or fail. A collector daemon left behind
+# outlives its temporary home and loads the box the proofs are
+# timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+
 # The fixture collectors: indrun runs (a long tick, so it stays in its
 # working state), indstop is registered and never started, and all is
 # a collector literally named all, present to prove the status
@@ -111,7 +118,9 @@ sub ajax_payload {
         return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
     };
     $runner->start_loop( $jobs[0] );
+    push @started_loops, $jobs[0]{name};
     $runner->start_loop( $jobs[2] );
+    push @started_loops, $jobs[2]{name};
 }
 my $settled;
 for ( 1 .. 40 ) {
