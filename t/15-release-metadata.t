@@ -558,6 +558,7 @@ my @operator_local_files = qw(
         _developer-dashboard/config/auth.json
         node_modules/left-pad/index.js
         bin/jq
+        bin/sync-readme-from-pod
         .claude/rules/tira-board-contract.md
         docs/gate-map.md
         examples/sample-dashboard.pl
