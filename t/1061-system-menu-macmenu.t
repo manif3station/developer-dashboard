@@ -33,8 +33,12 @@ use warnings;
 #   to the length of the list (criterion I6's agreement, pinned at
 #   the data layer).
 # - The four buckets read the indicator store's own status words:
-#   ok is good, error is done, running and starting are collecting,
-#   missing (a collector that has never run) is not started.
+#   ok alone is good, error alone is done, running is collecting,
+#   missing (a collector that has never run) is not started. The
+#   four partition the opted-in collectors: each sits in exactly
+#   one bucket and the counts sum to the opted-in total. (The word
+#   starting exists in this codebase only as a collector loop
+#   state, never as an indicator store status.)
 # - The store records come from IndicatorStore->sync_collectors over
 #   the real collector declarations, so the records carry exactly
 #   the fields production writes, macmenu included.
@@ -212,13 +216,12 @@ is_deeply( $legacy_items, [], 'a top-level macos entry alone no longer puts a co
 # after every move the counts still sum to the click list's length
 # and the list entry carries the store's new status.
 my %bucket_for = (
-    missing  => 'not_started',
-    starting => 'collecting',
-    running  => 'collecting',
-    ok       => 'good',
-    error    => 'done',
+    missing => 'not_started',
+    running => 'collecting',
+    ok      => 'good',
+    error   => 'done',
 );
-for my $status (qw(missing starting running ok error)) {
+for my $status (qw(missing running ok error)) {
     _set_status( 'tests.status', $status );
     my @moved_states = $store->list_indicators;
     my $moved = Developer::Dashboard::SystemMenu->items_for_platform(
@@ -335,7 +338,10 @@ my @ordered_collectors = (
     { name => 'zeta.status',  indicator => { macmenu => JSON::XS::true, icon => 'Z' } },
     { name => 'alpha.status', indicator => { macmenu => JSON::XS::true, icon => 'A' } },
 );
-$store->sync_collectors( \@ordered_collectors );
+# sync_collectors treats its list as the whole collector set and
+# retires records for collectors it no longer names, so every
+# later sync in this file passes the full set declared so far.
+$store->sync_collectors( [ @collectors, @ordered_collectors ] );
 _set_status( 'zeta.status',  'ok' );
 _set_status( 'alpha.status', 'error' );
 my @ordered_states = $store->list_indicators;
@@ -357,6 +363,139 @@ is_deeply(
 );
 is( $ordered_summary->{title}, 'D2 1 1 0 0',
     'the title moves with the counts: D2 then good, done, collecting, not started' );
+
+# Collision settlements (ruled with the buckets): the top-level
+# array governs the macOS menu in neither direction.
+# Case 1: macmenu true with a top-level macos false for the same
+# collector - the collector is in the menu; the false neither
+# admits nor excludes.
+_set_status( 'tests.status', 'running' );
+my @collision_states = $store->list_indicators;
+my $collision_one = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => {
+        collectors => \@collectors,
+        indicators => [ { name => 'tests.status', indicator => { macos => JSON::XS::false } } ],
+    },
+    indicators => \@collision_states,
+    platform   => 'macos',
+);
+is( scalar( @{ $collision_one || [] } ), 1, 'collision 1: macmenu true with a top-level macos false still yields the D2 item' );
+is_deeply(
+    ( $collision_one->[0] || {} )->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'collision 1: the counts cover tests.status; the top-level false excludes nothing',
+);
+
+# Case 3: a top-level entry naming a state no collector owns
+# contributes nothing. The projection is built from collector
+# records, so a store record with no collector behind it never
+# enters the menu, whatever any declaration says.
+$store->set_indicator( 'stray.status', status => 'ok', icon => 'S', label => 'stray.status' );
+my @stray_states = $store->list_indicators;
+my $collision_three = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => {
+        collectors => \@collectors,
+        indicators => [ { name => 'stray.status', indicator => { macos => JSON::XS::true } } ],
+    },
+    indicators => \@stray_states,
+    platform   => 'macos',
+);
+is_deeply(
+    [ map { $_->{name} } @{ ( $collision_three->[0] || {} )->{menu} || [] } ],
+    ['tests.status'],
+    'collision 3: a store record no collector owns never enters the menu, top-level declaration or not',
+);
+is_deeply(
+    ( $collision_three->[0] || {} )->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'collision 3: the stray record contributes nothing to the counts',
+);
+
+# The partition, whole: four opted-in collectors, one in each
+# state, give one in each bucket, and the counts sum to the
+# opted-in total, which is the click list's length.
+my @partition_collectors = (
+    { name => 'p-good.status',    indicator => { macmenu => JSON::XS::true, icon => 'G' } },
+    { name => 'p-done.status',    indicator => { macmenu => JSON::XS::true, icon => 'D' } },
+    { name => 'p-working.status', indicator => { macmenu => JSON::XS::true, icon => 'W' } },
+    { name => 'p-waiting.status', indicator => { macmenu => JSON::XS::true, icon => 'P' } },
+);
+$store->sync_collectors( [ @collectors, @ordered_collectors, @partition_collectors ] );
+_set_status( 'p-good.status',    'ok' );
+_set_status( 'p-done.status',    'error' );
+_set_status( 'p-working.status', 'running' );
+my @partition_states = $store->list_indicators;
+my $partition = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => { collectors => \@partition_collectors },
+    indicators => \@partition_states,
+    platform   => 'macos',
+);
+my $partition_summary = $partition->[0] || {};
+is_deeply(
+    $partition_summary->{counts},
+    { good => 1, done => 1, collecting => 1, not_started => 1 },
+    'partition: one collector in each state gives one in each bucket, a finished-well collector green only and never also red',
+);
+my $partition_sum = 0;
+$partition_sum += $_ for values %{ $partition_summary->{counts} || {} };
+is( $partition_sum, 4, 'partition: the four counts sum to the opted-in total' );
+is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click list holds all four opted-in collectors' );
+is( $partition_summary->{title}, 'D2 1 1 1 1', 'partition: the title reads the same four counts' );
+
+# Live updating (I7's second half): the shipped Runner projects
+# once at start and never again. The behaviour pinned here is
+# that the running menu's data changes as collectors change
+# state, with the service never restarting: after a state move
+# and a refresh of the runner, the worker's latest items carry
+# the new counts. The refresh call is the seam this pin drives;
+# the channel underneath it is the implementation's choice.
+my $live_dir    = tempdir( CLEANUP => 1 );
+my $live_worker = File::Spec->catfile( $live_dir, 'fake-live-worker.pl' );
+my $live_seen   = File::Spec->catfile( $live_dir, 'items.log' );
+{
+    open my $fh, '>', $live_worker or die "Unable to write fake live worker '$live_worker': $!";
+    print {$fh} "use strict;\nuse warnings;\nmy (\$out) = \@ARGV;\nlocal \$/;\nmy \$json = <STDIN>;\nopen my \$ofh, '>>', \$out or die \$!;\nprint {\$ofh} \$json, \"\\n\";\nclose \$ofh;\nwhile (1) { sleep 5 }\n"
+      or die "Unable to write fake live worker '$live_worker': $!";
+    close $fh or die "Unable to close fake live worker '$live_worker': $!";
+}
+
+sub _last_worker_summary {
+    return undef if !-f $live_seen;
+    open my $fh, '<', $live_seen or return undef;
+    my @lines = <$fh>;
+    close $fh;
+    my $last = pop @lines;
+    return undef if !defined $last || $last eq '';
+    my $items = eval { JSON::XS->new->utf8->decode($last) } or return undef;
+    return $items->[0];
+}
+
+sub _wait_for_worker_counts {
+    my ( $good, $collecting ) = @_;
+    for my $attempt ( 1 .. 50 ) {
+        my $seen = _last_worker_summary();
+        if ( $seen && $seen->{counts} && $seen->{counts}{good} == $good && $seen->{counts}{collecting} == $collecting ) {
+            return $seen;
+        }
+        select( undef, undef, undef, 0.1 );
+    }
+    return undef;
+}
+
+_set_status( 'tests.status', 'running' );
+my $live_runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $config,
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $live_worker, $live_seen ],
+);
+ok( $live_runner->start, 'live: the menu worker starts with tests.status collecting' );
+ok( _wait_for_worker_counts( 0, 1 ), 'live: the worker holds the collecting count before any move' );
+_set_status( 'tests.status', 'ok' );
+my $refresh_ok = eval { $live_runner->refresh; 1 };
+ok( $refresh_ok, 'live: the runner refreshes the running menu from the store' );
+ok( _wait_for_worker_counts( 1, 0 ), 'live: after the move to ok and a refresh, the worker holds good 1 and collecting 0, with no restart' );
+ok( $live_runner->stop, 'live: stop still ends the menu worker cleanly' );
 
 done_testing();
 
