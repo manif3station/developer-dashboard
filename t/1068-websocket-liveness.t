@@ -177,14 +177,21 @@ sub liveness {
 
 # The reserved identity sits outside the subscription
 # grammar, so no client can subscribe to it by name: the
-# attempt is answered as an unsupported frame, never accepted
-# as a subscription.
+# attempt is answered by the grammar-failure refusal enveloped
+# under the attempted identity - that shape alone, tightened
+# on the PR 221 ruling (Ryan, on Robin's evidence, 9 Dec
+# 2026) - never accepted as a subscription.
 {
     my $c = conn();
     Local::WebSocketProbe::ws_send_text( $c, 'ws:liveness' );
     my $frames = collect_timed( $c, 4 );
-    ok( ( grep { /refus|Protocol error/i } map { $_->[1] } @$frames ) >= 1,
-        'reserved: the liveness identity is outside the subscription grammar and cannot be subscribed by name' );
+    my @answers = grep {
+        my $e = envelope( $_->[1] );
+        $e && ( $e->{identity} // '' ) eq 'ws:liveness'
+          && defined $e->{payload} && !ref $e->{payload} && $e->{payload} =~ /refus/i;
+    } @$frames;
+    ok( @answers >= 1,
+        'reserved: subscribing the liveness identity is answered by a refusal envelope naming it, and it cannot be subscribed by name' );
     Local::WebSocketProbe::ws_send_close($c);
     close $c;
 }

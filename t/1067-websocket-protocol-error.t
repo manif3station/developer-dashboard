@@ -134,6 +134,28 @@ sub collect_frames {
     close $c;
 }
 
+# A send frame with no identity token at all cannot be parsed
+# as a send: there is no identity to answer for, so it belongs
+# to this file's class - exactly one bare protocol error frame,
+# never an enveloped refusal and never a null identity on the
+# wire - and the connection stays usable (Q point on PR 221,
+# ruled by Ryan on Robin's evidence, 9 Dec 2026).
+{
+    my $c = conn( cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $c, 'send   ' );
+    my $frames = collect_frames( $c, 3 );
+    ok( ( grep { /^Protocol error:/ } @$frames ) == 1,
+        'protocol error: a send frame with no identity token draws exactly one protocol error frame' );
+    ok( ( grep { /"identity":null|Subscription refused/ } @$frames ) == 0,
+        'protocol error: the tokenless send draws no enveloped refusal and no null identity' );
+    Local::WebSocketProbe::ws_send_text( $c, 'ws:cmd@wsroute.aaa' );
+    my $frames2 = collect_frames( $c, 4 );
+    ok( ( grep { /AAA line/ } @$frames2 ) >= 2,
+        'control: the connection still subscribes and streams after the tokenless send' );
+    Local::WebSocketProbe::ws_send_close($c);
+    close $c;
+}
+
 $server->stop;
 done_testing();
 

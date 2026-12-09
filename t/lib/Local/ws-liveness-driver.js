@@ -177,5 +177,45 @@ function loadLibrary(transport) {
   }
   obs('phaseB', { staleAt, recovered, recoveryState, states: statesB });
   libB.close();
+  await sleep(300);
+
+  // Phase C: the liveness identity's two payload shapes, over
+  // the fake transport. A heartbeat envelope (object payload
+  // carrying seq) is consumed as a beat only: it is not
+  // delivered to the identity's handler, and the subscription
+  // stays live across a reconnect. A refusal envelope (string
+  // payload) under the same identity is delivered to its
+  // handler and marks the subscription not-live: on the next
+  // reconnect it is not re-sent, while a live subscription is.
+  // The tell is the payload shape (PR 221 ruling, 9 Dec 2026).
+  const libC = loadLibrary(FakeWS);
+  const livBucket = [];
+  const flowBucket = [];
+  const record = (bucket) => (frame) => { bucket.push(typeof frame === 'string' ? frame : String((frame && frame.raw) || '')); };
+  libC.connect({ url: 'ws://127.0.0.1:9/ws' });
+  FakeWS.last.openNow();
+  libC.subscribe('ws:liveness', record(livBucket));
+  libC.subscribe('ws:collector:flowA', record(flowBucket));
+  const sock1 = FakeWS.last;
+  sock1.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
+  await sleep(300);
+  const heartbeatDelivered = livBucket.length > 0;
+  sock1.close();
+  await sleep(1600);
+  const sock2 = FakeWS.last;
+  const resent1 = sock2 && sock2 !== sock1 ? sock2.sent.slice() : [];
+  const liveAfterHeartbeat = resent1.indexOf('ws:liveness') >= 0 && resent1.indexOf('ws:collector:flowA') >= 0;
+  if (sock2 && sock2 !== sock1) {
+    sock2.deliver(JSON.stringify({ identity: 'ws:liveness', payload: 'Subscription refused: the liveness identity is reserved and cannot be subscribed' }));
+    await sleep(300);
+  }
+  const refusalDelivered = livBucket.some((t) => /refused/i.test(t));
+  if (sock2 && sock2 !== sock1) sock2.close();
+  await sleep(1600);
+  const sock3 = FakeWS.last;
+  const resent2 = sock3 && sock3 !== sock2 ? sock3.sent.slice() : [];
+  const notLiveAfterRefusal = resent2.indexOf('ws:liveness') < 0 && resent2.indexOf('ws:collector:flowA') >= 0;
+  obs('phaseC', { heartbeatDelivered, liveAfterHeartbeat, refusalDelivered, notLiveAfterRefusal });
+  libC.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

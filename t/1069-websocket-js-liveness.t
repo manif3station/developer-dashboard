@@ -155,6 +155,11 @@ SKIP: {
     ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
         'stale: 45 seconds of silence marks the connection stale' );
     ok( $pb->{recovered}, 'stale: the next frame after the stale mark clears it' );
+    my $pc = $obs{phaseC} || {};
+    ok( !$pc->{heartbeatDelivered} && $pc->{liveAfterHeartbeat},
+        'liveness identity: a heartbeat envelope is consumed as a beat only - not delivered, and the subscription stays live' );
+    ok( $pc->{refusalDelivered} && $pc->{notLiveAfterRefusal},
+        'liveness identity: a refusal envelope is delivered to its handler and marks the subscription not-live' );
 }
 
 done_testing();
