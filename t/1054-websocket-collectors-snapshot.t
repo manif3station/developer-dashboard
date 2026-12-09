@@ -192,19 +192,50 @@ SKIP: {
     my $snapshot = read_snapshot( $sock, 8 );
     ok( $snapshot && !$snapshot->{refusal}, 'the subscription is answered with a snapshot, not a refusal' )
       or diag 'first frame: ' . ( $snapshot ? $JSON->encode($snapshot) : 'none' );
+    # The deep compares run on a snapshot and an Ajax read that
+    # agree. The fixture rows keep moving - a row crosses its
+    # in-flight beat between the setup's settled read and this
+    # subscription - so the pair is re-read until a snapshot and
+    # a fresh Ajax payload agree exactly, bounded at six further
+    # snapshots. A genuine divergence (a field one path drops or
+    # renames) never agrees, and the compares below then fail on
+    # the final pair with both sides shown: the assertion keeps
+    # its full strength, the race does not.
+    my $ajax_now = ajax_payload();
+    if ( $snapshot && !$snapshot->{refusal} ) {
+        my $canon = JSON::PP->new->canonical(1);
+        my $sorted = sub {
+            my ($payload) = @_;
+            return undef if !$payload || !$payload->{array};
+            return [ sort { $a->{prog} cmp $b->{prog} } @{ $payload->{array} } ];
+        };
+        my $agree = sub {
+            return 0 if !$ajax_now;
+            return $canon->encode( $snapshot->{hash} ) eq $canon->encode( $ajax_now->{hash} )
+              && $canon->encode( $sorted->($snapshot) ) eq $canon->encode( $sorted->($ajax_now) )
+              && $canon->encode( $snapshot->{status} ) eq $canon->encode( $ajax_now->{status} );
+        };
+        my $tries = 0;
+        while ( !$agree->() && $tries++ < 6 ) {
+            my $next = read_snapshot( $sock, 3 );
+            last if !$next || $next->{refusal};
+            $snapshot = $next;
+            $ajax_now = ajax_payload();
+        }
+    }
     is_deeply(
         $snapshot ? $snapshot->{hash} : undef,
-        $settled->{hash},
+        $ajax_now ? $ajax_now->{hash} : undef,
         'the snapshot hash carries every collector status, keyed by name, in the Ajax fields'
     );
     is_deeply(
         $snapshot ? [ sort { $a->{prog} cmp $b->{prog} } @{ $snapshot->{array} } ] : undef,
-        [ sort { $a->{prog} cmp $b->{prog} } @{ $settled->{array} } ],
+        $ajax_now ? [ sort { $a->{prog} cmp $b->{prog} } @{ $ajax_now->{array} } ] : undef,
         'the snapshot array carries the same rows as the Ajax payload'
     );
     is_deeply(
         $snapshot ? $snapshot->{status} : undef,
-        $settled->{status},
+        $ajax_now ? $ajax_now->{status} : undef,
         'the snapshot carries the same status map as the Ajax payload'
     );
     close $sock;
