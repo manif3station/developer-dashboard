@@ -31,9 +31,10 @@ use Developer::Dashboard::IndicatorStore;
 #   and the last listener leaving hands the identity to the
 #   existing idle machinery; resubscribe then re-primes.
 # - J5 as revised: a non-grammar frame on an open subscription
-#   draws the server's named refusal as a deliverable frame and
-#   the connection stays open - the bridge invents no input
-#   channel, and neither does this pin.
+#   draws the protocol error frame (the t/1067 shape, one bare
+#   frame beginning "Protocol error:") and the connection stays
+#   open - the bridge invents no input channel, and neither
+#   does this pin.
 #
 # Mechanism and rulings relayed by Ryan from Robin's preparation
 # (9 Dec 2026): d2.ws.status is an internal producer behind the
@@ -314,21 +315,21 @@ SKIP: {
         'the connection stayed open through the refusal, and resubscribe re-primes' );
     close $C3;
 
-    # J5 as revised: free text on an open subscription draws the
-    # named refusal as a deliverable frame; the stream continues.
-    # The status connection has sat unread through the verb phase
-    # while S3's 2 second snapshots queued into its socket, so the
-    # read awaits the refusal through the queued snapshots - a
-    # single read would return the oldest queued snapshot, and no
-    # implementation can put the refusal ahead of frames already
-    # written without breaking S3 and S4 (Ryan's adjudication on
-    # Robin's evidence, 9 Dec 2026: a pin defect, repaired here;
-    # the asserted contract is unchanged).
+    # J5 as revised (item 87): free text on an open subscription
+    # draws the protocol error frame, the t/1067 shape; the
+    # stream continues. The status connection has sat unread
+    # through the verb phase while S3's 2 second snapshots queued
+    # into its socket, so the read awaits the error through the
+    # queued snapshots - a single read would return the oldest
+    # queued snapshot, and no implementation can put the error
+    # ahead of frames already written without breaking S3 and
+    # S4 (Ryan's adjudication on Robin's evidence, 9 Dec 2026:
+    # a pin defect, repaired here; the read shape is unchanged).
     Local::WebSocketProbe::ws_send_text( $S, 'hello world' );
-    my $j5 = await_frame_matching( $S, 10, qr/^Subscription refused:/ );
-    like( $j5 // '', qr/^Subscription refused:/, 'J5: a non-grammar frame draws the named refusal frame' );
+    my $j5 = await_frame_matching( $S, 10, qr/^Protocol error:/ );
+    like( $j5 // '', qr/^Protocol error:/, 'J5: a non-grammar frame draws the protocol error frame' );
     my $still = await_snapshot( $S, 8, sub { $_[0]{rows}{$STATUS_ID} } );
-    ok( $still, 'J5: the connection and its subscription continue after the refusal' );
+    ok( $still, 'J5: the connection and its subscription continue after the protocol error' );
 
     # Q finding on PR 207 (Ryan, verified in the code at b0f66579):
     # _new_collectors_producer builds its record with no identity

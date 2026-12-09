@@ -9,7 +9,7 @@
 // the coverage scenarios Ryan ruled on 9 Dec 2026 after the V8
 // measurement (82.2 percent of the library's lines, five
 // functions never entered): status through the library, refusal
-// broadcast, default endpoint derivation, close and
+// attribution, default endpoint derivation, close and
 // unsubscribeAll, error and handler isolation, and the verb arms.
 // Each later phase loads a FRESH copy of the library (its state
 // lives in the load's closure) over a chosen transport: the
@@ -300,10 +300,10 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
   D2WS.close();
 
   // --- Phase 2: the status command through the library. --------
-  // The session-gated identity routed by shape to its own
-  // handlers, over the cookie transport; the snapshot's
-  // newline-joined frame must arrive as several deliveries
-  // (route's split path), and the collectors identity must not
+  // The session-gated identity routed by its envelope identity
+  // to its own handlers, over the cookie transport; the
+  // snapshot's newline-joined frame must arrive as several
+  // deliveries (route's split path), and the collectors identity must not
   // receive the status shapes, nor the status identity the
   // collectors snapshot.
   if (cookie) {
@@ -324,10 +324,11 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
       collectorsSnapshots: col.filter((f) => f.raw.indexOf('"hash"') >= 0).length,
       statusSawCollectorsSnapshot: st.some((f) => f.raw.indexOf('"hash"') >= 0),
     });
-    // A JSON object matching none of the routed shapes: the
-    // library's fallthrough delivers it to BOTH JSON identities
-    // (and not to the producing command's own handlers, which
-    // shape routing never addresses).
+    // A command whose output is a JSON object: routing is on
+    // the frame envelope's identity alone (item 87), so the
+    // object reaches the producing command's handlers only -
+    // the status and collectors identities never see it,
+    // whatever its shape.
     const cmdBucket = [];
     const stBefore = st.length;
     const colBefore = col.length;
@@ -335,7 +336,7 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
     await sleep(3000);
     const isPlain = (f) => f.json && f.json.note === 'plain object';
     obs({
-      check: 'unknown_json_to_both',
+      check: 'plain_json_routed_by_identity',
       statusGot: st.slice(stBefore).some(isPlain),
       collectorsGot: col.slice(colBefore).some(isPlain),
       cmdGot: cmdBucket.some(isPlain),
@@ -343,10 +344,12 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
     lib.close();
   }
 
-  // --- Phase 3: refusal broadcast. ------------------------------
-  // A command subscription without the session is refused by the
-  // server; the library delivers a refusal frame to EVERY live
-  // handler, wherever the page listens.
+  // --- Phase 3: refusal attribution. ---------------------------
+  // A command subscription without the session is refused by
+  // the server; the refusal travels in an envelope naming the
+  // identity it answers (item 87), and the library delivers it
+  // to that subscription's handler alone - no other live
+  // handler sees it.
   {
     const a = [];
     const b = [];
@@ -362,22 +365,21 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
     await sleep(1500);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
     obs({
-      check: 'refusal_broadcast',
+      check: 'refusal_attributed',
       a: refused(a),
       b: refused(b),
       s: refused(s),
       cmd: refused(cmd),
     });
-    // D2WS.send itself: at this head the server has no send verb
-    // (that is item 85), so the frame is refused as an unknown
-    // subscription string and the refusal broadcasts like any
-    // other - the library verb is exercised, and what the server
-    // does with it today is observed, not assumed.
+    // D2WS.send itself: the server has the send verb (item 85);
+    // a send to a collector identity, which takes no input,
+    // draws its named refusal, enveloped under the identity it
+    // answers and delivered to that identity's handler alone.
     const aBefore = a.length;
     lib.send('ws:collector:flowA', 'hello');
     await sleep(1200);
     obs({
-      check: 'send_verb_refused_today',
+      check: 'send_refusal_attributed',
       newRefusalAtA: a.slice(aBefore).some((f) => /refused/i.test(f.raw)),
     });
     lib.close();
@@ -525,9 +527,11 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
   // the library itself uses. A non-string message at onmessage:
   // a browser surfaces a binary frame this way, and this server
   // never sends one, so the String(data) arm is exercised here
-  // and labelled as a seam drive. A socket whose close() throws,
-  // under both D2WS.close and the error handler: neither guarded
-  // close may let the throw escape.
+  // and labelled as a seam drive. Routing is on the envelope
+  // identity alone (item 87), so the stringified frame, which
+  // is no envelope, is delivered nowhere. A socket whose
+  // close() throws, under both D2WS.close and the error
+  // handler: neither guarded close may let the throw escape.
   {
     const texts = [];
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
@@ -538,7 +542,7 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
       currentSocket.onmessage({ data: 42 });
     }
     await sleep(400);
-    const seamRaw = texts.some((f) => f.raw === '42');
+    const seamDelivered = texts.some((f) => f.raw === '42');
     lib.close();
 
     class ThrowCloseWS extends FakeWS {
@@ -556,7 +560,7 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
       libE.connect({ url });
       if (lastFake && lastFake.onerror) lastFake.onerror(new Error('seam error'));
     } catch (err) { errorThrew = true; }
-    obs({ check: 'hostile_arms', seamRaw, closeThrew, errorThrew });
+    obs({ check: 'hostile_arms', seamDelivered, closeThrew, errorThrew });
   }
 
   // --- Phase 8: the bootstrap arm. ------------------------------
