@@ -308,13 +308,13 @@ Inspect resolved paths:
 Custom path aliases are stored in the effective d2 config root so shell
 helpers such as `cdr foobar` and `which_dir foobar` keep working across
 sessions. Installed skills can also provide `lib/Folder.pm` with path methods:
-`cdr ch.workspace` checks the effective skill `config/config.json` alias
+`cdr demo.workspace` checks the effective skill `config/config.json` alias
 first, then loads `Folder.pm` and calls `Folder->workspace` only when no
 configured alias exists.
 
 If the module implements `Folder->__list__`, its
 list-context alias names are merged into `d2 paths`, `d2 path
-list`, `cdr` completion, and `d2 ch.` shell completion.
+list`, `cdr` completion, and `d2 demo.` shell completion.
 
 Typing a skill name
 followed by a dot offers that skill's config aliases and listed module aliases;

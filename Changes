@@ -3996,8 +3996,8 @@
     before tests and coverage, on 5 consecutive pushes.
   - DD-568: an early CI step failing silently skipped the test and coverage
     steps that followed it; those steps now run with if: always().
-  - DD-572: the pre-push security grep matched 'brewfile' against the
-    retired-system marker pattern 'ewf', making a required gate return
+  - DD-572: the pre-push security grep matched 'brewfile' against a
+    retired-system marker pattern, making a required gate return
     permanent noise.
   - DD-573: 13 operator-tool specs existed under dd-tg with nothing ever
     running them, so a broken spec could never fail loudly.
