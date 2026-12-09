@@ -1452,13 +1452,81 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     die "system-menu-foreground requires a menu items array\n"
       if ref($items) ne 'ARRAY';
     my $menu = Developer::Dashboard::System::Menu::menu();
+
+    # Item 86: a lone summary item (the D2 item with its counts and its
+    # collector list) is translated into one status item whose title is
+    # the summary title and whose menu entries read icon, label and
+    # status. The worker then follows the indicator store itself: a
+    # repeating timer recomputes the summary from the fresh states -
+    # membership stays exactly the set it was handed - and pushes the
+    # changed titles through the menu's icon update. A failed poll
+    # skips a beat; it never takes the menu down.
+    my $wire_items = $items;
+    my $poll;
+    if (   @{$items} == 1
+        && ref( $items->[0] ) eq 'HASH'
+        && ref( $items->[0]{counts} ) eq 'HASH'
+        && ref( $items->[0]{menu} ) eq 'ARRAY' )
+    {
+        require Developer::Dashboard::IndicatorStore;
+        require Developer::Dashboard::PathRegistry;
+        require Developer::Dashboard::SystemMenu;
+        require Time::HiRes;
+        my $summary = $items->[0];
+        my $entry_text = sub {
+            my ($entry) = @_;
+            return join ' ', grep { defined $_ && $_ ne '' }
+              ( $entry->{icon}, $entry->{label}, $entry->{status} );
+        };
+        $wire_items = [
+            {
+                name => 'D2',
+                icon => $summary->{title},
+                menu => [
+                    map { +{ name => $_->{name}, icon => $entry_text->($_) } }
+                      @{ $summary->{menu} }
+                ],
+            }
+        ];
+        my $store = Developer::Dashboard::IndicatorStore->new(
+            paths => Developer::Dashboard::PathRegistry->new_from_all_folders );
+        my $current = $summary;
+        $poll = sub {
+            my $next = eval {
+                my @states = $store->list_indicators;
+                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@states );
+            } or return;
+            if ( $next->{title} ne $current->{title} ) {
+                if ( my $root = $menu->item('D2') ) {
+                    $root->icon( $next->{title} );
+                }
+            }
+            for my $index ( 0 .. $#{ $next->{menu} } ) {
+                my $before = $entry_text->( $current->{menu}[$index] );
+                my $after  = $entry_text->( $next->{menu}[$index] );
+                next if $after eq $before;
+                if ( my $child = $menu->item( $next->{menu}[$index]{name} ) ) {
+                    $child->icon($after);
+                }
+            }
+            $current = $next;
+        };
+    }
+
     # A TERM/INT from the parent (the menu runner stopping the worker)
     # asks the menu to stop cleanly: the run loop sees active=0, exits,
     # and the native helper is stopped. Without this the child would die
     # at once and leave the helper running.
     local $SIG{TERM} = sub { $menu->stop; };
     local $SIG{INT}  = sub { $menu->stop; };
-    $menu->run($items);
+    if ($poll) {
+        local $SIG{ALRM} = sub { $poll->(); };
+        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
+        $menu->run($wire_items);
+    }
+    else {
+        $menu->run($wire_items);
+    }
     exit 0;
 }
 elsif ( $cmd eq 'web-ssl-backend-foreground' ) {
