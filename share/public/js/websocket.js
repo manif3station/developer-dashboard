@@ -80,7 +80,11 @@
 
   function fireState(state) {
     stateHandlers.slice().forEach(function (fn) {
-      try { fn(state); } catch (err) {}
+      try { fn(state); } catch (err) {
+        if (global.console && typeof global.console.error === 'function') {
+          global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
+        }
+      }
     });
   }
 
@@ -88,7 +92,11 @@
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
     sub.handlers.slice().forEach(function (fn) {
-      try { fn(frame); } catch (err) {}
+      try { fn(frame); } catch (err) {
+        if (global.console && typeof global.console.error === 'function') {
+          global.console.error('D2WS: a subscription handler threw for ' + identity + ':', err);
+        }
+      }
     });
   }
 
