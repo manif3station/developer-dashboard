@@ -1441,10 +1441,13 @@ elsif ( $cmd eq 'web-foreground' ) {
     exit 0;
 }
 elsif ( $cmd eq 'system-menu-foreground' ) {
-    # The runner hands the worker the serving process's pid as the
-    # final argument: the worker's life is tied to that service.
+    # The runner hands the worker the items file's path and then the
+    # serving process's pid as the final arguments: the worker's life
+    # is tied to that service, and on that lifetime exit the worker
+    # removes the items file, as the runner's clean stop does.
     my $service_pid = @ARGV ? pop @ARGV : undef;
-    die "Usage: d2 system-menu-foreground [service-pid]\n" if @ARGV;
+    my $items_path  = @ARGV ? pop @ARGV : undef;
+    die "Usage: d2 system-menu-foreground [items-file service-pid]\n" if @ARGV;
     die "system-menu-foreground service pid must be a process id\n"
       if defined $service_pid && $service_pid !~ /\A\d+\z/;
     require JSON::XS;
@@ -1462,15 +1465,16 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # collector list) is translated into one status item whose title is
     # the summary title and whose menu entries read icon, label and
     # status. The worker then follows the collectors' live sources
-    # itself - the collector records and loop states the dashboard
-    # reads, since loop outcomes never reach the indicator store: a
-    # repeating timer recomputes the summary from those sources -
-    # membership stays exactly the set it was handed - and pushes the
-    # changed titles through the menu's icon update. The same poll
-    # watches the service pid it was handed at spawn: when that
-    # process dies, the worker stops its menu and ends, so the item
-    # never outlives the service. A failed poll skips a beat; it
-    # never takes the menu down.
+    # itself - the collectors' own status records, since loop
+    # outcomes never reach the indicator store: a repeating timer
+    # recomputes the summary from those records - membership stays
+    # exactly the set it was handed - and pushes the changed titles
+    # through the menu's icon update. The same poll watches the
+    # service pid it was handed at spawn: when that process dies,
+    # the worker stops its menu, removes the items file as the
+    # runner's clean stop does, and ends, so the item never
+    # outlives the service. A failed poll skips a beat; it never
+    # takes the menu down.
     my $wire_items = $items;
     my $poll;
     if (   @{$items} == 1
@@ -1500,6 +1504,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         $poll = sub {
             if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
                 $menu->stop;
+                unlink $items_path if defined $items_path && $items_path ne '';
                 return;
             }
             my $next = eval {
@@ -1507,11 +1512,10 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 for my $entry ( @{ $current->{menu} } ) {
                     my $name   = $entry->{name};
                     my $record = eval { $collectors->read_status($name) } || {};
-                    my $loop   = eval { $runner->loop_state($name) } || {};
                     push @sources,
                       {
                         name           => $name,
-                        loop_status    => $loop->{status},
+                        running        => $record->{running},
                         last_exit_code => $record->{last_exit_code},
                       };
                 }

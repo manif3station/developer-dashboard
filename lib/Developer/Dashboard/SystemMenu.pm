@@ -131,21 +131,22 @@ sub _macos_summary_items {
 
 # _derived_status($source)
 # Derives one collector's summary status word from its live source
-# record - the collector record and loop state the dashboard itself
-# reads, in their own shape (loop_status, last_exit_code). A running
-# loop means the collector is collecting now, whatever its last
-# completed run did; otherwise the last completed exit code decides,
-# zero for ok and non-zero for error; with no completed run the
-# collector has not started. Any other loop word (starting, stopped)
-# falls through to the exit code.
+# record - the collector's own status record, in its own shape
+# (running, last_exit_code). The record's running flag says a run
+# is in flight, and that alone means collecting, whatever the last
+# completed run did; otherwise the last completed exit code
+# decides, zero for ok and non-zero for error; with no completed
+# run the collector has not started. (The loop state is not a
+# source: on a cycling collector it reads running permanently,
+# whatever its runs do.)
 # Input: source record hash reference, or undef when none exists.
 # Output: one of running, ok, error, missing.
 sub _derived_status {
     my ($source) = @_;
     return 'missing' if ref($source) ne 'HASH';
-    return 'running'
-      if defined $source->{loop_status} && !ref( $source->{loop_status} )
-      && $source->{loop_status} eq 'running';
+    if ( defined $source->{running} && $source->{running} ) {
+        return 'running' if !ref( $source->{running} ) ? $source->{running} ne '0' : 1;
+    }
     return 'missing'
       if !defined $source->{last_exit_code} || ref( $source->{last_exit_code} )
       || $source->{last_exit_code} !~ /\A\d+\z/;
@@ -323,9 +324,10 @@ C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
 with their icon, label and status. The counts bucket the listed collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
 collecting, and C<missing> is not started. C<refresh_summary> recomputes such
-a summary against the listed collectors' live source records - their loop
-states and last completed exit codes - with its membership unchanged, which
-is how the running menu worker follows state changes between service starts.
+a summary against the listed collectors' live source records - their own
+status records' running flags and last completed exit codes - with its
+membership unchanged, which is how the running menu worker follows state
+changes between service starts.
 
 Pass the already merged configuration, current indicator records from
 C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
