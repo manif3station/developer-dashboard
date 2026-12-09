@@ -45,6 +45,11 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
     unlike( $source, qr/^\s*use\s+threads/m, 'source pin: no threads module is loaded' );
     unlike( $source, qr/(?<!\w)fork\s*\(/, 'source pin: no direct fork call' );
     like( $source, qr/Developer::Dashboard::GoRoutine/, 'source pin: concurrency is built on the GoRoutine family' );
+    like( $source, qr/^\s*go\s+sub/m, 'source pin: the serving loop is launched with go' );
+    like( $source, qr/\bchannel\(\s*slot/, 'source pin: channel slots carry the registry traffic' );
+    like( $source, qr/\bcontext\(\s*(?:background|with_cancel|cancel|err)/, 'source pin: context carries cancellation for the run' );
+    like( $source, qr/\bwaitgroup\(\s*(?:add|wait|done)/, 'source pin: the waitgroup family tracks the serving loop' );
+    like( $source, qr/^\s+spawn\(/m, 'source pin: producers are started with spawn' );
     like( $source, qr/IO::Socket::INET/, 'source pin: transport is core sockets' );
 }
 

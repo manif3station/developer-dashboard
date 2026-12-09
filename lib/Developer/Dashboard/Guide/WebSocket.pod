@@ -116,6 +116,102 @@ completes, staying green between ticks. Stopping a collector
 changes no status row, so it produces no update on the stream -
 the same behaviour the Ajax-polled page has today.
 
+=head2 The stream server's own status
+
+  ws:cmd@d2.ws.status
+
+The built-in C<d2.ws.status> command, subscribed like any
+command, reports on the stream server itself. As a command
+subscription it carries the command gate: the helper-login
+session is required on every bind. On subscribing it sends a
+snapshot, and then a fresh snapshot every 2 seconds, with no
+client traffic needed. A snapshot is a server summary plus one
+row per live identity:
+
+=over 4
+
+=item * The summary: the server's uptime, how many subscriptions (identities) are live, how many receivers they have between them, and the server process's own CPU and memory.
+
+=item * C<identity> - the subscription identity the row describes. The status stream lists its own row alongside the others.
+
+=item * C<owner> - the page whose subscription created the producer, taken from the handshake's Referer (a page path such as C<pages/home>); a handshake without a Referer shows the endpoint label instead.
+
+=item * C<service> - what the producer serves: a collector stream names its collector, a command stream names its command, and the C<ws:collectors> stream reads C<collectors>.
+
+=item * C<activity> - what the producer is doing: C<tail> for a collector stream, C<status> for the collectors status stream, and for a command stream the command together with its arguments when it has any.
+
+=item * C<subscribed> - when the producer was created, by its first subscription.
+
+=item * C<uptime_seconds> - how long the producer has existed, in seconds; it advances between snapshots.
+
+=item * C<receivers> - how many listeners currently receive this identity.
+
+=item * C<cpu_percent> and C<memory_percent> - the producer process's CPU and memory use. An idle producer may honestly read zero CPU. On a platform that cannot measure them, both read null.
+
+=item * C<last_output> - the producer's most recent output, with the time it was written.
+
+=item * C<producer_state> - where the producer stands: C<running>; a command stopping under the idle rule reads C<terminating>, then C<ended> once its process is gone; a collector that is not running reads C<stopped>.
+
+=item * C<producer_pid> - the producer process's pid.
+
+=back
+
+Two honest notes. The internal producers - C<ws:collectors>
+and the status stream itself - have no process of their own:
+their rows carry the hosting web process's pid, CPU and memory.
+And the status identity is one shared producer under the idle
+rule like any other, so it appears and is freed the same way.
+
+=head2 Leaving a stream: unsubscribe
+
+A connection leaves one identity by sending the verb as a text
+frame:
+
+  unsubscribe <identity>
+
+The verb is accepted in silence - no reply frame; the stream
+simply stops. On the server the connection's receivers for that
+identity drop at once, and when the last listener for an
+identity has left, by the verb or by disconnecting, the
+producer is handed to the idle rule as usual. An identity the
+connection does not hold is refused by name, and the connection
+stays open. Subscribing again on the same connection re-primes
+the stream: a collector subscription re-sends its recent lines,
+including lines written while unsubscribed.
+
+=head1 The Page Bridge: websocket.js
+
+Pages do not hand-roll sockets. The web serves a small bridge
+library at F</js/websocket.js>, loaded like any other built-in
+asset:
+
+  <script src="/js/websocket.js"></script>
+
+It defines one global, C<D2WS>, and offers a page this:
+
+=over 4
+
+=item * C<D2WS.connect()> - opens the page's one socket. Every subscription on the page shares it. The library derives its default endpoint and its scheme from the page itself: the scheme comes from the page protocol (C<ws:> for an C<http:> page, C<wss:> for C<https:>), so a page never names a scheme. The port defaults to 7531 and can be given in the call, as in C<D2WS.connect({ port: 7531 })>.
+
+=item * C<D2WS.subscribe(identity, handler)> - subscribes and routes that identity's frames to the handler, and only there; other identities' frames never reach it.
+
+=item * C<D2WS.unsubscribe(identity)> - sends the unsubscribe verb for the identity; its delivery to this page stops at once while the page's other subscriptions flow on.
+
+=item * C<D2WS.resubscribe(identity)> - subscribes again on the live connection, re-priming the stream as described above.
+
+=item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect.
+
+=item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing.
+
+=back
+
+A page watching a collector's log is the whole pattern:
+
+  D2WS.connect();
+  D2WS.subscribe('ws:collector:demo.clock', function (line) {
+      document.getElementById('log').textContent += line + '\n';
+  });
+
 =head1 Sharing: One Producer Per Identity
 
 Every subscriber on the same identity receives the same stream.
@@ -135,7 +231,7 @@ identity is freed. What termination means depends on the kind:
 
 =item * For a collector stream, the tail stops. The collector itself is never touched and keeps running on its own schedule.
 
-=item * For a command stream, the command itself is stopped.
+=item * For a command stream, the command is stopped, and its whole process family goes with it: children the command started are terminated too, so nothing the command spawned is left running.
 
 =item * For the all-collectors status stream, the producer is simply freed; there is nothing running to stop.
 
