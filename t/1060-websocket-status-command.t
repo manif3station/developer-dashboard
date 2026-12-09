@@ -162,6 +162,15 @@ sub await_snapshot {
     }
     return undef;
 }
+sub await_frame_matching {
+    my ( $sock, $seconds, $regex ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my ( undef, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
+        return $payload if defined $payload && $payload =~ $regex;
+    }
+    return undef;
+}
 
 SKIP: {
     skip 'server did not start', 26 if !$started;
@@ -273,8 +282,16 @@ SKIP: {
 
     # J5 as revised: free text on an open subscription draws the
     # named refusal as a deliverable frame; the stream continues.
+    # The status connection has sat unread through the verb phase
+    # while S3's 2 second snapshots queued into its socket, so the
+    # read awaits the refusal through the queued snapshots - a
+    # single read would return the oldest queued snapshot, and no
+    # implementation can put the refusal ahead of frames already
+    # written without breaking S3 and S4 (Ryan's adjudication on
+    # Robin's evidence, 9 Dec 2026: a pin defect, repaired here;
+    # the asserted contract is unchanged).
     Local::WebSocketProbe::ws_send_text( $S, 'hello world' );
-    my ( undef, $j5 ) = Local::WebSocketProbe::ws_recv_frame( $S, 5 );
+    my $j5 = await_frame_matching( $S, 10, qr/^Subscription refused:/ );
     like( $j5 // '', qr/^Subscription refused:/, 'J5: a non-grammar frame draws the named refusal frame' );
     my $still = await_snapshot( $S, 8, sub { $_[0]{rows}{$STATUS_ID} } );
     ok( $still, 'J5: the connection and its subscription continue after the refusal' );
