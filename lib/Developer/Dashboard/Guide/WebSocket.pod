@@ -54,8 +54,9 @@ separate start or stop for it.
 
 A page opens a WebSocket connection to the stream server and,
 after the handshake, sends one text frame naming what it wants
-to watch. The answer is a stream of text frames carrying the
-output. Refusals are named, never silent: a malformed
+to watch. The answer is a stream of frames carrying the
+output, each one enveloped under the identity it belongs to,
+as L<Frames and Routing> describes. Refusals are named, never silent: a malformed
 subscription, an unknown collector, arguments on a collector
 subscription, an unknown command and a security refusal each
 answer with a text frame naming the cause.
@@ -258,6 +259,58 @@ A page watching a collector's log is the whole pattern:
   D2WS.subscribe('ws:collector:demo.clock', function (line) {
       document.getElementById('log').textContent += line + '\n';
   });
+
+=head1 Frames and Routing
+
+Every frame a producer sends travels inside a JSON envelope
+naming the subscription identity it belongs to, the payload
+keeping its own nature: a command's or a collector's line
+stays a string, and the collectors snapshot and the status
+snapshot stay JSON values, never re-encoded as text. The
+bridge unwraps each envelope before delivery and routes on
+the identity alone, so a handler hears only its own
+subscription's frames, however many subscriptions share the
+connection.
+
+A refusal travels the same way: it arrives in an envelope
+naming the identity it answers, and the bridge delivers it
+only to that identity's handlers. A refused subscription is
+not live: the bridge does not hold it, and on a reconnect it
+is not re-sent. Live subscriptions resume on their own; a
+refused one stays refused until the page subscribes it again.
+
+A client frame the protocol does not support - anything that
+is not a subscription, an unsubscribe, a send or another
+supported operation - draws one protocol error frame, a text
+frame beginning C<Protocol error:> and naming the problem.
+The error is its own stable shape, distinct from a
+subscription refusal; the connection stays open and remains
+fully usable for supported frames afterwards.
+
+=head1 Connection Liveness
+
+The server keeps every connection speaking. On a connection
+with no traffic of its own, a liveness frame arrives at
+least every 15 seconds, enveloped like every other frame
+under the reserved identity C<ws:liveness>, its payload an
+object carrying a rising sequence number. Any frame on the
+connection resets that clock, so a busy connection receives
+no liveness frames: the heartbeat guarantees a floor, not a
+fixed stream. The reserved identity is not subscribable;
+asking for it is refused.
+
+The bridge tracks when the connection last carried a frame
+and reports the connection stale through the state hooks
+after 45 seconds of silence, three missed beats; a frame
+arriving after the stale mark clears it. The dashboard page
+shows the state in its indicators area, in an element of its
+own, so a connected page with nothing to report no longer
+looks the same as a connection that has stopped working. The
+stale mark is the page's own view: it means this page has
+seen nothing for 45 seconds, and under heavy congestion a
+live connection can read stale while the server counts it
+healthy; the three-beat threshold is what absorbs ordinary
+bursts.
 
 =head1 Sharing: One Producer Per Identity
 
