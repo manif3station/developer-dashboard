@@ -1,4 +1,4 @@
-# t/1070-websocket-js-callback-errors.t
+# t/1071-websocket-js-callback-errors.t
 #
 # NAME: websocket-js-callback-errors - item 89 acceptance
 # pins: page callback exceptions in the served bridge library
@@ -25,7 +25,7 @@
 # WHEN TO USE: Run when the bridge library's dispatch,
 # handler registration or error reporting changes.
 #
-# HOW TO USE: prove -Ilib t/1070-websocket-js-callback-errors.t
+# HOW TO USE: prove -Ilib t/1071-websocket-js-callback-errors.t
 # The served library is loaded unmodified in Node by
 # t/lib/Local/ws-callback-driver.js over a recording fake
 # transport, with console.error captured before the library
@@ -170,7 +170,7 @@ or error reporting changes.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1070-websocket-js-callback-errors.t - the
+prove -Ilib t/1071-websocket-js-callback-errors.t - the
 served library is loaded unmodified in Node by the callback
 driver over a recording fake transport, with console.error
 captured before the library is evaluated; with no node
