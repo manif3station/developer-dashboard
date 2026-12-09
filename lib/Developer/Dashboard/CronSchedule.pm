@@ -1,6 +1,6 @@
 package Developer::Dashboard::CronSchedule;
 
-our $VERSION = '6.40';
+our $VERSION = '6.41';
 
 use strict;
 use warnings;

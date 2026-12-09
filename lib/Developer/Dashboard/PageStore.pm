@@ -3,7 +3,7 @@ package Developer::Dashboard::PageStore;
 use strict;
 use warnings;
 
-our $VERSION = '6.40';
+our $VERSION = '6.41';
 use utf8;
 
 use Encode qw(decode FB_CROAK FB_DEFAULT);
