@@ -28,13 +28,11 @@ use warnings;
 # once the producer streams, calls D2WS.send with "hello via
 # bridge", expecting "echo: hello via bridge" back.
 #
-# EXPECTED STATE: Red at the TDD base: the base is item 84's
-# head, whose branch this item's pins are written against in
-# parallel with that implementation - the served library does
-# not exist yet at this base, so the fetch assertion fails and
-# the behaviour assertion fails behind it. On the implemented
-# head the round-trip must pass whole.
+# EXPECTED STATE: On the implemented head the round-trip
+# passes whole. On a machine with no node binary on PATH the
+# round-trip test skips, naming node, rather than failing.
 
+use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -49,6 +47,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
@@ -99,15 +98,18 @@ if ($served) {
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
     $server->start;
-    my $node = `command -v node`;
-    chomp $node;
     my $identity = 'ws:cmd@wsfixture.echo';
     my $driver   = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-send-driver.js' );
     my $libfile  = File::Spec->catfile( $dir, 'websocket.js' );
-    my $out = `$node "$driver" "ws://127.0.0.1:$port/ws" "$libfile" "$cookie" "$identity" 2>&1`;
+  SKIP: {
+        skip 'node is not available on this machine', 1 if !command_in_path('node');
+        my ($out) = capture {
+            system( 'timeout', '60', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie, $identity );
+        };
+        like( $out, qr/^OBS roundTrip true$/m,
+            'I5: D2WS.send round-trips a payload through the library against the real server' );
+    }
     $server->stop;
-    like( $out, qr/^OBS roundTrip true$/m,
-        'I5: D2WS.send round-trips a payload through the library against the real server' );
 }
 else {
     ok( 0, 'I5: D2WS.send round-trips a payload through the library against the real server' );

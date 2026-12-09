@@ -123,7 +123,7 @@ let sent = false;
 let done = false;
 D2WS.connect({ url });
 D2WS.subscribe(identity, (text) => {
-  const s = String(text);
+  const s = typeof text === 'string' ? text : String((text && text.raw) || '');
   if (!sent && /args:/.test(s)) {
     sent = true;
     D2WS.send(identity, 'hello via bridge');
