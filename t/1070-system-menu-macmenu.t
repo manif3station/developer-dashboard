@@ -619,7 +619,9 @@ is( $after_change->{menu}[0]{status}, 'ok',
     'frozen membership: the listed collector status updates live to ok' );
 
 # The restart: a fresh projection over the changed config lists
-# both opted-in collectors, in configuration order.
+# both opted-in collectors, in configuration order, and the new
+# summary's first recompute over the live sources carries both
+# collectors' derived counts.
 my @after_states = $store->list_indicators;
 my $restarted = Developer::Dashboard::SystemMenu->items_for_platform(
     config     => $frozen_config,
@@ -631,10 +633,17 @@ is_deeply(
     [ 'build.status', 'tests.status' ],
     'frozen membership: after the restart the list holds both opted-in collectors in configuration order',
 );
+my $restarted_live = Developer::Dashboard::SystemMenu->refresh_summary(
+    $restarted->[0],
+    [
+        { name => 'build.status', loop_status => 'stopped', last_exit_code => 0 },
+        { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 },
+    ],
+);
 is_deeply(
-    ( $restarted->[0] || {} )->{counts},
+    $restarted_live->{counts},
     { good => 2, done => 0, collecting => 0, not_started => 0 },
-    'frozen membership: after the restart the counts cover both collectors',
+    'frozen membership: after the restart the recompute covers both collectors from their sources',
 );
 
 # Worker lifetime (ruled with the derivation): the menu worker
