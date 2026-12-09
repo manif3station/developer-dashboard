@@ -34,6 +34,16 @@ use Developer::Dashboard::IndicatorStore;
 #   draws the server's named refusal as a deliverable frame and
 #   the connection stays open - the bridge invents no input
 #   channel, and neither does this pin.
+#
+# Mechanism and rulings relayed by Ryan from Robin's preparation
+# (9 Dec 2026): d2.ws.status is an internal producer behind the
+# cmd grammar, not an external dotted command - these pins hold
+# only subscriber-visible behaviour and do not touch the
+# mechanism. last_output is the producer's own output only, never
+# a server-generated frame; a shared identity's owner is the
+# producer's creator, not its latest joiner; and an internal
+# producer's pid, CPU and memory figures are the hosting web
+# process's, pinned here for presence and shape only.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
@@ -196,6 +206,10 @@ SKIP: {
     my $indrun_row = $first ? $first->{rows}{'ws:collector:indrun'} : undef;
     like( $indrun_row->{owner} // '', qr{pages/home},
         'S6: a Referer handshake shows its page in the owner field' );
+    my $lo = $indrun_row ? $indrun_row->{last_output} : undef;
+    my $lo_text = ref($lo) eq 'HASH' ? ( $lo->{text} // $lo->{line} // '' ) : ( $lo // '' );
+    like( $lo_text, qr/indrun tick/,
+        'S2: last_output carries the producer own output, the collector tick line' );
     my $own_row = $first ? $first->{rows}{$STATUS_ID} : undef;
     ok( defined $own_row->{owner} && length $own_row->{owner} && $own_row->{owner} !~ /pages\/home/,
         'S6: a handshake without a Referer shows the endpoint label instead' );
@@ -220,6 +234,9 @@ SKIP: {
     my $two_receivers = await_snapshot( $S, 8,
         sub { ( $_[0]{rows}{'ws:collector:indrun'}{receivers} // 0 ) == 2 } );
     ok( $two_receivers, 'S4: a second listener moves the row receivers to 2' );
+    like( $two_receivers ? ( $two_receivers->{rows}{'ws:collector:indrun'}{owner} // '' ) : '',
+        qr{pages/home},
+        'S6: the owner stays the producer creator page after a second listener joins' );
     Local::WebSocketProbe::ws_send_text( $C2, 'unsubscribe ws:collector:indrun' );
     my $one_receiver = await_snapshot( $S, 8,
         sub { ( $_[0]{rows}{'ws:collector:indrun'}{receivers} // 0 ) == 1 } );
