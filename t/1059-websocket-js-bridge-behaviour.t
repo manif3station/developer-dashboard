@@ -62,13 +62,15 @@ my @started_loops;
 END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
 
 my @jobs;
-for my $name (qw(flowA flowB)) {
+for my $name (qw(flowA flowB pulse)) {
     my $job = {
         name     => $name,
         command  => qq{perl -e "print qq($name tick ), time(), qq(\\n)"},
         cwd      => 'home',
         interval => 1,
     };
+    $job->{indicator} = { name => $name, icon => 'R', priority => 1 } if $name eq 'pulse';
+    $job->{command} = qq{perl -e "print qq(pulse tick ), time(), qq(\\n); sleep 3"} if $name eq 'pulse';
     $config->save_global( { %{ $config->load_global }, collectors => [ @jobs, $job ] } );
     push @jobs, $job;
     $store->write_job($job);
@@ -113,9 +115,38 @@ my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, id
 my $started = $server && eval { $server->start; 1 };
 ok( $started, 'the WebSocket server starts with a 2 second idle window' );
 
+# A helper session for the driver's status phase: the command
+# gate wants the dashboard_session cookie at the handshake, which
+# the driver's raw-socket transport presents.
+my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+$auth->add_user( username => 'faye', password => 'bridge-fixture-pass', role => 'helper' );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $session  = $sessions->create(
+    username    => 'faye',
+    role        => 'helper',
+    remote_addr => '127.0.0.1',
+);
+my $cookie = 'dashboard_session=' . ( $session ? $session->{session_id} : '' );
+my $dead_port = Local::WebSocketProbe::free_port();
+
+# A one-shot command whose only output is a JSON object matching
+# none of the library's routed shapes, for the driver's
+# unknown-JSON fallthrough observation.
+{
+    my $skill_dir = $paths->skill_root('jsonfix');
+    my $cli_dir   = File::Spec->catdir( $skill_dir, 'cli' );
+    require File::Path;
+    File::Path::make_path($cli_dir);
+    my $cli = File::Spec->catfile( $cli_dir, 'plain' );
+    open my $cfh, '>', $cli or die "cannot stage jsonfix cli: $!";
+    print $cfh "#!$^X\nprint qq({\"note\":\"plain object\"}), qq(\\n);\n";
+    close $cfh;
+    chmod 0755, $cli;
+}
+
 my %obs;
 SKIP: {
-    skip 'library or server unavailable', 8 if $lib_status != 200 || !$started;
+    skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
 
     my $dir = tempdir( CLEANUP => 1 );
     my $lib_file = File::Spec->catfile( $dir, 'websocket.js' );
@@ -124,7 +155,7 @@ SKIP: {
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
     my ( $out, $err ) = capture {
-        system( 'timeout', '120', 'node', $driver, "ws://127.0.0.1:$port", $lib_file );
+        system( 'timeout', '240', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
     };
     my $JSON = JSON::PP->new;
     for my $line ( split /\n/, $out // '' ) {
@@ -159,6 +190,64 @@ SKIP: {
           && ( $obs{reconnect_after_drop}{sGrew} // 0 ) >= 1,
         'the state hooks fire across the drop and every live subscription resumes unaided (J4)' )
       or diag "states after drop: $states";
+
+    # The coverage scenarios (Ryan's ruling, 9 Dec 2026, on the
+    # V8 measurement of the shipped library).
+    my $st = $obs{status_routed_through_library} // {};
+    ok( ( $st->{summaries} // 0 ) >= 1 && ( $st->{rows} // 0 ) >= 1
+          && ( $st->{splitDeliveries} // 0 ) >= 2
+          && ( $st->{collectorsSnapshots} // 0 ) >= 1
+          && !$st->{statusSawCollectorsSnapshot},
+        'the status command routes through the library to its own handlers, snapshot split and identities apart' )
+      or diag 'status phase: ' . join( ', ', map { "$_=$st->{$_}" } sort keys %$st );
+    my $rf = $obs{refusal_broadcast} // {};
+    ok( $rf->{a} && $rf->{b} && $rf->{s} && $rf->{cmd},
+        'a refused subscription is delivered to every live handler' )
+      or diag 'refusal phase: ' . join( ', ', map { "$_=$rf->{$_}" } sort keys %$rf );
+    my $uj = $obs{unknown_json_to_both} // {};
+    ok( $uj->{statusGot} && $uj->{collectorsGot} && !$uj->{cmdGot},
+        'a JSON frame matching no routed shape reaches both JSON identities and not the producing command' )
+      or diag 'unknown-json phase: ' . join( ', ', map { "$_=$uj->{$_}" } sort keys %$uj );
+    ok( ( $obs{send_verb_refused_today}{newRefusalAtA} // 0 ) == 1,
+        'D2WS.send emits its frame; at this head the server refuses it and the refusal broadcasts' );
+    my $ep = $obs{default_endpoint} // {};
+    ok( ( $ep->{httpsUrl} // '' ) eq 'wss://dash.example:7531'
+          && ( $ep->{fallbackUrl} // '' ) eq 'ws://127.0.0.1:7599'
+          && ( $ep->{realTicks} // 0 ) >= 1,
+        'the endpoint derives from the page: wss under https with the default port, the loopback fallback, and a port-only connect works' )
+      or diag 'endpoint phase: ' . join( ', ', map { "$_=$ep->{$_}" } sort keys %$ep );
+    my $cl = $obs{close_and_unsubscribe_all} // {};
+    ok( ( $cl->{aGrewAfterUnsubAll} // 9 ) == 0 && ( $cl->{bGrewAfterUnsubAll} // 9 ) == 0
+          && ( $cl->{resumedAfterResub} // 0 ) >= 1
+          && ( $cl->{socketsAfterClose} // 9 ) == 0
+          && !@{ $cl->{statesAfterClose} // [1] },
+        'unsubscribeAll silences every identity, and close ends the library with no reconnect and no further states' )
+      or diag 'close phase: ' . join( ', ', map { "$_=" . ( ref $cl->{$_} ? join( '|', @{ $cl->{$_} } ) : $cl->{$_} ) } sort keys %$cl );
+    my $hi = $obs{handler_isolation} // {};
+    ok( ( $hi->{healthyTicks} // 0 ) >= 1 && ( $hi->{statesRecorded} // 0 ) >= 1,
+        'a throwing handler and a throwing state handler do not stop delivery to the healthy ones' )
+      or diag 'isolation phase: ' . join( ', ', map { "$_=$hi->{$_}" } sort keys %$hi );
+    my $er = $obs{error_path} // {};
+    my $er_states = join( ' ', @{ $er->{states} // [] } );
+    ok( ( $er->{attempts} // 0 ) >= 2 && $er_states =~ /close/ && $er_states =~ /reconnect/
+          && ( $er->{attempts} // 0 ) > ( $er->{attemptsAtResub} // 0 ),
+        'a dead endpoint drives the error and close path into reconnect attempts, not a wedge, and resubscribe on a dead socket keeps it retrying' )
+      or diag "error phase: attempts=$er->{attempts} states=$er_states";
+    my $va = $obs{verb_arms} // {};
+    ok( ( $va->{openSubscribeTicks} // 0 ) >= 1 && ( $va->{socketsStillOne} // 9 ) == 0
+          && ( $va->{dedupeA1} // 0 ) >= 1 && ( $va->{dedupeA1} // 0 ) == ( $va->{dedupeA2} // -1 )
+          && ( $va->{bKeptFlowing} // 0 ) >= 1 && ( $va->{aAfterLiveResub} // 0 ) >= 1
+          && !$va->{sawRefusal},
+        'the verb arms: subscribe while open sends at once, a duplicate handler registers once, unknown identities are quiet no-ops, resubscribe while live keeps the stream' )
+      or diag 'verb arms phase: ' . join( ', ', map { "$_=$va->{$_}" } sort keys %$va );
+    ok( $obs{bootstrap_without_window}{defined},
+        'loaded with no window defined, the library binds D2WS to the global itself' );
+    ok( ( $obs{row_shape_routed}{rowPushes} // 0 ) >= 1,
+        'a live indicator transition pushes a prog/status row frame through the library to the collectors handlers' );
+    my $ha = $obs{hostile_arms} // {};
+    ok( $ha->{seamRaw} && !$ha->{closeThrew} && !$ha->{errorThrew},
+        'the hostile arms: a non-string message is stringified and routed, and a throwing socket close escapes neither close nor the error handler' )
+      or diag 'hostile phase: ' . join( ', ', map { "$_=$ha->{$_}" } sort keys %$ha );
 }
 
 $server->stop if $server && $started;
@@ -179,7 +268,16 @@ minimal window stub and driven against the real WebSocket server,
 asserting one socket for three subscriptions, per-identity
 routing, unsubscribe and resubscribe semantics over the new
 server verb, and unaided reconnect with state hooks after the
-socket is killed.
+socket is killed. The driver's later phases carry the coverage
+scenarios Ryan ruled on 9 Dec 2026 after the first V8 coverage
+account of the library (82.2 percent of its lines, five functions
+never entered): the status command routed through the library,
+the unknown-JSON fallthrough, refusal broadcast, D2WS.send as the
+server treats it at this head, default endpoint derivation,
+close and unsubscribeAll, the error path, handler isolation, the
+verb arms, and the no-window bootstrap - bringing the measured
+line coverage of share/public/js/websocket.js to 100 percent of
+its 146 executable lines, every function entered.
 
 =head1 WHY IT EXISTS
 
