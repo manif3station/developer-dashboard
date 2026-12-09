@@ -577,6 +577,8 @@ my @operator_local_files = qw(
         t/lib/Local/ws-routing-driver.js
         t/1069-websocket-js-liveness.t
         t/lib/Local/ws-liveness-driver.js
+        t/1071-websocket-js-callback-errors.t
+        t/lib/Local/ws-callback-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
