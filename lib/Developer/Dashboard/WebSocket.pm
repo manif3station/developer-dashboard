@@ -1677,7 +1677,9 @@ Subscriptions arrive as one text frame after the handshake.
 Refusals are named, never silent: a malformed subscription, an
 unknown collector, arguments on a collector subscription, an
 unknown command and a security refusal each answer with a text
-frame naming the cause. One producer runs per identity; a second
+frame naming the cause, and so does a frame that is neither a
+subscription nor the unsubscribe verb, with the connection
+staying open. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
@@ -1686,6 +1688,15 @@ for the status stream the producer is simply freed, as there is
 nothing running to terminate.
 A collector stop ends its stream with a named end frame, and a
 collector start reattaches the tail for live subscriptions.
+
+A connection leaves one identity with the unsubscribe verb, a
+text frame of the form C<unsubscribe E<lt>identityE<gt>>. The
+verb is accepted in silence and the stream stops; the
+connection's receivers for the identity drop at once, and the
+last listener leaving hands the producer to the idle rule as
+usual. An identity the connection does not hold is refused by
+name, and the connection stays open. Subscribing again on the
+same connection re-primes the stream.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -1733,6 +1744,13 @@ exercise it directly.
       A snapshot of every registered collector's status, in the
       /system/status payload shape, then a push each time a
       collector's status row changes.
+
+  ws:cmd@d2.ws.status
+      The built-in status command: a snapshot of the stream
+      server itself - a summary plus one row per live identity
+      (owner, service, activity, receivers, CPU and memory, the
+      latest output, the producer's state and pid) - repeated
+      every 2 seconds.
 
 =head1 SAFETY
 
