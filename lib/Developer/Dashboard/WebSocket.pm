@@ -11,9 +11,11 @@ use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
 use Scalar::Util qw(refaddr);
+use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
+use Developer::Dashboard::JSON qw(json_encode);
 
 # Item 80: a WebSocket server built from the ground up. Transport is
 # Perl core sockets only (IO::Socket::INET), with the RFC 6455
@@ -157,12 +159,26 @@ sub port {
 # Output: integer count.
 sub producer_count {
     my ( $self, $identity ) = @_;
-    $self->_drain_registry if $self->{running};
     if ( defined $identity ) {
         my ( $parsed, undef ) = _parse_subscription($identity);
         return 0 if !$parsed;
+        if ( $self->{running} ) {
+            # The registry snapshot travels from the serving
+            # routine on its own thread; give it a brief settle
+            # window, so a subscription routed a moment ago is
+            # counted rather than reported as no producer while
+            # its routing is still in flight.
+            my $deadline = Time::HiRes::time() + 1;
+            while (1) {
+                $self->_drain_registry;
+                return 1 if $self->{producer_map}{ $parsed->{identity} };
+                return 0 if Time::HiRes::time() >= $deadline;
+                Time::HiRes::sleep(0.005);
+            }
+        }
         return $self->{producer_map}{ $parsed->{identity} } ? 1 : 0;
     }
+    $self->_drain_registry if $self->{running};
     return scalar keys %{ $self->{producer_map} };
 }
 
@@ -197,6 +213,12 @@ sub _parse_subscription {
     my ($raw) = @_;
     return ( undef, 'Subscription refused: malformed subscription (expected a ws: subscription)' )
       if !defined $raw || $raw !~ /\Aws:/;
+    if ( $raw =~ /\Aws:collectors(.*)\z/s ) {
+        my $rest = $1;
+        return ( undef, 'Subscription refused: the all-collectors status subscription takes no arguments' )
+          if $rest ne '';
+        return ( { kind => 'collectors', name => 'collectors', identity => 'ws:collectors' }, undef );
+    }
     if ( $raw =~ /\Aws:collector:(.*)\z/s ) {
         my $rest = $1;
         return ( undef, 'Subscription refused: collector subscriptions take no arguments' )
@@ -304,8 +326,25 @@ sub _serve_loop {
         paths => $paths,
         files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
     );
-    my $web_settings = Developer::Dashboard::Config->for_paths($paths)->web_settings;
+    my $config       = Developer::Dashboard::Config->for_paths($paths);
+    my $web_settings = $config->web_settings;
     my $sans = $web_settings->{ssl_subject_alt_names} || [];
+    require Developer::Dashboard::IndicatorStore;
+    require Developer::Dashboard::Prompt;
+    require Developer::Dashboard::Web::App;
+    my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    my $prompt     = Developer::Dashboard::Prompt->new(
+        paths      => $paths,
+        indicators => $indicators,
+    );
+    # The minimal host for the /system/status payload builder: the
+    # builder reads only its config and its prompt's indicator
+    # store, so the worker carries exactly those two collaborators
+    # and calls the endpoint's own method (see _status_payload).
+    my $status_host = bless {
+        config => $config,
+        prompt => $prompt,
+    }, 'Developer::Dashboard::Web::App';
     my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
@@ -318,6 +357,7 @@ sub _serve_loop {
         auth      => $auth,
         sans      => $sans,
         cfg       => $cfg,
+        status_host => $status_host,
     };
 
     while (1) {
@@ -874,6 +914,9 @@ sub _route_subscription {
             }
             $producer = _new_collector_producer( $cfg, $parsed );
         }
+        elsif ( $parsed->{kind} eq 'collectors' ) {
+            $producer = _new_collectors_producer( $cfg, $parsed );
+        }
         else {
             my ( $created, $error ) = _new_command_producer( $cfg, $parsed, $dispatcher );
             if ( !$created ) {
@@ -885,6 +928,13 @@ sub _route_subscription {
         }
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
+        # Publish the new producer at once, not only at the end of
+        # the pass: a subscription whose routing does real work
+        # (the all-collectors snapshot build) would otherwise keep
+        # producer_count reading zero until the pass finished. The
+        # end-of-pass publish still runs on the dirty flag, so this
+        # earlier snapshot can only ever be overtaken, never lost.
+        _publish_registry( $cfg, $state );
     }
     my $fd = $client->{fd};
     $producer->{subscribers}{$fd} = $client;
@@ -895,7 +945,66 @@ sub _route_subscription {
         _queue_text( $client, $_ ) for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
+    if ( $producer->{kind} eq 'collectors' ) {
+        my $payload = _status_payload($state);
+        if ($payload) {
+            $producer->{last_rows} = _payload_rows($payload);
+            _queue_text( $client, json_encode($payload) );
+            _flush_client( $state, $client );
+        }
+    }
     return;
+}
+
+# _new_collectors_producer($cfg, $parsed)
+# Builds the all-collectors status producer: one shared producer
+# for the ws:collectors identity, carrying the rows it last
+# published so its tick can push only the rows that move.
+# Input: configuration and the parsed subscription.
+# Output: producer record.
+sub _new_collectors_producer {
+    my ( $cfg, $parsed ) = @_;
+    return {
+        kind          => 'collectors',
+        name          => 'collectors',
+        subscribers   => {},
+        last_empty_at => undef,
+        last_rows     => {},
+        last_check    => time(),
+    };
+}
+
+# _status_payload($state)
+# Builds the all-collectors status payload through the very
+# builder the /system/status endpoint answers with - Web::App's
+# _page_status_payload, called on the worker's minimal host
+# carrying the same Config and the same IndicatorStore (through
+# Prompt) the builder reads - so the stream and the endpoint can
+# never drift apart.
+# Input: serving state.
+# Output: the payload hash reference, or undef when it cannot be
+#         built this pass.
+sub _status_payload {
+    my ($state) = @_;
+    my $host = $state->{status_host} or return undef;
+    my $unchanged = 0;
+    my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
+    return $payload && ref($payload) eq 'HASH' ? $payload : undef;
+}
+
+# _payload_rows($payload)
+# Maps a status payload to its rows by collector name, each row in
+# the canonical JSON the house encoder produces - the exact bytes
+# a push frame carries for that row, and the form the tick diffs.
+# Input: payload hash reference.
+# Output: hash reference of name to row JSON.
+sub _payload_rows {
+    my ($payload) = @_;
+    my %rows;
+    for my $name ( keys %{ $payload->{hash} || {} } ) {
+        $rows{$name} = json_encode( $payload->{hash}{$name} );
+    }
+    return \%rows;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -1216,9 +1325,45 @@ sub _tick_producers {
         if ( $producer->{kind} eq 'collector' ) {
             _tick_collector( $cfg, $state, $producer );
         }
+        elsif ( $producer->{kind} eq 'collectors' ) {
+            _tick_collectors( $cfg, $state, $producer );
+        }
         else {
             _tick_command( $cfg, $state, $producer );
         }
+    }
+    return;
+}
+
+# _tick_collectors($cfg, $state, $producer)
+# One all-collectors producer pass, once a second: the payload is
+# rebuilt through the endpoint's builder and diffed against the
+# rows last published. A collector whose row moved is pushed as
+# the row itself, at the moment the lifecycle writes that moved
+# it are seen; a collector whose row did not move is never
+# pushed. When the collector set itself changes, a fresh full
+# snapshot goes out instead, so a listener's picture is never
+# left holding a row the payload no longer carries.
+# Input: configuration, serving state, producer record.
+# Output: nothing.
+sub _tick_collectors {
+    my ( $cfg, $state, $producer ) = @_;
+    my $now = time();
+    return if $now == $producer->{last_check};
+    $producer->{last_check} = $now;
+    my $payload = _status_payload($state) or return;
+    my $rows = _payload_rows($payload);
+    my @names_now  = sort keys %{$rows};
+    my @names_last = sort keys %{ $producer->{last_rows} };
+    if ( "@names_now" ne "@names_last" ) {
+        $producer->{last_rows} = $rows;
+        _broadcast( $state, $producer, json_encode($payload) );
+        return;
+    }
+    for my $name (@names_now) {
+        next if $rows->{$name} eq $producer->{last_rows}{$name};
+        $producer->{last_rows}{$name} = $rows->{$name};
+        _broadcast( $state, $producer, $rows->{$name} );
     }
     return;
 }
@@ -1352,6 +1497,10 @@ sub _reap_idle {
         next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
         if ( $producer->{kind} eq 'collector' ) {
             _close_producer_files($producer);
+            delete $state->{producers}{$identity};
+            $state->{dirty} = 1;
+        }
+        elsif ( $producer->{kind} eq 'collectors' ) {
             delete $state->{producers}{$identity};
             $state->{dirty} = 1;
         }
@@ -1526,6 +1675,18 @@ collector stream the tail stops and the collector itself is never
 touched; for a command stream the running command is terminated.
 A collector stop ends its stream with a named end frame, and a
 collector start reattaches the tail for live subscriptions.
+
+The all-collectors identity, ws:collectors, takes no arguments
+and is a status stream, not a log: its one shared producer answers
+every subscription with a full snapshot of every registered
+collector's current status, in exactly the payload the
+/system/status endpoint returns - the snapshot is built through
+that endpoint's own payload builder, so the two can never drift -
+and then pushes each collector's row at the moment the row moves,
+as the collector lifecycle writes land. A collector whose row
+does not move is never pushed, and a stop that moves no row
+pushes nothing. The identity cannot collide with a collector
+named all: ws:collector:all still means that collector's log.
 
 A collector's combined file holds its latest run's output and is
 atomically replaced on every run (Collector's write_result), so
