@@ -295,6 +295,17 @@ sub _send_refusal {
 # Output: nothing.
 sub _handle_send {
     my ( $cfg, $state, $client, $rest ) = @_;
+    if ( $rest !~ /\S/ ) {
+        # A send frame with no identity token at all cannot be
+        # parsed as a send: there is no identity to answer for,
+        # so it belongs to the protocol-error class - one bare
+        # connection-level frame, never an enveloped refusal
+        # (an envelope needs an identity to name).
+        _queue_text( $client,
+            "Protocol error: invalid frame - a send frame must name an identity" );
+        _flush_client( $state, $client );
+        return;
+    }
     my ( $identity, $form, $payload );
     for my $held ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$held} or next;
