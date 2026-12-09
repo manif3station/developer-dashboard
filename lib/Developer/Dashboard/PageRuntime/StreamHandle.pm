@@ -3,7 +3,7 @@ package Developer::Dashboard::PageRuntime::StreamHandle;
 use strict;
 use warnings;
 
-our $VERSION = '6.44';
+our $VERSION = '6.45';
 
 # TIEHANDLE(%args)
 # Creates a tied handle that forwards printed chunks to a callback.

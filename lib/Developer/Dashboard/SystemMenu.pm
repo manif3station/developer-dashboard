@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use JSON::XS ();
 
-our $VERSION = '6.44';
+our $VERSION = '6.45';
 
 # items_for_platform(%args)
 # Projects configured indicator declarations and current indicator states into
