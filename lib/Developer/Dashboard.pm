@@ -353,13 +353,13 @@ Inspect resolved paths:
 Custom path aliases are stored in the effective d2 config root so shell
 helpers such as C<cdr foobar> and C<which_dir foobar> keep working across
 sessions. Installed skills can also provide C<lib/Folder.pm> with path methods:
-C<cdr ch.workspace> checks the effective skill C<config/config.json> alias
+C<cdr demo.workspace> checks the effective skill C<config/config.json> alias
 first, then loads C<Folder.pm> and calls C<Folder-E<gt>workspace> only when no
 configured alias exists.
 
 If the module implements C<Folder-E<gt>__list__>, its
 list-context alias names are merged into C<d2 paths>, C<d2 path
-list>, C<cdr> completion, and C<d2 ch.> shell completion.
+list>, C<cdr> completion, and C<d2 demo.> shell completion.
 
 Typing a skill name
 followed by a dot offers that skill's config aliases and listed module aliases;

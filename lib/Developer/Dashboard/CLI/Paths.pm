@@ -894,7 +894,7 @@ output.
   d2 paths
   d2 path resolve bookmarks
   d2 path cdr project alpha ".*service"
-  cdr ch.workspace
+  cdr demo.workspace
   d2 paths -o json
   d2 path complete-cdr 2 cdr project alp
   d2 path add work ~/projects/work
