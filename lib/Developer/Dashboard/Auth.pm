@@ -172,7 +172,7 @@ sub verify_user {
         # until its owner's next successful login, when verify_user rehashes
         # it to the PBKDF2 scheme (see _upgrade_legacy_record). The records
         # that stay distinguishable are the ones whose owners never log in;
-        # closing that residue means making the legacy path pay the same,
+        # closing that gap means making the legacy path pay the same,
         # and it is a smaller leak than the one this closes - see the card.
         _pbkdf2_hmac_sha256_hex( $password, $ABSENT_USER_SALT, $PBKDF2_ITERATIONS );
         return;

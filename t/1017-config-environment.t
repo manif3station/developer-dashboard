@@ -36,7 +36,7 @@ chdir $home or die "Unable to chdir to $home: $!";
 # Control the ambient state for the three variables under test:
 # with any of them already defined in the caller's environment,
 # the assertions below would judge the caller's shell instead of
-# the runner (Q review on PR 152). Deleted locally for this run,
+# the runner. Deleted locally for this run,
 # so every assertion measures only what the runner itself does.
 delete local @ENV{qw(DEMO_TIMEOUT DEMO_TOTAL_TIMEOUT DEMO_SERVER)};
 
