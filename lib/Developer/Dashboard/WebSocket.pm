@@ -1588,13 +1588,15 @@ Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 A WebSocket server for the dashboard, built from the ground up in
 this module: core sockets for transport, the RFC 6455 handshake and
 framing implemented here, and the GoRoutine family for all
-concurrency. It serves two subscription kinds on its own listener:
+concurrency. It serves three subscription kinds on its own listener:
 collector log streams (ws:collector:<name>), which tail a registered
-collector's log with follow, and command streams
+collector's log with follow; command streams
 (ws:cmd:<name>:<dotted.command>?<args> and its short form
 ws:cmd@<dotted.command>?<args>), which run a dotted CLI command once
 per identity and stream its output to every subscriber of that
-identity.
+identity; and the all-collectors status stream (ws:collectors),
+which carries every collector's status row, snapshot first and then
+a push as each row moves.
 
 =head1 WHY IT EXISTS
 
@@ -1672,7 +1674,9 @@ frame naming the cause. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
-touched; for a command stream the running command is terminated.
+touched; for a command stream the running command is terminated;
+for the status stream the producer is simply freed, as there is
+nothing running to terminate.
 A collector stop ends its stream with a named end frame, and a
 collector start reattaches the tail for live subscriptions.
 
@@ -1718,13 +1722,19 @@ exercise it directly.
       the same identity and stream as
       ws:cmd:wsfixture.lines:wsfixture.lines?alpha beta.
 
+  ws:collectors
+      A snapshot of every registered collector's status, in the
+      /system/status payload shape, then a push each time a
+      collector's status row changes.
+
 =head1 SAFETY
 
 The listener binds the web host setting and defaults to loopback,
 like the web itself. Command subscriptions run real commands with
 the caller's privileges, so they are gated on the web's own
 session check on every bind, loopback included; collector
-subscriptions are gated on that check under a non-loopback bind.
-The security shape is the web's shape, not a new one.
+subscriptions and the all-collectors status subscription are
+gated on that check under a non-loopback bind. The security
+shape is the web's shape, not a new one.
 
 =cut
