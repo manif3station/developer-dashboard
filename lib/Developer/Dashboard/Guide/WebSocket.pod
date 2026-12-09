@@ -231,7 +231,7 @@ identity is freed. What termination means depends on the kind:
 
 =item * For a collector stream, the tail stops. The collector itself is never touched and keeps running on its own schedule.
 
-=item * For a command stream, the command itself is stopped.
+=item * For a command stream, the command is stopped, and its whole process family goes with it: children the command started are terminated too, so nothing the command spawned is left running.
 
 =item * For the all-collectors status stream, the producer is simply freed; there is nothing running to stop.
 
