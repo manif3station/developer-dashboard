@@ -625,6 +625,7 @@ sub _accept_clients {
             frag_opcode => undef,
             frag_data   => '',
             subs        => {},
+            ended_subs  => {},
         };
     }
     return;
