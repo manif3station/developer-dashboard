@@ -1462,9 +1462,10 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     my $menu = Developer::Dashboard::System::Menu::menu();
 
     # Item 86: a lone summary item (the D2 item with its counts and its
-    # collector list) is translated into one status item whose title is
-    # the summary title and whose menu entries read icon, label and
-    # status. The worker then follows the collectors' live sources
+    # collector list) is translated by SystemMenu->wire_items into one
+    # status item whose title is the symbol title and whose menu
+    # entries are live items reading as d2 ps1 renders each collector
+    # (item 90). The worker then follows the collectors' live sources
     # itself - the collectors' own status records, since loop
     # outcomes never reach the indicator store: a repeating timer
     # recomputes the summary from those records - membership stays
@@ -1475,32 +1476,18 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # runner's clean stop does, and ends, so the item never
     # outlives the service. A failed poll skips a beat; it never
     # takes the menu down.
-    my $wire_items = $items;
+    require Developer::Dashboard::SystemMenu;
+    my $wire_items = Developer::Dashboard::SystemMenu->wire_items($items);
     my $poll;
     if (   @{$items} == 1
         && ref( $items->[0] ) eq 'HASH'
         && ref( $items->[0]{counts} ) eq 'HASH'
         && ref( $items->[0]{menu} ) eq 'ARRAY' )
     {
-        require Developer::Dashboard::SystemMenu;
         require Time::HiRes;
         my $summary = $items->[0];
-        my $entry_text = sub {
-            my ($entry) = @_;
-            return join ' ', grep { defined $_ && $_ ne '' }
-              ( $entry->{icon}, $entry->{label}, $entry->{status} );
-        };
-        $wire_items = [
-            {
-                name => 'D2',
-                icon => $summary->{title},
-                menu => [
-                    map { +{ name => $_->{name}, icon => $entry_text->($_) } }
-                      @{ $summary->{menu} }
-                ],
-            }
-        ];
-        my $current = $summary;
+        my $current      = $summary;
+        my $current_wire = $wire_items->[0];
         $poll = sub {
             if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
                 $menu->stop;
@@ -1521,20 +1508,23 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 }
                 Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources );
             } or return;
-            if ( $next->{title} ne $current->{title} ) {
+            my $next_wire =
+              Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];
+            if ( $next_wire->{icon} ne $current_wire->{icon} ) {
                 if ( my $root = $menu->item('D2') ) {
-                    $root->icon( $next->{title} );
+                    $root->icon( $next_wire->{icon} );
                 }
             }
-            for my $index ( 0 .. $#{ $next->{menu} } ) {
-                my $before = $entry_text->( $current->{menu}[$index] );
-                my $after  = $entry_text->( $next->{menu}[$index] );
+            for my $index ( 0 .. $#{ $next_wire->{menu} } ) {
+                my $before = $current_wire->{menu}[$index]{icon};
+                my $after  = $next_wire->{menu}[$index]{icon};
                 next if $after eq $before;
-                if ( my $child = $menu->item( $next->{menu}[$index]{name} ) ) {
+                if ( my $child = $menu->item( $next_wire->{menu}[$index]{name} ) ) {
                     $child->icon($after);
                 }
             }
-            $current = $next;
+            $current      = $next;
+            $current_wire = $next_wire;
         };
     }
 

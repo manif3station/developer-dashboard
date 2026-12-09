@@ -3,6 +3,7 @@ package Developer::Dashboard::SystemMenu;
 use strict;
 use warnings;
 use JSON::XS ();
+use Developer::Dashboard::IndicatorStore ();
 
 our $VERSION = '6.47';
 
@@ -44,13 +45,80 @@ sub _bucket_counts {
 }
 
 # _summary_title($counts)
-# Renders the summary item's title: D2 followed by the four counts in
-# bucket order (good, done, collecting, not started).
+# Renders the summary item's title: D2 followed by the four bucket
+# symbols in bucket order (good, done, collecting, not started),
+# each with its count beside it (item 90).
 # Input: bucket counts hash reference.
 # Output: the title string.
 sub _summary_title {
     my ($counts) = @_;
-    return join ' ', 'D2', @{$counts}{qw(good done collecting not_started)};
+    return join ' ',
+      'D2',
+      "\N{U+1F7E2}$counts->{good}",
+      "\N{U+1F534}$counts->{done}",
+      "\N{U+1F7E0}$counts->{collecting}",
+      "\N{U+23F8}\N{U+FE0F}$counts->{not_started}";
+}
+
+# _wire_entry_text($entry)
+# Composes one summary entry's helper text the way d2 ps1 renders
+# the same collector: the store's prompt status icon for the
+# entry's state, then the entry's icon, then its label, with empty
+# parts skipped. The entry carries the record's own fields (status,
+# icon, label), and the prompt status icon reads only the record it
+# is handed, so the composition needs no store. The icon is the
+# record's icon - the rendered text for a templated collector -
+# never the icon_template.
+# Input: one summary menu entry.
+# Output: the entry's helper text.
+sub _wire_entry_text {
+    my ($entry) = @_;
+    my $label = defined $entry->{label} ? $entry->{label} : $entry->{name};
+    return join q{},
+      grep { defined && $_ ne q{} }
+      Developer::Dashboard::IndicatorStore->prompt_status_icon($entry),
+      $entry->{icon}, $label;
+}
+
+# wire_items($items)
+# Translates projected items into the helper's wire form. A macOS
+# summary item becomes the root D2 item carrying the symbol title
+# and one live entry per listed collector - each entry's icon is
+# its ps1-shaped text and each carries a click (its own name), so
+# the helper renders it as a live menu item rather than greyed
+# text. Any other item passes through unchanged, so the one
+# translation serves every platform's payload.
+# Input: array reference of projected items.
+# Output: array reference of wire items.
+sub wire_items {
+    my ( $class, $items ) = @_;
+    die "items must be an array reference\n" if ref($items) ne 'ARRAY';
+    my @wire;
+    for my $item ( @{$items} ) {
+        if ( ref($item) eq 'HASH'
+            && ref( $item->{counts} ) eq 'HASH'
+            && ref( $item->{menu} ) eq 'ARRAY' )
+        {
+            push @wire,
+              {
+                name => $item->{name},
+                icon => $item->{title},
+                menu => [
+                    map {
+                        +{
+                            name  => $_->{name},
+                            icon  => _wire_entry_text($_),
+                            click => $_->{name},
+                        }
+                    } @{ $item->{menu} }
+                ],
+              };
+        }
+        else {
+            push @wire, $item;
+        }
+    }
+    return \@wire;
 }
 
 # _macos_summary_items($config, $states)
@@ -323,11 +391,16 @@ C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
 [...] }>, whose menu lists the opted-in collectors in configuration order
 with their icon, label and status. The counts bucket the listed collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
-collecting, and C<missing> is not started. C<refresh_summary> recomputes such
+collecting, and C<missing> is not started. The summary's title carries the
+four bucket symbols in the same order, each with its count beside it.
+C<refresh_summary> recomputes such
 a summary against the listed collectors' live source records - their own
 status records' running flags and last completed exit codes - with its
 membership unchanged, which is how the running menu worker follows state
-changes between service starts.
+changes between service starts. C<wire_items> translates projected items
+into the native helper's wire form: a summary item becomes the root D2 item
+carrying the symbol title, with one live entry per listed collector whose
+text renders that collector the way C<d2 ps1> renders it.
 
 Pass the already merged configuration, current indicator records from
 C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
