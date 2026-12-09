@@ -15,7 +15,7 @@ use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 
 # Item 80: a WebSocket server built from the ground up. Transport is
 # Perl core sockets only (IO::Socket::INET), with the RFC 6455
@@ -272,6 +272,10 @@ sub _parse_subscription {
 # Output: identity string.
 sub _cmd_identity {
     my ( $name, $command, $args ) = @_;
+    # The built-in status command (item 84) is keyed by its
+    # subscription string itself, so the registry, the status rows
+    # and producer_count all name it the way its subscribers do.
+    return 'ws:cmd@d2.ws.status' if $command eq 'd2.ws.status';
     my $identity = "ws:cmd:$name:$command";
     $identity .= "?$args" if defined $args;
     return $identity;
@@ -358,6 +362,7 @@ sub _serve_loop {
         sans      => $sans,
         cfg       => $cfg,
         status_host => $status_host,
+        started_at  => time(),
     };
 
     while (1) {
@@ -507,7 +512,8 @@ sub _answer_handshake {
         my ( $name, $value ) = split /:\s*/, $line, 2;
         $headers{ lc $name } = $value if defined $name && defined $value;
     }
-    $client->{cookie} = $headers{cookie};
+    $client->{cookie}  = $headers{cookie};
+    $client->{referer} = $headers{referer};
     my $key = $headers{'sec-websocket-key'};
     my $upgrade = lc( $headers{upgrade} // '' );
     if ( !defined $key || $key eq '' || $upgrade !~ /websocket/ ) {
@@ -884,12 +890,41 @@ sub _drop_client {
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
+    # frame "unsubscribe " plus the identity removes that identity
+    # from this connection at once. It is recognised here, before
+    # the subscription grammar (the verb is not a ws: frame) and
+    # before the session gate (leaving creates nothing and must
+    # stay possible on an expired session). An accepted verb is
+    # silent; an identity this connection does not hold draws a
+    # named refusal and the connection stays open.
+    if ( defined $raw && $raw =~ /\Aunsubscribe (.+)\z/s ) {
+        my $target = $1;
+        if ( $client->{subs}{$target} ) {
+            my $producer = $state->{producers}{$target};
+            if ($producer) {
+                delete $producer->{subscribers}{ $client->{fd} };
+                if ( !keys %{ $producer->{subscribers} } ) {
+                    $producer->{last_empty_at} = time();
+                }
+            }
+            delete $client->{subs}{$target};
+        }
+        else {
+            _queue_text( $client,
+                "Subscription refused: this connection is not subscribed to '$target'" );
+            _flush_client( $state, $client );
+        }
+        return;
+    }
     my ( $parsed, $refusal ) = _parse_subscription($raw);
     if ( !$parsed ) {
         _queue_text( $client, $refusal );
         _flush_client( $state, $client );
         return;
     }
+    # The built-in status command's identity is canonicalised in
+    # _cmd_identity, so the parse here already carries it.
     if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
         my $session = $sessions->from_cookie(
             $client->{cookie},
@@ -917,6 +952,9 @@ sub _route_subscription {
         elsif ( $parsed->{kind} eq 'collectors' ) {
             $producer = _new_collectors_producer( $cfg, $parsed );
         }
+        elsif ( $parsed->{kind} eq 'cmd' && $parsed->{command} eq 'd2.ws.status' ) {
+            $producer = _new_status_producer( $cfg, $parsed );
+        }
         else {
             my ( $created, $error ) = _new_command_producer( $cfg, $parsed, $dispatcher );
             if ( !$created ) {
@@ -926,6 +964,8 @@ sub _route_subscription {
             }
             $producer = $created;
         }
+        $producer->{started_at} = time();
+        $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
         # Publish the new producer at once, not only at the end of
@@ -949,9 +989,16 @@ sub _route_subscription {
         my $payload = _status_payload($state);
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
+            _stamp_output( $producer, json_encode($payload) );
             _queue_text( $client, json_encode($payload) );
             _flush_client( $state, $client );
         }
+    }
+    if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
+        my $snapshot = _status_snapshot( $cfg, $state );
+        _stamp_output( $producer, $snapshot );
+        _queue_text( $client, $snapshot );
+        _flush_client( $state, $client );
     }
     return;
 }
@@ -972,6 +1019,251 @@ sub _new_collectors_producer {
         last_rows     => {},
         last_check    => time(),
     };
+}
+
+# _new_status_producer($cfg, $parsed)
+# Builds the built-in d2.ws.status producer (item 84 part 2): an
+# internal producer behind the cmd grammar. The status data lives
+# only in this worker's memory, so no external command could ever
+# report it; the producer is special-cased here instead of being
+# resolved through the skill dispatcher. Its kind stays cmd, so
+# the every-bind session gate and the cmd idle rule apply
+# unchanged, and it carries no pid of its own - the reaper deletes
+# a pid-less cmd producer the moment its idle window closes.
+# Input: configuration and the parsed subscription.
+# Output: the producer record.
+sub _new_status_producer {
+    my ( $cfg, $parsed ) = @_;
+    return {
+        kind            => 'cmd',
+        internal_status => 1,
+        name            => 'd2.ws.status',
+        command         => 'd2.ws.status',
+        identity        => $parsed->{identity},
+        subscribers     => {},
+        last_empty_at   => undef,
+        terminating_at  => undef,
+        killed          => 0,
+        pid             => undef,
+        file            => undef,
+        last_snapshot_at => 0,
+    };
+}
+
+# _owner_label($client)
+# The owner a status row names for a producer: the page that
+# opened the creating connection, read from the handshake Referer
+# the client record retained (its path is the page), or the
+# connection endpoint label for a client that sent none.
+# Input: client record.
+# Output: owner string.
+sub _owner_label {
+    my ($client) = @_;
+    my $referer = $client->{referer};
+    if ( defined $referer && $referer ne '' ) {
+        my $path = $referer;
+        $path =~ s{\A[a-zA-Z][a-zA-Z0-9+.-]*://[^/]+}{};
+        return $path ne '' ? $path : $referer;
+    }
+    return defined $client->{peer} && $client->{peer} ne ''
+      ? $client->{peer}
+      : 'direct connection';
+}
+
+# _tick_status($cfg, $state, $producer)
+# One status producer pass: a fresh snapshot every 2 seconds,
+# broadcast to every subscriber as one frame of newline-joined
+# JSON lines (the summary line, then one row per live identity).
+# Input: configuration, serving state, producer record.
+# Output: nothing.
+sub _tick_status {
+    my ( $cfg, $state, $producer ) = @_;
+    my $now = time();
+    return if $now - $producer->{last_snapshot_at} < 2;
+    $producer->{last_snapshot_at} = $now;
+    my $snapshot = _status_snapshot( $cfg, $state );
+    _broadcast( $state, $producer, $snapshot, 1 );
+    return;
+}
+
+# _status_snapshot($cfg, $state)
+# Assembles one status snapshot: the server summary object (its
+# uptime, the live subscription count, the total receivers, and
+# the hosting process's CPU and memory figures), then one row
+# per live subscription identity, including the status identity's
+# own row. Figures are measured, never invented; a figure the
+# platform cannot give reads null.
+# Input: configuration and serving state.
+# Output: the snapshot as newline-joined JSON lines.
+sub _status_snapshot {
+    my ( $cfg, $state ) = @_;
+    my $now = time();
+    my $total_receivers = 0;
+    $total_receivers += scalar keys %{ $_->{subscribers} }
+      for values %{ $state->{producers} };
+    my ( $server_cpu, $server_mem ) = _process_figures( $state, $$ );
+    my $summary = {
+        server_uptime_seconds => $now - ( $state->{started_at} || $now ),
+        live_subscriptions    => scalar keys %{ $state->{producers} },
+        total_receivers       => $total_receivers,
+        server_cpu_percent    => $server_cpu,
+        server_memory_percent => $server_mem,
+    };
+    # Each line is one compact JSON value (the option encoder with
+    # pretty off): the stream is line-delimited by design, so a
+    # snapshot's lines must never themselves span lines.
+    my @lines = ( json_encode_with_options($summary) );
+    for my $identity ( sort keys %{ $state->{producers} } ) {
+        push @lines, json_encode_with_options( _status_row( $cfg, $state, $state->{producers}{$identity}, $now ) );
+    }
+    return join "\n", @lines;
+}
+
+# _status_row($cfg, $state, $producer, $now)
+# One identity's status row, in the plan's field set. Internal
+# producers (the collectors stream and the status stream itself)
+# report the hosting web process's pid and figures, as the
+# documentation states; a collector row reads its loop pid from
+# the collector's own records, the same read _collector_running
+# makes.
+# Input: configuration, serving state, producer record, now.
+# Output: the row hash reference.
+sub _status_row {
+    my ( $cfg, $state, $producer, $now ) = @_;
+    my ( $service, $activity, $pid, $producer_state );
+    if ( $producer->{kind} eq 'collector' ) {
+        $service  = $producer->{name};
+        $activity = 'tail';
+        $pid      = _collector_loop_pid( $cfg->{paths}, $producer->{name} );
+        $producer_state = $producer->{ended} ? 'stopped' : ( $producer->{running} ? 'running' : 'stopped' );
+    }
+    elsif ( $producer->{kind} eq 'collectors' ) {
+        $service        = 'collectors';
+        $activity       = 'status';
+        $pid            = $$;
+        $producer_state = 'running';
+    }
+    elsif ( $producer->{internal_status} ) {
+        $service        = $producer->{command};
+        $activity       = $producer->{command};
+        $pid            = $$;
+        $producer_state = 'running';
+    }
+    else {
+        $service  = $producer->{command};
+        $activity = $producer->{command}
+          . ( defined $producer->{args} && $producer->{args} ne '' ? " $producer->{args}" : '' );
+        $pid = $producer->{pid};
+        $producer_state = $producer->{terminating_at} ? 'terminating'
+          : $producer->{pid} ? 'running' : 'ended';
+    }
+    my ( $cpu, $mem ) = defined $pid ? _process_figures( $producer, $pid ) : ( undef, undef );
+    my $started = $producer->{started_at} || $now;
+    return {
+        identity       => $producer->{identity},
+        owner          => $producer->{owner},
+        service        => $service,
+        activity       => $activity,
+        subscribed     => $started,
+        uptime_seconds => $now - $started,
+        receivers      => scalar keys %{ $producer->{subscribers} },
+        cpu_percent    => $cpu,
+        memory_percent => $mem,
+        last_output    => $producer->{last_output},
+        last_output_at => $producer->{last_output_at},
+        producer_state => $producer_state,
+        producer_pid   => $pid,
+    };
+}
+
+# _collector_loop_pid($paths, $name)
+# The pid in one collector's loop.json state file, or undef when
+# the file or the pid is not there - the pid half of the read
+# _collector_running makes for its yes or no.
+# Input: PathRegistry and collector name.
+# Output: pid or undef.
+sub _collector_loop_pid {
+    my ( $paths, $name ) = @_;
+    my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
+    return undef if !-f $state_file;
+    open my $fh, '<:raw', $state_file or return undef;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return ( defined $text && $text =~ /"pid"\s*:\s*(\d+)/ ) ? $1 + 0 : undef;
+}
+
+# _process_figures($holder, $pid)
+# Measured CPU and memory for one process, on the CollectorRunner
+# precedent: /proc first, and undef where the platform cannot say
+# (off Linux both figures read null). CPU percent is the process's
+# utime plus stime advance over the wall time since the holder's
+# last sample of this pid, as a percent of one core; the first
+# sample of a pid reads 0. Memory percent is the resident set
+# against the system total. The sample lives on the holder (a
+# producer record, or the serving state for the server's own
+# figures), keyed by pid so a recycled pid restarts its sample.
+# Input: the sample holder hash reference and the pid.
+# Output: (cpu percent or undef, memory percent or undef).
+sub _process_figures {
+    my ( $holder, $pid ) = @_;
+    return ( undef, undef ) if !defined $pid || !-d '/proc';
+    my $stat = _read_small_file("/proc/$pid/stat");
+    return ( undef, undef ) if !defined $stat;
+    my $rest = $stat;
+    $rest =~ s/.*\)\s+//s or return ( undef, undef );
+    my @fields = split /\s+/, $rest;
+    # After the parenthesised name: field 3 is state, so utime
+    # (field 14) sits at index 11 and stime (field 15) at 12.
+    my $ticks = ( $fields[11] || 0 ) + ( $fields[12] || 0 );
+    my $now = Time::HiRes::time();
+    my $cpu = 0;
+    my $sample = $holder->{_figure_sample};
+    if ( $sample && $sample->{pid} == $pid && $now > $sample->{at} ) {
+        my $clock_ticks = _clock_ticks_per_second();
+        if ($clock_ticks) {
+            $cpu = 100 * ( ( $ticks - $sample->{ticks} ) / $clock_ticks ) / ( $now - $sample->{at} );
+            $cpu = 0 if $cpu < 0;
+            $cpu = int( $cpu * 10 + 0.5 ) / 10;
+        }
+    }
+    $holder->{_figure_sample} = { pid => $pid, ticks => $ticks, at => $now };
+    my $mem;
+    my $status  = _read_small_file("/proc/$pid/status");
+    my $meminfo = _read_small_file('/proc/meminfo');
+    my ($rss)   = defined $status  ? $status =~ /^VmRSS:\s*(\d+)\s*kB/m       : ();
+    my ($total) = defined $meminfo ? $meminfo =~ /^MemTotal:\s*(\d+)\s*kB/m : ();
+    if ( defined $rss && defined $total && $total ) {
+        $mem = int( 1000 * $rss / $total + 0.5 ) / 10;
+    }
+    return ( $cpu, $mem );
+}
+
+# _clock_ticks_per_second()
+# The kernel clock ticks per second for /proc stat accounting:
+# POSIX sysconf where it answers, the near-universal 100 where
+# it does not.
+# Input: nothing.
+# Output: ticks per second.
+sub _clock_ticks_per_second {
+    my $ticks = eval {
+        require POSIX;
+        POSIX::sysconf( POSIX::_SC_CLK_TCK() );
+    };
+    return $ticks && $ticks > 0 ? $ticks : 100;
+}
+
+# _read_small_file($path)
+# Reads one small procfs-style file whole, or undef.
+# Input: file path.
+# Output: content string or undef.
+sub _read_small_file {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or return undef;
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return $content;
 }
 
 # _status_payload($state)
@@ -1099,6 +1391,7 @@ sub _new_command_producer {
             kind          => 'cmd',
             name          => $parsed->{name},
             command       => $parsed->{command},
+            args          => $parsed->{args},
             identity      => $parsed->{identity},
             pid           => $pid,
             file          => $file,
@@ -1309,11 +1602,28 @@ sub _poll_tail {
 # Input: serving state, producer record, line text.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $line ) = @_;
+    my ( $state, $producer, $line, $own_output ) = @_;
+    _stamp_output( $producer, $line ) if $own_output;
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $line );
         _flush_client( $state, $client );
     }
+    return;
+}
+
+# _stamp_output($producer, $line)
+# Records the producer's own most recent output line for the
+# status rows (item 84): the line truncated to 200 characters,
+# with the time it was produced. Server-generated end and control
+# frames never call this - they are not the producer's output
+# (Ryan's ruling on the item 84 preparation).
+# Input: producer record and the output line.
+# Output: nothing.
+sub _stamp_output {
+    my ( $producer, $line ) = @_;
+    return if !defined $line;
+    $producer->{last_output}    = length($line) > 200 ? substr( $line, 0, 200 ) : $line;
+    $producer->{last_output_at} = time();
     return;
 }
 
@@ -1364,13 +1674,13 @@ sub _tick_collectors {
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
         $producer->{last_rows} = $rows;
-        _broadcast( $state, $producer, json_encode($payload) );
+        _broadcast( $state, $producer, json_encode($payload), 1 );
         return;
     }
     for my $name (@names_now) {
         next if $rows->{$name} eq $producer->{last_rows}{$name};
         $producer->{last_rows}{$name} = $rows->{$name};
-        _broadcast( $state, $producer, $rows->{$name} );
+        _broadcast( $state, $producer, $rows->{$name}, 1 );
     }
     return;
 }
@@ -1404,7 +1714,7 @@ sub _tick_collector {
     }
     return if $producer->{ended};
     my @lines = _poll_collector($producer);
-    _broadcast( $state, $producer, $_ ) for @lines;
+    _broadcast( $state, $producer, $_, 1 ) for @lines;
     return;
 }
 
@@ -1416,13 +1726,17 @@ sub _tick_collector {
 # Output: nothing.
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    if ( $producer->{internal_status} ) {
+        _tick_status( $cfg, $state, $producer );
+        return;
+    }
     my @lines = _poll_tail($producer);
-    _broadcast( $state, $producer, $_ ) for @lines;
+    _broadcast( $state, $producer, $_, 1 ) for @lines;
     return if !$producer->{pid};
     return if $producer->{terminating_at};
     if ( process_exited( $producer->{pid} ) ) {
         my @rest = _poll_tail($producer);
-        _broadcast( $state, $producer, $_ ) for @rest;
+        _broadcast( $state, $producer, $_, 1 ) for @rest;
         _broadcast( $state, $producer,
             "Command '$producer->{command}' finished - stream ended" );
         wait_process( $producer->{pid} );
