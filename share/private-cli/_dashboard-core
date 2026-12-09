@@ -1441,7 +1441,12 @@ elsif ( $cmd eq 'web-foreground' ) {
     exit 0;
 }
 elsif ( $cmd eq 'system-menu-foreground' ) {
-    die "Usage: d2 system-menu-foreground\n" if @ARGV;
+    # The runner hands the worker the serving process's pid as the
+    # final argument: the worker's life is tied to that service.
+    my $service_pid = @ARGV ? pop @ARGV : undef;
+    die "Usage: d2 system-menu-foreground [service-pid]\n" if @ARGV;
+    die "system-menu-foreground service pid must be a process id\n"
+      if defined $service_pid && $service_pid !~ /\A\d+\z/;
     require JSON::XS;
     require Developer::Dashboard::System::Menu;
     local $/;
@@ -1456,11 +1461,16 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # Item 86: a lone summary item (the D2 item with its counts and its
     # collector list) is translated into one status item whose title is
     # the summary title and whose menu entries read icon, label and
-    # status. The worker then follows the indicator store itself: a
-    # repeating timer recomputes the summary from the fresh states -
+    # status. The worker then follows the collectors' live sources
+    # itself - the collector records and loop states the dashboard
+    # reads, since loop outcomes never reach the indicator store: a
+    # repeating timer recomputes the summary from those sources -
     # membership stays exactly the set it was handed - and pushes the
-    # changed titles through the menu's icon update. A failed poll
-    # skips a beat; it never takes the menu down.
+    # changed titles through the menu's icon update. The same poll
+    # watches the service pid it was handed at spawn: when that
+    # process dies, the worker stops its menu and ends, so the item
+    # never outlives the service. A failed poll skips a beat; it
+    # never takes the menu down.
     my $wire_items = $items;
     my $poll;
     if (   @{$items} == 1
@@ -1468,8 +1478,6 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         && ref( $items->[0]{counts} ) eq 'HASH'
         && ref( $items->[0]{menu} ) eq 'ARRAY' )
     {
-        require Developer::Dashboard::IndicatorStore;
-        require Developer::Dashboard::PathRegistry;
         require Developer::Dashboard::SystemMenu;
         require Time::HiRes;
         my $summary = $items->[0];
@@ -1488,13 +1496,26 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 ],
             }
         ];
-        my $store = Developer::Dashboard::IndicatorStore->new(
-            paths => Developer::Dashboard::PathRegistry->new_from_all_folders );
         my $current = $summary;
         $poll = sub {
+            if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
+                $menu->stop;
+                return;
+            }
             my $next = eval {
-                my @states = $store->list_indicators;
-                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@states );
+                my @sources;
+                for my $entry ( @{ $current->{menu} } ) {
+                    my $name   = $entry->{name};
+                    my $record = eval { $collectors->read_status($name) } || {};
+                    my $loop   = eval { $runner->loop_state($name) } || {};
+                    push @sources,
+                      {
+                        name           => $name,
+                        loop_status    => $loop->{status},
+                        last_exit_code => $record->{last_exit_code},
+                      };
+                }
+                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources );
             } or return;
             if ( $next->{title} ne $current->{title} ) {
                 if ( my $root = $menu->item('D2') ) {

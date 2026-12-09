@@ -129,37 +129,59 @@ sub _macos_summary_items {
     ];
 }
 
-# refresh_summary($summary, $states)
-# Recomputes a macOS summary item against fresher indicator states,
-# keeping the summary's membership and order exactly as they stand:
-# only each listed collector's status, and through it the counts and
-# the title, move. The menu worker uses this to follow state changes
-# while the service runs, without any membership change taking effect
-# before a restart.
-# Input: a summary item from items_for_platform and an indicator-state array.
+# _derived_status($source)
+# Derives one collector's summary status word from its live source
+# record - the collector record and loop state the dashboard itself
+# reads, in their own shape (loop_status, last_exit_code). A running
+# loop means the collector is collecting now, whatever its last
+# completed run did; otherwise the last completed exit code decides,
+# zero for ok and non-zero for error; with no completed run the
+# collector has not started. Any other loop word (starting, stopped)
+# falls through to the exit code.
+# Input: source record hash reference, or undef when none exists.
+# Output: one of running, ok, error, missing.
+sub _derived_status {
+    my ($source) = @_;
+    return 'missing' if ref($source) ne 'HASH';
+    return 'running'
+      if defined $source->{loop_status} && !ref( $source->{loop_status} )
+      && $source->{loop_status} eq 'running';
+    return 'missing'
+      if !defined $source->{last_exit_code} || ref( $source->{last_exit_code} )
+      || $source->{last_exit_code} !~ /\A\d+\z/;
+    return $source->{last_exit_code} == 0 ? 'ok' : 'error';
+}
+
+# refresh_summary($summary, $sources)
+# Recomputes a macOS summary item against the listed collectors' live
+# source records, keeping the summary's membership and order exactly
+# as they stand: only each listed collector's derived status, and
+# through it the counts and the title, move. The menu worker uses
+# this to follow state changes while the service runs, without any
+# membership change taking effect before a restart. (Under serve,
+# loop outcomes never reach the indicator store, so the worker reads
+# the same live sources the dashboard reads rather than the store.)
+# Input: a summary item from items_for_platform and a source-record array.
 # Output: a new summary item hash reference.
 sub refresh_summary {
-    my ( $class, $summary, $states ) = @_;
+    my ( $class, $summary, $sources ) = @_;
     die "summary must be a hash reference\n" if ref($summary) ne 'HASH';
-    die "indicators must be an array reference\n" if ref($states) ne 'ARRAY';
+    die "source records must be an array reference\n" if ref($sources) ne 'ARRAY';
     die "summary menu must be an array reference\n" if ref( $summary->{menu} ) ne 'ARRAY';
 
-    my %state_by_name;
-    for my $state ( @{$states} ) {
-        next if ref($state) ne 'HASH';
-        next if !defined $state->{name} || ref( $state->{name} ) || $state->{name} eq '';
-        $state_by_name{ $state->{name} } = $state;
+    my %source_by_name;
+    for my $source ( @{$sources} ) {
+        next if ref($source) ne 'HASH';
+        next if !defined $source->{name} || ref( $source->{name} ) || $source->{name} eq '';
+        $source_by_name{ $source->{name} } = $source;
     }
 
     my @entries;
     for my $entry ( @{ $summary->{menu} } ) {
-        my $state = $state_by_name{ $entry->{name} };
         push @entries,
           {
             %{$entry},
-            status => $state && defined $state->{status} && !ref( $state->{status} ) && $state->{status} ne ''
-              ? $state->{status}
-              : 'missing',
+            status => _derived_status( $source_by_name{ $entry->{name} } ),
           };
     }
 
@@ -301,8 +323,9 @@ C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
 with their icon, label and status. The counts bucket the listed collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
 collecting, and C<missing> is not started. C<refresh_summary> recomputes such
-a summary against fresher states with its membership unchanged, which is how
-the running menu worker follows state changes between service starts.
+a summary against the listed collectors' live source records - their loop
+states and last completed exit codes - with its membership unchanged, which
+is how the running menu worker follows state changes between service starts.
 
 Pass the already merged configuration, current indicator records from
 C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
