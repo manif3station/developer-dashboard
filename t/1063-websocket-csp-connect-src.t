@@ -37,6 +37,12 @@ use Developer::Dashboard::Web::Server;
 # serve it (Web::Server's psgi_app, and DancerApp built directly
 # with the defaults the server passes it) so the two cannot
 # drift apart on this directive.
+#
+# Fixture discipline: each scenario runs entirely inside its own
+# made home, with $ENV{HOME} localised to that home for the whole
+# scenario - build and serving alike - so each app reads its own
+# configuration and no run of this file can write into the
+# machine's real dashboard configuration.
 
 # Capture the default headers Web::Server hands DancerApp, by
 # wrapping the builder for this process and delegating.
@@ -49,32 +55,6 @@ my $real_build = \&Developer::Dashboard::Web::DancerApp::build_psgi_app;
         %captured_defaults = %{ $args{default_headers} || {} };
         return $real_build->( $class, %args );
     };
-}
-
-sub build_server_app {
-    my ($ws_port) = @_;
-    my $home = Local::WebSocketProbe::make_home();
-    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $ws_port } );
-    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
-    my $app   = Developer::Dashboard::Web::App->new(
-        auth     => Developer::Dashboard::Auth->new( paths => $paths, files => $files ),
-        config   => $config,
-        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
-        prompt   => Developer::Dashboard::Prompt->new(
-            paths      => $paths,
-            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
-        ),
-        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
-        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
-    );
-    my $server = Developer::Dashboard::Web::Server->new(
-        app   => $app,
-        paths => $paths,
-        host  => '127.0.0.1',
-        port  => 7891,
-    );
-    return ( $server->psgi_app, $app, $paths );
 }
 
 sub parse_csp {
@@ -102,6 +82,48 @@ sub served_csp {
     return $csp;
 }
 
+# One whole scenario inside its own home: build the app and the
+# server chain with the given websocket_port, serve the asset
+# page under two request hosts, and serve it again through a
+# DancerApp built directly with the captured server defaults.
+# Returns the three CSP header values.
+sub scenario {
+    my ($ws_port) = @_;
+    my $home = Local::WebSocketProbe::make_home();
+    local $ENV{HOME} = $home;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $ws_port } );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $app   = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( paths => $paths, files => $files ),
+        config   => $config,
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+        prompt   => Developer::Dashboard::Prompt->new(
+            paths      => $paths,
+            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+        ),
+        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+    );
+    my $server = Developer::Dashboard::Web::Server->new(
+        app   => $app,
+        paths => $paths,
+        host  => '127.0.0.1',
+        port  => 7891,
+    );
+    my $psgi_app = $server->psgi_app;
+    my $csp_main  = served_csp( $psgi_app, 'http://dash.test:7891/js/websocket.js' );
+    my $csp_other = served_csp( $psgi_app, 'http://other.test:7891/js/websocket.js' );
+    my $direct_app = $real_build->(
+        'Developer::Dashboard::Web::DancerApp',
+        app             => $app,
+        default_headers => {%captured_defaults},
+        paths           => $paths,
+    );
+    my $csp_direct = served_csp( $direct_app, 'http://dash.test:7891/js/websocket.js' );
+    return ( $csp_main, $csp_other, $csp_direct );
+}
+
 my %SHIPPED = (
     'default-src'     => [qw('self' 'unsafe-inline' data:)],
     'img-src'         => [qw('self' data:)],
@@ -113,8 +135,7 @@ my %SHIPPED = (
 );
 
 # The main case: websocket_port 7539, page requested as dash.test.
-my ( $psgi_app, $app, $paths ) = build_server_app(7539);
-my $csp = served_csp( $psgi_app, 'http://dash.test:7891/js/websocket.js' );
+my ( $csp, $csp_other, $csp_direct ) = scenario(7539);
 ok( defined $csp && length $csp, 'the served page carries a Content-Security-Policy header' );
 my $d = parse_csp($csp);
 ok( $d->{'connect-src'}, 'the policy carries a connect-src directive' );
@@ -123,27 +144,25 @@ is_deeply(
     [ "'self'", 'ws://dash.test:7539', 'wss://dash.test:7539' ],
     'connect-src is exactly self plus the ws and wss forms of the endpoint from the request host and the configured port'
 );
-ok( $csp !~ /(?:^|[;\s])ws:/ && $csp !~ /(?:^|[;\s])wss:/ && $csp !~ /\*/,
-    'no blanket ws or wss scheme and no wildcard anywhere in the policy' );
+ok( $csp !~ /(?:^|[;\s])wss?:(?!\/\/)/ && $csp !~ /\*/,
+    'no bare ws or wss scheme token and no wildcard anywhere in the policy' );
 my %rest = %$d;
 delete $rest{'connect-src'};
 is_deeply( \%rest, \%SHIPPED, 'every other directive stands exactly as shipped' );
 
 # The host follows the request: the same app under another Host
 # names that host in the endpoint.
-my $csp_other = served_csp( $psgi_app, 'http://other.test:7891/js/websocket.js' );
-my $d_other   = parse_csp($csp_other);
+my $d_other = parse_csp($csp_other);
 is_deeply(
     $d_other->{'connect-src'},
     [ "'self'", 'ws://other.test:7539', 'wss://other.test:7539' ],
     'the endpoint host follows the request host'
 );
 
-# The port follows configuration: a differently configured app
-# names its own port, and not the first one's.
-my ($psgi_app_2) = build_server_app(7541);
-my $csp_2 = served_csp( $psgi_app_2, 'http://dash.test:7891/js/websocket.js' );
-my $d_2   = parse_csp($csp_2);
+# The port follows configuration: a differently configured app,
+# in its own home, names its own port, and not the first one's.
+my ($csp_2) = scenario(7541);
+my $d_2 = parse_csp($csp_2);
 is_deeply(
     $d_2->{'connect-src'},
     [ "'self'", 'ws://dash.test:7541', 'wss://dash.test:7541' ],
@@ -153,14 +172,7 @@ is_deeply(
 # The drift guard: DancerApp built directly with the defaults
 # the server passes it serves the same connect-src, so the two
 # constructions cannot disagree on this directive.
-my $direct_app = $real_build->(
-    'Developer::Dashboard::Web::DancerApp',
-    app             => $app,
-    default_headers => {%captured_defaults},
-    paths           => $paths,
-);
-my $csp_direct = served_csp( $direct_app, 'http://dash.test:7891/js/websocket.js' );
-my $d_direct   = parse_csp($csp_direct);
+my $d_direct = parse_csp($csp_direct);
 is_deeply(
     $d_direct->{'connect-src'},
     [ "'self'", 'ws://dash.test:7539', 'wss://dash.test:7539' ],
@@ -201,8 +213,9 @@ configuration, or the serving chain.
 =head1 HOW TO USE
 
 Run with prove from the repository root. The file builds the real
-serving chain in process and reads the header off served
-responses through a PSGI test client.
+serving chain in process, each scenario inside its own fixture
+home, and reads the header off served responses through a PSGI
+test client.
 
 =head1 WHAT USES IT
 
@@ -217,7 +230,8 @@ untouched directives pass as controls.
 
 =head1 EXPECTED STATE
 
-Red at e7c81cf4 for the missing connect-src; green once the
-served policy names the configured endpoint exactly.
+Red at e7c81cf4 for the missing connect-src; green at the CSP fix
+head with the pins' own two expression repairs (the bare-scheme
+assertion and the per-scenario home scoping).
 
 =cut
