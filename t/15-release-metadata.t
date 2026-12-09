@@ -325,7 +325,7 @@ else {
 like( $changes, qr/^\Q$version\E\s+\d{4}-\d{2}-\d{2}$/m, 'Changes top entry matches the bumped version' );
 ok( $security_pod ne '', 'SECURITY.pod is tracked so the release tarball ships a security policy document' );
 ok( $contributing_pod ne '', 'CONTRIBUTING.pod is tracked so the release tarball ships contribution guidance' );
-like( $security_pod, qr/security\@manif3station\.local/i, 'SECURITY.pod includes a concrete private security contact address' );
+like( $security_pod, qr/security\@daveloper-dashboard\.com/, 'SECURITY.pod includes the concrete private security contact address security@daveloper-dashboard.com' );
 
 for my $path (
     qw(
