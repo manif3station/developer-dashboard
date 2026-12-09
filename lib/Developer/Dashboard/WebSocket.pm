@@ -1971,7 +1971,7 @@ sub _tick_command {
     }
     my @lines = _poll_tail($producer);
     _broadcast( $state, $producer, $_, 1 ) for @lines;
-    _drain_input($producer) if $producer->{in_queue};
+    _drain_input($producer) if length $producer->{in_queue};
     return if !$producer->{pid};
     return if $producer->{terminating_at};
     if ( process_exited( $producer->{pid} ) ) {
