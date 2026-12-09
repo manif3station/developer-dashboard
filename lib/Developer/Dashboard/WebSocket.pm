@@ -1014,6 +1014,7 @@ sub _new_collectors_producer {
     return {
         kind          => 'collectors',
         name          => 'collectors',
+        identity      => 'ws:collectors',
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
