@@ -4026,7 +4026,8 @@ sub _top_chrome_html {
     paintTopStatus();
   }
   function connectTopStatus() {
-    var socket = new WebSocket('ws://' + window.location.hostname + ':__WS_PORT__');
+    var scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    var socket = new WebSocket(scheme + '//' + window.location.hostname + ':__WS_PORT__');
     socket.onopen = function() { socket.send('ws:collectors'); };
     socket.onmessage = function(event) {
       var payload;
