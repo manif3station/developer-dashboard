@@ -106,7 +106,7 @@ for my $summary_entry ( @{ $summary->{menu} } ) {
     is( $entry->{icon}, _ps1_part( $store, $summary_entry->{name} ),
         "A4: the entry for $summary_entry->{name} reads as d2 ps1 renders that collector" );
 }
-is( [ map { $_->{name} } @entries ],
+is_deeply( [ map { $_->{name} } @entries ],
     [qw(tests.status alpha.status beta.status gamma.status)],
     'A4: the entries stay in configuration order' );
 
@@ -132,6 +132,42 @@ my ($beta_entry) = grep { $_->{name} eq 'beta.status' } @{ $moved_wire->[0]{menu
 _save( 'beta.status', status => 'ok' );
 is( $beta_entry->{icon}, _ps1_part( $store, 'beta.status' ),
     'A2: the moved entry text follows the collector into its new state, as ps1 renders it' );
+
+# --- A4, the templated icon Michael actually runs -------------------
+# A collector's configured icon can be a template ("[% cpu.load %]
+# CPU"): sync stores it as the record's icon_template with the icon
+# itself empty, and a run writes the rendered text into the icon.
+# ps1 reads the icon, so the entry must read the rendered text too,
+# never the template.
+my $home2 = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home2;
+chdir $home2 or die "Unable to chdir to $home2: $!";
+my $store2 = Developer::Dashboard::IndicatorStore->new(
+    paths => Developer::Dashboard::PathRegistry->new );
+my $config2 = {
+    collectors => [
+        {   name      => 'cpu.status',
+            indicator => { macmenu => 1, icon => '[% cpu.load %] CPU' },
+        },
+    ],
+};
+$store2->sync_collectors( $config2->{collectors} );
+my $cpu_record = $store2->get_indicator('cpu.status');
+is( $cpu_record->{icon_template}, '[% cpu.load %] CPU',
+    'A4 template: sync holds the configured template as icon_template' );
+$store2->set_indicator( 'cpu.status', %$cpu_record,
+    status => 'ok', label => 'CPU', icon => '7 CPU' );
+my $summary2 = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config2,
+    indicators => [ $store2->list_indicators ],
+    platform   => 'macos',
+)->[0];
+my $wire2 = eval { Developer::Dashboard::SystemMenu->wire_items( [$summary2] ) };
+my ($cpu_entry) = @{ $wire2->[0]{menu} // [] };
+is( $cpu_entry->{icon}, _ps1_part( $store2, 'cpu.status' ),
+    'A4 template: the entry for a templated collector reads as ps1 renders it, from the rendered icon' );
+unlike( $cpu_entry->{icon} // q{}, qr/\[%/,
+    'A4 template: the entry text never carries the raw template' );
 
 done_testing();
 
