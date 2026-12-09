@@ -6,6 +6,7 @@ our $VERSION = '6.45';
 
 use Digest::SHA qw(sha1);
 use Errno ();
+use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
 use IO::Select;
 use IO::Socket::INET;
@@ -16,6 +17,14 @@ use Time::HiRes ();
 use Developer::Dashboard::Config;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
+use Developer::Dashboard::Platform qw(is_windows);
+use POSIX ();
+
+# The per-producer input queue bound for the send verb (item 85):
+# 64 KiB of buffered payload bytes. A single payload over the
+# bound is refused whole, and a send that would carry the queue
+# past it draws the queue-full refusal.
+use constant INPUT_QUEUE_MAX => 65536;
 
 # Item 80: a WebSocket server built from the ground up. Transport is
 # Perl core sockets only (IO::Socket::INET), with the RFC 6455
@@ -109,6 +118,7 @@ sub start {
         paths        => $self->{paths},
         host         => $host,
         wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+        windows      => is_windows() ? 1 : 0,
         idle_seconds => $self->{idle_seconds},
         listener_fd  => fileno($listener),
         chan_registry => $self->{chan_registry},
@@ -197,6 +207,174 @@ sub _drain_registry {
         );
         last if $which < 0;
         $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
+    }
+    return;
+}
+
+# _subscription_form($producer)
+# The subscription string a client used for a producer's
+# identity, rebuilt from the producer record: the send verb
+# resolves its frame against these forms, because identities
+# themselves are the registry shape (a command's held identity
+# is ws:cmd:<skill>:<name>, never the ws:cmd@<dotted> string the
+# client sends).
+# Input: producer record.
+# Output: the subscription string.
+sub _subscription_form {
+    my ($producer) = @_;
+    return 'ws:collectors' if $producer->{kind} eq 'collectors';
+    return "ws:collector:$producer->{name}" if $producer->{kind} eq 'collector';
+    return 'ws:cmd@d2.ws.status' if $producer->{internal_status};
+    my $form = "ws:cmd\@$producer->{command}";
+    $form .= "?$producer->{args}"
+      if defined $producer->{args} && $producer->{args} ne '';
+    return $form;
+}
+
+# _send_refusal($state, $client, $message)
+# Queues one named send refusal to the sending connection and
+# flushes it; the connection always stays open.
+# Input: serving state, client record, refusal text.
+# Output: nothing.
+sub _send_refusal {
+    my ( $state, $client, $message ) = @_;
+    _queue_text( $client, $message );
+    _flush_client( $state, $client );
+    return;
+}
+
+# _handle_send($cfg, $state, $client, $rest)
+# The send verb (item 85). $rest is the frame after "send ":
+# the identity in the subscription grammar the client used, one
+# space, and the payload. Identities can contain spaces (a
+# command's args), so the frame is resolved against the
+# identities THIS connection holds, longest subscription-form
+# match wins, and the remainder after the form and one space is
+# the payload. A connection sends only to identities it holds,
+# which inherits the every-bind session gate by construction.
+# Only command subscriptions take input; collector streams, the
+# collectors stream and internal producers draw the no-input
+# refusal. On Windows there is no FIFO shape in this item, the
+# command's stdin stays on the null device, and a send draws the
+# platform no-input refusal. A send to a command that has ended
+# draws the ended refusal, kept distinct from not-held by the
+# per-connection tombstone _detach_all leaves behind. An
+# accepted payload is queued on the producer (payload plus a
+# newline: the channel is line-oriented, as a terminal is),
+# bounded at INPUT_QUEUE_MAX buffered bytes - a single payload
+# over the bound is refused whole, and a send that would carry
+# the queue past it draws the queue-full refusal. _drain_input
+# moves the queue into the command's FIFO without ever blocking
+# the serving loop.
+# Input: configuration, serving state, client record, frame rest.
+# Output: nothing.
+sub _handle_send {
+    my ( $cfg, $state, $client, $rest ) = @_;
+    my ( $identity, $form, $payload );
+    for my $held ( keys %{ $client->{subs} } ) {
+        my $producer = $state->{producers}{$held} or next;
+        my $candidate = _subscription_form($producer);
+        my $rest_payload;
+        if ( $rest eq $candidate ) {
+            $rest_payload = '';
+        }
+        elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
+            $rest_payload = substr( $rest, length($candidate) + 1 );
+        }
+        else {
+            next;
+        }
+        next if defined $form && length($candidate) <= length($form);
+        ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
+    }
+    if ( !defined $identity ) {
+        my ($token) = split /\s+/, $rest, 2;
+        my ($parsed) = _parse_subscription( defined $token ? $token : '' );
+        if ( $parsed && $client->{ended_subs}{ $parsed->{identity} } ) {
+            # Under the platform gate the ended answer would mask
+            # the platform one: a command whose stdin sits on the
+            # null device ends the moment it reads, so on Windows
+            # a held command is usually already ended by the time
+            # a send arrives - and the platform refusal is the
+            # true one there, since the command could never have
+            # taken input at all.
+            if ( $cfg->{windows} && $parsed->{kind} eq 'cmd' ) {
+                _send_refusal( $state, $client,
+                    'Send refused: command input is not available on this platform (Windows)' );
+                return;
+            }
+            _send_refusal( $state, $client,
+                "Send refused: the command for '$token' has ended" );
+            return;
+        }
+        _send_refusal( $state, $client,
+            "Send refused: this connection does not hold a subscription to '$token'" );
+        return;
+    }
+    my $producer = $state->{producers}{$identity};
+    if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
+        _send_refusal( $state, $client, "Send refused: '$form' takes no input" );
+        return;
+    }
+    if ( $cfg->{windows} ) {
+        _send_refusal( $state, $client,
+            'Send refused: command input is not available on this platform (Windows)' );
+        return;
+    }
+    if ( !$producer->{pid} || $producer->{terminating_at} ) {
+        _send_refusal( $state, $client,
+            "Send refused: the command for '$form' has ended" );
+        return;
+    }
+    my $bytes = $payload . "\n";
+    if ( length($bytes) > INPUT_QUEUE_MAX
+        || length( $producer->{in_queue} // '' ) + length($bytes) > INPUT_QUEUE_MAX )
+    {
+        _send_refusal( $state, $client,
+            "Send refused: the input queue for '$form' is full" );
+        return;
+    }
+    $producer->{in_queue} .= $bytes;
+    return;
+}
+
+# _drain_input($producer)
+# Moves a command producer's queued input into its FIFO: opens
+# the write end nonblocking when it is not open (the open is
+# retried on a later pass when the reader is not there yet),
+# syswrites what fits, and keeps the remainder queued - a full
+# FIFO costs a later pass, never a stalled loop. The write end
+# closes again once the queue empties; the keeper handle opened
+# at creation (see _new_command_producer) holds the read side
+# open throughout, so the command never sees an end of input
+# between sends. A write to a dead reader drops the queue: the
+# exit path frees the producer itself.
+# Input: producer record.
+# Output: nothing.
+sub _drain_input {
+    my ($producer) = @_;
+    return if !$producer->{in_fifo};
+    if ( !$producer->{in_fh} ) {
+        my $fh;
+        return if !sysopen( $fh, $producer->{in_fifo}, O_WRONLY | O_NONBLOCK );
+        $producer->{in_fh} = $fh;
+    }
+    my $fh = $producer->{in_fh};
+    while ( length $producer->{in_queue} ) {
+        my $written = syswrite( $fh, $producer->{in_queue} );
+        if ( !defined $written ) {
+            return if $!{EAGAIN} || $!{EWOULDBLOCK};
+            close $fh;
+            $producer->{in_fh}    = undef;
+            $producer->{in_queue} = '';
+            return;
+        }
+        last if $written == 0;
+        substr( $producer->{in_queue}, 0, $written ) = '';
+    }
+    if ( !length $producer->{in_queue} && $producer->{in_fh} ) {
+        close $producer->{in_fh};
+        $producer->{in_fh} = undef;
     }
     return;
 }
@@ -890,6 +1068,19 @@ sub _drop_client {
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    # The send verb (item 85): a text frame "send " plus the
+    # identity, a space and the payload delivers the payload to
+    # that subscription's running command. It is recognised here,
+    # beside the unsubscribe verb and before the subscription
+    # grammar: the frame is input for a subscription the
+    # connection already holds, not a new subscription, and the
+    # held-only rule carries the helper-login gate with it (a
+    # connection the gate refused holds nothing to send to).
+    # _handle_send holds the whole contract.
+    if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
+        _handle_send( $cfg, $state, $client, $1 );
+        return;
+    }
     # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
     # frame "unsubscribe " plus the identity removes that identity
     # from this connection at once. It is recognised here, before
@@ -993,6 +1184,7 @@ sub _route_subscription {
     $producer->{subscribers}{$fd} = $client;
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
+    delete $client->{ended_subs}{$identity};
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
         _queue_text( $client, $_ ) for @{ $producer->{recent} };
@@ -1388,19 +1580,46 @@ sub _new_command_producer {
       . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
       . ' exit 0;'
       : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV';
+    # The send verb's input channel (item 85): on POSIX the
+    # command's stdin is a per-producer FIFO. The serving side
+    # opens a keeper handle on it read-write BEFORE the spawn -
+    # the child's own read open then never waits for a writer,
+    # and the command never sees an end of input when the last
+    # real writer closes between sends. The write end is opened
+    # per drain, nonblocking, in _drain_input. Any failure in
+    # the FIFO setup falls back to the null device, the pre-item
+    # shape, and sends then drain nowhere. On Windows there is
+    # no FIFO shape in this item: stdin stays on the null device
+    # and the send verb answers with its platform refusal.
+    my ( $fifo, $keeper );
+    if ( !$cfg->{windows} ) {
+        my $candidate = "$file.fifo";
+        if ( POSIX::mkfifo( $candidate, 0600 )
+            && sysopen( $keeper, $candidate, O_RDWR ) )
+        {
+            $fifo = $candidate;
+        }
+        else {
+            unlink $candidate;
+            $keeper = undef;
+        }
+    }
     my $pid = eval {
         spawn(
             [ $^X, '-e', $wrapper, $path, @args ],
             {
-                stdin         => File::Spec->devnull(),
+                stdin         => defined $fifo ? $fifo : File::Spec->devnull(),
                 stdout        => $file,
                 stderr        => File::Spec->devnull(),
                 process_group => 1,
             },
         );
     };
-    return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" )
-      if !$pid;
+    if ( !$pid ) {
+        close $keeper if $keeper;
+        unlink $fifo  if $fifo;
+        return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" );
+    }
     return (
         {
             kind          => 'cmd',
@@ -1416,6 +1635,10 @@ sub _new_command_producer {
             last_empty_at => undef,
             terminating_at => undef,
             killed        => 0,
+            in_fifo       => $fifo,
+            in_keeper     => $keeper,
+            in_fh         => undef,
+            in_queue      => '',
         },
         undef
     );
@@ -1747,6 +1970,7 @@ sub _tick_command {
     }
     my @lines = _poll_tail($producer);
     _broadcast( $state, $producer, $_, 1 ) for @lines;
+    _drain_input($producer) if $producer->{in_queue};
     return if !$producer->{pid};
     return if $producer->{terminating_at};
     if ( process_exited( $producer->{pid} ) ) {
@@ -1900,14 +2124,21 @@ sub _detach_all {
     my ( $state, $producer ) = @_;
     for my $client ( values %{ $producer->{subscribers} } ) {
         delete $client->{subs}{ $producer->{identity} };
+        # The send verb's tombstone (item 85): the identity is
+        # remembered as ended on this connection, so a later send
+        # to it draws the ended refusal rather than not-held. It
+        # lives and dies with the client record, so a reconnect
+        # collapses the two refusals again, as documented.
+        $client->{ended_subs}{ $producer->{identity} } = 1;
     }
     $producer->{subscribers} = {};
     return;
 }
 
 # _close_producer_files($producer)
-# Removes a command producer's output file. Collector producers own
-# no files (the log is the collector's).
+# Removes a command producer's output file and its input channel
+# (the write and keeper handles and the FIFO itself, item 85).
+# Collector producers own no files (the log is the collector's).
 # Input: producer record.
 # Output: nothing.
 sub _close_producer_files {
@@ -1916,6 +2147,19 @@ sub _close_producer_files {
         unlink $producer->{file};
         $producer->{file} = undef;
     }
+    if ( $producer->{in_fh} ) {
+        close $producer->{in_fh};
+        $producer->{in_fh} = undef;
+    }
+    if ( $producer->{in_keeper} ) {
+        close $producer->{in_keeper};
+        $producer->{in_keeper} = undef;
+    }
+    if ( $producer->{in_fifo} ) {
+        unlink $producer->{in_fifo};
+        $producer->{in_fifo} = undef;
+    }
+    $producer->{in_queue} = '';
     return;
 }
 
