@@ -359,7 +359,7 @@ configured alias exists.
 
 If the module implements C<Folder-E<gt>__list__>, its
 list-context alias names are merged into C<d2 paths>, C<d2 path
-list>, C<cdr> completion, and C<d2 ch.> shell completion.
+list>, C<cdr> completion, and C<d2 demo.> shell completion.
 
 Typing a skill name
 followed by a dot offers that skill's config aliases and listed module aliases;

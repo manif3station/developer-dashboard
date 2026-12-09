@@ -314,7 +314,7 @@ configured alias exists.
 
 If the module implements `Folder->__list__`, its
 list-context alias names are merged into `d2 paths`, `d2 path
-list`, `cdr` completion, and `d2 ch.` shell completion.
+list`, `cdr` completion, and `d2 demo.` shell completion.
 
 Typing a skill name
 followed by a dot offers that skill's config aliases and listed module aliases;

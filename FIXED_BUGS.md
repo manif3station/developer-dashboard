@@ -3207,8 +3207,8 @@
   the test/coverage steps, on 5 consecutive pushes.
 - **DD-568**: an early CI step failing silently skipped the test and
   coverage steps after it; they now run with `if: always()`.
-- **DD-572**: the pre-push security grep matched 'brewfile' against the
-  retired-system marker 'demo', making a required gate return permanent
+- **DD-572**: the pre-push security grep matched 'brewfile' against a
+  retired-system marker, making a required gate return permanent
   noise.
 - **DD-573**: 13 operator-tool specs existed with nothing ever running them.
 - **DD-574**: the audit gate could fail without saying which check failed.
