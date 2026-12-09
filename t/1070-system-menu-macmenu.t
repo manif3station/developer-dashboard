@@ -148,7 +148,7 @@ is_deeply(
     { good => 0, done => 0, collecting => 1, not_started => 0 },
     'I1: the four counts cover tests.status only (collecting), build.status contributes zero',
 );
-is( $summary->{title}, 'D2 \N{U+1F7E2}0 \N{U+1F534}0 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}0',
+is( $summary->{title}, "D2 \N{U+1F7E2}0 \N{U+1F534}0 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}0",
     'I1: the item title reads D2 then each bucket symbol with its count beside it, in bucket order, so the health is visible at a glance without a click' );
 is_deeply(
     $summary->{menu},
@@ -361,7 +361,7 @@ is_deeply(
     { good => 1, done => 1, collecting => 0, not_started => 0 },
     'the counts cover both opted-in collectors in their buckets (ok is good, error is done)',
 );
-is( $ordered_summary->{title}, 'D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0',
+is( $ordered_summary->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0",
     'the title moves with the counts: D2 then good, done, collecting, not started' );
 
 # Collision settlements (ruled with the buckets): the top-level
@@ -440,7 +440,7 @@ my $partition_sum = 0;
 $partition_sum += $_ for values %{ $partition_summary->{counts} || {} };
 is( $partition_sum, 4, 'partition: the four counts sum to the opted-in total' );
 is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click list holds all four opted-in collectors' );
-is( $partition_summary->{title}, 'D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1', 'partition: the title reads the same four counts' );
+is( $partition_summary->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1", 'partition: the title reads the same four counts' );
 
 # Status derivation (ruled after the first desktop proof, and
 # re-pinned after the second): under serve, loop outcomes never
@@ -487,7 +487,7 @@ is_deeply(
     { good => 1, done => 1, collecting => 1, not_started => 1 },
     'derivation: the four derived statuses partition the summary (one under each title symbol)',
 );
-is( $derived->{title}, 'D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1', 'derivation: the title follows the derived counts' );
+is( $derived->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1", 'derivation: the title follows the derived counts' );
 
 my $derive_flight = Developer::Dashboard::SystemMenu->refresh_summary(
     $derive_base,
@@ -531,7 +531,7 @@ is_deeply(
     { good => 1, done => 0, collecting => 0, not_started => 0 },
     'live: after the run completes with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
 );
-is( $refreshed->{title}, 'D2 \N{U+1F7E2}1 \N{U+1F534}0 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0', 'live: the recomputed title follows the counts' );
+is( $refreshed->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}0 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0", 'live: the recomputed title follows the counts' );
 is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the derived source' );
 is_deeply(
     [ map { $_->{name} } @{ $refreshed->{menu} } ],
