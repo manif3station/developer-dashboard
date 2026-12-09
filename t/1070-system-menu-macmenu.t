@@ -442,22 +442,25 @@ is( $partition_sum, 4, 'partition: the four counts sum to the opted-in total' );
 is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click list holds all four opted-in collectors' );
 is( $partition_summary->{title}, 'D2 1 1 1 1', 'partition: the title reads the same four counts' );
 
-# Status derivation (ruled after the first desktop proof): under
-# serve, loop outcomes never reach the indicator store, so the
-# worker derives each listed collector's status from the live
-# sources the dashboard uses - the collector record and the loop
-# state. The mapping: a running loop means collecting; otherwise
-# the last completed exit code decides, zero good and non-zero
-# done; no completed run means not started. The pins feed the
-# recompute source records in the shape those sources carry -
-# loop_status from the loop state, last_exit_code from the
-# collector record - and the summary's entries keep the four
-# status words (running, ok, error, missing).
+# Status derivation (ruled after the first desktop proof, and
+# re-pinned after the second): under serve, loop outcomes never
+# reach the indicator store, so the worker derives each listed
+# collector's status from the collector's own status record - the
+# record Collector's write_result maintains. The mapping: the
+# record's running flag says a run is in flight, and that alone
+# means collecting; otherwise the last completed exit code
+# decides, zero good and non-zero done; no completed run means
+# not started. The loop state is not a source: on a cycling
+# collector its record reads running permanently, whatever its
+# runs do (the second desktop proof's evidence). The pins feed
+# the recompute source records in the record's own fields -
+# running and last_exit_code - and the summary's entries keep
+# the four status words (running, ok, error, missing).
 my @derive_collectors = (
-    { name => 'loop.status',  indicator => { macmenu => JSON::XS::true, icon => 'L' } },
-    { name => 'good.status',  indicator => { macmenu => JSON::XS::true, icon => 'G' } },
-    { name => 'bad.status',   indicator => { macmenu => JSON::XS::true, icon => 'B' } },
-    { name => 'fresh.status', indicator => { macmenu => JSON::XS::true, icon => 'F' } },
+    { name => 'flight.status', indicator => { macmenu => JSON::XS::true, icon => 'F' } },
+    { name => 'good.status',   indicator => { macmenu => JSON::XS::true, icon => 'G' } },
+    { name => 'bad.status',    indicator => { macmenu => JSON::XS::true, icon => 'B' } },
+    { name => 'fresh.status',  indicator => { macmenu => JSON::XS::true, icon => 'N' } },
 );
 my $derive_config = { collectors => \@derive_collectors };
 my $derive_base = Developer::Dashboard::SystemMenu->items_for_platform(
@@ -468,16 +471,16 @@ my $derive_base = Developer::Dashboard::SystemMenu->items_for_platform(
 my $derived = Developer::Dashboard::SystemMenu->refresh_summary(
     $derive_base,
     [
-        { name => 'loop.status',  loop_status => 'running', last_exit_code => 0 },
-        { name => 'good.status',  loop_status => 'stopped', last_exit_code => 0 },
-        { name => 'bad.status',   loop_status => 'stopped', last_exit_code => 3 },
-        { name => 'fresh.status', loop_status => 'stopped' },
+        { name => 'flight.status', running => 1, last_exit_code => 0 },
+        { name => 'good.status',   running => 0, last_exit_code => 0 },
+        { name => 'bad.status',    running => 0, last_exit_code => 3 },
+        { name => 'fresh.status',  running => 0 },
     ],
 );
 is_deeply(
     [ map { $_->{status} } @{ $derived->{menu} } ],
     [ 'running', 'ok', 'error', 'missing' ],
-    'derivation: a running loop collects even over a good last exit; a stopped loop follows its last exit code; no completed run is not started',
+    'derivation: a run in flight collects even over a good last exit; between runs the last completed exit code decides; no completed run is not started',
 );
 is_deeply(
     $derived->{counts},
@@ -486,12 +489,12 @@ is_deeply(
 );
 is( $derived->{title}, 'D2 1 1 1 1', 'derivation: the title follows the derived counts' );
 
-my $derive_starting = Developer::Dashboard::SystemMenu->refresh_summary(
+my $derive_flight = Developer::Dashboard::SystemMenu->refresh_summary(
     $derive_base,
-    [ { name => 'loop.status', loop_status => 'starting', last_exit_code => 0 } ],
+    [ { name => 'flight.status', running => 1 } ],
 );
-is( $derive_starting->{menu}[0]{status}, 'ok',
-    'derivation: a starting loop is not collecting - the last completed exit decides' );
+is( $derive_flight->{menu}[0]{status}, 'running',
+    'derivation: a first run in flight collects, with no completed run behind it' );
 my $derive_absent = Developer::Dashboard::SystemMenu->refresh_summary( $derive_base, [] );
 is_deeply(
     [ map { $_->{status} } @{ $derive_absent->{menu} } ],
@@ -521,12 +524,12 @@ is_deeply(
 );
 my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
     $live_summary,
-    [ { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 } ],
+    [ { name => 'tests.status', running => 0, last_exit_code => 0 } ],
 );
 is_deeply(
     $refreshed->{counts},
     { good => 1, done => 0, collecting => 0, not_started => 0 },
-    'live: after the loop stops with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
+    'live: after the run completes with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
 );
 is( $refreshed->{title}, 'D2 1 0 0 0', 'live: the recomputed title follows the counts' );
 is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the derived source' );
@@ -535,6 +538,16 @@ is_deeply(
     ['tests.status'],
     'live: the recompute keeps the membership and order it was given',
 );
+my $recollecting = Developer::Dashboard::SystemMenu->refresh_summary(
+    $refreshed,
+    [ { name => 'tests.status', running => 1, last_exit_code => 0 } ],
+);
+is_deeply(
+    $recollecting->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'live: a new run in flight takes the collector back to collecting, over its good last exit',
+);
+is( $recollecting->{menu}[0]{status}, 'running', 'live: the listed status follows the run in flight' );
 
 # Stale store record (ruled with the live settlements): the
 # projection intersects the opted-in collectors with their store
@@ -601,8 +614,8 @@ $frozen_collectors[0]{indicator}{macmenu} = JSON::XS::true;
 my $after_change = Developer::Dashboard::SystemMenu->refresh_summary(
     $frozen_summary,
     [
-        { name => 'build.status', loop_status => 'stopped', last_exit_code => 0 },
-        { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 },
+        { name => 'build.status', running => 0, last_exit_code => 0 },
+        { name => 'tests.status', running => 0, last_exit_code => 0 },
     ],
 );
 is_deeply(
@@ -636,8 +649,8 @@ is_deeply(
 my $restarted_live = Developer::Dashboard::SystemMenu->refresh_summary(
     $restarted->[0],
     [
-        { name => 'build.status', loop_status => 'stopped', last_exit_code => 0 },
-        { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 },
+        { name => 'build.status', running => 0, last_exit_code => 0 },
+        { name => 'tests.status', running => 0, last_exit_code => 0 },
     ],
 );
 is_deeply(
@@ -693,7 +706,21 @@ for my $attempt ( 1 .. 50 ) {
     select( undef, undef, undef, 0.1 );
 }
 is( $owner_args[-1], $$, 'lifetime: the worker is handed the service pid at spawn, as the final worker argument' );
+
+# The items file (re-pinned with the lifetime path): the
+# Runner's stop removes it, and the worker's lifetime exit must
+# remove it the same way - so the worker is handed the file's
+# path at spawn, the argument before the service pid, and the
+# file is there to be removed while the worker lives.
+my $handed_file = $owner_args[-2];
+ok( defined $handed_file && -f $handed_file, 'lifetime: the worker is handed the items file path at spawn, before the service pid' );
+my $handed_items = defined $handed_file && -f $handed_file
+  ? eval { JSON::XS->new->utf8->decode( do { open my $hf, '<', $handed_file or die $!; local $/; <$hf> } ) }
+  : undef;
+is( ref($handed_items) eq 'ARRAY' && ref( $handed_items->[0] ) eq 'HASH' ? $handed_items->[0]{name} : undef,
+    'D2', 'lifetime: the handed path names the file carrying the summary items' );
 ok( $owner_runner->stop, 'lifetime: the clean stop path still ends the worker' );
+ok( defined $handed_file && !-f $handed_file, 'lifetime: the clean stop removes the items file, as the Runner documents' );
 
 done_testing();
 
