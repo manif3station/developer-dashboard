@@ -442,13 +442,70 @@ is( $partition_sum, 4, 'partition: the four counts sum to the opted-in total' );
 is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click list holds all four opted-in collectors' );
 is( $partition_summary->{title}, 'D2 1 1 1 1', 'partition: the title reads the same four counts' );
 
+# Status derivation (ruled after the first desktop proof): under
+# serve, loop outcomes never reach the indicator store, so the
+# worker derives each listed collector's status from the live
+# sources the dashboard uses - the collector record and the loop
+# state. The mapping: a running loop means collecting; otherwise
+# the last completed exit code decides, zero good and non-zero
+# done; no completed run means not started. The pins feed the
+# recompute source records in the shape those sources carry -
+# loop_status from the loop state, last_exit_code from the
+# collector record - and the summary's entries keep the four
+# status words (running, ok, error, missing).
+my @derive_collectors = (
+    { name => 'loop.status',  indicator => { macmenu => JSON::XS::true, icon => 'L' } },
+    { name => 'good.status',  indicator => { macmenu => JSON::XS::true, icon => 'G' } },
+    { name => 'bad.status',   indicator => { macmenu => JSON::XS::true, icon => 'B' } },
+    { name => 'fresh.status', indicator => { macmenu => JSON::XS::true, icon => 'F' } },
+);
+my $derive_config = { collectors => \@derive_collectors };
+my $derive_base = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $derive_config,
+    indicators => [],
+    platform   => 'macos',
+)->[0];
+my $derived = Developer::Dashboard::SystemMenu->refresh_summary(
+    $derive_base,
+    [
+        { name => 'loop.status',  loop_status => 'running', last_exit_code => 0 },
+        { name => 'good.status',  loop_status => 'stopped', last_exit_code => 0 },
+        { name => 'bad.status',   loop_status => 'stopped', last_exit_code => 3 },
+        { name => 'fresh.status', loop_status => 'stopped' },
+    ],
+);
+is_deeply(
+    [ map { $_->{status} } @{ $derived->{menu} } ],
+    [ 'running', 'ok', 'error', 'missing' ],
+    'derivation: a running loop collects even over a good last exit; a stopped loop follows its last exit code; no completed run is not started',
+);
+is_deeply(
+    $derived->{counts},
+    { good => 1, done => 1, collecting => 1, not_started => 1 },
+    'derivation: the four derived statuses partition the summary (title D2 1 1 1 1)',
+);
+is( $derived->{title}, 'D2 1 1 1 1', 'derivation: the title follows the derived counts' );
+
+my $derive_starting = Developer::Dashboard::SystemMenu->refresh_summary(
+    $derive_base,
+    [ { name => 'loop.status', loop_status => 'starting', last_exit_code => 0 } ],
+);
+is( $derive_starting->{menu}[0]{status}, 'ok',
+    'derivation: a starting loop is not collecting - the last completed exit decides' );
+my $derive_absent = Developer::Dashboard::SystemMenu->refresh_summary( $derive_base, [] );
+is_deeply(
+    [ map { $_->{status} } @{ $derive_absent->{menu} } ],
+    [ 'missing', 'missing', 'missing', 'missing' ],
+    'derivation: a listed collector with no source record at all is not started',
+);
+
 # Live updating (I7's second half): the shipped Runner projects
 # once at start and never again, so the updating lives in the menu
-# worker: it holds the summary it was spawned with, polls the
-# indicator store, and recomputes through
-# SystemMenu->refresh_summary - membership and order frozen, only
-# statuses, counts and title move. The pins drive that recompute
-# seam directly: a state move in the store, a recompute, the
+# worker: it holds the summary it was spawned with, polls the live
+# sources, and recomputes through SystemMenu->refresh_summary -
+# membership and order frozen, only statuses, counts and title
+# move. The pins drive that recompute seam directly: a source
+# move (a collector record or loop state move), a recompute, the
 # updated summary.
 _set_status( 'tests.status', 'running' );
 my @live_states = $store->list_indicators;
@@ -462,16 +519,17 @@ is_deeply(
     { good => 0, done => 0, collecting => 1, not_started => 0 },
     'live: the summary starts with tests.status collecting',
 );
-_set_status( 'tests.status', 'ok' );
-my @moved_states = $store->list_indicators;
-my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary( $live_summary, \@moved_states );
+my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
+    $live_summary,
+    [ { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 } ],
+);
 is_deeply(
     $refreshed->{counts},
     { good => 1, done => 0, collecting => 0, not_started => 0 },
-    'live: after the move to ok, the recompute carries good 1 and collecting 0, with no restart',
+    'live: after the loop stops with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
 );
 is( $refreshed->{title}, 'D2 1 0 0 0', 'live: the recomputed title follows the counts' );
-is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the store' );
+is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the derived source' );
 is_deeply(
     [ map { $_->{name} } @{ $refreshed->{menu} } ],
     ['tests.status'],
@@ -504,11 +562,12 @@ is_deeply(
 
 # Membership is fixed at service start (ruled): the click list
 # holds the opted-in set as the service starts. What updates
-# live, through the same refresh_summary recompute, is the title
-# counts and each listed collector's status. A mid-service
-# change to the opt-in set - build.status gaining macmenu in the
-# config - does not alter the recompute's list; only a fresh
-# projection, the restart, admits it.
+# live, through the same refresh_summary recompute over the live
+# sources, is the title counts and each listed collector's
+# status. A mid-service change to the opt-in set - build.status
+# gaining macmenu in the config - does not alter the recompute's
+# list, even when build.status has a live source record of its
+# own; only a fresh projection, the restart, admits it.
 my @frozen_collectors = (
     { name => 'build.status', indicator => { icon => 'B' } },
     { name => 'tests.status', indicator => { macmenu => JSON::XS::true, icon => 'T' } },
@@ -533,14 +592,19 @@ is_deeply(
     'frozen membership: at start the counts cover the starting set',
 );
 
-# Mid-service: build.status gains macmenu in the config, and
-# tests.status finishes well. The recompute over the starting
-# summary must move the counts and the listed status, and must
-# not admit build.status.
+# Mid-service: build.status gains macmenu in the config and has
+# a finished source record; tests.status's loop stops with exit
+# code zero. The recompute over the starting summary must move
+# the counts and the listed status, and must not admit
+# build.status.
 $frozen_collectors[0]{indicator}{macmenu} = JSON::XS::true;
-_set_status( 'tests.status', 'ok' );
-my @after_states = $store->list_indicators;
-my $after_change = Developer::Dashboard::SystemMenu->refresh_summary( $frozen_summary, \@after_states );
+my $after_change = Developer::Dashboard::SystemMenu->refresh_summary(
+    $frozen_summary,
+    [
+        { name => 'build.status', loop_status => 'stopped', last_exit_code => 0 },
+        { name => 'tests.status', loop_status => 'stopped', last_exit_code => 0 },
+    ],
+);
 is_deeply(
     $after_change->{counts},
     { good => 1, done => 0, collecting => 0, not_started => 0 },
@@ -549,13 +613,14 @@ is_deeply(
 is_deeply(
     [ map { $_->{name} } @{ $after_change->{menu} } ],
     ['tests.status'],
-    'frozen membership: build.status, opted in mid-service, does not join the list until a restart',
+    'frozen membership: build.status, opted in mid-service with a source record of its own, does not join the list until a restart',
 );
 is( $after_change->{menu}[0]{status}, 'ok',
     'frozen membership: the listed collector status updates live to ok' );
 
 # The restart: a fresh projection over the changed config lists
 # both opted-in collectors, in configuration order.
+my @after_states = $store->list_indicators;
 my $restarted = Developer::Dashboard::SystemMenu->items_for_platform(
     config     => $frozen_config,
     indicators => \@after_states,
@@ -571,6 +636,55 @@ is_deeply(
     { good => 2, done => 0, collecting => 0, not_started => 0 },
     'frozen membership: after the restart the counts cover both collectors',
 );
+
+# Worker lifetime (ruled with the derivation): the menu worker
+# learns the service pid at spawn and exits when that pid dies,
+# checked on its poll, so the item never outlives the service.
+# The seam pinned here is the spawn contract: the Runner hands
+# the worker the pid of the process it serves - in production
+# the d2 service, here this test process - as the final argument
+# of the worker command. The clean stop path through the Runner
+# stands alongside it (the lifecycle blocks above and in t/241).
+my $owner_dir    = tempdir( CLEANUP => 1 );
+my $owner_worker = File::Spec->catfile( $owner_dir, 'fake-owner-worker.pl' );
+my $owner_argv   = File::Spec->catfile( $owner_dir, 'argv.log' );
+{
+    open my $fh, '>', $owner_worker or die "Unable to write fake owner worker '$owner_worker': $!";
+    print {$fh} join( "\n",
+        'use strict;',
+        'use warnings;',
+        'my ($out) = @ARGV;',
+        'local $/;',
+        'my $json = <STDIN>;',
+        'open my $ofh, ">", $out or die $!;',
+        'print {$ofh} join("\n", @ARGV), "\n";',
+        'close $ofh;',
+        'while (1) { sleep 5 }',
+        '' )
+      or die "Unable to write fake owner worker '$owner_worker': $!";
+    close $fh or die "Unable to close fake owner worker '$owner_worker': $!";
+}
+_set_status( 'tests.status', 'running' );
+my $owner_runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $config,
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $owner_worker, $owner_argv ],
+);
+ok( $owner_runner->start, 'lifetime: the menu worker starts for the lifetime pin' );
+my @owner_args;
+for my $attempt ( 1 .. 50 ) {
+    if ( -f $owner_argv ) {
+        open my $fh, '<', $owner_argv or die "Unable to read worker argv log '$owner_argv': $!";
+        @owner_args = <$fh>;
+        close $fh;
+        chomp @owner_args;
+        last if @owner_args >= 2;
+    }
+    select( undef, undef, undef, 0.1 );
+}
+is( $owner_args[-1], $$, 'lifetime: the worker is handed the service pid at spawn, as the final worker argument' );
+ok( $owner_runner->stop, 'lifetime: the clean stop path still ends the worker' );
 
 done_testing();
 
