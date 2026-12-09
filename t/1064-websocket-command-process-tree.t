@@ -35,6 +35,13 @@ use Developer::Dashboard::FileRegistry;
 #    the file leaves zero stray processes behind its runs.
 # P5 a fixture command that ignores TERM: the KILL that follows
 #    takes the whole family, child included.
+# P6 the abandonment path: a sole listener whose socket closes
+#    with no unsubscribe frame - inside the window the family
+#    lives, after it both are dead and the producer is freed,
+#    exactly as in P3.
+# P7 two listeners, one drops its connection without
+#    unsubscribing: nothing dies, the remaining listener keeps
+#    receiving, as in P2.
 #
 # The fixture commands print both pids in every tick line, so
 # the pins read the family straight off the stream. A zombie
@@ -210,6 +217,44 @@ my $STUBBORN_ID = 'ws:cmd@wstree.stubborn';
     close $d;
 }
 
+# P7 and P6: the abandonment path - no unsubscribe frame, the
+# connection simply drops.
+{
+    my $e = conn();
+    Local::WebSocketProbe::ws_send_text( $e, $PARENT_ID );
+    my ( $p7p, $p7c ) = await_tick( $e, 10 );
+    my $f = conn();
+    Local::WebSocketProbe::ws_send_text( $f, $PARENT_ID );
+    await_tick( $f, 10 );
+    close $e;    # the drop: no close frame, no unsubscribe
+    Time::HiRes::sleep(1);
+    ok( $p7p && pid_running($p7p), 'P7: one listener dropping kills no command' );
+    ok( $p7c && pid_running($p7c), 'P7: one listener dropping kills no child' );
+    drain( $f, 0.5 );
+    ok( drain( $f, 3 ) >= 1, 'P7: the remaining listener still receives frames' );
+    close $f;
+    await_dead( $p7p, 12 );
+    await_dead( $p7c, 12 );
+
+    my $g = conn();
+    Local::WebSocketProbe::ws_send_text( $g, $PARENT_ID );
+    my ( $p6p, $p6c ) = await_tick( $g, 10 );
+    close $g;    # the sole listener drops without a word
+    Time::HiRes::sleep(0.8);
+    ok( $p6p && pid_running($p6p), 'P6: inside the window after the drop the command still lives' );
+    ok( $p6c && pid_running($p6c), 'P6: inside the window after the drop the child still lives' );
+    ok( await_dead( $p6p, 12 ), 'P6: after the window the command pid is dead' );
+    ok( await_dead( $p6c, 12 ), 'P6: after the window the child pid is dead with it' );
+    my $h = conn();
+    Local::WebSocketProbe::ws_send_text( $h, $PARENT_ID );
+    my ( $p6p2, $p6c2 ) = await_tick( $h, 10 );
+    ok( $p6p2 && $p6p2 != $p6p, 'P6: a fresh subscribe starts a new producer with a new pid' );
+    Local::WebSocketProbe::ws_send_text( $h, "unsubscribe $PARENT_ID" );
+    close $h;
+    await_dead( $p6p2, 12 );
+    await_dead( $p6c2, 12 );
+}
+
 # P4: nothing the file started is still running, and nothing in
 # the process table answers to the fixture's name.
 {
@@ -274,9 +319,10 @@ the command producer while its connections stay open (polled to
 75 seconds against the 2 second window), so the P3 after-window
 assertions and the P5 family assertions fail on both pids; on
 the socket-close path the parent dies and the child answers on,
-which is the surviving-child gap in its other shape. The alive
-while subscribed, two-listener safety, and inside-window
-assertions pass.
+which is the surviving-child gap in its other shape - the P6
+abandonment assertions fail on the child alone. The alive while
+subscribed, two-listener safety (by verb and by drop), and
+inside-window assertions pass.
 
 =head1 EXPECTED STATE
 
