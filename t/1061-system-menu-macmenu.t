@@ -1,0 +1,382 @@
+use strict;
+use warnings;
+
+# t/1061-system-menu-macmenu.t
+#
+# Item 86 (Michael's feature): the System Menu on macOS shows ONE D2
+# item in the menu bar, never one per collector. The item carries four
+# live counts of the collectors that opted in, and clicking it lists
+# every opted-in collector with its icon, label and status.
+#
+# The switch is per collector and lives in the collector's own
+# indicator hash, beside its icon: "indicator": { "macmenu": true,
+# "icon": "T" }. The shipped machinery (in since 6.20) reads only a
+# top-level indicators array with platform booleans; no macmenu key
+# exists anywhere in it, and a collector-side setting never reaches
+# the menu - a collector appears only if the user ALSO declares a
+# top-level entry with the same name. These pins are written against
+# the behaviour Michael specified, so on current master the menu pins
+# fail: that failure is the red this file exists to hold.
+#
+# The pins sit at the seams every surface renders from:
+# - Developer::Dashboard::SystemMenu->items_for_platform is the
+#   projection the menu Runner consumes. For platform macos and a
+#   merged config carrying collectors, it returns either an empty
+#   array (no collector opted in, so no D2 item exists at all) or
+#   exactly one summary item:
+#       { name => 'D2',
+#         counts => { good => n, done => n, collecting => n,
+#                     not_started => n },
+#         menu => [ { name, icon, label, status }, ... ] }
+#   The menu list holds the opted-in collectors only, in config
+#   order, one entry per collector, so the four counts always sum
+#   to the length of the list (criterion I6's agreement, pinned at
+#   the data layer).
+# - The four buckets read the indicator store's own status words:
+#   ok is good, error is done, running and starting are collecting,
+#   missing (a collector that has never run) is not started.
+# - The store records come from IndicatorStore->sync_collectors over
+#   the real collector declarations, so the records carry exactly
+#   the fields production writes, macmenu included.
+# - The dashboard and prompt surfaces are pinned through the same
+#   store: page_header_items is what the dashboard status renders,
+#   and Prompt renders the ps1 fragments. A collector that did not
+#   opt in still appears on both, unchanged (I3); a collector with
+#   no indicator hash at all has no store record and appears on
+#   neither (I4).
+# - The Runner's lifecycle is the service's lifecycle seam (I7):
+#   start spawns the menu worker exactly when the projection is
+#   non-empty, and stop ends it. The desktop truth - the item
+#   visible with the terminal and browser closed - is the Mac
+#   node's proof, not this file's claim.
+# - Windows and Ubuntu keep the shipped behaviour (I8): the
+#   collectors route is macOS only, and their top-level projection
+#   is unchanged.
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+use lib 'lib';
+
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Prompt;
+use Developer::Dashboard::SystemMenu;
+use Developer::Dashboard::SystemMenu::Runner;
+use JSON::XS ();
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths = Developer::Dashboard::PathRegistry->new;
+my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+
+# Michael's example of record (9 Dec 2026): build.status carries an
+# indicator with an icon only; tests.status opts in with macmenu
+# true beside its icon T. A third collector, ghost.status, carries
+# no indicator hash at all.
+my @collectors = (
+    {
+        name      => 'build.status',
+        command   => './build-check',
+        cwd       => 'home',
+        interval  => 60,
+        indicator => { icon => 'B' },
+    },
+    {
+        name      => 'tests.status',
+        code      => 'print qq(ok); return 0;',
+        cwd       => 'home',
+        interval  => 300,
+        indicator => { macmenu => JSON::XS::true, icon => 'T' },
+    },
+    {
+        name     => 'ghost.status',
+        command  => './ghost-check',
+        cwd      => 'home',
+        interval => 120,
+    },
+);
+
+my $config = { collectors => \@collectors };
+
+$store->sync_collectors( \@collectors );
+
+# The store holds a record for each collector that carries an
+# indicator hash, and no record for the one that does not (I4's
+# store half - the behaviour every surface below inherits).
+my %record = map { $_->{name} => $_ } $store->list_indicators;
+ok( $record{'build.status'}, 'store holds a record for build.status (indicator hash, no macmenu)' );
+ok( $record{'tests.status'}, 'store holds a record for tests.status (macmenu true)' );
+ok( !$record{'ghost.status'}, 'store holds no record for ghost.status (no indicator hash at all)' );
+
+# _set_status($name, $status)
+# Moves one collector's stored status the way production writes it:
+# the full record re-saved with the new status, so the record's
+# icon, label and macmenu fields survive the move.
+# Input: indicator name and new status string.
+# Output: the saved record.
+sub _set_status {
+    my ( $name, $status ) = @_;
+    my $record = $store->get_indicator($name) || {};
+    return $store->set_indicator( $name, %{$record}, status => $status );
+}
+
+# Set the worked example's moment: tests.status is collecting.
+_set_status( 'tests.status', 'running' );
+_set_status( 'build.status', 'ok' );
+my @states = $store->list_indicators;
+
+# I1 and I2: exactly one D2 item; its counts cover tests.status
+# only; the click list shows tests.status and nothing else.
+my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config,
+    indicators => \@states,
+    platform   => 'macos',
+);
+is( scalar( @{$items} ), 1, 'I1: the macOS projection is exactly one item' );
+my $summary = $items->[0] || {};
+is( $summary->{name}, 'D2', 'I1: the one item is the D2 summary item' );
+is_deeply(
+    $summary->{counts},
+    { good => 0, done => 0, collecting => 1, not_started => 0 },
+    'I1: the four counts cover tests.status only (collecting), build.status contributes zero',
+);
+is_deeply(
+    $summary->{menu},
+    [
+        {
+            name   => 'tests.status',
+            icon   => 'T',
+            label  => 'tests.status',
+            status => 'running',
+        }
+    ],
+    'I2: the click list shows tests.status with icon T, label and status, and nothing for build.status',
+);
+
+# I5: with no macmenu true anywhere, there is no D2 item at all -
+# neither when macmenu is absent nor when it is present and false.
+my @no_optin_collectors = (
+    { name => 'build.status', indicator => { icon => 'B' } },
+    { name => 'tests.status', indicator => { icon => 'T' } },
+);
+my $no_optin_items = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => { collectors => \@no_optin_collectors },
+    indicators => \@states,
+    platform   => 'macos',
+);
+is_deeply( $no_optin_items, [], 'I5: no macmenu anywhere means no D2 item' );
+
+my @false_optin_collectors = (
+    { name => 'tests.status', indicator => { macmenu => JSON::XS::false, icon => 'T' } },
+);
+my $false_optin_items = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => { collectors => \@false_optin_collectors },
+    indicators => \@states,
+    platform   => 'macos',
+);
+is_deeply( $false_optin_items, [], 'I5: macmenu false is the same as absent - no D2 item' );
+
+# A non-boolean macmenu is a configuration error, mirroring the
+# shipped platform-selector validation.
+my $bad_ok = eval {
+    Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ { name => 'tests.status', indicator => { macmenu => 'yes', icon => 'T' } } ] },
+        indicators => \@states,
+        platform   => 'macos',
+    );
+    1;
+};
+ok( !$bad_ok && $@ =~ /macmenu.*boolean/, 'macmenu with a non-boolean value is rejected as a configuration error' );
+
+# The top-level route no longer feeds the macOS menu on its own:
+# a top-level indicators entry with macos true, for a collector
+# that has not itself opted in, produces no item. The collector's
+# own macmenu is the only switch for the macOS menu.
+my $legacy_items = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => {
+        collectors => \@no_optin_collectors,
+        indicators => [ { name => 'build.status', indicator => { macos => JSON::XS::true } } ],
+    },
+    indicators => \@states,
+    platform   => 'macos',
+);
+is_deeply( $legacy_items, [], 'a top-level macos entry alone no longer puts a collector in the macOS menu' );
+
+# I6: the counts move as the opted-in collector changes state, and
+# after every move the counts still sum to the click list's length
+# and the list entry carries the store's new status.
+my %bucket_for = (
+    missing  => 'not_started',
+    starting => 'collecting',
+    running  => 'collecting',
+    ok       => 'good',
+    error    => 'done',
+);
+for my $status (qw(missing starting running ok error)) {
+    _set_status( 'tests.status', $status );
+    my @moved_states = $store->list_indicators;
+    my $moved = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => \@moved_states,
+        platform   => 'macos',
+    );
+    my $moved_summary = $moved->[0] || {};
+    my %expected_counts = ( good => 0, done => 0, collecting => 0, not_started => 0 );
+    $expected_counts{ $bucket_for{$status} } = 1;
+    is_deeply(
+        $moved_summary->{counts},
+        \%expected_counts,
+        "I6: with tests.status $status, the counts read one $bucket_for{$status} and zero elsewhere",
+    );
+    my $menu = $moved_summary->{menu} || [];
+    my $sum  = 0;
+    $sum += $_ for values %{ $moved_summary->{counts} || {} };
+    ok( defined $moved_summary->{counts} && $sum == scalar( @{$menu} ),
+        "I6: with tests.status $status, the title counts sum to the click list length" );
+    is( $menu->[0]{status}, $status, "I6: with tests.status $status, the click list carries the same status" );
+}
+
+# I3: build.status, which did not opt in, still appears in the
+# browser dashboard status and in d2 ps1, unchanged.
+my @header_items = $store->page_header_items;
+ok( ( grep { $_->{prog} eq 'build.status' } @header_items ), 'I3: build.status appears in the dashboard status items' );
+ok( ( grep { $_->{prog} eq 'tests.status' } @header_items ), 'I3: tests.status appears in the dashboard status items as today' );
+
+my $prompt = Developer::Dashboard::Prompt->new( indicators => $store, paths => $paths );
+my $ps1 = $prompt->render( jobs => 0, cwd => $home, mode => 'extended', color => 0 );
+like( $ps1, qr/build\.status/, 'I3: build.status appears in the d2 ps1 prompt' );
+like( $ps1, qr/tests\.status/, 'I3: tests.status appears in the d2 ps1 prompt as today' );
+
+# I4: the collector with no indicator hash appears on neither
+# surface, as the store half above already showed for the menu.
+ok( !( grep { $_->{prog} eq 'ghost.status' } @header_items ), 'I4: ghost.status appears nowhere in the dashboard status items' );
+unlike( $ps1, qr/ghost\.status/, 'I4: ghost.status appears nowhere in the d2 ps1 prompt' );
+
+# I8: the collectors route is macOS only. Windows and Ubuntu
+# project nothing from a collectors config, and their shipped
+# top-level projection is unchanged.
+for my $platform (qw(windows ubuntu)) {
+    my $other = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => \@states,
+        platform   => $platform,
+    );
+    is_deeply( $other, [], "I8: the $platform projection takes nothing from the collectors route" );
+}
+my $windows_legacy = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => { indicators => [ { name => 'build.status', indicator => { windows => JSON::XS::true } } ] },
+    indicators => \@states,
+    platform   => 'windows',
+);
+is_deeply(
+    $windows_legacy,
+    [ { name => 'build.status', icon => 'B' } ],
+    'I8: the windows top-level projection is unchanged',
+);
+
+# I7, at the lifecycle seam: the Runner starts the menu worker
+# exactly when the projection is non-empty, hands the worker the
+# one summary item as JSON, and stop ends the worker. When d2
+# stops, run_with's stop is what takes the item away.
+my $worker_dir = tempdir( CLEANUP => 1 );
+my $worker     = File::Spec->catfile( $worker_dir, 'fake-menu-worker.pl' );
+my $items_seen = File::Spec->catfile( $worker_dir, 'items.json' );
+{
+    open my $fh, '>', $worker or die "Unable to write fake menu worker '$worker': $!";
+    print {$fh} "use strict;\nuse warnings;\nmy (\$out) = \@ARGV;\nlocal \$/;\nmy \$json = <STDIN>;\nopen my \$ofh, '>', \$out or die \$!;\nprint {\$ofh} \$json;\nclose \$ofh;\nwhile (1) { sleep 5 }\n"
+      or die "Unable to write fake menu worker '$worker': $!";
+    close $fh or die "Unable to close fake menu worker '$worker': $!";
+}
+
+_set_status( 'tests.status', 'running' );
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $config,
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $worker, $items_seen ],
+);
+my $pid = $runner->start;
+ok( $pid, 'I7: with an opted-in collector, the runner starts the menu worker while d2 runs' );
+my $worker_items;
+for my $attempt ( 1 .. 50 ) {
+    if ( -f $items_seen ) {
+        open my $fh, '<', $items_seen or die "Unable to read worker items '$items_seen': $!";
+        local $/;
+        my $json = <$fh>;
+        close $fh;
+        $worker_items = JSON::XS->new->utf8->decode($json) if defined $json && $json ne '';
+        last if $worker_items;
+    }
+    select( undef, undef, undef, 0.1 );
+}
+is( scalar( @{ $worker_items || [] } ), 1, 'I7: the menu worker receives exactly one item' );
+is( ( $worker_items->[0] || {} )->{name}, 'D2', 'I7: the item the worker receives is the D2 summary' );
+ok( $runner->stop, 'I7: stop ends the menu worker, as d2 stopping takes the item away' );
+
+my $idle_runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => { collectors => \@no_optin_collectors },
+    store          => $store,
+    platform       => 'macos',
+    worker_command => [ $^X, $worker, $items_seen ],
+);
+is( $idle_runner->start, undef, 'I7: with no opt-in, the runner starts no menu worker at all' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1061-system-menu-macmenu.t - pins for the macOS system menu opt-in and its D2 summary item
+
+=head1 PURPOSE
+
+Pins item 86's behaviour: one D2 item in the macOS menu bar carrying
+four live counts of the collectors that opted in through a macmenu
+true key in their own indicator hash, with a click list of those
+collectors, and no item at all when nothing opts in.
+
+=head1 WHY IT EXISTS
+
+The shipped system menu machinery reads a top-level indicators
+array with platform booleans, so a collector-side setting never
+reaches the menu and a collector can appear there only through a
+second, separate declaration. These pins hold the specified
+behaviour before the implementation moves, so the fix is judged
+against them.
+
+=head1 WHEN TO USE
+
+Run when changing the system menu projection, the runner's
+lifecycle, the indicator store's collector sync, or the macmenu
+opt-in. The deciding desktop proof is separate: it runs on a Mac
+with the terminal and browser closed.
+
+=head1 HOW TO USE
+
+Run the file directly with prove from the repository root. It
+builds a throwaway indicator store under a temporary home, syncs
+Michael's example collectors into it, and drives the projection,
+the dashboard and prompt surfaces, and the runner with a fake menu
+worker. No native menu is started.
+
+=head1 WHAT USES IT
+
+The item 86 TDD branch carries this file; the implementation is
+judged against it on the Linux AMD64 proof leg, and the Mac node
+proof covers the desktop visibility this file cannot.
+
+=head1 EXAMPLES
+
+    prove -Ilib t/1061-system-menu-macmenu.t
+
+On current master the macOS menu pins fail, because the projection
+ignores the collectors' macmenu keys entirely; the surface pins for
+the dashboard and prompt pass, because those surfaces already read
+the store the way the criteria require.
+
+=cut
