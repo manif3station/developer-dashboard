@@ -19,6 +19,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
@@ -146,6 +147,7 @@ my $dead_port = Local::WebSocketProbe::free_port();
 
 my %obs;
 SKIP: {
+    skip 'node is not available on this machine', 20 if !command_in_path('node');
     skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
 
     my $dir = tempdir( CLEANUP => 1 );
@@ -264,7 +266,10 @@ t/1059-websocket-js-bridge-behaviour.t - the bridge library behaves against the 
 
 Pins item 84 criteria J2, J3 and J4 as behaviour, not source: the
 served /js/websocket.js library is loaded into Node with a
-minimal window stub and driven against the real WebSocket server,
+minimal window stub and driven against the real WebSocket server.
+The driver block skips cleanly, naming node, on a machine with no
+node binary on PATH, so a CPAN tester without node collects a
+skip rather than twenty failures,
 asserting one socket for three subscriptions, per-identity
 routing, unsubscribe and resubscribe semantics over the new
 server verb, and unaided reconnect with state hooks after the
