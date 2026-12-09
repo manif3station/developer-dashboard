@@ -1,9 +1,6 @@
 6.45  2026-12-09
 
-  - Remove the private-project residue from the code,
-    tests and documentation: the retired estates' example
-    names and markers are replaced by the demo family
-    throughout (PR #209).
+  - Rename the example names used in the tests and documentation to a single demo family throughout.
 
 6.44  2026-12-09
 
