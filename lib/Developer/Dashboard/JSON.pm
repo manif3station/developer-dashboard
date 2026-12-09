@@ -3,7 +3,7 @@ package Developer::Dashboard::JSON;
 use strict;
 use warnings;
 
-our $VERSION = '6.43';
+our $VERSION = '6.44';
 
 use Exporter 'import';
 use JSON::XS ();

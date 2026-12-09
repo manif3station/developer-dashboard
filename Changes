@@ -1,3 +1,13 @@
+6.44  2026-12-09
+
+  - Add the WebSocket JavaScript bridge: the built-in
+    /js/websocket.js library lets pages subscribe,
+    unsubscribe and resubscribe to collector and command
+    streams, and the built-in d2.ws.status subscription
+    reports live stream state (PR #207).
+  - Command stream termination now takes the command's
+    process tree with it, not the command alone (PR #207).
+
 6.43  2026-12-09
 
   - Fix the distribution contents: only bin/d2 ships in the

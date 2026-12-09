@@ -1,5 +1,11 @@
 # Fixed Bugs
 
+## 6.44
+
+- Stopping a command stream signalled the command alone;
+  children it had spawned kept running. Termination now
+  takes the command's whole process tree.
+
 ## 6.43
 
 - The built distribution tarball carried bin/sync-readme-from-pod,
