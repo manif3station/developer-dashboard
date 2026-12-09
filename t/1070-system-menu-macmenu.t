@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 
-# t/1061-system-menu-macmenu.t
+# t/1070-system-menu-macmenu.t
 #
 # Item 86 (Michael's feature): the System Menu on macOS shows ONE D2
 # item in the menu bar, never one per collector. The item carries four
@@ -625,7 +625,7 @@ __END__
 
 =head1 NAME
 
-t/1061-system-menu-macmenu.t - pins for the macOS system menu opt-in and its D2 summary item
+t/1070-system-menu-macmenu.t - pins for the macOS system menu opt-in and its D2 summary item
 
 =head1 PURPOSE
 
@@ -666,7 +666,7 @@ proof covers the desktop visibility this file cannot.
 
 =head1 EXAMPLES
 
-    prove -Ilib t/1061-system-menu-macmenu.t
+    prove -Ilib t/1070-system-menu-macmenu.t
 
 On current master the macOS menu pins fail, because the projection
 ignores the collectors' macmenu keys entirely; the surface pins for
