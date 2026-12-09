@@ -317,15 +317,20 @@ indicator hash, beside its icon:
   "indicator": { "macmenu": true, "icon": "T" }
 
 The menu bar carries one D2 item, never one per collector.
-Its title is C<D2> followed by four counts of the opted-in
-collectors, in this order: good (an C<ok> state and nothing
-else), done (an C<error> state and nothing else), collecting
-(C<running>) and not started (a collector that has never
-run). Every opted-in collector sits in exactly one of the
-four, so the counts always add up to the number that opted
-in. Clicking the item lists the opted-in collectors in
-configuration order, each with its icon, its label and its
-status.
+Its title is C<D2> followed by the four counts of the
+opted-in collectors, each count beside the symbol of its
+bucket, in this order: a green circle for good (an C<ok>
+state and nothing else), a red circle for done (an C<error>
+state and nothing else), an orange circle for collecting
+(C<running>) and a pause symbol for not started (a collector
+that has never run). Every opted-in collector sits in
+exactly one of the four, so the counts always add up to the
+number that opted in. Clicking the item lists the opted-in
+collectors in configuration order. Each entry is a live menu
+item, not greyed text, and shows its collector the way
+C<d2 ps1> shows it: the status glyph, then the icon - the
+rendered icon where the configured icon is a template, never
+the template itself - then the label.
 
 A collector with an indicator but no C<macmenu> is invisible
 to the menu and unchanged everywhere else: it still shows on
