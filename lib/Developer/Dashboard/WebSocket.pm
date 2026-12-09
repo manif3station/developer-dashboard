@@ -899,16 +899,29 @@ sub _route_subscription {
     # silent; an identity this connection does not hold draws a
     # named refusal and the connection stays open.
     if ( defined $raw && $raw =~ /\Aunsubscribe (.+)\z/s ) {
-        my $target = $1;
-        if ( $client->{subs}{$target} ) {
-            my $producer = $state->{producers}{$target};
+        my $target   = $1;
+        my $identity = $target;
+        if ( !$client->{subs}{$identity} ) {
+            # The verb names the identity in the subscription
+            # grammar the client used, but a command's held
+            # identity is the registry form (ws:cmd:<skill>:<name>,
+            # not ws:cmd@<dotted>), so resolve the string the way
+            # a subscription resolves before judging whether this
+            # connection holds it. Without this, leaving a command
+            # subscription was refused by name and no idle clock
+            # ever started for it while the connection stayed open.
+            my ($parsed) = _parse_subscription($target);
+            $identity = $parsed->{identity} if $parsed;
+        }
+        if ( $client->{subs}{$identity} ) {
+            my $producer = $state->{producers}{$identity};
             if ($producer) {
                 delete $producer->{subscribers}{ $client->{fd} };
                 if ( !keys %{ $producer->{subscribers} } ) {
                     $producer->{last_empty_at} = time();
                 }
             }
-            delete $client->{subs}{$target};
+            delete $client->{subs}{$identity};
         }
         else {
             _queue_text( $client,
@@ -1379,9 +1392,10 @@ sub _new_command_producer {
         spawn(
             [ $^X, '-e', $wrapper, $path, @args ],
             {
-                stdin  => File::Spec->devnull(),
-                stdout => $file,
-                stderr => File::Spec->devnull(),
+                stdin         => File::Spec->devnull(),
+                stdout        => $file,
+                stderr        => File::Spec->devnull(),
+                process_group => 1,
             },
         );
     };
@@ -1809,7 +1823,7 @@ sub _reap_idle {
             elsif ( $producer->{pid} && !$producer->{killed}
                 && $now - $producer->{terminating_at} >= 1 )
             {
-                terminate_process( $producer->{pid}, 'KILL' );
+                _signal_producer( $producer, 'KILL' );
                 $producer->{killed} = 1;
             }
             next;
@@ -1839,8 +1853,29 @@ sub _reap_idle {
     return;
 }
 
+# _signal_producer($producer, $signal)
+# Signals a command producer's whole process family (Michael's
+# process-tree ruling, item 84): command producers spawn as
+# process-group leaders, so the signal goes to the group - the
+# negative pid - and children the command spawned end with it
+# instead of surviving orphaned. A group that no longer answers
+# falls back to signalling the process itself. Both termination
+# paths (the idle rule and the shutdown teardown) and the KILL
+# escalation go through here, so the family is the unit at every
+# step.
+# Input: producer record and signal name.
+# Output: nothing.
+sub _signal_producer {
+    my ( $producer, $signal ) = @_;
+    my $pid = $producer->{pid} or return;
+    my $sent = kill $signal, -$pid;
+    terminate_process( $pid, $signal ) if !$sent;
+    return;
+}
+
 # _terminate_command($producer)
-# Sends TERM to a command producer's process, if it is still there.
+# Sends TERM to a command producer's whole family, if it is
+# still there.
 # Input: producer record.
 # Output: nothing.
 sub _terminate_command {
@@ -1851,7 +1886,7 @@ sub _terminate_command {
         $producer->{pid} = undef;
         return;
     }
-    terminate_process( $producer->{pid}, 'TERM' );
+    _signal_producer( $producer, 'TERM' );
     return;
 }
 
@@ -1998,7 +2033,10 @@ staying open. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
-touched; for a command stream the running command is terminated;
+touched; for a command stream the running command is terminated
+with its whole process family (commands spawn as process-group
+leaders and termination signals the group, the KILL escalation
+included);
 for the status stream the producer is simply freed, as there is
 nothing running to terminate.
 A collector stop ends its stream with a named end frame, and a
