@@ -1,5 +1,18 @@
 # Fixed Bugs
 
+## 6.41
+
+- The GoRoutine engine header did not compile on a perl
+  built without interpreter threads: one context restore in
+  the retire path used a form the non-threaded headers
+  reject, and the bundle that carried it referenced a
+  symbol the non-threaded libperl does not define. The
+  threads-only context switches are now guarded, the build
+  is clean on a non-threaded perl, and go() reports the
+  designed message there instead of failing to load
+  (PR #201); verified on a scratch non-threaded 5.40.5
+  before release.
+
 ## 6.40
 
 - On macOS a process could still abort at exit when the first

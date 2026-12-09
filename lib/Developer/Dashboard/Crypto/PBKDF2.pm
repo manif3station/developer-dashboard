@@ -2,7 +2,7 @@ package Developer::Dashboard::Crypto::PBKDF2;
 
 use strict;
 use warnings;
-our $VERSION = '6.40';
+our $VERSION = '6.41';
 
 our $BACKEND;
 

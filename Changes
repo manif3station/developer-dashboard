@@ -1,3 +1,16 @@
+6.41  2026-12-09
+
+  - Add the WebSocket server: live collector streams and
+    command sessions over a websocket listener bound by the
+    web settings, with handshake trust checks, frame
+    strictness, resource bounds and a command session gate
+    (PR #200).
+  - Fix the GoRoutine engine header so the distribution
+    builds on a perl without interpreter threads: the
+    threads-only context switches are guarded, and go()
+    degrades with a clear message where no engine thread
+    can start (PR #201).
+
 6.40  2026-12-08
 
   - Fix the remaining macOS exit aborts: the crypto loader now
