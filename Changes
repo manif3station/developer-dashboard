@@ -3113,8 +3113,8 @@
 
 4.65  2026-09-21
 
-  - DD-941: t/15-release-metadata.t's retired-internal-wording gate
-    (unlike $doc, qr/\blegacy\b/i) correctly bans that retired wording,
+  - DD-941: t/15-release-metadata.t's wording gate
+    (unlike $doc, qr/\blegacy\b/i) correctly flags that wording,
     case-insensitively, in shipped docs/POD, but FIXED_BUGS.md's
     append-only DD-931 (4.37) and DD-933 (4.42) entries legitimately
     reference the real, current,
@@ -3125,8 +3125,8 @@
     Q-179). Widened the allow-list (a new _strip_legacy_namespace_mentions
     helper in t/15-release-metadata.t) to also strip the phrase
     "legacy-namespace" case-insensitively before the check runs, alongside
-    the existing identifier exemption, while a genuinely retired bare
-    mention of that same banned term anywhere else still fails the gate.
+    the existing identifier exemption, while a bare
+    mention of that same term anywhere else still fails the gate.
     No FIXED_BUGS.md entry was reworded.
 
 4.64  2026-09-21
@@ -4001,7 +4001,7 @@
   - DD-568: an early CI step failing silently skipped the test and coverage
     steps that followed it; those steps now run with if: always().
   - DD-572: the pre-push security grep matched 'brewfile' against a
-    retired-system marker pattern, making a required gate return
+    marker pattern, making a required gate return
     permanent noise.
   - DD-573: 13 operator-tool specs existed under dd-tg with nothing ever
     running them, so a broken spec could never fail loudly.

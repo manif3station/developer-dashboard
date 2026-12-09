@@ -2824,8 +2824,8 @@
 
 ## 4.65
 
-- **DD-941**: `t/15-release-metadata.t`'s retired-internal-wording gate
-  correctly bans retired terms case-insensitively across shipped docs/POD,
+- **DD-941**: `t/15-release-metadata.t`'s wording gate
+  correctly flags those terms case-insensitively across shipped docs/POD,
   but FIXED_BUGS.md's
   own append-only `## 4.37` (DD-931) and `## 4.42` (DD-933) entries
   legitimately reference the real, current, shipping identifier
@@ -2840,8 +2840,8 @@
   strips both `__PAX_RUNTIME_LEGACY_NAMESPACE__` and the phrase
   `legacy-namespace` (both case-insensitive) from a copy of the text
   immediately before the existing `\blegacy\b` check runs, for both the
-  doc-path and POD-path loops. A genuinely retired bare mention of that
-  same banned term anywhere else still fails the gate (verified with a
+  doc-path and POD-path loops. A bare mention of that
+  same term anywhere else still fails the gate (verified with a
   disposable negative-case control). Documented system-wide in
   `docs/retired-internal-wording-allow-list.md`.
 
@@ -3208,7 +3208,7 @@
 - **DD-568**: an early CI step failing silently skipped the test and
   coverage steps after it; they now run with `if: always()`.
 - **DD-572**: the pre-push security grep matched 'brewfile' against a
-  retired-system marker, making a required gate return permanent
+  marker, making a required gate return permanent
   noise.
 - **DD-573**: 13 operator-tool specs existed with nothing ever running them.
 - **DD-574**: the audit gate could fail without saying which check failed.
