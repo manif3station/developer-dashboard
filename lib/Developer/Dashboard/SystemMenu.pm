@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use JSON::XS ();
 
-our $VERSION = '6.45';
+our $VERSION = '6.46';
 
 my %BUCKET_FOR_STATUS = (
     ok      => 'good',

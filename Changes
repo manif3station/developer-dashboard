@@ -1,3 +1,13 @@
+6.46  2026-12-09
+
+  - Add browser input to live command subscriptions: a page
+    subscribed to a running command can send it input.
+  - Add the macOS menu bar summary: one D2 item shows the
+    opted-in collectors, with counts by status and a click
+    list of each collector's state.
+  - WebSocket frames now travel in an envelope and are
+    routed on identity alone.
+
 6.45  2026-12-09
 
   - Clean up.
