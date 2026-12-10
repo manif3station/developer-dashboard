@@ -3153,9 +3153,18 @@ static Parts indicator_parts(Paths *p, int color, double max_age, const char *mo
         Val *icon_v = hash_get(indicator, "icon");
         char *icon = val_defined(icon_v) ? val_cstring(icon_v) : xstrdup("");
         Val *label_v = hash_get(indicator, "label");
-        char *label;
-        if (val_defined(label_v)) label = val_cstring(label_v);
-        else label = val_cstring(hash_get(indicator, "name"));
+        /* Item 99: the collector name is an identity key, never display
+           text - no fallback to the name, and a label equal to the name
+           counts as no label. */
+        char *label = val_defined(label_v) ? val_cstring(label_v) : xstrdup("");
+        {
+            char *name_s = val_cstring(hash_get(indicator, "name"));
+            if (name_s && *label && strcmp(label, name_s) == 0) {
+                free(label);
+                label = xstrdup("");
+            }
+            free(name_s);
+        }
         int stale = indicator_is_stale(indicator, max_age);
         Buf part; buf_init(&part);
         if (extended) {

@@ -932,13 +932,18 @@ sub page_header_items {
     my @indicators = ref($indicators) eq 'ARRAY' ? @{$indicators} : $self->list_indicators;
     for my $indicator (@indicators) {
         next if exists $indicator->{prompt_visible} && !$indicator->{prompt_visible};
+        # Item 99: the name is never displayed - the alias falls back
+        # alias, then icon, then a real label (a label equal to the
+        # name counts as no label), and to nothing after that.
+        my $real_label = defined $indicator->{label} && $indicator->{label} ne ''
+          && !( defined $indicator->{name} && $indicator->{label} eq $indicator->{name} )
+          ? $indicator->{label}
+          : '';
         my $alias = defined $indicator->{alias} && $indicator->{alias} ne ''
           ? $indicator->{alias}
           : defined $indicator->{icon} && $indicator->{icon} ne ''
           ? $indicator->{icon}
-          : defined $indicator->{label} && $indicator->{label} ne ''
-          ? $indicator->{label}
-          : $indicator->{name};
+          : $real_label;
         push @items, {
             prog   => $indicator->{name},
             alias  => $alias,

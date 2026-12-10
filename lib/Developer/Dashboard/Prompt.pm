@@ -180,7 +180,11 @@ sub _indicator_parts {
           && defined $indicator->{macmenu} && $indicator->{macmenu};
         my $status_icon = $self->{indicators}->prompt_status_icon($indicator);
         my $icon = defined $indicator->{icon} ? $indicator->{icon} : '';
-        my $label = defined $indicator->{label} ? $indicator->{label} : $indicator->{name};
+        # Item 99: the collector name is an identity key, never display
+        # text - there is no fallback to the name, and a label equal to
+        # the name counts as no label.
+        my $label = defined $indicator->{label} ? $indicator->{label} : '';
+        $label = '' if $label ne '' && defined $indicator->{name} && $label eq $indicator->{name};
         my $stale = $self->{indicators}->is_stale( $indicator, max_age => $max_age ) ? 1 : 0;
         my $part = $mode eq 'extended'
           ? join( '', grep { defined && $_ ne '' } $status_icon, $icon, $label )

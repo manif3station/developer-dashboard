@@ -17,7 +17,10 @@ use utf8;
 # the compiled piece cannot load is a broken install, the same stance
 # as the GoRoutine XS engine. The file also carries the item 98
 # security pins (Hugo finding N1): deeply nested state or config input
-# must be refused as undecodable, never crash the helper.
+# must be refused as undecodable, never crash the helper. Item 99
+# re-pins the label-less expectations to Michael's name-display
+# ruling: the collector name is never displayed - the icon carries
+# the identity and only a real label, not equal to the name, shows.
 
 use Test::More;
 use Capture::Tiny qw(capture);
@@ -243,7 +246,7 @@ subtest 'full state: every mode renders the recorded bytes' => sub {
     _expect( $home, 'compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work]\n> " );
     _expect( $home, 'extended', ['--mode', 'extended'],
-        "(TIMESTAMP) \x{2705}Aalpha \x{1F6A8}Bbeta \x{1F6A8}Ggamma \x{2705}Ddelta [~/work]\n> " );
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work]\n> " );
     _expect( $home, 'tmux-status', ['--mode', 'tmux-status'],
         "\x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D \x{1F552}TIMESTAMP" );
     _expect( $home, 'tmux-status-top', ['--mode', 'tmux-status-top'],
@@ -354,7 +357,7 @@ subtest 'heavy state: eighteen indicators render the recorded bytes' => sub {
     _expect( $home, 'heavy compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}C \x{2705}D \x{2705}E \x{1F6A8}F \x{1F6A8}G \x{2705}H \x{2705}I \x{1F6A8}J \x{1F6A8}K \x{2705}L \x{2705}M \x{1F6A8}N \x{1F6A8}O \x{2705}P \x{2705}Q \x{1F6A8}R [~/work]\n> " );
     _expect( $home, 'heavy extended', ['--mode', 'extended'],
-        "(TIMESTAMP) \x{2705}Aind01 \x{1F6A8}Bind02 \x{1F6A8}Cind03 \x{2705}Dind04 \x{2705}Eind05 \x{1F6A8}Find06 \x{1F6A8}Gind07 \x{2705}Hind08 \x{2705}Iind09 \x{1F6A8}Jind10 \x{1F6A8}Kind11 \x{2705}Lind12 \x{2705}Mind13 \x{1F6A8}Nind14 \x{1F6A8}Oind15 \x{2705}Pind16 \x{2705}Qind17 \x{1F6A8}Rind18 [~/work]\n> " );
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}C \x{2705}D \x{2705}E \x{1F6A8}F \x{1F6A8}G \x{2705}H \x{2705}I \x{1F6A8}J \x{1F6A8}K \x{2705}L \x{2705}M \x{1F6A8}N \x{1F6A8}O \x{2705}P \x{2705}Q \x{1F6A8}R [~/work]\n> " );
     _expect( $home, 'heavy tmux-status', ['--mode', 'tmux-status'],
         "\x{2705}A \x{1F6A8}B \x{1F6A8}C \x{2705}D \x{2705}E \x{1F6A8}F \x{1F6A8}G \x{2705}H \x{2705}I \x{1F6A8}J \x{1F6A8}K \x{2705}L \x{2705}M \x{1F6A8}N \x{1F6A8}O \x{2705}P \x{2705}Q \x{1F6A8}R \x{1F552}TIMESTAMP" );
     _expect( $home, 'heavy compact --color', ['--mode', 'compact', '--color'],
@@ -480,8 +483,16 @@ subtest 'one engine at every count: the same contract from zero to eighteen' => 
     my $one = _small_home( [ 'solo', 'S', 'ok' ] );
     _expect( $one, 'one indicator compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}S [~/work]\n> " );
+
+    # Item 99 re-pin: this expectation once recorded "Ssolo" - the
+    # name after the icon. The fixture's indicator (name solo, icon S,
+    # no label) is the label-less shape, so under the name-display
+    # ruling the extended render carries nothing after the icon. The
+    # subtest's subject is the count contract, not the label; the
+    # expectation is re-pinned to the ruling's shape like the full
+    # and heavy extended lines.
     _expect( $one, 'one indicator extended', ['--mode', 'extended'],
-        "(TIMESTAMP) \x{2705}Ssolo [~/work]\n> " );
+        "(TIMESTAMP) \x{2705}S [~/work]\n> " );
     my $two = _small_home( [ 'one', 'O', 'ok' ], [ 'two', 'T', 'error' ] );
     _expect( $two, 'two indicators compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}O \x{1F6A8}T [~/work]\n> " );
@@ -499,6 +510,53 @@ subtest 'one engine at every count: the same contract from zero to eighteen' => 
     is( scalar @p_two,   2,  'count contract: two indicators render two parts' );
     is( scalar @p_full,  4,  'count contract: the full state renders its four displayed parts' );
     is( scalar @p_heavy, 18, 'count contract: eighteen indicators render eighteen parts, uncapped' );
+};
+
+subtest 'item 99: the collector name is never displayed' => sub {
+
+    # Michael's ruling: the collector name is an identity key, never
+    # display text - the icon carries the identity, and a real label
+    # (chosen, not equal to the name) still shows. Four collectors:
+    # plain (no icon, no label), marked (icon M, label equal to its
+    # name), tagged (a real label, no icon), signed (icon S and a
+    # real label). Label-less and label-equals-name render with no
+    # name and no name-derived character in any mode; the real labels
+    # render exactly as they always have.
+    my ( $home, $paths, $config ) = _fixture_home();
+    my @jobs = map {
+        +{
+            name      => $_->[0],
+            command   => 'true',
+            cwd       => 'home',
+            interval  => 60,
+            indicator => $_->[1],
+        }
+    } (
+        [ 'plain',  { name => 'plain',  priority => 1 } ],
+        [ 'marked', { name => 'marked', icon => 'M', label => 'marked', priority => 1 } ],
+        [ 'tagged', { name => 'tagged', label => 'Reports', priority => 1 } ],
+        [ 'signed', { name => 'signed', icon => 'S', label => 'Status', priority => 1 } ],
+    );
+    my $global = $config->load_global;
+    $global->{collectors} = \@jobs;
+    $config->save_global($global);
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    for my $name (qw(plain marked tagged signed)) {
+        $collector->mark_run_started( $name, { last_started_at => '2026-01-01T00:00:00' } );
+        $collector->mark_run_finished( $name, exit_code => 0 );
+    }
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    for my $name (qw(plain marked tagged signed)) {
+        _set_indicator_fields( $paths, $name, status => 'ok' );
+    }
+
+    _expect( $home, 'item99 compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705} \x{2705}M \x{2705}R \x{2705}S [~/work]\n> " );
+    _expect( $home, 'item99 extended', ['--mode', 'extended'],
+        "(TIMESTAMP) \x{2705} \x{2705}M \x{2705}Reports \x{2705}SStatus [~/work]\n> " );
 };
 
 subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
