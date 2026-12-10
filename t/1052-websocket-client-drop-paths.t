@@ -54,7 +54,13 @@ sub payloads_of {
 
 # Finding 4, as a source pin (the serving loop runs on the engine
 # thread; its crash cannot be provoked from the wire): the _serve
-# body must surface the caught error as a warning.
+# body must surface the caught error as a warning naming the error.
+# The error may reach the warning directly ($@ on the warn line) or
+# through a lexical captured from $@ inside the body - the capture
+# shape is the adjudicated one (the error is read into a lexical
+# immediately after the eval, so nothing can reset the global
+# before the warning reads it). What the pin forbids is a warning
+# that stops naming the error at all.
 {
     my $source = do {
         my $path = File::Spec->catfile( Local::WebSocketProbe::repo_root(),
@@ -64,7 +70,19 @@ sub payloads_of {
         <$fh>;
     };
     my ($serve_body) = $source =~ /sub _serve \{(.*?)\n\}/s;
-    ok( $serve_body && $serve_body =~ /warn[^\n]*\$\@|carp[^\n]*\$\@/,
+    my $names_error = 0;
+    if ($serve_body) {
+        $names_error = 1
+          if $serve_body =~ /warn[^\n]*\$\@|carp[^\n]*\$\@/;
+        if ( !$names_error
+            && $serve_body =~ /my\s+\$([A-Za-z_]\w*)\s*=\s*\$\@/ )
+        {
+            my $captured = $1;
+            $names_error = 1
+              if $serve_body =~ /warn[^\n]*\$$captured\b|carp[^\n]*\$$captured\b/;
+        }
+    }
+    ok( $names_error,
         'finding 4: _serve surfaces a serving-loop failure as a warning naming the error' );
 }
 
