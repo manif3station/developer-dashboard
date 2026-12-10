@@ -449,11 +449,15 @@ is( $store4->get_indicator('rt.status')->{icon}, '42 CPU',
 # Desktop seam 2: the stop path builds its targets from loop evidence
 # only (a pidfile or a live loop state), so a configured collector
 # with no loop is silently never stopped and no stopped_at ever
-# lands. Both kinds are pinned through the production stop:
-# a never-run collector, and one added to the config after the
-# service started. The fix shape: the stop target set is the
-# configured collectors; loop evidence decides only whether a loop
-# is killed.
+# lands. Both kinds are pinned through the command layer's stop -
+# stop_target with scope collector, the entry d2 collector stop
+# itself takes: a never-run collector, and one added to the config
+# after the service started. The mark lives at that layer, not in
+# stop_loop: internal runtime paths call stop_loop for rollbacks and
+# housekeeping, and a mark there would record user stops that never
+# happened. The fix shape: at the command layer's stop, a configured
+# target with no loop evidence is marked stopped; loop evidence
+# decides only whether a loop is killed.
 my $home5 = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home5;
 chdir $home5 or die "Unable to chdir to $home5: $!";
@@ -498,7 +502,8 @@ my $before_stop = Developer::Dashboard::SystemMenu->items_for_platform(
 )->[0];
 ok( _entry( $before_stop, 'never2.status' ) && _entry( $before_stop, 'added.status' ),
     'stop path: both no-loop collectors stand in the menu before the stop (premise)' );
-$manager5->stop_collectors( names => [ 'never2.status', 'added.status' ] );
+$manager5->stop_target( scope => 'collector', name => 'never2.status' );
+$manager5->stop_target( scope => 'collector', name => 'added.status' );
 my $never2_record = $collectors5->read_status('never2.status');
 ok( $never2_record && $never2_record->{stopped_at},
     'stop path: stopping a never-run collector lands stopped_at on its record' );
