@@ -24,11 +24,17 @@ use warnings;
 # through the house json_encode, whose item 91 retry would mask
 # the very defect this item fixes.
 #
-# The known limit, pinned openly by the witness block: a cloned
-# routine's own interpreter still cannot encode blessed
-# booleans, and concurrent encoders across interpreters are not
-# all correct at once; the complete fix is per-interpreter
-# state in the encoder itself, which is upstream's ground.
+# The known limit, pinned openly by the witness block: the
+# repair is per-spawn - it restores the registration in the
+# interpreter that spawns. Boolean values carry the
+# first-loading interpreter's stash in every interpreter, so
+# once a spawner's registration is restored, routines it
+# spawned encode too, and a clone that itself spawns encodes
+# after its own spawn. But an interpreter that has not itself
+# spawned stays flipped after another interpreter's spawn,
+# until it next spawns itself. The complete fix remains
+# per-interpreter state in the encoder itself, upstream's
+# ground.
 
 use Test::More;
 use Time::HiRes ();
@@ -74,28 +80,32 @@ my $payload_before = json_decode('{"flag":true,"n":1}');
         'a value decoded before the routines still encodes after them' );
 }
 
-# The witness: inside a routine, the raw backend still refuses
-# - proving a real clone ran (a no-op go could not produce that
-# refusal) and pinning the known limit as recorded.
+# The witness, pinned to the bystander statement: a routine
+# spawns a nested routine; this interpreter, which has not
+# itself spawned since that nested spawn, is the bystander -
+# its raw encode refuses until it next spawns. The refusal
+# still proves real clones ran: a no-op go could not produce
+# it.
 {
-    channel( slot => 'item93wit', 1 );
+    channel( slot => 'item93inner', 1 );
+    channel( slot => 'item93by', 1 );
     go sub {
-        require JSON::XS;
-        require Developer::Dashboard::JSON;
-        my $b = Developer::Dashboard::JSON::json_decode('true');
-        my $res;
-        if ( eval { JSON::XS->new->utf8->canonical->encode($b); 1 } ) {
-            $res = 'encoded';
-        }
-        else {
-            $res = 'died: ' . ( $@ // '' );
-        }
-        channel( send => 'item93wit', $res );
+        go sub { channel( send => 'item93inner', 'inner-ran' ); };
+        my $inner = channel( receive => 'item93inner' );
+        channel( send => 'item93by', $inner );
     };
-    my $wit = channel( receive => 'item93wit' );
+    my $note = channel( receive => 'item93by' );
     wait_all();
-    ok( defined $wit && $wit =~ /^died: .*neither allow_blessed/,
-        'witness: inside a routine the raw backend still refuses - a real clone ran, and the known limit stands' );
+    ok( defined $note && $note eq 'inner-ran',
+        'witness: a routine spawned a nested routine, which ran and reported' );
+    my ( $okb, $outb ) = raw_encode($bool);
+    ok( !$okb && $outb =~ /neither allow_blessed/,
+        'witness: this interpreter has not spawned since the nested spawn, and its raw encode refuses - the flip is real where no registration has run' );
+    go sub { 1 };
+    wait_all();
+    my ( $okc, $outc ) = raw_encode($bool);
+    ok( $okc && $outc eq 'true',
+        'witness: once this interpreter spawns again, its raw encode is restored' );
 }
 
 # Criterion 2: after several routines, including routines
@@ -148,8 +158,10 @@ again after several routines, including concurrent ones - the
 spawning interpreter encodes a house boolean and a payload
 carrying one through the raw backend encoder, and values
 decoded before and after the routines both encode. A witness
-block pins the known limit: inside a routine the raw backend
-still refuses, which is also the proof a real clone ran.
+block pins the known limit in its bystander form: an
+interpreter that has not itself spawned stays flipped after
+another interpreter's spawn, until it next spawns - which is
+also the proof real clones ran.
 
 =head1 WHY IT EXISTS
 
@@ -186,16 +198,19 @@ the raw backend under grade.
 The controls encode a decoded JSON true through JSON::XS
 before any routine; one trivial routine runs; the same encodes
 are asserted again in the spawning interpreter; a routine then
-attempts the same encode inside its own interpreter and
-reports its refusal over a channel; four sleeping routines run
-concurrently and the encodes are asserted a final time.
+spawns a nested routine, and this interpreter's raw encode is
+asserted refused as the bystander, then restored once it
+spawns again; four sleeping routines run concurrently and the
+encodes are asserted a final time.
 
 =head1 EXPECTED STATE
 
-At the TDD base the controls and the witness pass and every
-post-routine encode in the spawning interpreter fails with the
-backend's boolean refusal. With the engine fix in place, every
-assertion passes, the witness's in-routine refusal included -
-that refusal is the recorded limit, not a regression.
+At the TDD base the controls pass, the witness's bystander
+refusal passes, and every post-routine encode in the spawning
+interpreter fails with the backend's boolean refusal, the
+witness's restore assertion among them. With the engine fix
+in place, every assertion passes, the witness's bystander
+refusal included - that refusal is the recorded limit, not a
+regression.
 
 =cut
