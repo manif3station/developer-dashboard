@@ -1608,8 +1608,9 @@ static int eng_go(pTHX_ unsigned long handoff_key)
      * from a loaded interpreter leaks that one small SV - bounded
      * by spawn count, and the price of the registration being
      * re-runnable at all. */
-    if (get_cv("JSON::XS::bootstrap", 0)) {
+    {
         CV *eng_boot_cv = get_cv("JSON::XS::bootstrap", 0);
+        if (eng_boot_cv) {
         /* The saved variable takes the field's own type through
          * __typeof__: cop_warnings is STRLEN * on some Perls and
          * char * on others (5.40 among them), and naming either
@@ -1640,6 +1641,7 @@ static int eng_go(pTHX_ unsigned long handoff_key)
             LEAVE;
         }
         PL_curcop->cop_warnings = eng_saved_warnings;
+        }
     }
     rec = (eng_routine_t *)eng_pool_malloc(sizeof(eng_routine_t));
     if (!rec) {
