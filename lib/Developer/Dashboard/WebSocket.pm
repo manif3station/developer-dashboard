@@ -661,8 +661,8 @@ sub _serve_loop {
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
         _guard( 'liveness',      sub { _tick_liveness($state) } );
         if ( $state->{dirty} ) {
-            _guard( 'registry publish', sub { _publish_registry( $cfg, $state ) } );
-            $state->{dirty} = 0;
+            my $published = _guard( 'registry publish', sub { _publish_registry( $cfg, $state ) } );
+            $state->{dirty} = 0 if $published;
         }
     }
 
