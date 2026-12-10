@@ -652,6 +652,55 @@ subtest 'item 101: the engine header keeps its Unix-only pieces behind the Windo
         unlike( $unguarded, qr/\b\Q$call\E\s*\(/,
             "windows guard: no $call call stands outside the guard" );
     }
+
+    # The helper layer: each remaining platform difference lives
+    # in one ps1_* helper defined once near the top of the header,
+    # the engine's call sites go through the helpers, and the raw
+    # calls appear only inside the helper definitions (or, for
+    # the priming body's setenv, inside the Windows guard above).
+    # Worked on a comment-stripped copy: the helpers' own comment
+    # blocks name the raw calls they wrap.
+    my $nc = $source;
+    $nc =~ s{/\*.*?\*/}{}gs;
+    like( $nc, qr/#define ps1_open_mode\(path, flags, mode\) _open\(path, flags, mode\)/,
+        'windows layer: ps1_open_mode maps to _open on Windows' );
+    like( $nc, qr/#define ps1_open_mode\(path, flags, mode\) open\(path, flags, mode\)/,
+        'windows layer: ps1_open_mode stays the system open elsewhere' );
+    like( $nc, qr/struct ps1_dirent \{/,
+        'windows layer: the finder carries its own dirent struct' );
+    like( $nc, qr/static Ps1Dir \*ps1_opendir\(/,
+        'windows layer: the finder opens through ps1_opendir' );
+    like( $nc, qr/static struct ps1_dirent \*ps1_readdir\(/,
+        'windows layer: the finder reads through ps1_readdir' );
+    like( $nc, qr/static int ps1_closedir\(/,
+        'windows layer: the finder closes through ps1_closedir' );
+    like( $nc, qr/#define opendir ps1_opendir/,
+        'windows layer: opendir is retargeted to the finder' );
+    like( $nc, qr/#define readdir ps1_readdir/,
+        'windows layer: readdir is retargeted to the finder' );
+    like( $nc, qr/#define closedir ps1_closedir/,
+        'windows layer: closedir is retargeted to the finder' );
+    like( $nc, qr/static void ps1_localtime\(/,
+        'windows layer: ps1_localtime is defined' );
+    like( $nc, qr/static char \*ps1_realpath\(/,
+        'windows layer: ps1_realpath is defined' );
+    like( $nc, qr/static int ps1_setenv\(/,
+        'windows layer: ps1_setenv is defined' );
+    my $rest = $nc;
+    $rest =~ s/(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$//gms;
+    $rest =~ s/static void ps1_localtime\(.*?^\}//gms;
+    $rest =~ s/static char \*ps1_realpath\(.*?^\}//gms;
+    $rest =~ s/static int ps1_setenv\(.*?^\}//gms;
+    unlike( $rest, qr/\blocaltime(?:_r)?\s*\(/,
+        'windows layer: no raw localtime call stands outside ps1_localtime' );
+    unlike( $rest, qr/\brealpath\s*\(/,
+        'windows layer: no raw realpath call stands outside ps1_realpath' );
+    unlike( $rest, qr/\bsetenv\s*\(/,
+        'windows layer: no raw setenv call stands outside ps1_setenv and the guards' );
+    for my $helper (qw(ps1_open_mode ps1_localtime ps1_realpath ps1_setenv)) {
+        like( $rest, qr/\b\Q$helper\E\s*\(/,
+            "windows layer: the engine calls through $helper" );
+    }
 };
 
 done_testing();
