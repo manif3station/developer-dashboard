@@ -10,11 +10,26 @@
 # Developer::Dashboard::JSON, while a direct harness on the same
 # code returns 200 because the value never reaches its payload.
 #
-# These pins prove the failure shape exists, nothing more. The
-# blessed scalar sits in a representative field of a
+# These pins proved the failure shape exists, nothing more.
+# The blessed scalar sits in a representative field of a
 # status-shaped payload; which field carries such a value in a
-# live request is a separate isolation, and the behaviour pins
-# for the fixed contract follow once the fix shape is settled.
+# live request was a separate isolation, and it has since named
+# the origin (a boolean-shaped value inside an indicator
+# definition, pinned as the fixed contract in
+# t/1074-status-boolean-normalization.t).
+#
+# THE SETTLEMENT (recorded so this file's history reads
+# honestly): as reproduction, tests 3, 4 and 6 originally
+# asserted success - the encode completes, the route returns
+# 200. The settled contract contradicts that for a value handed
+# to the encoder outside the normalized boundary: an unsupported
+# object that still reaches the encoder produces the actionable,
+# located error, naming the field path and the class, never the
+# value and never the bare JSON::XS text. Tests 3, 4 and 6 are
+# re-pinned to that contract: the direct encode fails located,
+# and the route - whose fixture here bypasses the boundary, as
+# the live value did - surfaces the same located failure. The
+# fixture and the controls are unchanged from the reproduction.
 # The two paths the value can take into the encoder are both
 # driven: the payload path (the payload itself encoded through
 # Developer::Dashboard::JSON::json_encode) and the route path
@@ -66,18 +81,20 @@ ok( $plain_json && eval { JSON::PP->new->decode($plain_json); 1 },
     'control: a plain status-shaped payload encodes to valid JSON' );
 
 # The payload path: the same shape with the blessed scalar in a
-# representative field of one row. Today the encode dies with
-# the reported error, so both assertions fail for that reason.
+# representative field of one row, handed straight to the
+# encoder, outside the normalized boundary. Under the settled
+# contract the encode fails with the located error.
 my $blessed_payload = {
     array  => [ { prog => 'demo', alias => 'D', status => 'ok', flag => $blessed_one } ],
     hash   => { demo => { prog => 'demo', alias => 'D', status => 'ok' } },
     status => {},
 };
 my $blessed_json = eval { json_encode($blessed_payload) };
-ok( defined $blessed_json,
-    'payload path: a payload carrying a blessed scalar encodes without dying' );
-ok( $blessed_json && eval { JSON::PP->new->decode($blessed_json); 1 },
-    'payload path: the encoded payload is valid JSON' );
+my $encode_error = $@;
+ok( !defined $blessed_json && $encode_error =~ /flag/ && $encode_error =~ /Item91BlessedScalar/,
+    'payload path: the encode fails with a located error naming the field path and the class' );
+ok( $encode_error && $encode_error !~ /neither allow_blessed/ && $encode_error !~ /SCALAR\(0x/,
+    'payload path: the error is not the bare JSON::XS text and does not dump the object' );
 
 # The route path. The app is built the ordinary way over a
 # temporary home; its config is a real Config re-blessed into a
@@ -112,18 +129,21 @@ sub status_route {
             headers     => { host => '127.0.0.1' },
         );
     };
-    return $response;
+    my $error = $@;
+    return ( $response, $error );
 }
 
 # Control: the route over a plain inventory returns 200 - the
 # harness fact from the report, reproduced in this file.
-my $plain_response = status_route( build_app($config) );
+my ($plain_response) = status_route( build_app($config) );
 ok( $plain_response && $plain_response->[0] == 200,
     'control: /system/status returns 200 over a plain inventory' );
 
-# Route path: the inventory carries the blessed scalar. Today
-# the payload build's own encode of the inventory dies with the
-# reported error before any response exists.
+# Route path: the inventory carries the blessed scalar, and
+# this fixture overrides the inventory outright, bypassing the
+# normalized boundary as the live value did. Under the settled
+# contract the route surfaces the same located failure rather
+# than succeeding or dying with the bare encoder text.
 my $fixture_config = bless $config, 'Item91FixtureConfig';
 $fixture_config->{_fixture_jobs} = [
     {
@@ -135,10 +155,10 @@ $fixture_config->{_fixture_jobs} = [
         flag      => $blessed_one,
     },
 ];
-my $route_response = status_route( build_app($fixture_config) );
-ok( $route_response && $route_response->[0] == 200
-      && eval { JSON::PP->new->decode( $route_response->[2] ); 1 },
-    'route path: /system/status returns 200 with valid JSON when the inventory carries a blessed scalar' );
+my ( $route_response, $route_error ) = status_route( build_app($fixture_config) );
+ok( !$route_response && $route_error =~ /flag/ && $route_error =~ /Item91BlessedScalar/
+      && $route_error !~ /neither allow_blessed/,
+    'route path: /system/status surfaces the located failure when a blessed scalar bypasses the boundary' );
 
 package Item91FixtureConfig;
 
@@ -160,7 +180,7 @@ t/1073-status-blessed-value-repro.t - reproduction pins for a blessed scalar val
 
 =head1 PURPOSE
 
-Proves the reported failure shape exists in the shipped code: a status-shaped payload carrying a blessed scalar of value 1 cannot be encoded by Developer::Dashboard::JSON, and the /system/status route dies the same way when the configured collector inventory carries such a value into the payload build. The pins assert the success contract (the encode completes, the route returns 200 with valid JSON) and fail today with the encoder's own reported error.
+Proves the reported failure shape exists in the shipped code: a status-shaped payload carrying a blessed scalar of value 1 cannot be encoded by Developer::Dashboard::JSON, and the /system/status route dies the same way when the configured collector inventory carries such a value into the payload build. As reproduction the pins asserted success and failed with the encoder's own reported error; under the settled contract (unsupported objects that reach the encoder fail with a located, actionable error) the three behaviour assertions are re-pinned to that contract, as the file's header comment records.
 
 =head1 WHY IT EXISTS
 
@@ -184,6 +204,6 @@ prove -Ilib t/1073-status-blessed-value-repro.t
 
 =head1 EXPECTED STATE
 
-On the shipped code the two payload-path assertions and the route-path assertion fail with the JSON::XS blessed-object error while the fixture and control assertions pass. Once the settled fix is in, all six assertions pass.
+On the originally shipped code the two payload-path assertions and the route-path assertion failed with the bare JSON::XS blessed-object error while the fixture and control assertions passed. Under the settled contract all six assertions pass: the direct encode and the boundary-bypassing route both fail with the located error naming the field path and the class, and the controls still pass.
 
 =cut

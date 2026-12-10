@@ -130,9 +130,9 @@ ok( $resp_a && eval { JSON::PP->new->decode( $resp_a->[2] ); 1 },
 my $record_a = record_text_for('boolcase');
 ok( defined $record_a,
     '(a) the store write on the same path wrote the indicator record' );
-ok( defined $record_a && $record_a =~ /"macmenu":\s*true/,
+ok( defined $record_a && $record_a =~ /"macmenu"\s*:\s*true/,
     '(a) the field is rendered as JSON true in the written record' );
-ok( !defined $record_a || $record_a !~ /"macmenu":\s*(1\b|")/,
+ok( !defined $record_a || $record_a !~ /"macmenu"\s*:\s*(1\b|")/,
     '(a) the field is not rendered as a number or a string' );
 
 # (b) A non-boolean blessed object in the same place: the
