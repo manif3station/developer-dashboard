@@ -21,6 +21,7 @@ use utf8;
 
 use Test::More;
 use Capture::Tiny qw(capture);
+use Config ();
 use File::Spec;
 use File::Path qw(make_path);
 use FindBin qw($Bin);
@@ -33,6 +34,10 @@ use Local::WebSocketProbe;
 
 my $REPO   = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 my $HELPER = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
+
+# The path separator for PERL5LIB comes from Config, as Makefile.PL
+# does it - a hardcoded colon is wrong on Windows.
+my $PATH_SEP = $Config::Config{path_sep};
 my $TS     = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
 sub _normalise {
@@ -51,7 +56,7 @@ sub _run_ps1 {
     {
         local $ENV{HOME} = $home;
         local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
-        local $ENV{PERL5LIB} = join ':',
+        local $ENV{PERL5LIB} = join $PATH_SEP,
           File::Spec->catdir( $REPO, 'blib', 'lib' ),
           File::Spec->catdir( $REPO, 'blib', 'arch' ),
           File::Spec->catdir( $REPO, 'lib' ),
@@ -65,7 +70,14 @@ sub _run_capture {
     my ( $args, $cwd, $out_r, $err_r, $exit_r ) = @_;
     my ( $o, $e ) = capture {
         my $rc = system( $^X, $HELPER, '--cwd', $cwd, @{$args} );
-        ${$exit_r} = $rc >> 8;
+
+        # A signal death must not read as exit 0: the shifted code
+        # alone loses the signal, so a crashed helper would pass the
+        # exit assertion. Report it in the shell convention, 128 plus
+        # the signal, as the raw-status runner in the nesting subtest
+        # distinguishes it.
+        my $signal = $rc & 127;
+        ${$exit_r} = $signal ? 128 + $signal : $rc >> 8;
     };
     ${$out_r}  = $o;
     ${$err_r}  = $e;
@@ -83,7 +95,7 @@ sub _run_ps1_raw {
     {
         local $ENV{HOME} = $home;
         local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
-        local $ENV{PERL5LIB} = join ':',
+        local $ENV{PERL5LIB} = join $PATH_SEP,
           File::Spec->catdir( $REPO, 'blib', 'lib' ),
           File::Spec->catdir( $REPO, 'blib', 'arch' ),
           File::Spec->catdir( $REPO, 'lib' ),
