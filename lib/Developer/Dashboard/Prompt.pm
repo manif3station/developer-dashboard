@@ -463,7 +463,12 @@ Developer::Dashboard::Prompt - prompt rendering for Developer Dashboard
 This module renders the shell prompt from cached indicator state, current
 directory context, and git metadata. It is designed to stay fast enough for
 per-prompt execution. The prompt renderer is shared by every generated shell
-adapter, so branch labels are not shell-specific. Local branch names retain
+adapter, so branch labels are not shell-specific. The C<d2 ps1> command
+itself does not render through this module: it runs the native prompt
+engine in C<Developer::Dashboard::Ps1>, which renders this same prompt
+format byte for byte. This module remains the renderer for the prompt's
+other consumers, and the format it produces is the format the engine
+produces. Local branch names retain
 their complete slash-delimited names. A detached HEAD that matches an
 C<origin> remote-tracking ref displays C<origin/branch> unless the same-named
 local branch points to the same commit, in which case the redundant prefix is
@@ -501,7 +506,10 @@ Construct it with the active paths and state stores, then call the prompt-render
 
 =head1 WHAT USES IT
 
-It is used by the C<d2 ps1> helper, by generated shell bootstrap functions, by integration smoke runs that verify prompt text, and by prompt-focused regression tests.
+It is used by the dashboard core helper and by the WebSocket server's
+prompt rendering, by integration smoke runs that verify prompt text, and
+by prompt-focused regression tests. The C<d2 ps1> command renders through
+the native prompt engine in C<Developer::Dashboard::Ps1> instead.
 
 =head1 EXAMPLES
 
