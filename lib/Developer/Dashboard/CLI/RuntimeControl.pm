@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::RuntimeControl;
 use strict;
 use warnings;
 
-our $VERSION = '6.53';
+our $VERSION = '6.54';
 
 use Getopt::Long qw(GetOptionsFromArray);
 use Time::HiRes qw(sleep);

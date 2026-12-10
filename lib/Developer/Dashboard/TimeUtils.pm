@@ -3,7 +3,7 @@ package Developer::Dashboard::TimeUtils;
 use strict;
 use warnings;
 
-our $VERSION = '6.53';
+our $VERSION = '6.54';
 
 use Exporter 'import';
 use POSIX qw(strftime);

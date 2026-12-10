@@ -3,7 +3,7 @@ package Developer::Dashboard::Auth;
 use strict;
 use warnings;
 
-our $VERSION = '6.53';
+our $VERSION = '6.54';
 
 use Crypt::URandom qw(urandom);
 use Fcntl qw(:mode);

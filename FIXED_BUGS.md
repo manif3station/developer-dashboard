@@ -1,5 +1,14 @@
 # Fixed Bugs
 
+## 6.54
+
+- A failure during the WebSocket background startup
+  could leave the server half-started. The startup
+  is now guarded: the failure is contained and
+  reported, and a restart reuses the serving object
+  safely.
+
+
 ## 6.53
 
 - A macOS system menu entry displayed the collector

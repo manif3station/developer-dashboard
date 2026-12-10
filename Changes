@@ -1,3 +1,14 @@
+6.54  2026-12-10
+
+  - The WebSocket background startup is guarded: a
+    failure while the background serving loop starts
+    is contained and reported instead of leaving a
+    half-started server, and a restart reuses the
+    serving object safely.
+  - The core unit tests were re-pinned against the
+    current menu and prompt behaviour, so the suite
+    asserts the shapes the product now renders.
+
 6.53  2026-12-10
 
   - macOS system menu entries no longer display the
