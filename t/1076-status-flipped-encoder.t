@@ -1,4 +1,4 @@
-# t/1075-status-flipped-encoder.t
+# t/1076-status-flipped-encoder.t
 #
 # Item 91, the second isolation's pins. The first isolation
 # found the value: the canonical house boolean itself, correctly
@@ -30,7 +30,7 @@
 # the pins refuse to pass vacuously on a stack that cannot
 # exercise the shape.
 #
-# HOW TO USE: prove -Ilib t/1075-status-flipped-encoder.t
+# HOW TO USE: prove -Ilib t/1076-status-flipped-encoder.t
 
 use strict;
 use warnings;
@@ -111,7 +111,7 @@ __END__
 
 =head1 NAME
 
-t/1075-status-flipped-encoder.t - pins for the house encoder in a process flipped by the GoRoutine engine
+t/1076-status-flipped-encoder.t - pins for the house encoder in a process flipped by the GoRoutine engine
 
 =head1 PURPOSE
 
@@ -127,7 +127,7 @@ Run it when changing Developer::Dashboard::JSON's encode failure path, the boole
 
 =head1 HOW TO USE
 
-prove -Ilib t/1075-status-flipped-encoder.t - the file flips its own process with one trivial go routine after its unflipped controls, so it must not share a process with other test files' unflipped assumptions beyond what prove already separates by file.
+prove -Ilib t/1076-status-flipped-encoder.t - the file flips its own process with one trivial go routine after its unflipped controls, so it must not share a process with other test files' unflipped assumptions beyond what prove already separates by file.
 
 =head1 WHAT USES IT
 
@@ -135,7 +135,7 @@ Nothing in the product uses this file; it is a test. It uses Developer::Dashboar
 
 =head1 EXAMPLES
 
-prove -Ilib t/1075-status-flipped-encoder.t
+prove -Ilib t/1076-status-flipped-encoder.t
 
 =head1 EXPECTED STATE
 
