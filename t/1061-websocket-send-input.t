@@ -63,10 +63,16 @@ use warnings;
 #   for the life of a dedicated server, the serving clone
 #   taking the values in force at start - and the gate is named
 #   here rather than a Windows run being faked.
+# - I4's presentation (item 92 re-pin): the session gate now
+#   exempts a loopback peer, so the I4 control's sessionless
+#   connection is presented from a non-loopback peer, through
+#   the t/1077 presentation mechanism, against a wide-bind
+#   server. The control's substance is unchanged.
 
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Socket::INET ();
 use Test::More;
 use Time::HiRes ();
 
@@ -255,18 +261,92 @@ sub refusal_with {
     close $c;
 }
 
-# I4: the gate is inherited, demonstrated.
-{
-    my $c = conn();
-    Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
-    my $gate = drain_matching( $c, 5, sub { $_[0] =~ /refus/i } );
-    ok( @$gate >= 1, 'I4 control: a sessionless connection is refused the cmd subscription itself' );
-    Local::WebSocketProbe::ws_send_text( $c, "send $ECHO_A hello" );
-    my $r = drain_matching( $c, 5,
-        sub { refusal_with( $_[0], qr/not held|not subscribed|do not hold|does not hold/i ) } );
-    ok( @$r >= 1, 'I4: the same connection send draws the not-held refusal - the gate is inherited' );
-    Local::WebSocketProbe::ws_send_close($c);
-    close $c;
+# The machine's non-loopback interface address, or undef,
+# through the t/1077 presentation mechanism: an address only
+# counts when a listener on this machine can actually be
+# reached at it within a few seconds, probed by a spawned
+# helper so its timeout cannot hang this file.
+sub lan_ip {
+    my $s = IO::Socket::INET->new(
+        PeerAddr => '192.0.2.1', PeerPort => 9, Proto => 'udp' );
+    return undef if !$s;
+    my $ip = $s->sockhost;
+    return undef if !$ip || $ip eq '127.0.0.1' || $ip eq '0.0.0.0';
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0', LocalPort => 0,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    );
+    return undef if !$listener;
+    my $port = $listener->sockport;
+    require Developer::Dashboard::GoRoutine;
+    my $probe = "use IO::Socket::INET (); my \$c = IO::Socket::INET->new( PeerAddr => '$ip', PeerPort => $port, Proto => 'tcp', Timeout => 3 ); exit( \$c ? 0 : 1 );";
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', $probe ], {} );
+    my $deadline = time() + 8;
+    my $exited;
+    while ( time() < $deadline ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) { $exited = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    if ( !$exited ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        return undef;
+    }
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    close $listener;
+    return ( defined $status && $status == 0 ) ? $ip : undef;
+}
+
+# I4: the gate is inherited, demonstrated. Item 92 amended the
+# gate: a loopback peer is exempt, so the refusal this control
+# exists to prove now belongs to a non-loopback peer. The
+# sessionless connection is therefore presented from the
+# machine's own non-loopback address against a wide-bind
+# server; where no such peer can be presented, the pair skips
+# by name. The control's substance is unchanged: a sessionless
+# connection that must be refused is refused, and its send
+# inherits nothing. A send to a socket whose far end never
+# really arrived must fail, never kill this file, so SIGPIPE
+# is ignored for the block.
+SKIP: {
+    my $lan = lan_ip();
+    skip 'a non-loopback peer could not be presented in this environment', 2 if !$lan;
+
+    my $wide_port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '0.0.0.0', websocket_port => $wide_port } );
+    my $wide = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
+    my $wide_started = eval { $wide->start; 1 };
+
+    SKIP: {
+        skip 'the wide-bind server did not start', 2 if !$wide_started;
+
+        # Presentation probe: any frame at all on a probe
+        # connection proves the peer can be presented; silence
+        # means the environment cannot carry the exchange, and
+        # the pair skips rather than failing on the sandbox.
+        my ( $probe_sock, undef ) = Local::WebSocketProbe::ws_handshake( $wide_port, host => $lan );
+        my $presented = 0;
+        if ($probe_sock) {
+            Local::WebSocketProbe::ws_send_text( $probe_sock, $ECHO_A );
+            my ( $op, undef ) = eval { Local::WebSocketProbe::ws_recv_frame( $probe_sock, 5 ) };
+            $presented = defined $op;
+            close $probe_sock;
+        }
+        skip 'a non-loopback peer could not be presented in this environment', 2 if !$presented;
+
+        local $SIG{PIPE} = 'IGNORE';
+        my ( $c, undef ) = Local::WebSocketProbe::ws_handshake( $wide_port, host => $lan );
+        Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
+        my $gate = drain_matching( $c, 5, sub { $_[0] =~ /refus/i } );
+        ok( @$gate >= 1, 'I4 control: a sessionless connection is refused the cmd subscription itself' );
+        Local::WebSocketProbe::ws_send_text( $c, "send $ECHO_A hello" );
+        my $r = drain_matching( $c, 5,
+            sub { refusal_with( $_[0], qr/not held|not subscribed|do not hold|does not hold/i ) } );
+        ok( @$r >= 1, 'I4: the same connection send draws the not-held refusal - the gate is inherited' );
+        Local::WebSocketProbe::ws_send_close($c);
+        close $c;
+    }
+    $wide->stop if $wide_started;
 }
 
 # I6: send after the command has ended.
