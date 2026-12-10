@@ -14,6 +14,8 @@ use Developer::Dashboard::IndicatorStore  ();
 use Developer::Dashboard::PathRegistry    ();
 use Developer::Dashboard::Prompt          ();
 use Developer::Dashboard::SystemMenu      ();
+use Developer::Dashboard::System::Menu    ();
+use JSON::XS                              ();
 
 # Item 95: a menu entry presents only its ps1-shaped text - before,
 # during and after a click. Michael's standard: what d2 ps1 shows,
@@ -23,14 +25,18 @@ use Developer::Dashboard::SystemMenu      ();
 # field, which already carries the ps1-shaped text at rest. The
 # bare name reaches the screen by one path only - the click.
 # System::Menu's event loop treats a scalar click value as the
-# item's replacement icon, and wire_items sets each entry's click
-# to its own bare name, so clicking an entry replaces its ps1 text
-# with the bare collector name, where it stays until the entry's
-# state next changes. The click value must be the entry's own
-# presented text, so a click replaces the text with itself. And
-# the presented text itself carries no name in any slot: where a
-# record has no label, nothing follows the rendered icon - the
-# name never fills the label slot.
+# item's replacement icon, and wire_items first set each entry's
+# click to its own bare name, so a click replaced its ps1 text
+# with the name; setting the click to the entry's text instead
+# still left a stored value frozen at build time, so after the
+# poll corrected an entry's icon a click wrote the older text
+# back, where it stuck. The ruled shape leaves nothing to write
+# back: each entry's click is a shared no-op code reference, the
+# built item carries it as a callback, and a click changes no
+# presented text at all. And the presented text itself carries
+# no name in any slot: where a record has no label, nothing
+# follows the rendered icon - the name never fills the label
+# slot.
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -132,8 +138,8 @@ for my $name (qw(cpu.status plain.status bare.status)) {
         "entry text: what $name presents is found in what d2 ps1 itself renders" );
     ok( index( $entry->{icon}, $name ) < 0,
         "entry text: the collector's name appears nowhere in ${name}'s presented text, in any slot" );
-    is( $entry->{click}, $entry->{icon},
-        "click: ${name}'s click value is its own presented text, so a click replaces the text with itself" );
+    is( ref( $entry->{click} ), 'CODE',
+        "click: ${name}'s click is a code reference - it carries no stored text a click could write back" );
     my @name_fields = sort grep { defined $entry->{$_} && $entry->{$_} eq $name }
       keys %{$entry};
     is_deeply( \@name_fields, ['name'],
@@ -152,8 +158,63 @@ my ( undef, undef, $wire_entry2, undef ) = _wire();
 my $moved = $wire_entry2->{'cpu.status'};
 isnt( $moved->{icon}, $wire_entry->{'cpu.status'}{icon},
     'successive: the presented text moved with the new value (premise)' );
-is( $moved->{click}, $moved->{icon},
-    'successive: the click value is the current presented text after the change' );
+is( ref( $moved->{click} ), 'CODE',
+    'successive: the click is still a code reference after the change - no stored text exists to go stale' );
+
+# The dispatch itself, driven in-process through System::Menu's
+# own run and event handling, with the native side stubbed at the
+# XS subs: the menu is built from the wire form, the poll's
+# correction lands on the built entry (its icon moves to the
+# corrected text after build), one click event for that entry is
+# fed through the dispatch, and the corrected text must survive -
+# with no icon op carrying the stale build-time text ever sent.
+my ( undef, $wire_now, $wire_entry_now, undef ) = _wire();
+my $build_text = $wire_entry_now->{'cpu.status'}{icon};
+( my $corrected_text = $build_text ) =~ s/42/43/;
+my $menu = Developer::Dashboard::System::Menu->menu();
+my @ops;
+my $built_item;
+my $reads  = 0;
+my $checks = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        if ( $reads == 1 ) {
+            $built_item = $menu->item('cpu.status');
+            $built_item->icon($corrected_text) if $built_item;
+            return q{};
+        }
+        return JSON::XS->new->utf8->encode(
+            { event => 'click', name => 'cpu.status' } ) . "\n";
+    };
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 2 ? 1 : 0;
+    };
+    $menu->run($wire_now);
+}
+ok( $built_item, 'dispatch: the built cpu.status item was reached (premise)' );
+is( ref( $built_item->{click} ), 'CODE',
+    'dispatch: the built item carries the click as a code reference' );
+my ($run_op) = grep { ( $_->{op} // '' ) eq 'run' } @ops;
+my ($native_cpu) = grep { ( $_->{name} // '' ) eq 'cpu.status' }
+  @{ $run_op->{items}[0]{menu} // [] };
+is( $native_cpu->{click} // '', 'callback',
+    'dispatch: the wire marker the helper enables the item on is the callback string' );
+is( $built_item->icon, $corrected_text,
+    'dispatch: after a click, the entry still presents the corrected text' );
+my @stale_ops = grep {
+         ( $_->{op}   // '' ) eq 'icon'
+      && ( $_->{name} // '' ) eq 'cpu.status'
+      && ( $_->{icon} // '' ) eq $build_text
+} @ops;
+is( scalar @stale_ops, 0,
+    'dispatch: no icon op carrying the stale build-time text was sent' );
 
 done_testing();
 
@@ -176,9 +237,12 @@ d2 ps1, in a second place. The helper never draws an entry's name
 field - the name is the entry's identity and click dispatch key -
 and the visible text comes from the entry's icon field, which is
 correct at rest. But the menu event loop treats a scalar click
-value as the item's replacement icon, and the wire form set each
+value as the item's replacement icon: the wire form first set each
 entry's click to its bare name, so one click replaced the entry's
-ps1 text with the bare collector name until the next state change.
+ps1 text with the name, and setting the click to the entry text
+still froze that text at build time, so a click after a correction
+wrote the older text back. The click is now a code reference that
+writes nothing, so no click can change the presented text.
 
 =head1 WHEN TO USE
 
