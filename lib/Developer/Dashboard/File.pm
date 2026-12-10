@@ -3,7 +3,7 @@ package Developer::Dashboard::File;
 use strict;
 use warnings;
 
-our $VERSION = '6.50';
+our $VERSION = '6.51';
 
 use File::Spec;
 use Scalar::Util qw(blessed);

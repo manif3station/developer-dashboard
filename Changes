@@ -1,3 +1,17 @@
+6.51  2026-12-10
+
+  - Fixed the macOS system menu entries: an entry's text is
+    now exactly its rendered text, the prompt status icon
+    plus the rendered icon, and clicking an entry no longer
+    replaces its text with the collector name.
+  - Repaired two websocket test suites that failed on CPAN
+    Testers machines: the client drop-path tests and the
+    status command tests now present their network cases so
+    they run outside the build lab.
+  - Pinned the websocket late-subscriber behaviour: a
+    subscriber that joins after frames were sent receives
+    the retained state.
+
 6.50  2026-12-10
 
   - Loopback command subscriptions no longer need a helper

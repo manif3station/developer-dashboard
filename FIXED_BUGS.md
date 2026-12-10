@@ -1,5 +1,14 @@
 # Fixed Bugs
 
+## 6.51
+
+- Clicking a macOS system menu entry replaced the entry's
+  text with the bare collector name, where it stayed until
+  the entry's state next changed. An entry's click now
+  carries its own rendered text, so the text survives a
+  click, and the presented text no longer appends the
+  collector name after the rendered icon.
+
 ## 6.50
 
 - A command subscription from a loopback connection was

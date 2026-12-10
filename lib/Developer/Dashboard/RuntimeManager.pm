@@ -3,7 +3,7 @@ package Developer::Dashboard::RuntimeManager;
 use strict;
 use warnings;
 
-our $VERSION = '6.50';
+our $VERSION = '6.51';
 
 use Capture::Tiny qw(capture);
 use File::Spec;

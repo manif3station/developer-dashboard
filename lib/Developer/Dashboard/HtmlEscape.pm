@@ -3,7 +3,7 @@ package Developer::Dashboard::HtmlEscape;
 use strict;
 use warnings;
 
-our $VERSION = '6.50';
+our $VERSION = '6.51';
 
 our $XS_LOADED = 0;
 

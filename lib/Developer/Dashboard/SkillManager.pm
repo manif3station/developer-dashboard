@@ -3,7 +3,7 @@ package Developer::Dashboard::SkillManager;
 use strict;
 use warnings;
 
-our $VERSION = '6.50';
+our $VERSION = '6.51';
 
 use Config ();
 use Cwd qw(realpath);
