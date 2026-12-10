@@ -1,3 +1,28 @@
+6.53  2026-12-10
+
+  - macOS system menu entries no longer display the
+    collector name: an entry shows its status mark and
+    its rendered value only.
+  - WebSocket serving is contained: a failure inside
+    the serving loop surfaces as a warning naming the
+    error instead of ending the loop. Command sessions
+    from outside loopback still require the helper
+    login; loopback connections are accepted without
+    one.
+  - The distribution now builds and links on Windows:
+    the ps1 engine's platform-specific code is guarded
+    so the same source compiles on Linux, macOS and
+    Windows, and the version number is held in one
+    module the rest of the distribution reads.
+  - A collector shipped by an installed skill now
+    reaches the macOS system menu alongside the
+    file-layer collectors, with its status mark and
+    label, when its indicator opts in.
+  - The macOS menu foreground now polls the same
+    source the menu projection uses, so an entry's
+    status mark and the title counts reflect the
+    collector's true state.
+
 6.52  2026-12-10
 
   - The d2 ps1 prompt now runs on a compiled C engine

@@ -3,7 +3,7 @@ package Developer::Dashboard::IsoTimestamp;
 use strict;
 use warnings;
 
-our $VERSION = '6.52';
+our $VERSION = '6.53';
 
 use Exporter 'import';
 use Time::Local qw(timegm);

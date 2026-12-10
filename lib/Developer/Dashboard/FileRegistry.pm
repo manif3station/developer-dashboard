@@ -3,7 +3,7 @@ package Developer::Dashboard::FileRegistry;
 use strict;
 use warnings;
 
-our $VERSION = '6.52';
+our $VERSION = '6.53';
 
 use File::Spec;
 use File::Find ();

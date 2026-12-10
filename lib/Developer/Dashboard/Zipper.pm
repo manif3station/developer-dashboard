@@ -3,7 +3,7 @@ package Developer::Dashboard::Zipper;
 use strict;
 use warnings;
 
-our $VERSION = '6.52';
+our $VERSION = '6.53';
 
 use Exporter 'import';
 use File::Basename qw(dirname);

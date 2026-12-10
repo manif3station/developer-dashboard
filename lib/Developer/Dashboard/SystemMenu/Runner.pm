@@ -3,7 +3,7 @@ package Developer::Dashboard::SystemMenu::Runner;
 use strict;
 use warnings;
 
-our $VERSION = '6.52';
+our $VERSION = '6.53';
 
 use File::Basename qw(dirname);
 use File::Spec;

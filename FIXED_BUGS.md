@@ -1,5 +1,26 @@
 # Fixed Bugs
 
+## 6.53
+
+- A macOS system menu entry displayed the collector
+  name after its rendered value. Entries now show
+  the status mark and the rendered value only.
+- A collector shipped by an installed skill never
+  appeared in the macOS system menu, though it ran
+  and rendered in the prompt. Skill collectors now
+  join the menu's collector set.
+- When a skill collector did reach the menu, its
+  entry carried the error mark and the title counted
+  it as not started, whatever its true state. The
+  menu foreground now polls the same source the
+  projection uses, and the entry and title agree
+  with the collector's state.
+- A failure inside the WebSocket serving loop could
+  end the loop. The loop is now contained: the
+  failure surfaces as a warning naming the error
+  and the loop continues.
+
+
 ## 6.51
 
 - Clicking a macOS system menu entry replaced the entry's
