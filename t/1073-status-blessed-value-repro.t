@@ -1,4 +1,4 @@
-# t/1072-status-blessed-value-repro.t
+# t/1073-status-blessed-value-repro.t
 #
 # Item 91 reproduction pins, written before any fix: on the
 # shipped code a status payload carrying a blessed scalar value
@@ -22,7 +22,7 @@
 # configured collector inventory for its signature before it
 # encodes the payload).
 #
-# HOW TO USE: prove -Ilib t/1072-status-blessed-value-repro.t
+# HOW TO USE: prove -Ilib t/1073-status-blessed-value-repro.t
 
 use strict;
 use warnings;
@@ -156,7 +156,7 @@ __END__
 
 =head1 NAME
 
-t/1072-status-blessed-value-repro.t - reproduction pins for a blessed scalar value killing the status payload encode
+t/1073-status-blessed-value-repro.t - reproduction pins for a blessed scalar value killing the status payload encode
 
 =head1 PURPOSE
 
@@ -172,7 +172,7 @@ Run it when changing Developer::Dashboard::JSON, the /system/status payload buil
 
 =head1 HOW TO USE
 
-prove -Ilib t/1072-status-blessed-value-repro.t - the payload-path assertions drive Developer::Dashboard::JSON::json_encode directly; the route-path assertions drive the real /system/status handler over a temporary home, with a fixture config whose inventory carries the blessed scalar.
+prove -Ilib t/1073-status-blessed-value-repro.t - the payload-path assertions drive Developer::Dashboard::JSON::json_encode directly; the route-path assertions drive the real /system/status handler over a temporary home, with a fixture config whose inventory carries the blessed scalar.
 
 =head1 WHAT USES IT
 
@@ -180,7 +180,7 @@ Nothing in the product uses this file; it is a test. It uses Developer::Dashboar
 
 =head1 EXAMPLES
 
-prove -Ilib t/1072-status-blessed-value-repro.t
+prove -Ilib t/1073-status-blessed-value-repro.t
 
 =head1 EXPECTED STATE
 
