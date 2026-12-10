@@ -47,7 +47,19 @@ require Developer::Dashboard::RuntimeManager;
 #    companion serves with it standing - the does-not-serve
 #    assertion is the red one.
 #
-# 3. The corrupt-config guard: a global config that does not
+# 3. The restart half of the visibility pin: a service that is
+#    already up is forced to restart (the item 100 ws-force-exit
+#    seam) with the setup seam standing, so the restart's setup
+#    fails. The ruled shape is three warned retries at the
+#    supervisor's pause and then a stop, warned once as down:
+#    serving must not resume, the failure warnings must reach
+#    three and then stop growing, and removing the seam must not
+#    revive serving - only a fresh start serves. At master the
+#    supervisor retries forever at a 0.25s pause and the seam is
+#    ignored, so the restart serves again: the does-not-resume
+#    assertion is the red one.
+#
+# 4. The corrupt-config guard: a global config that does not
 #    decode makes the start report the failure and leaves nothing
 #    bound. Green at master by measurement - every start path
 #    re-reads the global config before anything binds - and kept
@@ -219,6 +231,112 @@ subtest 'a setup failure leaves no bound, accepting, unserved listener' => sub {
     ok( !$pid2 || !kill( 0, $pid2 ), 'the recovery service is stopped at the end' );
 };
 
+subtest 'a restart whose setup fails retries three times and stops as down' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $http_port = Local::WebSocketProbe::free_port();
+    my $ws_port   = Local::WebSocketProbe::free_port();
+
+    my ( $runtime, $pid, $start_error ) = _start( $f, $http_port, $ws_port );
+    ok( $pid, 'restart pin: the background start reports a running service' )
+      or diag "start_web failed: $start_error";
+    my ( $handshake, $frame ) = $pid ? _serve_check( $ws_port, 30 ) : ( 0, undef );
+    ok( $handshake && $frame, 'restart pin: the service serves before the restart is forced' );
+
+    # The serving loop's failure warnings land in the background
+    # child's stderr log; baseline the count before forcing
+    # anything.
+    my $stderr_log = $f->{files}->dashboard_log . '.stderr';
+    my $fail_count = sub {
+        return 0 if !-f $stderr_log;
+        open my $lf, '<', $stderr_log or return 0;
+        my $n = 0;
+        while ( my $line = <$lf> ) { $n++ if $line =~ /^websocket serving loop failed:/; }
+        close $lf;
+        return $n;
+    };
+    my $baseline = $fail_count->();
+
+    # Force the restart's setup to fail: the item 100 exit seam
+    # ends the current routine, and the setup seam stands in the
+    # restart's way.
+    my $sessions_root = $f->{paths}->sessions_root;
+    make_path($sessions_root) if !-d $sessions_root;
+    my $exit_seam  = File::Spec->catfile( $sessions_root, 'ws-force-exit' );
+    my $setup_seam = File::Spec->catfile( $sessions_root, 'ws-setup-fail' );
+    for my $seam ( $exit_seam, $setup_seam ) {
+        open my $sf, '>', $seam or die "plant the seam file: $!";
+        close $sf;
+    }
+
+    # Serving stops: the current routine exits on its seam.
+    my $down = 0;
+    my $deadline = time() + 20;
+    while ( time() < $deadline ) {
+        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
+        if ( !$sock || !defined $status || $status !~ /101/ ) { $down = 1; close $sock if $sock; last; }
+        close $sock;
+        sleep 0.5;
+    }
+    ok( $down, 'restart pin: serving stops when the routine is forced out' );
+
+    # Release the exit seam only: the restart now runs, and its
+    # setup meets the setup seam. The ruled shape is three warned
+    # retries at the supervisor's pause and then a stop, warned
+    # once as down - so serving must never resume, the failure
+    # warnings must reach three past the baseline, and then they
+    # must stop growing while serving stays down.
+    unlink $exit_seam;
+    my $resumed = 0;
+    my $settled = 0;
+    $deadline = time() + 75;
+    my $last_count = -1;
+    my $stable_reads = 0;
+    while ( time() < $deadline ) {
+        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
+        if ( $sock && defined $status && $status =~ /101/ ) { $resumed = 1; close $sock; last; }
+        close $sock if $sock;
+        my $count = $fail_count->();
+        if ( $count >= $baseline + 3 ) {
+            if ( $count == $last_count ) {
+                $stable_reads++;
+                if ( $stable_reads >= 2 ) { $settled = 1; last; }
+            }
+            else { $stable_reads = 0; }
+            $last_count = $count;
+        }
+        sleep 3;
+    }
+    ok( !$resumed, 'restart pin: serving does not resume into the failing setup' );
+    ok( $fail_count->() >= $baseline + 3,
+        'restart pin: the setup failure is warned through its retries' );
+    ok( $settled, 'restart pin: after the retries the supervisor stops - the warnings stop growing and serving stays down' );
+
+    # The supervisor has stopped as down: removing the setup seam
+    # does not revive serving on its own.
+    unlink $setup_seam;
+    my $revived = 0;
+    $deadline = time() + 15;
+    while ( time() < $deadline ) {
+        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
+        if ( $sock && defined $status && $status =~ /101/ ) { $revived = 1; close $sock; last; }
+        close $sock if $sock;
+        sleep 0.5;
+    }
+    ok( !$revived, 'restart pin: with the supervisor down, removing the seam does not revive serving' );
+
+    eval { $runtime->stop_web } if $pid;
+    my $http2 = Local::WebSocketProbe::free_port();
+    my $ws2   = Local::WebSocketProbe::free_port();
+    my ( $runtime2, $pid2, $error2 ) = _start( $f, $http2, $ws2 );
+    ok( $pid2, 'restart pin: a fresh background start reports a running service' )
+      or diag "start_web failed: $error2";
+    my ( $handshake2, $frame2 ) = $pid2 ? _serve_check( $ws2, 30 ) : ( 0, undef );
+    ok( $handshake2 && $frame2, 'restart pin: the fresh start serves' );
+    eval { $runtime2->stop_web } if $pid2;
+};
+
 subtest 'a corrupt global config makes the start report the failure' => sub {
     my $f = _fixture();
     local $ENV{HOME} = $f->{home};
@@ -300,9 +418,11 @@ Nothing in the product uses this file; it is a test.
 
 At the item 103 fix: all tests pass. At the master the item opened
 on, the corrupt-config guard is already green (every start path
-re-reads the global config before anything binds) and the
-visibility subtest fails on its does-not-serve assertion: no seam
+re-reads the global config before anything binds); the first-setup
+visibility subtest fails on its does-not-serve assertion (no seam
 exists, the planted file is ignored, and the companion serves with
-it standing.
+it standing); and the restart subtest fails on its does-not-resume
+assertion (the seam is ignored, so the forced restart serves
+again, where the ruled shape retries three times and stops).
 
 =cut
