@@ -490,11 +490,16 @@ static Val *json_parse_number(JsonParser *j) {
     return val_float(strtod(tmp, NULL));
 }
 
-static Val *json_parse_value(JsonParser *j) {
+static Val *json_parse_value_depth(JsonParser *j, int depth) {
     json_skip_ws(j);
     if (j->p >= j->end) { j->failed = 1; return NULL; }
     char c = *j->p;
     if (c == '{') {
+        /* The Perl flow's XS decoder refuses nesting past 512 levels;
+         * the same bound here keeps a deeply nested state or config
+         * file on the undecodable path instead of exhausting the
+         * stack (Hugo finding N1). */
+        if (depth >= 512) { j->failed = 1; return NULL; }
         j->p++;
         Val *h = val_hash();
         json_skip_ws(j);
@@ -507,7 +512,7 @@ static Val *json_parse_value(JsonParser *j) {
             json_skip_ws(j);
             if (j->p >= j->end || *j->p != ':') { j->failed = 1; val_free(k); val_free(h); return NULL; }
             j->p++;
-            Val *v = json_parse_value(j);
+            Val *v = json_parse_value_depth(j, depth + 1);
             if (!v) { val_free(k); val_free(h); return NULL; }
             hash_set(h, k->str, v);
             val_free(k);
@@ -518,12 +523,13 @@ static Val *json_parse_value(JsonParser *j) {
         }
     }
     if (c == '[') {
+        if (depth >= 512) { j->failed = 1; return NULL; }
         j->p++;
         Val *a = val_arr();
         json_skip_ws(j);
         if (j->p < j->end && *j->p == ']') { j->p++; return a; }
         for (;;) {
-            Val *v = json_parse_value(j);
+            Val *v = json_parse_value_depth(j, depth + 1);
             if (!v) { val_free(a); return NULL; }
             arr_push(a, v);
             json_skip_ws(j);
@@ -539,6 +545,10 @@ static Val *json_parse_value(JsonParser *j) {
     if (c == '-' || isdigit((unsigned char)c)) return json_parse_number(j);
     j->failed = 1;
     return NULL;
+}
+
+static Val *json_parse_value(JsonParser *j) {
+    return json_parse_value_depth(j, 0);
 }
 
 /* Decode: returns the value, or NULL on a decode error (the Perl side
