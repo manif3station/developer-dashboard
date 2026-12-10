@@ -1,8 +1,13 @@
 $ d2 collector list
 Name        Working  Running  Health  Last run                  Uptime  Schedule       
 ----------  -------  -------  ------  ------------------------  ------  ---------------
-demo.clock  no       no       ok      2026-12-03T23:10:18+0000  -       each 30 seconds
-demo.disk   no       no       ok      2026-12-03T23:10:19+0000  -       each 5 minutes 
+demo.clock  no       no       ok      2026-12-10T13:02:35+0000  -       each 30 seconds
+demo.disk   no       no       ok      2026-12-10T13:02:35+0000  -       each 5 minutes 
 
 $ d2 collector output demo.disk
-Root disk: 3% used, 7.4G free
+{
+   "combined" : "Root disk: 3% used, 7.3G free\n",
+   "last_run" : "2026-12-10T13:02:35+0000",
+   "stderr" : "",
+   "stdout" : "Root disk: 3% used, 7.3G free\n"
+}
