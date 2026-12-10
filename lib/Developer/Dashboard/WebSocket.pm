@@ -537,7 +537,10 @@ sub _serve {
     my ($cfg) = @_;
     while (1) {
         my $finished = eval { _serve_loop($cfg); 1 };
-        warn "websocket serving loop failed: $@" if !$finished;
+        if ( !$finished ) {
+            my $err = $@ || 'unknown error';
+            warn "websocket serving loop failed: $err";
+        }
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
