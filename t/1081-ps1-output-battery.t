@@ -315,6 +315,87 @@ subtest 'heavy state: eighteen indicators render the recorded bytes' => sub {
         "(TIMESTAMP) \e[32m\x{2705}A\e[0m \e[31m\x{1F6A8}B\e[0m \e[31m\x{1F6A8}C\e[0m \e[36m\x{2705}D\e[0m \e[32m\x{2705}E\e[0m \e[31m\x{1F6A8}F\e[0m \e[31m\x{1F6A8}G\e[0m \e[36m\x{2705}H\e[0m \e[32m\x{2705}I\e[0m \e[31m\x{1F6A8}J\e[0m \e[31m\x{1F6A8}K\e[0m \e[36m\x{2705}L\e[0m \e[32m\x{2705}M\e[0m \e[31m\x{1F6A8}N\e[0m \e[31m\x{1F6A8}O\e[0m \e[36m\x{2705}P\e[0m \e[32m\x{2705}Q\e[0m \e[31m\x{1F6A8}R\e[0m [~/work]\n> " );
 };
 
+# One engine at every count (Michael's clarification, item 98): the
+# smallest and the largest state in the battery are served by the same
+# path, with no branch on the number of indicators. From outside, that
+# is observable as one rendering contract at every count: the info
+# segment is always the per-indicator parts joined by single spaces,
+# the line always ends with the same tail, and the number of rendered
+# parts equals the number of displayed indicators - no cap, no
+# folding, no summary form at any count.
+sub _small_home {
+    my (@specs) = @_;
+    my ( $home, $paths, $config ) = _fixture_home();
+    my @jobs = map {
+        +{
+            name      => $_->[0],
+            command   => 'true',
+            cwd       => 'home',
+            interval  => 60,
+            indicator => { name => $_->[0], icon => $_->[1], priority => 1 },
+        }
+    } @specs;
+    my $global = $config->load_global;
+    $global->{collectors} = \@jobs;
+    $config->save_global($global);
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    for my $spec (@specs) {
+        my ( $name, undef, $status ) = @{$spec};
+        next if $status eq 'missing';
+        $collector->mark_run_started( $name, { last_started_at => '2026-01-01T00:00:00' } );
+        $collector->mark_run_finished( $name, exit_code => $status eq 'error' ? 1 : 0 )
+          if $status ne 'running';
+    }
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    for my $spec (@specs) {
+        my ( $name, undef, $status ) = @{$spec};
+        next if $status eq 'missing';
+        _set_indicator_fields( $paths, $name, status => $status );
+    }
+    return $home;
+}
+
+sub _compact_parts {
+    my ($home) = @_;
+    my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+    die "ps1 run failed" if $exit != 0;
+    my $line = _normalise($out);
+    $line =~ s/^\(TIMESTAMP\)// or die "unexpected prompt head: $line";
+    my $info;
+    if    ( $line =~ /^ (.*) \[~\/work\]\n> $/s ) { $info = $1 }
+    elsif ( $line =~ /^ \[~\/work\]\n> $/ )       { $info = '' }
+    else { die "unexpected prompt tail: $line" }
+    return $info eq '' ? () : split / /, $info;
+}
+
+subtest 'one engine at every count: the same contract from zero to eighteen' => sub {
+    my $one = _small_home( [ 'solo', 'S', 'ok' ] );
+    _expect( $one, 'one indicator compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}S [~/work]\n> " );
+    _expect( $one, 'one indicator extended', ['--mode', 'extended'],
+        "(TIMESTAMP) \x{2705}Ssolo [~/work]\n> " );
+    my $two = _small_home( [ 'one', 'O', 'ok' ], [ 'two', 'T', 'error' ] );
+    _expect( $two, 'two indicators compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}O \x{1F6A8}T [~/work]\n> " );
+
+    my ($empty) = _fixture_home();
+    my ($full)  = _full_home();
+    my $heavy   = _heavy_home();
+    my @p_empty = _compact_parts($empty);
+    my @p_one   = _compact_parts($one);
+    my @p_two   = _compact_parts($two);
+    my @p_full  = _compact_parts($full);
+    my @p_heavy = _compact_parts($heavy);
+    is( scalar @p_empty, 0,  'count contract: zero indicators render zero parts' );
+    is( scalar @p_one,   1,  'count contract: one indicator renders one part' );
+    is( scalar @p_two,   2,  'count contract: two indicators render two parts' );
+    is( scalar @p_full,  4,  'count contract: the full state renders its four displayed parts' );
+    is( scalar @p_heavy, 18, 'count contract: eighteen indicators render eighteen parts, uncapped' );
+};
+
 subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     my ($home) = _fixture_home();
     my $bin = File::Spec->catdir( $home, 'fakebin' );
@@ -405,8 +486,9 @@ All subtests pass: the full state renders the recorded bytes in every
 mode with the user-stopped collector absent, the stale indicator takes
 the yellow colour wrap, the empty config renders the bare prompt, the
 missing state syncs on the first run and writes nothing on the second,
-the heavy state renders eighteen indicators byte for byte, and the
-tmux priming renders the ticket from tmux only when TICKET_REF is not
-already exported.
+the heavy state renders eighteen indicators byte for byte, the same
+rendering contract holds at every indicator count from zero to
+eighteen with no cap or folding, and the tmux priming renders the
+ticket from tmux only when TICKET_REF is not already exported.
 
 =cut
