@@ -127,26 +127,20 @@ ok( defined $wire_cpu_after->{icon} && index( $ps1_line, $wire_cpu_after->{icon}
 # change too. The refresh must follow the record at every cycle, not
 # land one update: serve-start entry, first refresh after the first
 # run, second refresh after a second run renders a different figure.
-sub _sources {
-    my ($record) = @_;
+# The refresh has two feeds per entry, because the fields live on
+# two records: the derived status comes from the collector record
+# (running, last_exit_code), as in the standing pins, while the icon
+# and label ps1 renders sit on the indicator record and are re-read
+# from it each cycle.
+sub _status_sources {
     return [
-        {   name           => 'cpu.status',
-            running        => 0,
-            last_exit_code => 0,
-            icon           => $record->{icon},
-            label          => $record->{label},
-        },
-        {   name           => 'plain.status',
-            running        => 0,
-            last_exit_code => undef,
-            icon           => 'P',
-            label          => 'Plain',
-        },
+        { name => 'cpu.status',   running => 0, last_exit_code => 0 },
+        { name => 'plain.status', running => 0, last_exit_code => undef },
     ];
 }
 
 my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
-    $at_start, _sources($live_record) );
+    $at_start, _status_sources(), [ $store->list_indicators ] );
 is( _entry( $refreshed, 'cpu.status' )->{icon}, '7 CPU',
     'refresh: the entry icon is re-derived from the current record on the refresh cycle' );
 
@@ -164,7 +158,7 @@ is( $live_record->{label}, 'CPU load',
 $ps1_line = $prompt->render( mode => 'extended' );
 
 my $refreshed2 = Developer::Dashboard::SystemMenu->refresh_summary(
-    $refreshed, _sources($live_record) );
+    $refreshed, _status_sources(), [ $store->list_indicators ] );
 is( _entry( $refreshed2, 'cpu.status' )->{icon}, '42 CPU',
     'refresh: a successive change moves the entry to the new figure on the next cycle, without a restart' );
 is( _entry( $refreshed2, 'cpu.status' )->{label}, 'CPU load',
