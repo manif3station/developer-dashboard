@@ -354,6 +354,31 @@ subtest 'supervision: a forced routine exit is restarted without a server restar
 };
 
 # ----------------------------------------------------------------
+# Publish retry, as a source pin (the serving loop runs on the
+# engine thread and a registry publish failure cannot be provoked
+# from the wire - there is no seam for it): when the guarded
+# publish fails, the dirty flag must stay set so the next slice
+# retries the publish, so the flag's clear is gated on the
+# guard's return and never stands as an unconditional statement
+# after the publish.
+# ----------------------------------------------------------------
+
+{
+    my $source = do {
+        my $path = File::Spec->catfile( Local::WebSocketProbe::repo_root(),
+            'lib', 'Developer', 'Dashboard', 'WebSocket.pm' );
+        open my $fh, '<', $path or die "cannot read WebSocket.pm: $!";
+        local $/;
+        <$fh>;
+    };
+    my ($loop_body) = $source =~ /sub _serve_loop \{(.*?)\n\}/s;
+    ok( $loop_body && $loop_body =~ /\$state->\{dirty\} = 0 if /,
+        'publish retry: the dirty flag clears only on a successful publish' );
+    ok( $loop_body && $loop_body !~ /^\s*\$state->\{dirty\} = 0;$/m,
+        'publish retry: no unconditional dirty clear stands after the publish' );
+}
+
+# ----------------------------------------------------------------
 # AC6: the containment pin. A session record holding invalid JSON
 # makes the session lookup throw inside the loop when a command
 # subscription is gated. The listener must keep completing
@@ -432,7 +457,10 @@ subtest 'AC6: a throwing session lookup is contained and serving continues' => s
 
     my $server2 = Developer::Dashboard::WebSocket->new( paths => $paths2, idle_seconds => 30 );
     my $started2 = eval { $server2->start; 1 };
-    ok( $started2, 'the wide-bind server starts' ) or return;
+    ok( $started2, 'the wide-bind server starts' ) or do {
+        $server2->stop;    # guarded: safe when start died partway
+        return;
+    };
 
   SKIP: {
         # A bare TCP connect to the non-loopback address is not
