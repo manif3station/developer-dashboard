@@ -125,3 +125,58 @@ ok( ( $failed->{signal} // '' ) ne 'silent' && ( $failed->{signal} // '' ) ne ''
     'failed send: a send on a socket that is not open signals failure instead of dropping silently' );
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1080-websocket-js-late-subscriber.t - the D2WS late-subscriber pins
+
+=head1 PURPOSE
+
+Pin the D2WS late-subscriber contract in the served library: a
+consumer initialised after the shared socket is already open
+can learn the current state, send its one-shot command exactly
+once, and settle on the answer - instead of waiting for a state
+transition that already happened and timing out on a healthy
+connection.
+
+=head1 WHY IT EXISTS
+
+The defect is an ordering race. D2WS.onstate only registers a
+callback for future transitions and never replays the current
+state, and the library offers no current-state accessor, so a
+one-shot wrapper born after open waits forever for news that
+already happened. The Node driver loads the real websocket.js
+over a scripted fake transport and models the wrapper exactly
+as a page writes one against the public API; this file asserts
+on the driver's recorded facts, including the command frame
+count on the wire and a clean console.
+
+=head1 WHEN TO USE
+
+Run it when the bridge's state handling, send path or
+reconnect handling changes.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root:
+prove -Ilib t/1080-websocket-js-late-subscriber.t - on a machine
+with no node binary on PATH the file skips, naming node,
+rather than failing.
+
+=head1 WHAT USES IT
+
+Nothing in the product uses this file; it is a test, driven by
+t/lib/Local/ws-late-subscriber-driver.js. It is local-only
+coverage: browser-automation tests never ship, and this file
+and its driver join the dist.ini exclusion list.
+
+=head1 EXAMPLES
+
+The after-open scenario connects and opens the socket first,
+then initialises the wrapper, and expects exactly one
+'send ws:cmd@d2.ws.echo ping' frame on the wire and a resolved
+wrapper once the completion frame arrives.
+
+=cut
