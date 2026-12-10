@@ -15,6 +15,17 @@
 //   D2WS.unsubscribe('ws:collector:build');
 //   D2WS.resubscribe('ws:collector:build');
 //   D2WS.onstate(function (state) { ... });
+//   D2WS.send('ws:cmd@d2.ws.echo', 'ping');
+//
+// A state handler registered with onstate after the connection
+// already has a state is told the current state immediately, so
+// a late subscriber is never left guessing; a handler registered
+// before the first state fires hears the states as they come.
+// D2WS.send reports its outcome in its return value: true when
+// the frame went on the wire, false when the socket was not open
+// and nothing was sent. A failed send is never dropped silently
+// and never queued for later - the caller decides what to do
+// with the false.
 //
 // Handlers receive one frame object per frame: { raw, json },
 // where raw is the frame text and json is the parsed JSON value
@@ -46,6 +57,7 @@
 
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
+  var currentState = null;   // the last state fired, for late onstate replay
   var socket = null;
   var connecting = false;
   var closedByUser = false;
@@ -78,14 +90,17 @@
     return scheme() + '//' + host + ':' + port;
   }
 
-  function fireState(state) {
-    stateHandlers.slice().forEach(function (fn) {
-      try { fn(state); } catch (err) {
-        if (global.console && typeof global.console.error === 'function') {
-          global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
-        }
+  function deliverState(fn, state) {
+    try { fn(state); } catch (err) {
+      if (global.console && typeof global.console.error === 'function') {
+        global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
       }
-    });
+    }
+  }
+
+  function fireState(state) {
+    currentState = state;
+    stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
   }
 
   function deliver(identity, frame) {
@@ -223,16 +238,23 @@
       else openSocket();
     },
     send: function (identity, text) {
-      sendRaw('send ' + identity + ' ' + text);
+      if (socket && socket.readyState === 1) {
+        socket.send('send ' + identity + ' ' + text);
+        return true;
+      }
+      return false;
     },
     onstate: function (fn) {
-      if (fn && stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
+      if (!fn) return;
+      if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
+      if (currentState !== null) deliverState(fn, currentState);
     },
     unsubscribeAll: function () {
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
       closedByUser = true;
+      currentState = null;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
