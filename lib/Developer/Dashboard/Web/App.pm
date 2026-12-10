@@ -3,7 +3,7 @@ package Developer::Dashboard::Web::App;
 use strict;
 use warnings;
 
-our $VERSION = '6.49';
+our $VERSION = '6.50';
 
 use Capture::Tiny qw(capture);
 use Digest::SHA qw(sha256_hex);

@@ -1,3 +1,15 @@
+6.50  2026-12-10
+
+  - Loopback command subscriptions no longer need a helper
+    login: on 127.0.0.1 a command subscription is accepted
+    with no session, and connections from anywhere else
+    still need the login.
+  - Repaired the GoRoutine engine's boolean registration,
+    which a clone could drop, breaking the build.
+  - Fixed the command-layer collector stop so a stop is
+    recorded for collectors without a running loop, the
+    failure CPAN Testers reported against 6.49.
+
 6.49  2026-12-10
 
   - The macOS menu bar item now shows the collector state

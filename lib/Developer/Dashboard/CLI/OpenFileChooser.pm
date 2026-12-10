@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::OpenFileChooser;
 use strict;
 use warnings;
 
-our $VERSION = '6.49';
+our $VERSION = '6.50';
 
 use Exporter 'import';
 

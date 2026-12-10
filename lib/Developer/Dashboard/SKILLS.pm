@@ -3,7 +3,7 @@ package Developer::Dashboard::SKILLS;
 use strict;
 use warnings;
 
-our $VERSION = '6.49';
+our $VERSION = '6.50';
 
 1;
 

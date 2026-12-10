@@ -3,7 +3,7 @@ package Developer::Dashboard::Doctor;
 use strict;
 use warnings;
 
-our $VERSION = '6.49';
+our $VERSION = '6.50';
 
 use File::Find ();
 use File::Spec;

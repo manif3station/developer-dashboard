@@ -1,5 +1,19 @@
 # Fixed Bugs
 
+## 6.50
+
+- A command subscription from a loopback connection was
+  refused without a helper session, although the same
+  connection is trusted for everything else. Loopback
+  command subscriptions are now accepted with no session;
+  other connections still need the login.
+- Cloning in the GoRoutine engine could drop the boolean
+  registration, so the engine build failed. The
+  registration is now restored after a clone.
+- Stopping a collector that had no running loop recorded
+  nothing, so the collector stayed in the system menu.
+  The command layer now records the stop.
+
 ## 6.48
 
 - A collector status payload carrying a boolean or
