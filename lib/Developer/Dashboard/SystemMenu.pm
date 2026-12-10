@@ -3,6 +3,8 @@ package Developer::Dashboard::SystemMenu;
 use strict;
 use warnings;
 use JSON::XS ();
+use Developer::Dashboard::CronSchedule   ();
+use Developer::Dashboard::IndicatorStore ();
 
 our $VERSION = '6.48';
 
@@ -44,13 +46,94 @@ sub _bucket_counts {
 }
 
 # _summary_title($counts)
-# Renders the summary item's title: D2 followed by the four counts in
-# bucket order (good, done, collecting, not started).
+# Renders the summary item's title (item 90, Michael's title
+# amendments): a face chosen by the bucket state leads, and the
+# bucket symbols follow it in bucket order (good, done, collecting,
+# not started), each with its count beside it - but only for the
+# buckets whose count is non-zero: a zero-count bucket does not
+# show at all. The face, in Michael's own order: done at least 1
+# is see-no-evil; else collecting at least 1 is the monkey, green
+# counting for nothing; else not started at least 1 is
+# hear-no-evil, green counting for nothing there too; else good at
+# least 1 is the plain monkey face; else - all four zero -
+# speak-no-evil, alone.
 # Input: bucket counts hash reference.
 # Output: the title string.
 sub _summary_title {
     my ($counts) = @_;
-    return join ' ', 'D2', @{$counts}{qw(good done collecting not_started)};
+    my $face =
+        $counts->{done}        ? "\N{U+1F648}"
+      : $counts->{collecting}  ? "\N{U+1F412}"
+      : $counts->{not_started} ? "\N{U+1F649}"
+      : $counts->{good}        ? "\N{U+1F435}"
+      :                          "\N{U+1F64A}";
+    my @parts = ($face);
+    push @parts, "\N{U+1F7E2}$counts->{good}"        if $counts->{good};
+    push @parts, "\N{U+1F534}$counts->{done}"        if $counts->{done};
+    push @parts, "\N{U+1F7E0}$counts->{collecting}"  if $counts->{collecting};
+    push @parts, "\N{U+23F8}\N{U+FE0F}$counts->{not_started}" if $counts->{not_started};
+    return join ' ', @parts;
+}
+
+# _wire_entry_text($entry)
+# Composes one summary entry's helper text the way d2 ps1 renders
+# the same collector: the store's prompt status icon for the
+# entry's state, then the entry's icon, then its label, with empty
+# parts skipped. The entry carries the record's own fields (status,
+# icon, label), and the prompt status icon reads only the record it
+# is handed, so the composition needs no store. The icon is the
+# record's icon - the rendered text for a templated collector -
+# never the icon_template.
+# Input: one summary menu entry.
+# Output: the entry's helper text.
+sub _wire_entry_text {
+    my ($entry) = @_;
+    my $label = defined $entry->{label} ? $entry->{label} : $entry->{name};
+    return join q{},
+      grep { defined && $_ ne q{} }
+      Developer::Dashboard::IndicatorStore->prompt_status_icon($entry),
+      $entry->{icon}, $label;
+}
+
+# wire_items($items)
+# Translates projected items into the helper's wire form. A macOS
+# summary item becomes the root D2 item carrying the symbol title
+# and one live entry per listed collector - each entry's icon is
+# its ps1-shaped text and each carries a click (its own name), so
+# the helper renders it as a live menu item rather than greyed
+# text. Any other item passes through unchanged, so the one
+# translation serves every platform's payload.
+# Input: array reference of projected items.
+# Output: array reference of wire items.
+sub wire_items {
+    my ( $class, $items ) = @_;
+    die "items must be an array reference\n" if ref($items) ne 'ARRAY';
+    my @wire;
+    for my $item ( @{$items} ) {
+        if ( ref($item) eq 'HASH'
+            && ref( $item->{counts} ) eq 'HASH'
+            && ref( $item->{menu} ) eq 'ARRAY' )
+        {
+            push @wire,
+              {
+                name => $item->{name},
+                icon => $item->{title},
+                menu => [
+                    map {
+                        +{
+                            name  => $_->{name},
+                            icon  => _wire_entry_text($_),
+                            click => $_->{name},
+                        }
+                    } @{ $item->{menu} }
+                ],
+              };
+        }
+        else {
+            push @wire, $item;
+        }
+    }
+    return \@wire;
 }
 
 # _macos_summary_items($config, $states)
@@ -63,6 +146,36 @@ sub _summary_title {
 # menu lists the opted-in collectors in configuration order.
 # Input: merged config hash and indicator-state array.
 # Output: ordered array reference holding zero or one summary item.
+# _record_name_for($collector)
+# The name a collector's records are filed under: its indicator's own
+# name when the indicator carries a non-empty one, otherwise the
+# collector's configuration name. The projection and the membership
+# refresh resolve it identically, so an entry and its job never drift.
+# Input: collector configuration hash reference.
+# Output: the record name string.
+sub _record_name_for {
+    my ($collector) = @_;
+    my $indicator = $collector->{indicator};
+    return $indicator->{name}
+      if ref($indicator) eq 'HASH'
+      && defined $indicator->{name} && !ref( $indicator->{name} ) && $indicator->{name} ne '';
+    return $collector->{name};
+}
+
+# _is_template_text($text)
+# Reports whether a configured icon is Template Toolkit source rather
+# than a display value, by the store's own test (the text carries a
+# "[%" marker). A template is never a display value: the record holds
+# it as icon_template, and its icon field carries the rendered text,
+# or nothing before the first run materializes it.
+# Input: text or undef.
+# Output: 1 when the text is template source, otherwise 0.
+sub _is_template_text {
+    my ($text) = @_;
+    return 0 if !defined $text || $text eq '';
+    return index( $text, '[%' ) >= 0 ? 1 : 0;
+}
+
 sub _macos_summary_items {
     my ( $config, $states ) = @_;
 
@@ -95,9 +208,7 @@ sub _macos_summary_items {
           if !_is_boolean( $indicator->{macmenu} );
         next if !$indicator->{macmenu};
 
-        my $record_name = defined $indicator->{name} && !ref( $indicator->{name} ) && $indicator->{name} ne ''
-          ? $indicator->{name}
-          : $name;
+        my $record_name = _record_name_for($collector);
         next if $included{$record_name}++;
         my $state = $state_by_name{$record_name};
         push @entries,
@@ -105,7 +216,8 @@ sub _macos_summary_items {
             name => $record_name,
             icon => $state && defined $state->{icon} && !ref( $state->{icon} )
               ? $state->{icon}
-              : defined $indicator->{icon} && !ref( $indicator->{icon} ) ? $indicator->{icon} : '',
+              : defined $indicator->{icon} && !ref( $indicator->{icon} )
+              && !_is_template_text( $indicator->{icon} ) ? $indicator->{icon} : '',
             label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne ''
               ? $state->{label}
               : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne ''
@@ -153,22 +265,35 @@ sub _derived_status {
     return $source->{last_exit_code} == 0 ? 'ok' : 'error';
 }
 
-# refresh_summary($summary, $sources)
+# refresh_summary($summary, $sources, $records?, $config?)
 # Recomputes a macOS summary item against the listed collectors' live
-# source records, keeping the summary's membership and order exactly
-# as they stand: only each listed collector's derived status, and
-# through it the counts and the title, move. The menu worker uses
-# this to follow state changes while the service runs, without any
-# membership change taking effect before a restart. (Under serve,
-# loop outcomes never reach the indicator store, so the worker reads
-# the same live sources the dashboard reads rather than the store.)
-# Input: a summary item from items_for_platform and a source-record array.
+# state. Each listed collector's derived status comes from its source
+# record (the collector's own status record), and through it the
+# counts and the title move. When the caller also hands the indicator
+# records as the third argument, each listed entry's icon and label
+# are re-derived from its current indicator record on the same cycle,
+# exactly as ps1 reads them, so a run that materializes a new icon or
+# moves a label shows in the menu without a restart; a two-argument
+# call keeps its standing meaning and leaves icon and label as they
+# are. When the caller also hands the current configuration as the
+# fourth argument, membership itself is rebuilt on the cycle in the
+# lifecycle order described in the body: config membership first, a
+# user stop removes, a timer window pauses, and the run state derives
+# for what remains. The menu worker uses this to follow state changes
+# while the service runs.
+# Input: a summary item from items_for_platform, a source-record
+# array, and optionally the indicator-record array and the current
+# configuration hash.
 # Output: a new summary item hash reference.
 sub refresh_summary {
-    my ( $class, $summary, $sources ) = @_;
+    my ( $class, $summary, $sources, $records, $config ) = @_;
     die "summary must be a hash reference\n" if ref($summary) ne 'HASH';
     die "source records must be an array reference\n" if ref($sources) ne 'ARRAY';
     die "summary menu must be an array reference\n" if ref( $summary->{menu} ) ne 'ARRAY';
+    die "indicator records must be an array reference\n"
+      if defined $records && ref($records) ne 'ARRAY';
+    die "configuration must be a hash reference\n"
+      if defined $config && ref($config) ne 'HASH';
 
     my %source_by_name;
     for my $source ( @{$sources} ) {
@@ -177,13 +302,65 @@ sub refresh_summary {
         $source_by_name{ $source->{name} } = $source;
     }
 
+    my %record_by_name;
+    if ($records) {
+        for my $record ( @{$records} ) {
+            next if ref($record) ne 'HASH';
+            next if !defined $record->{name} || ref( $record->{name} ) || $record->{name} eq '';
+            $record_by_name{ $record->{name} } = $record;
+        }
+    }
+
+    # With the current configuration handed as the fourth feed,
+    # membership itself is rebuilt on the cycle: the summary is
+    # re-projected from the config and the indicator records, so a
+    # collector added, removed or toggled in the config lands on this
+    # cycle, and each surviving member's status is settled in the
+    # lifecycle order - a user stop removes it, a timer window pauses
+    # it, and only then does its run state derive.
+    if ($config) {
+        my %job_by_name;
+        for my $collector ( @{ $config->{collectors} // [] } ) {
+            next if ref($collector) ne 'HASH';
+            next if !defined $collector->{name} || ref( $collector->{name} ) || $collector->{name} eq '';
+            $job_by_name{ _record_name_for($collector) } = $collector;
+        }
+        my $projected = _macos_summary_items( $config, $records // [] );
+        my $projected_menu = @{$projected} ? $projected->[0]{menu} : [];
+        my @entries;
+        for my $entry ( @{$projected_menu} ) {
+            my $source = $source_by_name{ $entry->{name} };
+            next if _source_is_stopped($source);
+            my $status = _job_paused_by_window( $job_by_name{ $entry->{name} }, $source )
+              ? 'paused'
+              : _derived_status($source);
+            push @entries, { %{$entry}, status => $status };
+        }
+        my $counts = _bucket_counts(@entries);
+        return {
+            name   => 'D2',
+            counts => $counts,
+            title  => _summary_title($counts),
+            menu   => \@entries,
+        };
+    }
+
     my @entries;
     for my $entry ( @{ $summary->{menu} } ) {
-        push @entries,
-          {
+        my %next = (
             %{$entry},
             status => _derived_status( $source_by_name{ $entry->{name} } ),
-          };
+        );
+        if ( $records && ( my $record = $record_by_name{ $entry->{name} } ) ) {
+            $next{icon} = defined $record->{icon} && !ref( $record->{icon} )
+              ? $record->{icon}
+              : '';
+            $next{label} = defined $record->{label} && !ref( $record->{label} )
+              && $record->{label} ne ''
+              ? $record->{label}
+              : $entry->{name};
+        }
+        push @entries, \%next;
     }
 
     my $counts = _bucket_counts(@entries);
@@ -193,6 +370,50 @@ sub refresh_summary {
         title  => _summary_title($counts),
         menu   => \@entries,
     };
+}
+
+# _source_is_stopped($source)
+# Reports whether a collector stands user-stopped on its status
+# record: stopped_at is written by exactly one writer (the stop
+# path's mark_stopped) and is never cleared, so the stop stands while
+# it is later than every start and completion the record also
+# carries; a start or a completed run after it supersedes it, which
+# is how a restarted collector is a member again. The timestamps are
+# one writer's ISO strings, so they compare as text.
+# Input: source record hash reference, or undef when none exists.
+# Output: 1 when the collector stands stopped, otherwise 0.
+sub _source_is_stopped {
+    my ($source) = @_;
+    return 0 if ref($source) ne 'HASH';
+    my $stopped = $source->{stopped_at};
+    return 0 if !defined $stopped || ref($stopped) || $stopped eq '';
+    for my $field (qw(last_started_at last_completed_at)) {
+        my $later = $source->{$field};
+        return 0 if defined $later && !ref($later) && $later ge $stopped;
+    }
+    return 1;
+}
+
+# _job_paused_by_window($job, $source)
+# Reports whether a collector is timer-paused at this moment: it is
+# cron-scheduled and either outside its window now, by the pure
+# matcher, or inside its window with no run yet on its source record
+# - the store's own paused rule (item 57), computed at refresh time
+# rather than trusted from any record. No other schedule mode pauses.
+# Input: collector configuration hash reference and its source record.
+# Output: 1 when the collector is timer-paused, otherwise 0.
+sub _job_paused_by_window {
+    my ( $job, $source ) = @_;
+    return 0 if ref($job) ne 'HASH' || $job->{disable};
+    my $mode = $job->{schedule}
+      || ( $job->{cron} ? 'cron' : $job->{interval} ? 'interval' : 'manual' );
+    return 0 if $mode ne 'cron' || !$job->{cron};
+    return 1
+      if !Developer::Dashboard::CronSchedule::cron_expression_matches_now( $job->{cron} );
+    return 1
+      if ref($source) ne 'HASH'
+      || ( !defined $source->{last_started_at} && !defined $source->{last_completed_at} );
+    return 0;
 }
 
 # items_for_platform(%args)
@@ -323,11 +544,16 @@ C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
 [...] }>, whose menu lists the opted-in collectors in configuration order
 with their icon, label and status. The counts bucket the listed collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
-collecting, and C<missing> is not started. C<refresh_summary> recomputes such
+collecting, and C<missing> is not started. The summary's title carries the
+four bucket symbols in the same order, each with its count beside it.
+C<refresh_summary> recomputes such
 a summary against the listed collectors' live source records - their own
 status records' running flags and last completed exit codes - with its
 membership unchanged, which is how the running menu worker follows state
-changes between service starts.
+changes between service starts. C<wire_items> translates projected items
+into the native helper's wire form: a summary item becomes the root D2 item
+carrying the symbol title, with one live entry per listed collector whose
+text renders that collector the way C<d2 ps1> renders it.
 
 Pass the already merged configuration, current indicator records from
 C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned

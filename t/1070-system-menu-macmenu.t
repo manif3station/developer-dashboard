@@ -148,8 +148,8 @@ is_deeply(
     { good => 0, done => 0, collecting => 1, not_started => 0 },
     'I1: the four counts cover tests.status only (collecting), build.status contributes zero',
 );
-is( $summary->{title}, 'D2 0 0 1 0',
-    'I1: the item title reads D2 then the four counts in bucket order, so the health is visible at a glance without a click' );
+is( $summary->{title}, "\N{U+1F412} \N{U+1F7E0}1",
+    'I1: the item title reads the state face then each non-zero bucket symbol with its count beside it, in bucket order - zero buckets take no space - so the health is visible at a glance without a click' );
 is_deeply(
     $summary->{menu},
     [
@@ -246,7 +246,10 @@ for my $status (qw(missing running ok error)) {
 }
 
 # I3: build.status, which did not opt in, still appears in the
-# browser dashboard status and in d2 ps1, unchanged.
+# browser dashboard status and in d2 ps1, unchanged. The ps1 half is
+# read off macOS: on macOS an opted-in collector moves to the menu
+# and leaves ps1 (Michael's item 90 amendment, pinned in t/1075);
+# the dashboard half stands on every platform.
 my @header_items = $store->page_header_items;
 ok( ( grep { $_->{prog} eq 'build.status' } @header_items ), 'I3: build.status appears in the dashboard status items' );
 ok( ( grep { $_->{prog} eq 'tests.status' } @header_items ), 'I3: tests.status appears in the dashboard status items as today' );
@@ -254,7 +257,7 @@ ok( ( grep { $_->{prog} eq 'tests.status' } @header_items ), 'I3: tests.status a
 my $prompt = Developer::Dashboard::Prompt->new( indicators => $store, paths => $paths );
 my $ps1 = $prompt->render( jobs => 0, cwd => $home, mode => 'extended', color => 0 );
 like( $ps1, qr/build\.status/, 'I3: build.status appears in the d2 ps1 prompt' );
-like( $ps1, qr/tests\.status/, 'I3: tests.status appears in the d2 ps1 prompt as today' );
+like( $ps1, qr/tests\.status/, 'I3: tests.status appears in the d2 ps1 prompt as today, off macOS' );
 
 # I4: the collector with no indicator hash appears on neither
 # surface, as the store half above already showed for the menu.
@@ -361,8 +364,8 @@ is_deeply(
     { good => 1, done => 1, collecting => 0, not_started => 0 },
     'the counts cover both opted-in collectors in their buckets (ok is good, error is done)',
 );
-is( $ordered_summary->{title}, 'D2 1 1 0 0',
-    'the title moves with the counts: D2 then good, done, collecting, not started' );
+is( $ordered_summary->{title}, "\N{U+1F648} \N{U+1F7E2}1 \N{U+1F534}1",
+    'the title moves with the counts, and its face follows the state' );
 
 # Collision settlements (ruled with the buckets): the top-level
 # array governs the macOS menu in neither direction.
@@ -440,7 +443,7 @@ my $partition_sum = 0;
 $partition_sum += $_ for values %{ $partition_summary->{counts} || {} };
 is( $partition_sum, 4, 'partition: the four counts sum to the opted-in total' );
 is( scalar( @{ $partition_summary->{menu} || [] } ), 4, 'partition: the click list holds all four opted-in collectors' );
-is( $partition_summary->{title}, 'D2 1 1 1 1', 'partition: the title reads the same four counts' );
+is( $partition_summary->{title}, "\N{U+1F648} \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1", 'partition: the title reads the same four counts' );
 
 # Status derivation (ruled after the first desktop proof, and
 # re-pinned after the second): under serve, loop outcomes never
@@ -485,9 +488,9 @@ is_deeply(
 is_deeply(
     $derived->{counts},
     { good => 1, done => 1, collecting => 1, not_started => 1 },
-    'derivation: the four derived statuses partition the summary (title D2 1 1 1 1)',
+    'derivation: the four derived statuses partition the summary (one under each title symbol)',
 );
-is( $derived->{title}, 'D2 1 1 1 1', 'derivation: the title follows the derived counts' );
+is( $derived->{title}, "\N{U+1F648} \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}1", 'derivation: the title follows the derived counts' );
 
 my $derive_flight = Developer::Dashboard::SystemMenu->refresh_summary(
     $derive_base,
@@ -531,7 +534,7 @@ is_deeply(
     { good => 1, done => 0, collecting => 0, not_started => 0 },
     'live: after the run completes with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
 );
-is( $refreshed->{title}, 'D2 1 0 0 0', 'live: the recomputed title follows the counts' );
+is( $refreshed->{title}, "\N{U+1F435} \N{U+1F7E2}1", 'live: the recomputed title follows the counts' );
 is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the derived source' );
 is_deeply(
     [ map { $_->{name} } @{ $refreshed->{menu} } ],
