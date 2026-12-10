@@ -192,13 +192,67 @@ sub _is_template_text {
     return index( $text, '[%' ) >= 0 ? 1 : 0;
 }
 
-sub _macos_summary_items {
-    my ( $config, $states ) = @_;
-
+# _menu_collectors($config)
+# The collector set the menu projects from: the unified collector set
+# the indicator sync uses (item 102) - the file-layer collectors from
+# the merged configuration's top-level collectors key, followed by the
+# skill-layer collectors carried in the merged view under their
+# underscored skill namespaces (load_global namespaces every skill's
+# config under _<skill_name>), each qualified with its skill name
+# exactly as Config::_skill_collectors qualifies the fleet. A skill
+# collector naming a collector already in the file layer replaces it
+# in place, the same identity merge the fleet applies, so the menu
+# can never list a collector the sync does not know, and the prompt,
+# the browser top nav and the menu agree about which collectors
+# exist. Built-ins carry no indicator and can never opt into the
+# menu, so they are not part of this set.
+# Input: merged config hash reference.
+# Output: ordered array reference of collector job hash references.
+sub _menu_collectors {
+    my ($config) = @_;
     my $collectors = $config->{collectors};
     die "collectors configuration must be an array reference\n"
       if defined $collectors && ref($collectors) ne 'ARRAY';
-    return [] if !defined $collectors;
+    my @jobs = @{ $collectors // [] };
+    my %position;
+    for my $i ( 0 .. $#jobs ) {
+        next if ref( $jobs[$i] ) ne 'HASH';
+        next if !defined $jobs[$i]{name} || ref( $jobs[$i]{name} ) || $jobs[$i]{name} eq '';
+        $position{ $jobs[$i]{name} } = $i;
+    }
+
+    # Skill namespaces arrive in the merged view as _<skill_name>
+    # keys; sort them so the projection order is stable, since a
+    # merged hash carries no installation order.
+    for my $key ( sort grep { /\A_(.+)\z/ } keys %{$config} ) {
+        my ($skill_name) = $key =~ /\A_(.+)\z/;
+        my $fragment = $config->{$key};
+        next if ref($fragment) ne 'HASH';
+        my $skill_collectors = $fragment->{collectors};
+        next if !defined $skill_collectors;
+        next if ref($skill_collectors) ne 'ARRAY';
+        for my $job ( @{$skill_collectors} ) {
+            next if ref($job) ne 'HASH';
+            next if !defined $job->{name} || ref( $job->{name} ) || $job->{name} eq '';
+            my $qualified = $job->{name} =~ /^\Q$skill_name\E\./ ? $job->{name} : "$skill_name.$job->{name}";
+            my %copy = ( %{$job}, name => $qualified );
+            if ( defined $position{$qualified} ) {
+                $jobs[ $position{$qualified} ] = \%copy;
+            }
+            else {
+                $position{$qualified} = scalar @jobs;
+                push @jobs, \%copy;
+            }
+        }
+    }
+    return \@jobs;
+}
+
+sub _macos_summary_items {
+    my ( $config, $states ) = @_;
+
+    my $collectors = _menu_collectors($config);
+    return [] if !@{$collectors};
 
     my %state_by_name;
     for my $state ( @{$states} ) {
@@ -336,7 +390,7 @@ sub refresh_summary {
     # it, and only then does its run state derive.
     if ($config) {
         my %job_by_name;
-        for my $collector ( @{ $config->{collectors} // [] } ) {
+        for my $collector ( @{ _menu_collectors($config) } ) {
             next if ref($collector) ne 'HASH';
             next if !defined $collector->{name} || ref( $collector->{name} ) || $collector->{name} eq '';
             $job_by_name{ _record_name_for($collector) } = $collector;
