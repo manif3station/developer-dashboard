@@ -592,6 +592,53 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     }
 };
 
+subtest 'item 101: the Getopt emulation path parses the full option list' => sub {
+    my ( $home, $paths, $config ) = _fixture_home();
+    # The canonical spelling stays on the fast parser.
+    my ( $want_out, $want_err, $want_exit ) = _run_ps1( $home,
+        args => [ '--width', '80', '--no-indicators', '--jobs', '2' ] );
+    is( $want_exit, 0, 'emulation path: the canonical list exits 0' );
+    is( $want_err, '', 'emulation path: the canonical list is silent' );
+    # One abbreviated option makes the fast parser refuse the list,
+    # so the whole list is re-parsed by the Getopt emulation. The
+    # emulation must agree with the fast parser and with real
+    # Getopt::Long: a full spec name matches before any "no-"
+    # negation reading, and options after --no-indicators are
+    # still applied.
+    my ( $out, $err, $exit ) = _run_ps1( $home,
+        args => [ '--wid', '80', '--no-indicators', '--jobs', '2' ] );
+    is( $exit, 0, 'emulation path: the abbreviated list exits 0' );
+    is( $err, '', 'emulation path: no option warns as unknown' );
+    is( _normalise($out), _normalise($want_out),
+        'emulation path: the render is byte-identical to the canonical list' );
+    like( $out, qr/ \(2 jobs\)/,
+        'emulation path: the option after --no-indicators is applied' );
+};
+
+subtest 'item 101: the engine header keeps its Unix-only pieces behind the Windows guard' => sub {
+    my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
+    open my $fh, '<', $header or die "read Ps1Engine.h: $!";
+    local $/;
+    my $source = <$fh>;
+    close $fh;
+    # The guarded regions: an #ifndef _WIN32 (or the equivalent
+    # #if !defined form) through its #endif. Both Unix-only pieces
+    # - the pwd.h include and the getpwuid fallback - must live
+    # inside one, and neither may stand outside the guards.
+    my @guarded = $source =~ /(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$/gms;
+    my $guarded = join "\n", @guarded;
+    like( $guarded, qr/#include <pwd\.h>/,
+        'windows guard: the pwd.h include is inside the guard' );
+    like( $guarded, qr/getpwuid/,
+        'windows guard: the getpwuid fallback is inside the guard' );
+    my $unguarded = $source;
+    $unguarded =~ s/(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$//gms;
+    unlike( $unguarded, qr/#include <pwd\.h>/,
+        'windows guard: no pwd.h include stands outside the guard' );
+    unlike( $unguarded, qr/getpwuid/,
+        'windows guard: no getpwuid call stands outside the guard' );
+};
+
 done_testing();
 
 __END__
