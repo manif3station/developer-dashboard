@@ -104,16 +104,23 @@ sub _wire_entry_text {
 # and one live entry per listed collector - each entry's icon is
 # its ps1-shaped text and each carries a click, so the helper
 # renders it as a live menu item rather than greyed text. The
-# click value is the entry's own presented text, never its name:
-# the helper takes the click event's target from the name field,
-# while System::Menu's event loop treats a scalar click value as
-# the item's replacement icon, so a click replaces the entry's
-# text with the click value itself - the entry presents only its
-# ps1-shaped text before, during and after a click. Any other
-# item passes through unchanged, so the one translation serves
-# every platform's payload.
+# click is one shared no-op code reference: System::Menu's event
+# loop calls a code click with the item and writes nothing itself,
+# so a click never replaces the entry's text - the text stands at
+# whatever the last icon update set, and no stored click value
+# exists to freeze at build time and go stale behind a later
+# correction. (A scalar click value would be written back as the
+# item's replacement icon under Menu's documented contract, which
+# stays untouched for its other callers.) The helper takes the
+# click event's target from the name field and enables the item
+# on the callback marker the code click produces, exactly as it
+# did on the text marker. Any other item passes through
+# unchanged, so the one translation serves every platform's
+# payload.
 # Input: array reference of projected items.
 # Output: array reference of wire items.
+my $ENTRY_CLICK = sub { return };
+
 sub wire_items {
     my ( $class, $items ) = @_;
     die "items must be an array reference\n" if ref($items) ne 'ARRAY';
@@ -129,11 +136,10 @@ sub wire_items {
                 icon => $item->{title},
                 menu => [
                     map {
-                        my $text = _wire_entry_text($_);
                         +{
                             name  => $_->{name},
-                            icon  => $text,
-                            click => $text,
+                            icon  => _wire_entry_text($_),
+                            click => $ENTRY_CLICK,
                         }
                     } @{ $item->{menu} }
                 ],
