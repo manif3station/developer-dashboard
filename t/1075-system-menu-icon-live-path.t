@@ -381,14 +381,14 @@ is( _entry( $cycle6, 'cronout.status' )->{status}, 'paused',
     'membership: through every change the cron collector outside its window stays present as pause - gone and paused never blur' );
 
 # The title's all-zero case: with the last member stopped, every
-# bucket is zero and the title is the hear-no-evil face alone.
+# bucket is zero and the title is the speak-no-evil face alone.
 sleep 1;
 $collectors3->mark_stopped('cronout.status');
 my $cycle7 = _refresh3( $cycle6, $config3_gone );
 is( scalar @{ $cycle7->{menu} }, 0,
     'title: with every member gone the menu is empty' );
-is( $cycle7->{title}, "\N{U+1F649}",
-    'title: when all four counts are zero the title is the hear-no-evil face alone' );
+is( $cycle7->{title}, "\N{U+1F64A}",
+    'title: when all four counts are zero the title is the speak-no-evil face alone' );
 
 done_testing();
 
