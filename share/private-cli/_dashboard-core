@@ -1581,7 +1581,6 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
             $menu->run($wire_items);
             last if $stopping || !$respawn;
-            $wire_items = $respawn;
         }
         Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
     }
