@@ -42,9 +42,10 @@ use warnings;
 # EXAMPLES: One connection holds ws:cmd@wsroute.aaa and
 # ws:cmd@wsroute.bbb; every frame on the wire is an envelope
 # whose identity names the producer of its text, in either
-# arrival order. A session-less connection subscribing
-# ws:cmd@wsroute.aaa receives one envelope naming that
-# identity, its text the helper-login refusal.
+# arrival order. A session-less connection from a non-loopback
+# peer subscribing ws:cmd@wsroute.aaa receives one envelope
+# naming that identity, its text the helper-login refusal
+# (the presentation is item 92's: a loopback peer is exempt).
 #
 # EXPECTED STATE: Red at the item 85 head: command frames
 # arrive as bare text and the refusal arrives as bare text,
@@ -55,6 +56,7 @@ use warnings;
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Socket::INET ();
 use JSON::PP ();
 use Test::More;
 use Time::HiRes ();
@@ -228,21 +230,102 @@ sub envelope {
     close $c;
 }
 
+# The machine's non-loopback interface address, or undef,
+# through the t/1077 presentation mechanism: an address only
+# counts when a listener on this machine can actually be
+# reached at it within a few seconds, probed by a spawned
+# helper so its timeout cannot hang this file.
+sub lan_ip {
+    my $s = IO::Socket::INET->new(
+        PeerAddr => '192.0.2.1', PeerPort => 9, Proto => 'udp' );
+    return undef if !$s;
+    my $ip = $s->sockhost;
+    return undef if !$ip || $ip eq '127.0.0.1' || $ip eq '0.0.0.0';
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0', LocalPort => 0,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    );
+    return undef if !$listener;
+    my $lport = $listener->sockport;
+    require Developer::Dashboard::GoRoutine;
+    my $probe = "use IO::Socket::INET (); my \$c = IO::Socket::INET->new( PeerAddr => '$ip', PeerPort => $lport, Proto => 'tcp', Timeout => 3 ); exit( \$c ? 0 : 1 );";
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', $probe ], {} );
+    my $deadline = time() + 8;
+    my $exited;
+    while ( time() < $deadline ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) { $exited = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    if ( !$exited ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        close $listener;
+        return undef;
+    }
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    close $listener;
+    return ( defined $status && $status == 0 ) ? $ip : undef;
+}
+
+# Give a producer started by a wrongly-accepting gate its
+# short idle window to die, so this file never leaves one
+# behind on any path. Cleanup only, never an assertion.
+sub drain_producer {
+    my ( $server, $identity ) = @_;
+    my $deadline = time() + 6;
+    while ( time() < $deadline && $server->producer_count($identity) > 0 ) {
+        Time::HiRes::sleep(0.2);
+    }
+}
+
 # The refusal shape: a session-less command subscription is
 # refused in an envelope naming the identity it answers.
-{
-    my $c = conn();
-    Local::WebSocketProbe::ws_send_text( $c, $AAA );
-    my $frames = collect_frames( $c, 4 );
-    my @refusals = grep { /refus/i } @$frames;
-    ok( @refusals >= 1, 'control: the session-less command subscription is refused' );
-    my $env = @refusals ? envelope( $refusals[0] ) : undef;
-    ok( $env && $env->{identity} eq $AAA,
-        'refusal: the refusal is an envelope naming the identity it answers' );
-    ok( $env && !ref $env->{payload} && $env->{payload} =~ /helper login is required/,
-        'refusal: the envelope payload names the cause' );
-    Local::WebSocketProbe::ws_send_close($c);
-    close $c;
+# Item 92 re-pin: a loopback peer is exempt from the gate, so
+# the control is presented from a non-loopback peer, against a
+# wide-bind server with a short idle window, through the
+# t/1077 presentation mechanism; where no such peer can be
+# presented, the control skips by name. The refusal assertions
+# are unchanged in substance.
+SKIP: {
+    my $lan = lan_ip();
+    skip 'a non-loopback peer could not be presented in this environment', 3 if !$lan;
+
+    my $wide_port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '0.0.0.0', websocket_port => $wide_port } );
+    my $wide = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+    my $wide_started = eval { $wide->start; 1 };
+
+    SKIP: {
+        skip 'the wide-bind server did not start', 3 if !$wide_started;
+
+        my ( $probe_sock, undef ) = Local::WebSocketProbe::ws_handshake( $wide_port, host => $lan );
+        my $presented = 0;
+        if ($probe_sock) {
+            Local::WebSocketProbe::ws_send_text( $probe_sock, $AAA );
+            my ( $op, undef ) = eval { Local::WebSocketProbe::ws_recv_frame( $probe_sock, 5 ) };
+            $presented = defined $op;
+            close $probe_sock;
+            drain_producer( $wide, $AAA );
+        }
+        skip 'a non-loopback peer could not be presented in this environment', 3 if !$presented;
+
+        local $SIG{PIPE} = 'IGNORE';
+        my ( $c, undef ) = Local::WebSocketProbe::ws_handshake( $wide_port, host => $lan );
+        Local::WebSocketProbe::ws_send_text( $c, $AAA );
+        my $frames = collect_frames( $c, 4 );
+        my @refusals = grep { /refus/i } @$frames;
+        ok( @refusals >= 1, 'control: the session-less command subscription is refused' );
+        my $env = @refusals ? envelope( $refusals[0] ) : undef;
+        ok( $env && $env->{identity} eq $AAA,
+            'refusal: the refusal is an envelope naming the identity it answers' );
+        ok( $env && !ref $env->{payload} && $env->{payload} =~ /helper login is required/,
+            'refusal: the envelope payload names the cause' );
+        Local::WebSocketProbe::ws_send_close($c);
+        close $c;
+        drain_producer( $wide, $AAA );
+    }
+    eval { $wide->stop } if $wide_started;
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 }
 
 $server->stop;
@@ -286,8 +369,9 @@ t/1067.
 
 One connection holding ws:cmd@wsroute.aaa and
 ws:cmd@wsroute.bbb receives only envelopes naming their own
-producer; a session-less subscription receives an envelope
-naming the attempted identity and the refusal cause.
+producer; a session-less subscription from a non-loopback
+peer receives an envelope naming the attempted identity and
+the refusal cause.
 
 =head1 EXPECTED STATE
 
