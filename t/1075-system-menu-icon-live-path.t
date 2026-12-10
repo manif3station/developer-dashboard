@@ -33,6 +33,10 @@ use Developer::Dashboard::Prompt          ();
 use Developer::Dashboard::SystemMenu      ();
 
 my $TEMPLATE = '[% cpu.load %] CPU';
+my $GREEN  = "\N{U+1F7E2}";
+my $RED    = "\N{U+1F534}";
+my $ORANGE = "\N{U+1F7E0}";
+my $PAUSE  = "\N{U+23F8}\N{U+FE0F}";
 
 # -------------------------------------------------------------------
 # Cases 1-3: the templated icon through the live arrival path.
@@ -213,6 +217,168 @@ ok( scalar grep { index( $_, 'Stay' ) >= 0 } @win_parts,
     'ps1 move: off macOS the macmenu-false collector renders as today' );
 ok( scalar grep { index( $_, 'Bare' ) >= 0 } @win_parts,
     'ps1 move: off macOS the collector with no macmenu key renders as today' );
+
+# -------------------------------------------------------------------
+# Case 5: membership follows the lifecycle and the config, live.
+# Item 86's fixed membership is superseded: stop removes a collector
+# from the menu entirely, start and restart bring it back, a cron
+# collector outside its window sits in the pause bucket, and config
+# changes land on the refresh cycle - no service restart anywhere.
+# -------------------------------------------------------------------
+my $home3 = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home3;
+chdir $home3 or die "Unable to chdir to $home3: $!";
+my $paths3 = Developer::Dashboard::PathRegistry->new(
+    home            => $home3,
+    workspace_roots => [ File::Spec->catdir( $home3, 'workspace' ) ],
+);
+my $files3 = Developer::Dashboard::FileRegistry->new( paths => $paths3 );
+my $collectors3 = Developer::Dashboard::Collector->new( paths => $paths3 );
+my $store3 = Developer::Dashboard::IndicatorStore->new( paths => $paths3 );
+my $runner3 = Developer::Dashboard::CollectorRunner->new(
+    collectors => $collectors3,
+    files      => $files3,
+    indicators => $store3,
+    paths      => $paths3,
+);
+
+# A cron expression two hours and half an hour away from now: outside
+# its window at any moment this file runs.
+my @now_parts = localtime;
+my $outside_expr = sprintf '%d %d * * *',
+  ( $now_parts[1] + 30 ) % 60, ( $now_parts[2] + 2 ) % 24;
+
+my $life_job = {
+    name      => 'life.status',
+    command   => q{printf 'ok'},
+    cwd       => $home3,
+    indicator => { macmenu => 1, icon => 'L', label => 'Life' },
+};
+my $never_job = {
+    name      => 'never.status',
+    indicator => { macmenu => 1, icon => 'V', label => 'Never' },
+};
+my $cronout_job = {
+    name      => 'cronout.status',
+    command   => q{printf 'ok'},
+    cwd       => $home3,
+    cron      => $outside_expr,
+    indicator => { macmenu => 1, icon => 'C', label => 'CronOut' },
+};
+my $cronin_job = {
+    name      => 'cronin.status',
+    command   => q{printf 'ok'},
+    cwd       => $home3,
+    cron      => '* * * * *',
+    indicator => { macmenu => 1, icon => 'I', label => 'CronIn' },
+};
+my $config3 = { collectors => [ $life_job, $never_job, $cronout_job, $cronin_job ] };
+
+$store3->sync_collectors( $config3->{collectors} );
+$runner3->run_once($life_job);
+$runner3->run_once($cronout_job);
+$runner3->run_once($cronin_job);
+
+sub _collector_source {
+    my ($name) = @_;
+    my $record = $collectors3->read_status($name) || {};
+    return {
+        name            => $name,
+        running         => $record->{running} // 0,
+        last_exit_code  => $record->{last_exit_code},
+        stopped_at      => $record->{stopped_at},
+        last_started_at => $record->{last_started_at},
+        last_completed_at => $record->{last_completed_at},
+    };
+}
+
+sub _refresh3 {
+    my ( $summary, $config ) = @_;
+    return Developer::Dashboard::SystemMenu->refresh_summary(
+        $summary,
+        [ map { _collector_source($_) } qw(life.status never.status cronout.status cronin.status) ],
+        [ $store3->list_indicators ],
+        $config,
+    );
+}
+
+my $start3 = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config3,
+    indicators => [ $store3->list_indicators ],
+    platform   => 'macos',
+)->[0];
+
+my $cycle1 = _refresh3( $start3, $config3 );
+is( _entry( $cycle1, 'cronout.status' )->{status}, 'paused',
+    'membership: a cron collector outside its window sits in the pause bucket, not good off its last exit' );
+is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
+    'membership: a cron collector inside its window keeps the status its runs produced' );
+is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
+    'membership: a never-started collector reads missing, distinct from timer pause' );
+is( $cycle1->{title}, "D2 ${GREEN}2 ${RED}0 ${ORANGE}0 ${PAUSE}2",
+    'membership: the title counts the two paused apart from the two good' );
+
+# Stop removes, on the refresh cycle and in ps1 on every platform.
+# The timed writes are a second apart so the later-than comparisons
+# in the stopped rule are deterministic at second resolution.
+sleep 1;
+$collectors3->mark_stopped('life.status');
+my $stopped_record = $collectors3->read_status('life.status');
+ok( $stopped_record && $stopped_record->{stopped_at},
+    'membership: the stop lands on the collector record (premise)' );
+my $cycle2 = _refresh3( $cycle1, $config3 );
+my $life_after_stop = grep { $_->{name} eq 'life.status' } @{ $cycle2->{menu} };
+is( $life_after_stop, 0,
+    'membership: a user-stopped collector is removed from the menu on the refresh cycle' );
+is( $cycle2->{counts}{good}, 1,
+    'membership: a stopped collector is uncounted - the good count drops to the inside-window cron alone' );
+my $prompt3 = Developer::Dashboard::Prompt->new( indicators => $store3, paths => $paths3 );
+for my $platform (qw(windows macos)) {
+    my @parts = $prompt3->_indicator_parts( mode => 'extended', platform => $platform );
+    ok( !grep { index( $_, 'Life' ) >= 0 } @parts,
+        "membership: a stopped collector is skipped in the ps1 parts on $platform" );
+}
+
+# Restart restores.
+sleep 1;
+$runner3->run_once($life_job);
+my $cycle3 = _refresh3( $cycle2, $config3 );
+is( _entry( $cycle3, 'life.status' )->{status}, 'ok',
+    'membership: a stop older than a later start is a member again - the restarted collector returns, good' );
+
+# The gap case: stopping a never-run collector records the stop.
+$collectors3->mark_stopped('never.status');
+my $never_record = $collectors3->read_status('never.status');
+ok( $never_record && $never_record->{stopped_at},
+    'membership: a stop on a never-run collector lands stopped_at on a fresh record' );
+my $cycle4 = _refresh3( $cycle3, $config3 );
+my $never_after_stop = grep { $_->{name} eq 'never.status' } @{ $cycle4->{menu} };
+is( $never_after_stop, 0,
+    'membership: the never-run collector, once stopped, is removed from the menu' );
+
+# Config changes land live: a toggle off, then a removal.
+my $config3_off = {
+    collectors => [
+        { %$life_job, indicator => { icon => 'L', label => 'Life' } },
+        $never_job, $cronout_job, $cronin_job,
+    ],
+};
+my $cycle5 = _refresh3( $cycle4, $config3_off );
+my $life_after_toggle = grep { $_->{name} eq 'life.status' } @{ $cycle5->{menu} };
+is( $life_after_toggle, 0,
+    'membership: a macmenu toggle written into the config removes the entry on the refresh cycle, no restart' );
+my $config3_gone = {
+    collectors => [
+        { %$life_job, indicator => { icon => 'L', label => 'Life' } },
+        $never_job, $cronout_job,
+    ],
+};
+my $cycle6 = _refresh3( $cycle5, $config3_gone );
+my $cronin_after_removal = grep { $_->{name} eq 'cronin.status' } @{ $cycle6->{menu} };
+is( $cronin_after_removal, 0,
+    'membership: a collector removed from the config leaves the menu on the refresh cycle' );
+is( _entry( $cycle6, 'cronout.status' )->{status}, 'paused',
+    'membership: through every change the cron collector outside its window stays present as pause - gone and paused never blur' );
 
 done_testing();
 
