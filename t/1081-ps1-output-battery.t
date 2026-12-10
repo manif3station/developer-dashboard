@@ -483,8 +483,16 @@ subtest 'one engine at every count: the same contract from zero to eighteen' => 
     my $one = _small_home( [ 'solo', 'S', 'ok' ] );
     _expect( $one, 'one indicator compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}S [~/work]\n> " );
+
+    # Item 99 re-pin: this expectation once recorded "Ssolo" - the
+    # name after the icon. The fixture's indicator (name solo, icon S,
+    # no label) is the label-less shape, so under the name-display
+    # ruling the extended render carries nothing after the icon. The
+    # subtest's subject is the count contract, not the label; the
+    # expectation is re-pinned to the ruling's shape like the full
+    # and heavy extended lines.
     _expect( $one, 'one indicator extended', ['--mode', 'extended'],
-        "(TIMESTAMP) \x{2705}Ssolo [~/work]\n> " );
+        "(TIMESTAMP) \x{2705}S [~/work]\n> " );
     my $two = _small_home( [ 'one', 'O', 'ok' ], [ 'two', 'T', 'error' ] );
     _expect( $two, 'two indicators compact', ['--mode', 'compact'],
         "(TIMESTAMP) \x{2705}O \x{1F6A8}T [~/work]\n> " );
