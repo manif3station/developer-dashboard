@@ -85,7 +85,15 @@ package main;
 #    the object itself spent - a waitgroup count never drained, a
 #    listener half-held - is visible only here.
 #
-# 5. The corrupt-config guard: a global config that does not
+# 5. The timeout-path pin: a setup that blocks past a short
+#    setup_seconds (the ws-setup-block seam: the setup waits the
+#    seconds the file's content carries, 10 by default) fails the
+#    start with the timeout named, the listener is closed, and
+#    when the blocked setup returns its cancelled generation
+#    never serves; a fresh start on the same object then serves
+#    once the seam is removed.
+#
+# 6. The corrupt-config guard: a global config that does not
 #    decode makes the start report the failure and leaves nothing
 #    bound. Green at master by measurement - every start path
 #    re-reads the global config before anything binds - and kept
@@ -425,6 +433,80 @@ subtest 'the same websocket object starts again after a failed start' => sub {
     ok( !_accepting($ws_port), 'same object: after the stop, the websocket port does not remain bound and accepting' );
 };
 
+subtest 'a setup that outlasts setup_seconds fails the start and its generation never serves' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $ws_port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $f->{config},
+        { host => '127.0.0.1', websocket_port => $ws_port } );
+
+    # The blocking seam: while ws-setup-block stands in the
+    # sessions root, the serving routine's setup waits the
+    # seconds its content carries (10 when the content is empty
+    # or unparsable) before proceeding. Four seconds here: safely
+    # past this object's one-second setup wait, short enough to
+    # observe the setup return.
+    my $sessions_root = $f->{paths}->sessions_root;
+    make_path($sessions_root) if !-d $sessions_root;
+    my $block = File::Spec->catfile( $sessions_root, 'ws-setup-block' );
+    open my $bf, '>', $block or die "plant the block seam file: $!";
+    print {$bf} "4\n";
+    close $bf;
+    my $seam_guard = Local::SeamFileGuard->new($block);
+
+    my $phase = 'construct';
+    my ( $start_error, $second_error, $handshake, $frame, $served_after_return );
+    eval {
+        local $SIG{ALRM} = sub { die "timeout-path sequence bound reached during: $phase\n" };
+        alarm 90;
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths         => $f->{paths},
+            setup_seconds => 1,
+        );
+
+        $phase = 'start against the blocking setup';
+        my $began = time();
+        eval { $server->start };
+        $start_error = $@;
+
+        $phase = 'the cancelled generation stays dark';
+        ok( !_accepting($ws_port),
+            'timeout path: after the timed-out start, the websocket port does not accept' );
+        # Wait until the blocked setup has returned (the block is
+        # four seconds from the setup's start), then give the
+        # cancelled generation a window in which serving would
+        # show if it were ever going to.
+        my $wait = $began + 6 - time();
+        sleep $wait if $wait > 0;
+        my ( $late_handshake, $late_frame ) = _serve_check( $ws_port, 5 );
+        $served_after_return = ( $late_handshake && $late_frame ) ? 1 : 0;
+
+        $phase = 'fresh start on the same object';
+        unlink $block;
+        eval { $server->start };
+        $second_error = $@;
+        ( $handshake, $frame ) = !$second_error ? _serve_check( $ws_port, 30 ) : ( 0, undef );
+
+        $phase = 'stop';
+        eval { $server->stop };
+        alarm 0;
+    };
+    my $sequence_error = $@;
+    ok( !$sequence_error, 'timeout path: the sequence completes inside its bound' )
+      or diag $sequence_error;
+    ok( $start_error && $start_error =~ /did not complete within 1 seconds/,
+        'timeout path: start dies naming the setup timeout' )
+      or diag "start error: $start_error";
+    ok( !$served_after_return,
+        'timeout path: the cancelled generation never serves after its setup returns' );
+    ok( !$second_error, 'timeout path: with the seam removed, start on the same object succeeds' )
+      or diag "second start failed: $second_error";
+    ok( $handshake && $frame, 'timeout path: the fresh start on the same object serves' );
+    ok( !_accepting($ws_port),
+        'timeout path: after the stop, the websocket port does not remain bound and accepting' );
+};
+
 subtest 'a corrupt global config makes the start report the failure' => sub {
     my $f = _fixture();
     local $ENV{HOME} = $f->{home};
@@ -513,6 +595,9 @@ it standing); and the restart subtest fails on its does-not-resume
 assertion (the seam is ignored, so the forced restart serves
 again, where the ruled shape retries three times and stops). The
 same-object subtest pins that a failed start leaves the WebSocket
-object itself reusable: start again on the same object serves.
+object itself reusable: start again on the same object serves. The
+timeout-path subtest pins the bounded setup wait: a setup blocked
+past setup_seconds fails the start with the timeout named, and its
+cancelled generation never serves when the setup returns.
 
 =cut
