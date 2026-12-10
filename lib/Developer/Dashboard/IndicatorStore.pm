@@ -12,7 +12,7 @@ use File::Spec;
 use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
-use Developer::Dashboard::JSON qw(json_encode json_decode);
+use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
@@ -711,7 +711,8 @@ sub collector_indicator_candidate {
         }
     }
 
-    return \%candidate;
+    my $normalized = json_normalize_booleans( \%candidate );
+    return $normalized;
 }
 
 # delete_indicator($name)
