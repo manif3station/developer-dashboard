@@ -10,9 +10,12 @@ use utf8;
 # every mode. The one field no run can freeze is the wall-clock
 # timestamp the prompt prints; it is normalised to a TIMESTAMP slot on
 # both sides and every other byte must match exactly. The battery is
-# implementation-agnostic - it drives the helper from outside - so it
-# runs unchanged against the Perl path today, the C path when it lands,
-# and the fallback path with the XS piece unloadable.
+# implementation-agnostic - it drives the helper from outside - so the
+# same file verifies the one implementation of the ps1 logic, today
+# the Perl helper and the C engine when it replaces it. There is no
+# second implementation and no fallback configuration: a machine where
+# the compiled piece cannot load is a broken install, the same stance
+# as the GoRoutine XS engine.
 
 use Test::More;
 use Capture::Tiny qw(capture);
@@ -458,8 +461,10 @@ prompt time and the tmux TICKET_REF priming.
 
 Run it whenever the ps1 helper, the prompt renderer, the indicator
 store, or the C underneath changes. It must pass unchanged against the
-current Perl implementation, against the C implementation, and against
-the fallback path taken when the XS piece cannot load.
+current implementation and against the C engine when it replaces it.
+There is no fallback path to run it against: the C engine is the only
+implementation of the ps1 logic, and a machine where the compiled
+piece cannot load is a broken install.
 
 =head1 HOW TO USE
 
