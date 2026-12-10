@@ -28,7 +28,13 @@ my $PAUSE = "\N{U+23F8}\N{U+FE0F}";
 
 sub _title {
     my ( $good, $done, $collecting, $not_started ) = @_;
-    return "D2 $GREEN$good $RED$done $ORANGE$collecting $PAUSE$not_started";
+    my @pairs = (
+        ( $good       ? "$GREEN$good"             : () ),
+        ( $done       ? "$RED$done"               : () ),
+        ( $collecting ? "$ORANGE$collecting"       : () ),
+        ( $not_started ? "$PAUSE$not_started"      : () ),
+    );
+    return join ' ', 'D2', @pairs;
 }
 
 sub _config {

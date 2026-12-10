@@ -315,7 +315,7 @@ is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
     'membership: a cron collector inside its window keeps the status its runs produced' );
 is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
-is( $cycle1->{title}, "D2 ${GREEN}2 ${RED}0 ${ORANGE}0 ${PAUSE}2",
+is( $cycle1->{title}, "D2 ${GREEN}2 ${PAUSE}2",
     'membership: the title counts the two paused apart from the two good' );
 
 # Stop removes, on the refresh cycle and in ps1 on every platform.
@@ -379,6 +379,16 @@ is( $cronin_after_removal, 0,
     'membership: a collector removed from the config leaves the menu on the refresh cycle' );
 is( _entry( $cycle6, 'cronout.status' )->{status}, 'paused',
     'membership: through every change the cron collector outside its window stays present as pause - gone and paused never blur' );
+
+# The title's all-zero case: with the last member stopped, every
+# bucket is zero and the title is bare D2 - no symbols, no numbers.
+sleep 1;
+$collectors3->mark_stopped('cronout.status');
+my $cycle7 = _refresh3( $cycle6, $config3_gone );
+is( scalar @{ $cycle7->{menu} }, 0,
+    'title: with every member gone the menu is empty' );
+is( $cycle7->{title}, 'D2',
+    'title: when all four counts are zero the title is just D2' );
 
 done_testing();
 

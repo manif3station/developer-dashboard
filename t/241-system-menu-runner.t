@@ -149,7 +149,7 @@ SKIP: {
             {
                 name   => 'D2',
                 counts => { good => 1, done => 0, collecting => 0, not_started => 0 },
-                title  => "D2 \N{U+1F7E2}1 \N{U+1F534}0 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0",
+                title  => "D2 \N{U+1F7E2}1",
                 menu   => [ { name => 'build', icon => '✅', label => 'build', status => 'ok' } ],
             }
         ],

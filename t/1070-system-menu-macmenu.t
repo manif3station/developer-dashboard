@@ -148,8 +148,8 @@ is_deeply(
     { good => 0, done => 0, collecting => 1, not_started => 0 },
     'I1: the four counts cover tests.status only (collecting), build.status contributes zero',
 );
-is( $summary->{title}, "D2 \N{U+1F7E2}0 \N{U+1F534}0 \N{U+1F7E0}1 \N{U+23F8}\N{U+FE0F}0",
-    'I1: the item title reads D2 then each bucket symbol with its count beside it, in bucket order, so the health is visible at a glance without a click' );
+is( $summary->{title}, "D2 \N{U+1F7E0}1",
+    'I1: the item title reads D2 then each non-zero bucket symbol with its count beside it, in bucket order - zero buckets take no space - so the health is visible at a glance without a click' );
 is_deeply(
     $summary->{menu},
     [
@@ -364,7 +364,7 @@ is_deeply(
     { good => 1, done => 1, collecting => 0, not_started => 0 },
     'the counts cover both opted-in collectors in their buckets (ok is good, error is done)',
 );
-is( $ordered_summary->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}1 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0",
+is( $ordered_summary->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}1",
     'the title moves with the counts: D2 then good, done, collecting, not started' );
 
 # Collision settlements (ruled with the buckets): the top-level
@@ -534,7 +534,7 @@ is_deeply(
     { good => 1, done => 0, collecting => 0, not_started => 0 },
     'live: after the run completes with exit code zero, the recompute carries good 1 and collecting 0, with no restart',
 );
-is( $refreshed->{title}, "D2 \N{U+1F7E2}1 \N{U+1F534}0 \N{U+1F7E0}0 \N{U+23F8}\N{U+FE0F}0", 'live: the recomputed title follows the counts' );
+is( $refreshed->{title}, "D2 \N{U+1F7E2}1", 'live: the recomputed title follows the counts' );
 is( $refreshed->{menu}[0]{status}, 'ok', 'live: the listed collector status follows the derived source' );
 is_deeply(
     [ map { $_->{name} } @{ $refreshed->{menu} } ],
