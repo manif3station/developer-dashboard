@@ -36,11 +36,16 @@ from the same machine. The web's helper login - the browser
 presenting the web's own session, the C<dashboard_session>
 cookie, exactly as for the web's pages - gates the two
 subscription kinds differently: a command subscription requires
-it on every bind, loopback included, because a command
-subscription runs a real command; a collector subscription, and
-the all-collectors status subscription below, require it under a
-0.0.0.0 bind. The security shape is the web's shape, not a new
-one.
+it on every bind, because a command subscription runs a real
+command, with one exception: a connection whose peer is
+loopback (127.0.0.1) needs no session for a command
+subscription, on either bind and on both ports the streams are
+served on, 7890 and 7531 - the exemption follows the peer, not
+the bind. A connection from anywhere else keeps the session
+requirement unchanged. A collector subscription, and the
+all-collectors status subscription below, require it under a
+0.0.0.0 bind, unchanged. The security shape is the web's shape,
+not a new one.
 
 =head1 Lifecycle
 
@@ -99,8 +104,9 @@ Only command subscriptions take input. The frame delivers its
 payload as bytes to the running command's own stdin: sending
 never starts anything, and the server never interprets the
 bytes. A connection may send only to an identity it itself
-holds, which inherits the session gate by construction - only a
-gated connection can hold a command subscription, so there is no
+holds, which inherits the gate by construction - a connection
+holds a command subscription only if it passed the command gate,
+by session or by the loopback exemption, so there is no
 path to feed a command the caller did not subscribe to.
 
 Because command identities can contain spaces (the arguments),
@@ -170,7 +176,9 @@ the same behaviour the Ajax-polled page has today.
 The built-in C<d2.ws.status> command, subscribed like any
 command, reports on the stream server itself. As a command
 subscription it carries the command gate: the helper-login
-session is required on every bind. On subscribing it sends a
+session is required on every bind, with the loopback exception
+described under Configuring It - a loopback peer needs no
+session for this subscription either. On subscribing it sends a
 snapshot, and then a fresh snapshot every 2 seconds, with no
 client traffic needed. A snapshot is a server summary plus one
 row per live identity:
