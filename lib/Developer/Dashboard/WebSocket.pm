@@ -667,6 +667,13 @@ sub _accept_clients {
             out         => '',
             cookie      => undef,
             peer        => $peer,
+            # The one peer decision for this connection, taken at
+            # accept time from the kernel-supplied address through
+            # Auth's IP semantics: the command-subscription gate
+            # consults it, and send inherits its standing from the
+            # subscription the decision admitted. An address that
+            # could not be obtained is not loopback (fail closed).
+            peer_is_loopback => $state->{auth}->ip_is_loopback($peer) ? 1 : 0,
             frag_opcode => undef,
             frag_data   => '',
             subs        => {},
@@ -1161,10 +1168,12 @@ sub _drop_client {
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
 # gate: a command subscription requires the helper-login session on
-# every bind (a command runs with caller arguments, so the loopback
-# bind is no exception), and under a 0.0.0.0 bind every subscription
-# requires it; a collector subscription on a loopback bind is the
-# one shape that runs without a session.
+# every bind unless the connection's peer is loopback (a command
+# runs with caller arguments, so a remote peer is no exception on
+# the loopback bind; a loopback peer is exempt on either bind, the
+# decision taken once at accept time), and under a 0.0.0.0 bind
+# every subscription requires it; a collector subscription on a
+# loopback bind is the one shape that runs without a session.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
@@ -1250,15 +1259,25 @@ sub _route_subscription {
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
     if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
-        my $session = $sessions->from_cookie(
-            $client->{cookie},
-            remote_addr => $client->{peer},
-        );
-        if ( !$session ) {
-            _queue_envelope( $client, $raw,
-                'Subscription refused: the helper login is required before this subscription is accepted' );
-            _flush_client( $state, $client );
-            return;
+        # The loopback exemption (item 92): a command subscription
+        # from a loopback peer needs no helper-login session, on
+        # either bind - the decision is the peer's, taken once at
+        # accept time and carried on the client record. Every other
+        # gated case (a non-loopback command peer, and any
+        # subscription at all under a wide bind) goes through the
+        # session check exactly as before.
+        my $exempt = $parsed->{kind} eq 'cmd' && $client->{peer_is_loopback};
+        if ( !$exempt ) {
+            my $session = $sessions->from_cookie(
+                $client->{cookie},
+                remote_addr => $client->{peer},
+            );
+            if ( !$session ) {
+                _queue_envelope( $client, $raw,
+                    'Subscription refused: the helper login is required before this subscription is accepted' );
+                _flush_client( $state, $client );
+                return;
+            }
         }
     }
     my $identity = $parsed->{identity};
@@ -2403,9 +2422,12 @@ websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
 presented as the dashboard_session cookie) is required before a
-command subscription is accepted on every bind, and before any
-subscription under a 0.0.0.0 bind; a collector subscription on a
-loopback bind runs without it.
+command subscription from a non-loopback peer is accepted, on every
+bind, and before any subscription under a 0.0.0.0 bind; a command
+subscription from a loopback peer is accepted with no session on
+either bind (the exemption follows the peer, decided once at accept
+time through Auth's IP loopback semantics), and a collector
+subscription on a loopback bind runs without it.
 
 Subscriptions arrive as one text frame after the handshake.
 Refusals are named, never silent: a malformed subscription, an
