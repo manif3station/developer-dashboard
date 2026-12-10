@@ -9,15 +9,19 @@ our $VERSION = '6.51';
 # extension (xlib/Ps1.xs over xlib/Ps1Engine.h).  There is deliberately
 # no Perl fallback: a machine without the compiled piece is a broken
 # install, the same stance the GoRoutine engine takes, so a load
-# failure here is fatal rather than degraded.
+# failure here is fatal rather than degraded.  When another loader in
+# the same process has already booted the extension, the run_ps1 XSUB
+# is already installed and the boot is not repeated.
 {
-    my $loaded = eval {
-        require XSLoader;
-        XSLoader::load( 'Developer::Dashboard', $VERSION );
-        1;
-    };
-    if ( !$loaded ) {
-        die $@ || 'Unable to load the Developer::Dashboard XS extension';
+    if ( !__PACKAGE__->can('run_ps1') ) {
+        my $loaded = eval {
+            require XSLoader;
+            XSLoader::load( 'Developer::Dashboard', $VERSION );
+            1;
+        };
+        if ( !$loaded ) {
+            die $@ || 'Unable to load the Developer::Dashboard XS extension';
+        }
     }
 }
 
