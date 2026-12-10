@@ -46,19 +46,33 @@ sub _bucket_counts {
 }
 
 # _summary_title($counts)
-# Renders the summary item's title: D2 followed by the four bucket
-# symbols in bucket order (good, done, collecting, not started),
-# each with its count beside it (item 90).
+# Renders the summary item's title (item 90, Michael's title
+# amendments): a face chosen by the bucket state leads, and the
+# bucket symbols follow it in bucket order (good, done, collecting,
+# not started), each with its count beside it - but only for the
+# buckets whose count is non-zero: a zero-count bucket does not
+# show at all. The face, in Michael's own order: done at least 1
+# is see-no-evil; else collecting at least 1 is the monkey, green
+# counting for nothing; else not started at least 1 is
+# hear-no-evil, green counting for nothing there too; else good at
+# least 1 is the plain monkey face; else - all four zero -
+# speak-no-evil, alone.
 # Input: bucket counts hash reference.
 # Output: the title string.
 sub _summary_title {
     my ($counts) = @_;
-    return join ' ',
-      'D2',
-      "\N{U+1F7E2}$counts->{good}",
-      "\N{U+1F534}$counts->{done}",
-      "\N{U+1F7E0}$counts->{collecting}",
-      "\N{U+23F8}\N{U+FE0F}$counts->{not_started}";
+    my $face =
+        $counts->{done}        ? "\N{U+1F648}"
+      : $counts->{collecting}  ? "\N{U+1F412}"
+      : $counts->{not_started} ? "\N{U+1F649}"
+      : $counts->{good}        ? "\N{U+1F435}"
+      :                          "\N{U+1F64A}";
+    my @parts = ($face);
+    push @parts, "\N{U+1F7E2}$counts->{good}"        if $counts->{good};
+    push @parts, "\N{U+1F534}$counts->{done}"        if $counts->{done};
+    push @parts, "\N{U+1F7E0}$counts->{collecting}"  if $counts->{collecting};
+    push @parts, "\N{U+23F8}\N{U+FE0F}$counts->{not_started}" if $counts->{not_started};
+    return join ' ', @parts;
 }
 
 # _wire_entry_text($entry)
