@@ -622,21 +622,36 @@ subtest 'item 101: the engine header keeps its Unix-only pieces behind the Windo
     my $source = <$fh>;
     close $fh;
     # The guarded regions: an #ifndef _WIN32 (or the equivalent
-    # #if !defined form) through its #endif. Both Unix-only pieces
-    # - the pwd.h include and the getpwuid fallback - must live
-    # inside one, and neither may stand outside the guards.
+    # #if !defined form) through its #endif. Every Unix-only piece
+    # must live inside one, and none may stand outside the guards:
+    # the pwd.h include, the getpwuid fallback, the sys/wait.h
+    # include, and the tmux priming spawn body's process calls
+    # (pipe, fork, dup2, execlp, waitpid - none has a Windows form;
+    # on Windows the priming returns after its environment checks).
     my @guarded = $source =~ /(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$/gms;
     my $guarded = join "\n", @guarded;
     like( $guarded, qr/#include <pwd\.h>/,
         'windows guard: the pwd.h include is inside the guard' );
     like( $guarded, qr/getpwuid/,
         'windows guard: the getpwuid fallback is inside the guard' );
+    like( $guarded, qr/#include <sys\/wait\.h>/,
+        'windows guard: the sys/wait.h include is inside the guard' );
+    for my $call (qw(pipe fork dup2 execlp waitpid)) {
+        like( $guarded, qr/\b\Q$call\E\s*\(/,
+            "windows guard: the priming body's $call call is inside the guard" );
+    }
     my $unguarded = $source;
     $unguarded =~ s/(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$//gms;
     unlike( $unguarded, qr/#include <pwd\.h>/,
         'windows guard: no pwd.h include stands outside the guard' );
     unlike( $unguarded, qr/getpwuid/,
         'windows guard: no getpwuid call stands outside the guard' );
+    unlike( $unguarded, qr/#include <sys\/wait\.h>/,
+        'windows guard: no sys/wait.h include stands outside the guard' );
+    for my $call (qw(pipe fork dup2 execlp waitpid)) {
+        unlike( $unguarded, qr/\b\Q$call\E\s*\(/,
+            "windows guard: no $call call stands outside the guard" );
+    }
 };
 
 done_testing();
