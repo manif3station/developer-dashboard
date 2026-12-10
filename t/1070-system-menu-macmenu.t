@@ -248,7 +248,7 @@ for my $status (qw(missing running ok error)) {
 # I3: build.status, which did not opt in, still appears in the
 # browser dashboard status and in d2 ps1, unchanged. The ps1 half is
 # read off macOS: on macOS an opted-in collector moves to the menu
-# and leaves ps1 (Michael's item 90 amendment, pinned in t/1073);
+# and leaves ps1 (Michael's item 90 amendment, pinned in t/1075);
 # the dashboard half stands on every platform.
 my @header_items = $store->page_header_items;
 ok( ( grep { $_->{prog} eq 'build.status' } @header_items ), 'I3: build.status appears in the dashboard status items' );

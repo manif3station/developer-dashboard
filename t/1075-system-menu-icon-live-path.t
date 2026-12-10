@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 
-# t/1073-system-menu-icon-live-path.t - item 90 fix pins. Two defects
+# t/1075-system-menu-icon-live-path.t - item 90 fix pins. Two defects
 # the desktop proof found in the shipped rendering, pinned through
 # the live arrival path and against ps1's own output:
 #
@@ -220,7 +220,7 @@ __END__
 
 =head1 NAME
 
-t/1073-system-menu-icon-live-path.t - item 90 fix pins for the templated icon and the ps1 move
+t/1075-system-menu-icon-live-path.t - item 90 fix pins for the templated icon and the ps1 move
 
 =head1 PURPOSE
 
@@ -246,7 +246,7 @@ materialization or the prompt indicator parts change.
 
 Run with prove from the repository root:
 
-    prove -Ilib t/1073-system-menu-icon-live-path.t
+    prove -Ilib t/1075-system-menu-icon-live-path.t
 
 =head1 WHAT USES IT
 
