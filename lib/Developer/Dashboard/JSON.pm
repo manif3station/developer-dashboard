@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.47';
 
 use Exporter 'import';
+use JSON::PP ();
 use JSON::XS ();
 use Scalar::Util qw(blessed refaddr);
 use overload ();
@@ -26,23 +27,47 @@ sub json_encode {
     if ( !$JSON_ENCODER ) {
         $JSON_ENCODER = JSON::XS->new->utf8->canonical->pretty;
     }
-    return _encode_with_salvage( sub { $JSON_ENCODER->encode( $_[0] ) }, $_[0] );
+    return _encode_with_salvage(
+        $_[0],
+        sub { $JSON_ENCODER->encode( $_[0] ) },
+        sub { JSON::PP->new->utf8->canonical->pretty->encode( $_[0] ) },
+    );
 }
 
-# _encode_with_salvage($encode_sub, $value)
+# _encode_with_salvage($value, $encode_sub, $retry_encode_sub)
 # Runs one encoder over a value. The happy path is untouched. When the
-# encoder refuses the value and the refusal is a blessed value it cannot
-# encode, the failure is replaced by a located one: the walk names the
-# path to the first unencodable blessed value and its class - never the
-# value itself - instead of the bare backend text. A failure with no
-# blessed culprit (a recursive structure, invalid text) is rethrown
-# exactly as the backend raised it. Nothing is converted here: a value
-# that presents as a boolean is normalized at the payload boundary (see
-# json_normalize_booleans), never silently unwrapped by the encoder.
-# Input: encoder callback and the value to encode.
+# encoder refuses the value, the failure path is, in order:
+# 1. If the refusal is a blessed value the encoder cannot encode, the
+#    failure is replaced by a located one: the walk names the path to
+#    the first unencodable blessed value and its class - never the
+#    value itself - instead of the bare backend text.
+# 2. If the walk finds no culprit, the encode is retried once with
+#    every boolean-class value converted to the encoder's native
+#    boolean class, through the pure-Perl backend configured with
+#    the same settings. This is the flipped-process case (the second
+#    item 91 isolation): after the GoRoutine engine's cloned
+#    interpreters have run in a process, the XS backend refuses the
+#    house boolean class itself - on this stack that class IS the
+#    backend's native boolean class (JSON::XS::true is a
+#    JSON::PP::Boolean), and even a freshly registered boolean_values
+#    pair is refused, so no value conversion alone can succeed
+#    through the XS backend in that state, while is_bool still
+#    holds, which is why the walk finds no culprit. The pure-Perl
+#    backend's boolean handling does not depend on the broken XS
+#    state, and with the same settings its output is byte-identical
+#    to the XS backend's, so the retry changes nothing but the
+#    engine. The conversion preserves each value's JSON type as
+#    true or false.
+# 3. If the retry also fails, the original backend error is rethrown
+#    exactly as raised (a recursive structure, invalid text).
+# Nothing else is converted here: a value that presents as a boolean
+# is normalized at the payload boundary (see json_normalize_booleans),
+# and arbitrary blessed objects are never silently unwrapped.
+# Input: the value, the primary encoder callback, and the retry
+#        encoder callback (the pure-Perl backend, same settings).
 # Output: JSON text string.
 sub _encode_with_salvage {
-    my ( $encode_sub, $value ) = @_;
+    my ( $value, $encode_sub, $retry_encode_sub ) = @_;
     my $encoded = eval { $encode_sub->($value) };
     return $encoded if !$@;
     my $original_error = $@;
@@ -52,7 +77,38 @@ sub _encode_with_salvage {
         die "Unable to encode the value at $path: it is a blessed value of class '$class', "
           . "which the house JSON encoder does not support\n";
     }
+    my $converted = _convert_booleans($value);
+    my $retry = eval { $retry_encode_sub->($converted) };
+    return $retry if !$@;
     die $original_error;
+}
+
+# _convert_booleans($value)
+# Deep-copies a value, replacing every boolean-class value (anything
+# JSON::XS::is_bool accepts) by the backend's native boolean of the
+# same truth. Plain structures are copied as they are; any other
+# blessed value is left in place. A reference seen twice (a cycle or
+# a shared container) is left as the original reference, so the copy
+# walk always terminates and the retry simply fails, after which the
+# caller rethrows the original error.
+# Input: any Perl value.
+# Output: the converted copy.
+sub _convert_booleans {
+    my ( $value, $seen ) = @_;
+    $seen ||= {};
+    return $value if !ref $value;
+    return $value ? JSON::XS::true() : JSON::XS::false()
+      if JSON::XS::is_bool($value);
+    return $value if blessed $value;
+    if ( ref $value eq 'HASH' ) {
+        return $value if $seen->{ refaddr($value) }++;
+        return { map { $_ => _convert_booleans( $value->{$_}, $seen ) } keys %{$value} };
+    }
+    if ( ref $value eq 'ARRAY' ) {
+        return $value if $seen->{ refaddr($value) }++;
+        return [ map { _convert_booleans( $_, $seen ) } @{$value} ];
+    }
+    return $value;
 }
 
 # _first_unencodable($value)
@@ -193,7 +249,15 @@ sub json_encode_with_options {
     $json = $json->ascii(1)  if $opts{ascii};
     $json = $json->pretty(1) if $opts{pretty};
     $json = $json->utf8(1)   if $opts{utf8};
-    return _encode_with_salvage( sub { $json->encode( $_[0] ) }, $value );
+    my $retry_json = JSON::PP->new->canonical(1);
+    $retry_json = $retry_json->ascii(1)  if $opts{ascii};
+    $retry_json = $retry_json->pretty(1) if $opts{pretty};
+    $retry_json = $retry_json->utf8(1)   if $opts{utf8};
+    return _encode_with_salvage(
+        $value,
+        sub { $json->encode( $_[0] ) },
+        sub { $retry_json->encode( $_[0] ) },
+    );
 }
 
 # json_decode($json)
