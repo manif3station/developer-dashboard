@@ -27,7 +27,10 @@ use Developer::Dashboard::SystemMenu      ();
 # to its own bare name, so clicking an entry replaces its ps1 text
 # with the bare collector name, where it stays until the entry's
 # state next changes. The click value must be the entry's own
-# presented text, so a click replaces the text with itself.
+# presented text, so a click replaces the text with itself. And
+# the presented text itself carries no name in any slot: where a
+# record has no label, nothing follows the rendered icon - the
+# name never fills the label slot.
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -72,6 +75,7 @@ my $bare_job = {
     indicator => { macmenu => 1, icon => 'B' },
 };
 my $config = { collectors => [ $cpu_job, $plain_job, $bare_job ] };
+my %job_for = map { $_->{name} => $_ } @{ $config->{collectors} };
 $store->sync_collectors( $config->{collectors} );
 my $run = $runner->run_once($cpu_job);
 is( $run->{exit_code}, 0, 'the collector run succeeds (premise)' );
@@ -106,16 +110,28 @@ my $ps1_line = $prompt->render( mode => 'extended' );
 for my $name (qw(cpu.status plain.status bare.status)) {
     my $entry  = $wire_entry->{$name};
     my $source = $summary_entry->{$name};
-    my $label  = defined $source->{label} ? $source->{label} : $source->{name};
+    # The presented text is the status icon, the rendered icon,
+    # and the label the collector actually carries - here, the
+    # one its config declares - and nothing after the icon when
+    # it carries none. The expectation is built from the declared
+    # label, never from the summary entry's label: the projection
+    # fills that slot with the record name when no label exists,
+    # so an expectation read from the entry would inherit the
+    # very fill this item removes. The collector's name appears
+    # nowhere in the presented text, in any slot (item 95,
+    # widened).
+    my $declared = $job_for{$name}{indicator}{label};
     my $ps1_text = join q{},
       grep { defined && $_ ne q{} }
       Developer::Dashboard::IndicatorStore->prompt_status_icon($source),
-      $source->{icon}, $label;
+      $source->{icon}, $declared;
 
     is( $entry->{icon}, $ps1_text,
         "entry text: $name presents exactly its ps1-shaped text (status icon, rendered icon, label)" );
     ok( index( $ps1_line, $entry->{icon} ) >= 0,
         "entry text: what $name presents is found in what d2 ps1 itself renders" );
+    ok( index( $entry->{icon}, $name ) < 0,
+        "entry text: the collector's name appears nowhere in ${name}'s presented text, in any slot" );
     is( $entry->{click}, $entry->{icon},
         "click: ${name}'s click value is its own presented text, so a click replaces the text with itself" );
     my @name_fields = sort grep { defined $entry->{$_} && $entry->{$_} eq $name }
