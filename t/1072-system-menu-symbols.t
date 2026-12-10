@@ -28,13 +28,18 @@ my $PAUSE = "\N{U+23F8}\N{U+FE0F}";
 
 sub _title {
     my ( $good, $done, $collecting, $not_started ) = @_;
+    my $face =
+        $done >= 1       ? "\N{U+1F648}"
+      : $collecting >= 1 ? "\N{U+1F412}"
+      : $good >= 1       ? "\N{U+1F435}"
+      :                    "\N{U+1F649}";
     my @pairs = (
         ( $good       ? "$GREEN$good"             : () ),
         ( $done       ? "$RED$done"               : () ),
         ( $collecting ? "$ORANGE$collecting"       : () ),
         ( $not_started ? "$PAUSE$not_started"      : () ),
     );
-    return join ' ', 'D2', @pairs;
+    return @pairs ? join( ' ', $face, @pairs ) : $face;
 }
 
 sub _config {
@@ -94,7 +99,7 @@ ok( $wire && !$wire_error, 'wire: the summary translates for the helper without 
     or diag "wire_items error: $wire_error";
 is( $wire->[0]{name}, 'D2', 'wire: the root item is the D2 item' );
 is( $wire->[0]{icon}, _title( 1, 1, 1, 1 ),
-    'A1: the title the helper is handed is D2 then each symbol with its count beside it' );
+    'A1: the title the helper is handed is the state face then each non-zero symbol with its count beside it' );
 
 # --- A3: the entries are live items, not greyed text ----------------
 my @entries = @{ $wire->[0]{menu} // [] };
@@ -175,6 +180,27 @@ is( $cpu_entry->{icon}, _ps1_part( $store2, 'cpu.status' ),
 unlike( $cpu_entry->{icon} // q{}, qr/\[%/,
     'A4 template: the entry text never carries the raw template' );
 
+# --- The paused-only face: hear-no-evil -----------------------------
+my $home3 = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home3;
+chdir $home3 or die "Unable to chdir to $home3: $!";
+my $store3 = Developer::Dashboard::IndicatorStore->new(
+    paths => Developer::Dashboard::PathRegistry->new );
+my $config3 = {
+    collectors => [
+        { name => 'solo.status', indicator => { macmenu => 1, icon => 'O' } },
+    ],
+};
+$store3->sync_collectors( $config3->{collectors} );
+my $solo = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config3,
+    indicators => [ $store3->list_indicators ],
+    platform   => 'macos',
+)->[0];
+my $solo_wire = eval { Developer::Dashboard::SystemMenu->wire_items( [$solo] ) };
+is( $solo_wire->[0]{icon}, _title( 0, 0, 0, 1 ),
+    'face: with only the paused bucket non-zero the title face is hear-no-evil, over the pause count alone' );
+
 done_testing();
 
 __END__
@@ -217,7 +243,8 @@ the visible result against the same strings.
 =head1 EXAMPLES
 
 The settled four-collector case hands the helper a root item whose
-title reads D2, the green symbol with 1, the red symbol with 1, the
-orange symbol with 1 and the pause symbol with 1.
+title reads the see-no-evil face (a red count is present), then the
+green symbol with 1, the red symbol with 1, the orange symbol with
+1 and the pause symbol with 1.
 
 =cut
