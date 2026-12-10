@@ -55,7 +55,10 @@ my $NEXT_SERVER_ID = 0;
 #        configuration seam the tests use) and optional
 #        handshake_seconds (how long a connection may take to
 #        complete its handshake before the server closes it; 30
-#        when omitted, the same production window).
+#        when omitted, the same production window) and optional
+#        setup_seconds (how long start() waits for the serving
+#        routine's first setup outcome before reporting the start
+#        as failed; 5 when omitted).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -66,12 +69,16 @@ sub new {
     my $handshake = defined $args{handshake_seconds} ? $args{handshake_seconds} : 30;
     die "handshake_seconds must be a non-negative number\n"
       if $handshake !~ /\A\d+(?:\.\d+)?\z/;
+    my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
+    die "setup_seconds must be a non-negative number\n"
+      if $setup !~ /\A\d+(?:\.\d+)?\z/;
     my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
     my $self = bless {
         id           => $id,
         paths        => $paths,
         idle_seconds => $idle + 0,
         handshake_seconds => $handshake + 0,
+        setup_seconds => $setup + 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -89,8 +96,15 @@ sub new {
 
 # start()
 # Reads the web settings (host and websocket_port) through Config,
-# binds the listener, and starts the serving routine. A bind failure
-# dies here, synchronously, before anything is started.
+# binds the listener, starts the serving routine, and waits for
+# the routine's first setup outcome before returning: a start
+# whose serving setup fails - or does not complete within
+# setup_seconds - is a failed start, reported here. From the bind
+# on, start() keeps one lifecycle rule: it returns with the
+# serving routine under way and the listener owned, or it dies
+# with the listener closed and nothing held, so a not-running
+# server never leaves a bound port behind and stop() has nothing
+# to leak.
 # Input: none.
 # Output: true value.
 sub start {
@@ -110,32 +124,100 @@ sub start {
     $self->{listener} = $listener;
     $self->{host}     = $host;
     $self->{port}     = $listener->sockport;
-    $self->{producer_map} = {};
-    $self->_drain_registry;
-    # A cancelled context keeps its cancelled state under its name
-    # in the engine, so each start generation gets a fresh run
-    # context name; a restarted server must not inherit the
-    # previous generation's cancellation.
-    $self->{generation}++;
-    $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
-    context( background  => $self->{ctx_root} );
-    context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
-    waitgroup( add => $self->{wg}, 1 );
-    my $cfg = {
-        paths        => $self->{paths},
-        host         => $host,
-        wide_open    => $host eq '0.0.0.0' ? 1 : 0,
-        windows      => is_windows() ? 1 : 0,
-        idle_seconds => $self->{idle_seconds},
-        handshake_seconds => $self->{handshake_seconds},
-        listener_fd  => fileno($listener),
-        chan_registry => $self->{chan_registry},
-        ctx_run       => $self->{ctx_run},
-        wg            => $self->{wg},
+    my $wg_added = 0;
+    my $launched = 0;
+    my $started  = eval {
+        $self->{producer_map} = {};
+        $self->_drain_registry;
+        # A cancelled context keeps its cancelled state under its name
+        # in the engine, so each start generation gets a fresh run
+        # context name; a restarted server must not inherit the
+        # previous generation's cancellation. The setup outcome
+        # channel is per generation for the same reason.
+        $self->{generation}++;
+        $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
+        my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
+        channel( slot => $chan_setup, 1 );
+        context( background  => $self->{ctx_root} );
+        context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
+        waitgroup( add => $self->{wg}, 1 );
+        $wg_added = 1;
+        my $cfg = {
+            paths        => $self->{paths},
+            host         => $host,
+            wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+            windows      => is_windows() ? 1 : 0,
+            idle_seconds => $self->{idle_seconds},
+            handshake_seconds => $self->{handshake_seconds},
+            listener_fd  => fileno($listener),
+            chan_registry => $self->{chan_registry},
+            chan_setup    => $chan_setup,
+            ctx_run       => $self->{ctx_run},
+            wg            => $self->{wg},
+        };
+        $self->{running} = 1;
+        go sub { _serve($cfg) };
+        $launched = 1;
+        $self->_await_setup($cfg);
+        1;
     };
-    $self->{running} = 1;
-    go sub { _serve($cfg) };
+    if ( !$started ) {
+        my $error = $@ || 'unknown error';
+        # The cleanup half of the lifecycle rule. A launched routine
+        # is told through its generation context to leave without
+        # serving (a routine still inside a blocked setup meets the
+        # cancellation at its first slice check and marks the
+        # waitgroup done itself; one that never returns holds that
+        # count, the known limit). A waitgroup count added for a
+        # routine that never launched is balanced here.
+        if ($launched) {
+            eval { context( cancel => $self->{ctx_run} ) };
+        }
+        elsif ($wg_added) {
+            waitgroup( done => $self->{wg} );
+        }
+        $self->{running} = 0;
+        if ( $self->{listener} ) {
+            close $self->{listener};
+            $self->{listener} = undef;
+        }
+        $self->{port}         = undef;
+        $self->{producer_map} = {};
+        die $error;
+    }
     return 1;
+}
+
+# _await_setup($cfg)
+# Waits for the serving routine's first setup outcome on the
+# generation's outcome channel, in a bounded poll. Returns when
+# the outcome is ok; dies carrying the setup error when it is a
+# failure, and dies naming the bound when no outcome arrives
+# within setup_seconds (a setup that blocks must not leave
+# start() waiting on it forever).
+# Input: configuration hash reference from start().
+# Output: true value.
+sub _await_setup {
+    my ( $self, $cfg ) = @_;
+    my $deadline = Time::HiRes::time() + $self->{setup_seconds};
+    while (1) {
+        my $outcome;
+        my $which = choose(
+            { receive => $cfg->{chan_setup}, into => \$outcome },
+            { default => 1 },
+        );
+        if ( $which >= 0 ) {
+            return 1 if ref $outcome eq 'ARRAY' && $outcome->[0] eq 'ok';
+            my $error = ref $outcome eq 'ARRAY' && defined $outcome->[1]
+              ? $outcome->[1]
+              : 'unknown error';
+            $error .= "\n" if $error !~ /\n\z/;
+            die $error;
+        }
+        die "websocket serving setup did not complete within $self->{setup_seconds} seconds\n"
+          if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.005);
+    }
 }
 
 # stop()
@@ -521,22 +603,57 @@ sub _cmd_identity {
 # ---------------------------------------------------------------------
 
 # _serve($cfg)
-# The go() callback and the serving routine's supervisor: runs the
-# serving loop until the run context is cancelled. If the loop ever
-# exits for any other reason - a failure that escaped the loop's own
-# slice containment, or the force-exit seam - the supervisor starts
-# it again after a short pause, so serving resumes without a web
-# service restart; a loop that exits at once (the seam held) is
-# retried at the same pace until the cause clears. A serving-loop
-# failure is surfaced as a warning naming the error, never
-# swallowed silently. The waitgroup is marked done only when the
-# context is cancelled, which is what stop() waits on.
+# The go() callback and the serving routine's supervisor. Each
+# attempt runs in two phases: the setup step (which builds the
+# serving state and adopts the listener) and the serving loop
+# over that state, and the phases fail differently. The first
+# attempt's setup outcome is reported to start() on the
+# generation's outcome channel: a setup failure there is a failed
+# start, and the supervisor's work is done. After a successful
+# setup, a loop exit for any reason other than cancellation - a
+# failure that escaped the loop's own slice containment, or the
+# force-exit seam - restarts the loop after a short pause, so
+# serving resumes without a web service restart. A setup failure
+# on a restart attempt is retried three times at the same pause,
+# warning each time, and then the supervisor stops: a
+# deterministic setup failure never heals, and must not re-die at
+# quarter-second intervals forever, while a transient one gets
+# its three chances. A serving-loop failure is surfaced as a
+# warning naming the error, never swallowed silently. The
+# waitgroup is marked done only when the supervisor leaves, which
+# is what stop() waits on.
 # Input: configuration hash reference from start().
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
+    my $first          = 1;
+    my $setup_failures = 0;
     while (1) {
-        my $finished = eval { _serve_loop($cfg); 1 };
+        my $state;
+        my $setup_ok = eval { $state = _serve_setup($cfg); 1 };
+        if ( !$setup_ok ) {
+            my $err = $@ || 'unknown error';
+            chomp $err;
+            if ($first) {
+                channel( send => $cfg->{chan_setup}, [ 'failed', $err ] );
+                last;
+            }
+            $setup_failures++;
+            warn "websocket serving loop failed: setup failed (retry $setup_failures of 3): $err\n";
+            if ( $setup_failures >= 3 ) {
+                warn "websocket serving: setup failed three times running; serving is down\n";
+                last;
+            }
+            last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+            Time::HiRes::sleep(0.25);
+            next;
+        }
+        $setup_failures = 0;
+        if ($first) {
+            channel( send => $cfg->{chan_setup}, ['ok'] );
+            $first = 0;
+        }
+        my $finished = eval { _serve_loop( $cfg, $state ); 1 };
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
             warn "websocket serving loop failed: $err";
@@ -568,15 +685,26 @@ sub _guard {
     return $ok;
 }
 
-# _serve_loop($cfg)
-# The event loop: accepts connections, performs handshakes, parses
-# frames, routes subscriptions, polls producers and reaps idle
-# identities, in short select slices so the run context is
-# serviced between slices.
+# _serve_setup($cfg)
+# The serving routine's setup phase: builds the collaborators the
+# loop serves with and adopts the listener duplicate. Everything
+# here runs before a single connection is served, and a failure
+# here is a setup failure - the supervisor and start() treat it
+# apart from a serving failure (see _serve and start()).
 # Input: configuration hash reference.
-# Output: nothing.
-sub _serve_loop {
+# Output: the serving state hash reference.
+sub _serve_setup {
     my ($cfg) = @_;
+    require File::Spec;
+    # The setup seam (item 103): while this file exists in the
+    # sessions root the setup dies here, before the listener is
+    # adopted - the test contract for a setup failure, standing in
+    # for the failures a corrupt configuration or a broken install
+    # would cause at the same phase, and an operator's brake
+    # besides.
+    if ( -e File::Spec->catfile( $cfg->{paths}->sessions_root, 'ws-setup-fail' ) ) {
+        die "websocket serving setup failed: the ws-setup-fail seam is present in the sessions root\n";
+    }
     require Developer::Dashboard::Collector;
     require Developer::Dashboard::SessionStore;
     require Developer::Dashboard::SkillDispatcher;
@@ -616,7 +744,7 @@ sub _serve_loop {
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
 
-    my $state = {
+    return {
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -626,18 +754,37 @@ sub _serve_loop {
         cfg       => $cfg,
         status_host => $status_host,
         started_at  => time(),
+        collectors  => $collectors,
+        sessions    => $sessions,
+        dispatcher  => $dispatcher,
+        # The force-exit seam (item 100): while this file exists in
+        # the sessions root the loop leaves at the next slice
+        # boundary, and the supervisor's restart leaves again, so
+        # serving is held down until the file is removed. It is the
+        # test contract for the supervision behaviour, and an
+        # operator's brake besides.
+        force_exit => File::Spec->catfile( $paths->sessions_root, 'ws-force-exit' ),
     };
+}
 
-    # The force-exit seam (item 100): while this file exists in the
-    # sessions root the loop leaves at the next slice boundary, and
-    # the supervisor's restart leaves again, so serving is held
-    # down until the file is removed. It is the test contract for
-    # the supervision behaviour, and an operator's brake besides.
-    my $force_exit = File::Spec->catfile( $paths->sessions_root, 'ws-force-exit' );
+# _serve_loop($cfg, $state)
+# The event loop over the state _serve_setup built: accepts
+# connections, performs handshakes, parses frames, routes
+# subscriptions, polls producers and reaps idle identities, in
+# short select slices so the run context is serviced between
+# slices.
+# Input: configuration hash reference and serving state.
+# Output: nothing.
+sub _serve_loop {
+    my ( $cfg, $state ) = @_;
+    my $collectors = $state->{collectors};
+    my $sessions   = $state->{sessions};
+    my $dispatcher = $state->{dispatcher};
+    my $listener   = $state->{listener};
 
     while (1) {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
-        last if -e $force_exit;
+        last if -e $state->{force_exit};
 
         my ( $readers, $writers ) = _select_sets($state);
         my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
@@ -2460,6 +2607,7 @@ tools that need a server bound to a fixture home's web settings.
       paths             => $paths,
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
+      setup_seconds     => 5,     # optional; 5 is the production default
   );
   $server->start;            # binds web_settings' websocket_port
   my $port  = $server->port;
@@ -2468,10 +2616,15 @@ tools that need a server bound to a fixture home's web settings.
   $server->stop;             # releases the listener
 
 Construction requires the paths registry and dies without it;
-idle_seconds and handshake_seconds are optional and must each be
-a non-negative number. start binds the listener before anything
-is served, and a bind failure dies there, synchronously, rather
-than leaving a half-started server behind.
+idle_seconds, handshake_seconds and setup_seconds are optional
+and must each be a non-negative number. start binds the listener
+before anything is served, and a bind failure dies there,
+synchronously, rather than leaving a half-started server behind.
+start also waits for the serving routine's first setup outcome:
+when the setup the loop serves with cannot be built - or does
+not complete within setup_seconds - start dies carrying that
+failure with the listener closed, so a started server is always
+a serving one.
 
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
