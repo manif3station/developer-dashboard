@@ -3,7 +3,7 @@ package Developer::Dashboard::PathRegistry;
 use strict;
 use warnings;
 
-our $VERSION = '6.51';
+our $VERSION = '6.52';
 
 use Digest::MD5 qw(md5_hex);
 use Errno qw(ENOENT);

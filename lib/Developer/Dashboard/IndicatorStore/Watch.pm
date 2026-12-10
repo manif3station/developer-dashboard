@@ -2,7 +2,7 @@ package Developer::Dashboard::IndicatorStore::Watch;
 
 use strict;
 use warnings;
-our $VERSION = '6.51';
+our $VERSION = '6.52';
 
 use Errno qw(EILSEQ);
 use IO::Select;

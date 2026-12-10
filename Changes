@@ -1,3 +1,12 @@
+6.52  2026-12-10
+
+  - The d2 ps1 prompt now runs on a compiled C engine
+    reached through XS, replacing the Perl implementation.
+    Its visible behaviour is unchanged: every mode renders
+    the same bytes as before, pinned by a byte-for-byte
+    output battery. Deeply nested state or configuration
+    input is refused as undecodable rather than followed.
+
 6.51  2026-12-10
 
   - Fixed the macOS system menu entries: an entry's text is

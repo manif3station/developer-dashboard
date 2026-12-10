@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::Complete;
 use strict;
 use warnings;
 
-our $VERSION = '6.51';
+our $VERSION = '6.52';
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::Config;
