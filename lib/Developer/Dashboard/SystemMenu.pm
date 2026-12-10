@@ -3,6 +3,7 @@ package Developer::Dashboard::SystemMenu;
 use strict;
 use warnings;
 use JSON::XS ();
+use Developer::Dashboard::CronSchedule   ();
 use Developer::Dashboard::IndicatorStore ();
 
 our $VERSION = '6.47';
@@ -131,6 +132,22 @@ sub wire_items {
 # menu lists the opted-in collectors in configuration order.
 # Input: merged config hash and indicator-state array.
 # Output: ordered array reference holding zero or one summary item.
+# _record_name_for($collector)
+# The name a collector's records are filed under: its indicator's own
+# name when the indicator carries a non-empty one, otherwise the
+# collector's configuration name. The projection and the membership
+# refresh resolve it identically, so an entry and its job never drift.
+# Input: collector configuration hash reference.
+# Output: the record name string.
+sub _record_name_for {
+    my ($collector) = @_;
+    my $indicator = $collector->{indicator};
+    return $indicator->{name}
+      if ref($indicator) eq 'HASH'
+      && defined $indicator->{name} && !ref( $indicator->{name} ) && $indicator->{name} ne '';
+    return $collector->{name};
+}
+
 # _is_template_text($text)
 # Reports whether a configured icon is Template Toolkit source rather
 # than a display value, by the store's own test (the text carries a
@@ -177,9 +194,7 @@ sub _macos_summary_items {
           if !_is_boolean( $indicator->{macmenu} );
         next if !$indicator->{macmenu};
 
-        my $record_name = defined $indicator->{name} && !ref( $indicator->{name} ) && $indicator->{name} ne ''
-          ? $indicator->{name}
-          : $name;
+        my $record_name = _record_name_for($collector);
         next if $included{$record_name}++;
         my $state = $state_by_name{$record_name};
         push @entries,
@@ -236,10 +251,9 @@ sub _derived_status {
     return $source->{last_exit_code} == 0 ? 'ok' : 'error';
 }
 
-# refresh_summary($summary, $sources, $records?)
+# refresh_summary($summary, $sources, $records?, $config?)
 # Recomputes a macOS summary item against the listed collectors' live
-# state, keeping the summary's membership and order exactly as they
-# stand. Each listed collector's derived status comes from its source
+# state. Each listed collector's derived status comes from its source
 # record (the collector's own status record), and through it the
 # counts and the title move. When the caller also hands the indicator
 # records as the third argument, each listed entry's icon and label
@@ -247,18 +261,25 @@ sub _derived_status {
 # exactly as ps1 reads them, so a run that materializes a new icon or
 # moves a label shows in the menu without a restart; a two-argument
 # call keeps its standing meaning and leaves icon and label as they
-# are. The menu worker uses this to follow state changes while the
-# service runs.
+# are. When the caller also hands the current configuration as the
+# fourth argument, membership itself is rebuilt on the cycle in the
+# lifecycle order described in the body: config membership first, a
+# user stop removes, a timer window pauses, and the run state derives
+# for what remains. The menu worker uses this to follow state changes
+# while the service runs.
 # Input: a summary item from items_for_platform, a source-record
-# array, and optionally the indicator-record array.
+# array, and optionally the indicator-record array and the current
+# configuration hash.
 # Output: a new summary item hash reference.
 sub refresh_summary {
-    my ( $class, $summary, $sources, $records ) = @_;
+    my ( $class, $summary, $sources, $records, $config ) = @_;
     die "summary must be a hash reference\n" if ref($summary) ne 'HASH';
     die "source records must be an array reference\n" if ref($sources) ne 'ARRAY';
     die "summary menu must be an array reference\n" if ref( $summary->{menu} ) ne 'ARRAY';
     die "indicator records must be an array reference\n"
       if defined $records && ref($records) ne 'ARRAY';
+    die "configuration must be a hash reference\n"
+      if defined $config && ref($config) ne 'HASH';
 
     my %source_by_name;
     for my $source ( @{$sources} ) {
@@ -274,6 +295,40 @@ sub refresh_summary {
             next if !defined $record->{name} || ref( $record->{name} ) || $record->{name} eq '';
             $record_by_name{ $record->{name} } = $record;
         }
+    }
+
+    # With the current configuration handed as the fourth feed,
+    # membership itself is rebuilt on the cycle: the summary is
+    # re-projected from the config and the indicator records, so a
+    # collector added, removed or toggled in the config lands on this
+    # cycle, and each surviving member's status is settled in the
+    # lifecycle order - a user stop removes it, a timer window pauses
+    # it, and only then does its run state derive.
+    if ($config) {
+        my %job_by_name;
+        for my $collector ( @{ $config->{collectors} // [] } ) {
+            next if ref($collector) ne 'HASH';
+            next if !defined $collector->{name} || ref( $collector->{name} ) || $collector->{name} eq '';
+            $job_by_name{ _record_name_for($collector) } = $collector;
+        }
+        my $projected = _macos_summary_items( $config, $records // [] );
+        my $projected_menu = @{$projected} ? $projected->[0]{menu} : [];
+        my @entries;
+        for my $entry ( @{$projected_menu} ) {
+            my $source = $source_by_name{ $entry->{name} };
+            next if _source_is_stopped($source);
+            my $status = _job_paused_by_window( $job_by_name{ $entry->{name} }, $source )
+              ? 'paused'
+              : _derived_status($source);
+            push @entries, { %{$entry}, status => $status };
+        }
+        my $counts = _bucket_counts(@entries);
+        return {
+            name   => 'D2',
+            counts => $counts,
+            title  => _summary_title($counts),
+            menu   => \@entries,
+        };
     }
 
     my @entries;
@@ -301,6 +356,50 @@ sub refresh_summary {
         title  => _summary_title($counts),
         menu   => \@entries,
     };
+}
+
+# _source_is_stopped($source)
+# Reports whether a collector stands user-stopped on its status
+# record: stopped_at is written by exactly one writer (the stop
+# path's mark_stopped) and is never cleared, so the stop stands while
+# it is later than every start and completion the record also
+# carries; a start or a completed run after it supersedes it, which
+# is how a restarted collector is a member again. The timestamps are
+# one writer's ISO strings, so they compare as text.
+# Input: source record hash reference, or undef when none exists.
+# Output: 1 when the collector stands stopped, otherwise 0.
+sub _source_is_stopped {
+    my ($source) = @_;
+    return 0 if ref($source) ne 'HASH';
+    my $stopped = $source->{stopped_at};
+    return 0 if !defined $stopped || ref($stopped) || $stopped eq '';
+    for my $field (qw(last_started_at last_completed_at)) {
+        my $later = $source->{$field};
+        return 0 if defined $later && !ref($later) && $later ge $stopped;
+    }
+    return 1;
+}
+
+# _job_paused_by_window($job, $source)
+# Reports whether a collector is timer-paused at this moment: it is
+# cron-scheduled and either outside its window now, by the pure
+# matcher, or inside its window with no run yet on its source record
+# - the store's own paused rule (item 57), computed at refresh time
+# rather than trusted from any record. No other schedule mode pauses.
+# Input: collector configuration hash reference and its source record.
+# Output: 1 when the collector is timer-paused, otherwise 0.
+sub _job_paused_by_window {
+    my ( $job, $source ) = @_;
+    return 0 if ref($job) ne 'HASH' || $job->{disable};
+    my $mode = $job->{schedule}
+      || ( $job->{cron} ? 'cron' : $job->{interval} ? 'interval' : 'manual' );
+    return 0 if $mode ne 'cron' || !$job->{cron};
+    return 1
+      if !Developer::Dashboard::CronSchedule::cron_expression_matches_now( $job->{cron} );
+    return 1
+      if ref($source) ne 'HASH'
+      || ( !defined $source->{last_started_at} && !defined $source->{last_completed_at} );
+    return 0;
 }
 
 # items_for_platform(%args)
