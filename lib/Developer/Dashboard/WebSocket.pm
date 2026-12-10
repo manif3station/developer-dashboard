@@ -2241,11 +2241,13 @@ sub _collector_running {
 sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
-    return if !defined $bound;
+    my @to_drop;
+    for my $client ( values %{ $state->{clients} } ) {
     my $now = time();
     for my $client ( values %{ $state->{clients} } ) {
-        next if $client->{phase} ne 'handshake';
+        push @to_drop, $client;
         next if $now - $client->{accepted_at} < $bound;
+    _drop_client( $cfg, $state, $_ ) for @to_drop;
         _drop_client( $cfg, $state, $client );
     }
     return;

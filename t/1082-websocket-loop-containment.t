@@ -457,6 +457,7 @@ subtest 'AC6: a throwing session lookup is contained and serving continues' => s
             'the corrupt-session client completes its handshake from a non-loopback peer' );
         Local::WebSocketProbe::ws_send_text( $bad, 'ws:cmd@d2.ws.status' )
           if $bad;
+        close $bad if $bad;
         Time::HiRes::sleep(1);    # the gated lookup throws inside the loop
 
         my ( $fresh, $status ) = Local::WebSocketProbe::ws_handshake( $port2,
