@@ -255,6 +255,66 @@ subtest 'missing state: the first run syncs, the second run writes nothing' => s
     }
 };
 
+# The heavy state: eighteen collectors all displayed at once, in the
+# four run buckets in rotation (clean, failed, never run, running).
+# This is the state whose render cost the item 98 work has to cut.
+sub _heavy_home {
+    my ( $home, $paths, $config ) = _fixture_home();
+    my @names = map { sprintf 'ind%02d', $_ } 1 .. 18;
+    my @jobs = map {
+        my $i = $_;
+        +{
+            name      => $names[ $i - 1 ],
+            command   => 'true',
+            cwd       => 'home',
+            interval  => 60,
+            indicator => { name => $names[ $i - 1 ], icon => chr( 64 + $i ), priority => 1 },
+        }
+    } 1 .. 18;
+    my $global = $config->load_global;
+    $global->{collectors} = \@jobs;
+    $config->save_global($global);
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    for my $i ( 1 .. 18 ) {
+        my $name   = $names[ $i - 1 ];
+        my $bucket = $i % 4;
+        if ( $bucket == 1 ) {
+            $collector->mark_run_started( $name, { last_started_at => '2026-01-01T00:00:00' } );
+            $collector->mark_run_finished( $name, exit_code => 0 );
+        }
+        elsif ( $bucket == 2 ) {
+            $collector->mark_run_started( $name, { last_started_at => '2026-01-01T00:00:00' } );
+            $collector->mark_run_finished( $name, exit_code => 1 );
+        }
+        elsif ( $bucket == 0 ) {
+            $collector->mark_run_started( $name, { last_started_at => '2026-01-01T00:00:00' } );
+        }
+    }
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    for my $i ( 1 .. 18 ) {
+        my $bucket = $i % 4;
+        my $status = $bucket == 1 ? 'ok' : $bucket == 2 ? 'error' : $bucket == 0 ? 'running' : undef;
+        next if !defined $status;
+        _set_indicator_fields( $paths, $names[ $i - 1 ], status => $status );
+    }
+    return $home;
+}
+
+subtest 'heavy state: eighteen indicators render the recorded bytes' => sub {
+    my $home = _heavy_home();
+    _expect( $home, 'heavy compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}C \x{2705}D \x{2705}E \x{1F6A8}F \x{1F6A8}G \x{2705}H \x{2705}I \x{1F6A8}J \x{1F6A8}K \x{2705}L \x{2705}M \x{1F6A8}N \x{1F6A8}O \x{2705}P \x{2705}Q \x{1F6A8}R [~/work]\n> " );
+    _expect( $home, 'heavy extended', ['--mode', 'extended'],
+        "(TIMESTAMP) \x{2705}Aind01 \x{1F6A8}Bind02 \x{1F6A8}Cind03 \x{2705}Dind04 \x{2705}Eind05 \x{1F6A8}Find06 \x{1F6A8}Gind07 \x{2705}Hind08 \x{2705}Iind09 \x{1F6A8}Jind10 \x{1F6A8}Kind11 \x{2705}Lind12 \x{2705}Mind13 \x{1F6A8}Nind14 \x{1F6A8}Oind15 \x{2705}Pind16 \x{2705}Qind17 \x{1F6A8}Rind18 [~/work]\n> " );
+    _expect( $home, 'heavy tmux-status', ['--mode', 'tmux-status'],
+        "\x{2705}A \x{1F6A8}B \x{1F6A8}C \x{2705}D \x{2705}E \x{1F6A8}F \x{1F6A8}G \x{2705}H \x{2705}I \x{1F6A8}J \x{1F6A8}K \x{2705}L \x{2705}M \x{1F6A8}N \x{1F6A8}O \x{2705}P \x{2705}Q \x{1F6A8}R \x{1F552}TIMESTAMP" );
+    _expect( $home, 'heavy compact --color', ['--mode', 'compact', '--color'],
+        "(TIMESTAMP) \e[32m\x{2705}A\e[0m \e[31m\x{1F6A8}B\e[0m \e[31m\x{1F6A8}C\e[0m \e[36m\x{2705}D\e[0m \e[32m\x{2705}E\e[0m \e[31m\x{1F6A8}F\e[0m \e[31m\x{1F6A8}G\e[0m \e[36m\x{2705}H\e[0m \e[32m\x{2705}I\e[0m \e[31m\x{1F6A8}J\e[0m \e[31m\x{1F6A8}K\e[0m \e[36m\x{2705}L\e[0m \e[32m\x{2705}M\e[0m \e[31m\x{1F6A8}N\e[0m \e[31m\x{1F6A8}O\e[0m \e[36m\x{2705}P\e[0m \e[32m\x{2705}Q\e[0m \e[31m\x{1F6A8}R\e[0m [~/work]\n> " );
+};
+
 subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     my ($home) = _fixture_home();
     my $bin = File::Spec->catdir( $home, 'fakebin' );
@@ -345,7 +405,8 @@ All subtests pass: the full state renders the recorded bytes in every
 mode with the user-stopped collector absent, the stale indicator takes
 the yellow colour wrap, the empty config renders the bare prompt, the
 missing state syncs on the first run and writes nothing on the second,
-and the tmux priming renders the ticket from tmux only when TICKET_REF
-is not already exported.
+the heavy state renders eighteen indicators byte for byte, and the
+tmux priming renders the ticket from tmux only when TICKET_REF is not
+already exported.
 
 =cut
