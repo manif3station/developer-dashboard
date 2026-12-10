@@ -34,7 +34,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/file.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 
 extern char **environ;
 
@@ -3680,6 +3682,7 @@ static void prime_ticket_ref_env(void) {
     if (existing && *existing) return;
     const char *tmux = getenv("TMUX");
     if (!tmux || !*tmux) return;
+#ifndef _WIN32
     int pipefd[2];
     if (pipe(pipefd) != 0) return;
     pid_t pid = fork();
@@ -3712,6 +3715,7 @@ static void prime_ticket_ref_env(void) {
         }
     }
     buf_free(&out);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
