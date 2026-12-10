@@ -178,6 +178,15 @@ sub start {
         }
         $self->{running} = 0;
         if ( $self->{listener} ) {
+            # The shutdown matters, not just the close: the
+            # serving routine's interpreter was cloned at go time
+            # and holds a duplicate of this descriptor, so closing
+            # this handle alone leaves the socket bound and
+            # accepting for as long as that routine lives - the
+            # exact state this cleanup exists to prevent.
+            # shutdown acts on the socket itself, for every
+            # descriptor that refers to it.
+            eval { shutdown( $self->{listener}, 2 ) };
             close $self->{listener};
             $self->{listener} = undef;
         }
@@ -649,6 +658,13 @@ sub _serve {
             next;
         }
         $setup_failures = 0;
+        if ( !$state ) {
+            # The generation was cancelled during its setup and
+            # never adopted the listener (see _serve_setup):
+            # start() has already reported that start, so leave
+            # without an outcome and without serving.
+            last;
+        }
         if ($first) {
             channel( send => $cfg->{chan_setup}, ['ok'] );
             $first = 0;
@@ -692,7 +708,8 @@ sub _guard {
 # here is a setup failure - the supervisor and start() treat it
 # apart from a serving failure (see _serve and start()).
 # Input: configuration hash reference.
-# Output: the serving state hash reference.
+# Output: the serving state hash reference, or undef when the
+# generation was cancelled during its setup and must not serve.
 sub _serve_setup {
     my ($cfg) = @_;
     require File::Spec;
@@ -704,6 +721,22 @@ sub _serve_setup {
     # besides.
     if ( -e File::Spec->catfile( $cfg->{paths}->sessions_root, 'ws-setup-fail' ) ) {
         die "websocket serving setup failed: the ws-setup-fail seam is present in the sessions root\n";
+    }
+    # The blocking seam (item 103): while this file exists in the
+    # sessions root the setup waits the seconds its content
+    # carries (10 when the content is empty or carries no number)
+    # before it proceeds - the test contract for a setup that
+    # blocks past start()'s bounded wait, standing in for a
+    # collaborator stuck in a native call.
+    my $block_file = File::Spec->catfile( $cfg->{paths}->sessions_root, 'ws-setup-block' );
+    if ( -e $block_file ) {
+        my $seconds = 10;
+        if ( open my $bf, '<', $block_file ) {
+            my $content = do { local $/; <$bf> };
+            close $bf;
+            $seconds = $1 + 0 if defined $content && $content =~ /(\d+(?:\.\d+)?)/;
+        }
+        Time::HiRes::sleep($seconds) if $seconds > 0;
     }
     require Developer::Dashboard::Collector;
     require Developer::Dashboard::SessionStore;
@@ -740,6 +773,14 @@ sub _serve_setup {
         config => $config,
         prompt => $prompt,
     }, 'Developer::Dashboard::Web::App';
+    # A generation cancelled while its setup was still running -
+    # start() has already reported the failure or the timeout,
+    # cancelled this context and closed the listener - must never
+    # adopt: the raw descriptor may have been reused since the
+    # close. The setup returns no state, and the supervisor reads
+    # that as this generation's exit (see _serve).
+    return undef
+      if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
     my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
