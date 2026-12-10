@@ -507,7 +507,19 @@ ok( $added_record && $added_record->{stopped_at},
     'stop path: stopping a collector added by a live config edit lands stopped_at on its record' );
 my $after_stop = Developer::Dashboard::SystemMenu->refresh_summary(
     $before_stop,
-    [ map { +{ name => $_, running => 0, last_exit_code => undef } } qw(never2.status added.status) ],
+    [
+        map {
+            my $s = $collectors5->read_status($_) || {};
+            +{
+                name              => $_,
+                running           => $s->{running} ? 1 : 0,
+                last_exit_code    => $s->{last_exit_code},
+                stopped_at        => $s->{stopped_at},
+                last_started_at   => $s->{last_started_at},
+                last_completed_at => $s->{last_completed_at},
+            }
+        } qw(never2.status added.status)
+    ],
     [ $store5->list_indicators ],
     $config5,
 );
