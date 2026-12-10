@@ -112,6 +112,34 @@ static void ps1_localtime(time_t when, struct tm *out) {
 #endif
 }
 
+/* ps1_realpath(path, resolved, size): realpath where it exists.
+ * The Windows CRT has no realpath; its _fullpath resolves the
+ * same way except that it does not require the path to exist, so
+ * the existence check realpath implies is made explicitly. */
+static char *ps1_realpath(const char *path, char *resolved, size_t size) {
+#ifdef _WIN32
+    struct stat st;
+    if (!_fullpath(resolved, path, size)) return NULL;
+    if (stat(resolved, &st) != 0) return NULL;
+    return resolved;
+#else
+    (void)size;
+    return realpath(path, resolved);
+#endif
+}
+
+/* ps1_setenv(name, value, overwrite): setenv where it exists;
+ * the Windows CRT form is _putenv_s, with the no-overwrite case
+ * honoured by the getenv check first. */
+static int ps1_setenv(const char *name, const char *value, int overwrite) {
+#ifdef _WIN32
+    if (!overwrite && getenv(name)) return 0;
+    return _putenv_s(name, value) == 0 ? 0 : -1;
+#else
+    return setenv(name, value, overwrite);
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 /* Growable byte buffer                                                */
 /* ------------------------------------------------------------------ */
@@ -918,7 +946,7 @@ static char *spec_canonpath(const char *path) {
 static char *spec_abs_path(const char *path) {
     char resolved[4096];
     if (!path || !*path) return NULL;
-    if (!realpath(path, resolved)) return NULL;
+    if (!ps1_realpath(path, resolved, sizeof resolved)) return NULL;
     return xstrdup(resolved);
 }
 
@@ -4029,13 +4057,13 @@ static int ps1_run(char **argv, int argc) {
     if (!home_env || !*home_env) {
         const char *up = getenv("USERPROFILE");
         if (up && *up) {
-            setenv("HOME", up, 1);
+            ps1_setenv("HOME", up, 1);
         } else {
             const char *hd = getenv("HOMEDRIVE");
             const char *hp = getenv("HOMEPATH");
             if (hd && *hd && hp && *hp) {
                 char *joined = catdir2(hd, hp);
-                setenv("HOME", joined, 1);
+                ps1_setenv("HOME", joined, 1);
                 free(joined);
             }
         }
