@@ -11,3 +11,11 @@ copilot-instructions.md
 Developer-Dashboard-*
 build_log.txt
 node_modules
+/blib/
+/Makefile
+/MYMETA.json
+/MYMETA.yml
+/Dashboard.bs
+/pm_to_blib
+xlib/*.o
+xlib/HtmlEscape.c
