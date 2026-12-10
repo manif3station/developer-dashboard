@@ -1610,7 +1610,12 @@ static int eng_go(pTHX_ unsigned long handoff_key)
      * re-runnable at all. */
     if (get_cv("JSON::XS::bootstrap", 0)) {
         CV *eng_boot_cv = get_cv("JSON::XS::bootstrap", 0);
-        STRLEN *eng_saved_warnings = PL_curcop->cop_warnings;
+        /* The saved variable takes the field's own type through
+         * __typeof__: cop_warnings is STRLEN * on some Perls and
+         * char * on others (5.40 among them), and naming either
+         * type here breaks the build on the other. */
+        __typeof__(PL_curcop->cop_warnings) eng_saved_warnings =
+            PL_curcop->cop_warnings;
         PL_curcop->cop_warnings = pWARN_NONE;
         /* The call runs under an eval on purpose: a failure in
          * the re-registration must never unwind through eng_go,
