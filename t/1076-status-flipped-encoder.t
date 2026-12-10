@@ -21,14 +21,18 @@
 # untouched, and the located contract for genuinely unsupported
 # objects is untouched - a culprit is found before any retry.
 #
-# The flip is process-wide and irreversible, so this file runs
-# its unflipped controls first, then flips its own process with
-# one trivial go routine, proves the flip with a witness (the
-# raw backend encoder now refuses the house boolean directly),
-# and only then asserts the contract in the flipped state. If a
-# stack does not flip, the witness fails and the file is red:
-# the pins refuse to pass vacuously on a stack that cannot
-# exercise the shape.
+# The flip is process-wide, so this file runs its unflipped
+# controls first, then flips its own process, proves the flip
+# with a witness (the raw backend encoder now refuses the
+# house boolean directly), and only then asserts the contract
+# in the flipped state. If a stack does not flip, the witness
+# fails and the file is red: the pins refuse to pass vacuously
+# on a stack that cannot exercise the shape. Since item 93,
+# the flip is made by the bystander route: the engine's repair
+# restores the encoder's registration in whichever interpreter
+# spawns, so a plain go routine no longer flips its spawner -
+# a routine's nested spawn flips this interpreter, which has
+# not itself spawned since.
 #
 # HOW TO USE: prove -Ilib t/1076-status-flipped-encoder.t
 
@@ -41,7 +45,7 @@ use Test::More;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 
-use Developer::Dashboard::GoRoutine qw(go wait_all);
+use Developer::Dashboard::GoRoutine qw(go wait_all channel);
 use Developer::Dashboard::JSON qw(json_encode json_decode);
 use JSON::XS ();
 
@@ -62,8 +66,18 @@ my $bool_before = eval { json_encode($bool_payload) };
 ok( defined $bool_before && $bool_before =~ /"flag"\s*:\s*true/,
     'control: a house boolean encodes as JSON true before the flip' );
 
-# The flip: one trivial go routine in this process.
-go sub { my $done = 1; };
+# The flip, by the bystander route (item 93 re-pin): a routine
+# that itself spawns a nested routine leaves THIS interpreter
+# flipped, because this interpreter has not itself spawned
+# since that nested spawn.
+channel( slot => 'item91inner', 1 );
+channel( slot => 'item91flip', 1 );
+go sub {
+    go sub { channel( send => 'item91inner', 'inner-ran' ); };
+    my $inner = channel( receive => 'item91inner' );
+    channel( send => 'item91flip', $inner );
+};
+my $flip_note = channel( receive => 'item91flip' );
 wait_all();
 
 # The witness: the raw backend encoder now refuses the house
@@ -71,7 +85,7 @@ wait_all();
 # a stack that never flipped and prove nothing.
 my $raw = JSON::XS->new->utf8->canonical->pretty;
 my $witness = eval { $raw->encode($bool_payload); 1 };
-ok( !$witness, 'witness: after one go routine the raw encoder refuses the house boolean' );
+ok( !$witness, 'witness: flipped by a nested spawn it did not make, the raw encoder refuses the house boolean' );
 
 # (1) In the flipped process, a payload carrying a house
 # boolean encodes successfully through the house encoder, its
@@ -127,7 +141,7 @@ Run it when changing Developer::Dashboard::JSON's encode failure path, the boole
 
 =head1 HOW TO USE
 
-prove -Ilib t/1076-status-flipped-encoder.t - the file flips its own process with one trivial go routine after its unflipped controls, so it must not share a process with other test files' unflipped assumptions beyond what prove already separates by file.
+prove -Ilib t/1076-status-flipped-encoder.t - the file flips its own process through a routine's nested spawn after its unflipped controls, so it must not share a process with other test files' unflipped assumptions beyond what prove already separates by file.
 
 =head1 WHAT USES IT
 
