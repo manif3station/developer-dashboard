@@ -28,7 +28,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#ifndef _WIN32
 #include <pwd.h>
+#endif
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/file.h>
@@ -1113,10 +1115,12 @@ static char *state_root_user(void) {
     if (!raw || !*raw) raw = getenv("LOGNAME");
     if (!raw || !*raw) raw = getenv("USERNAME");
     char *name = NULL;
+#ifndef _WIN32
     if (!raw || !*raw) {
         struct passwd *pw = getpwuid(geteuid());
         if (pw && pw->pw_name) name = xstrdup(pw->pw_name);
     }
+#endif
     if (!name) name = xstrdup(raw && *raw ? raw : "user");
     for (char *s = name; *s; s++) {
         unsigned char c = (unsigned char)*s;
@@ -3834,23 +3838,33 @@ static int getopt_long_parse(char **argv, int argc, Ps1Options *o) {
         const char *value = eq ? eq + 1 : NULL;
         int negate = 0;
         const char *match_base = namepart;
-        if (starts_with(namepart, "no-") || starts_with(namepart, "no_")) {
-            negate = 1;
-            match_base = namepart + 3;
-        }
-        /* find unique prefix matches (case-insensitive, like
-           Getopt::Long's default) */
+        /* The full name is matched first, exactly as Getopt::Long
+           matches a spec name: an option whose own name begins with
+           "no-" (no-indicators) is itself, not a negation. Only when
+           the full name matches nothing is the "no-" prefix read as
+           a negation of the name that follows it. */
         int matches[7];
         int n_matches = 0;
-        int exact = -1;
-        for (int k = 0; k < 7; k++) {
-            if (strcasecmp(names[k], match_base) == 0) exact = k;
-            else if (strncasecmp(names[k], match_base, strlen(match_base)) == 0 && *match_base)
-                matches[n_matches++] = k;
-        }
         int chosen = -1;
-        if (exact >= 0) chosen = exact;
-        else if (n_matches == 1) chosen = matches[0];
+        for (int attempt = 0; attempt < 2 && chosen < 0; attempt++) {
+            if (attempt == 1) {
+                if (!starts_with(namepart, "no-") && !starts_with(namepart, "no_")) break;
+                negate = 1;
+                match_base = namepart + 3;
+            }
+            /* find unique prefix matches (case-insensitive, like
+               Getopt::Long's default) */
+            n_matches = 0;
+            int exact = -1;
+            for (int k = 0; k < 7; k++) {
+                if (strcasecmp(names[k], match_base) == 0) exact = k;
+                else if (strncasecmp(names[k], match_base, strlen(match_base)) == 0 && *match_base)
+                    matches[n_matches++] = k;
+            }
+            if (exact >= 0) chosen = exact;
+            else if (n_matches == 1) chosen = matches[0];
+            else if (n_matches > 1) break;
+        }
         if (chosen < 0) {
             if (n_matches > 1)
                 fprintf(stderr, "Option %s is ambiguous (%s)\n", namepart,
