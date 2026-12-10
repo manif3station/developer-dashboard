@@ -15,7 +15,9 @@ use utf8;
 # the Perl helper and the C engine when it replaces it. There is no
 # second implementation and no fallback configuration: a machine where
 # the compiled piece cannot load is a broken install, the same stance
-# as the GoRoutine XS engine.
+# as the GoRoutine XS engine. The file also carries the item 98
+# security pins (Hugo finding N1): deeply nested state or config input
+# must be refused as undecodable, never crash the helper.
 
 use Test::More;
 use Capture::Tiny qw(capture);
@@ -68,6 +70,29 @@ sub _run_capture {
     ${$out_r}  = $o;
     ${$err_r}  = $e;
     return;
+}
+
+# Like _run_ps1 but also returns the raw wait status, so a pin can
+# tell a signal death (a crash) apart from a clean exit: the shifted
+# exit code alone reads 0 for both.
+sub _run_ps1_raw {
+    my ( $home, %opts ) = @_;
+    my @args = @{ $opts{args} || [] };
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    my ( $out, $err, $raw );
+    {
+        local $ENV{HOME} = $home;
+        local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+        local $ENV{PERL5LIB} = join ':',
+          File::Spec->catdir( $REPO, 'blib', 'lib' ),
+          File::Spec->catdir( $REPO, 'blib', 'arch' ),
+          File::Spec->catdir( $REPO, 'lib' ),
+          ( $ENV{PERL5LIB} || '' );
+        ( $out, $err ) = capture {
+            $raw = system( $^X, $HELPER, '--cwd', $cwd, @args );
+        };
+    }
+    return ( $out, $err, $raw );
 }
 
 # Builds a fixture home through d2 init, with the paths constructed the
@@ -373,6 +398,65 @@ sub _compact_parts {
     else { die "unexpected prompt tail: $line" }
     return $info eq '' ? () : split / /, $info;
 }
+
+subtest 'deeply nested input is refused as undecodable, never crashed on' => sub {
+
+    # Hugo finding N1 on item 98: the engine's JSON reader must refuse
+    # a document nested past the decoder limit the old flow enforced
+    # (the XS decoder's own nesting limit) the same way it refuses any
+    # other undecodable input. At this depth - far past that limit -
+    # the old flow's decoder refused too. A crash is never an
+    # acceptable answer: the prompt draws on every shell prompt.
+    my $depth = 100_000;
+
+    # A state file nested that deep: the record takes the existing
+    # undecodable path (it renders as missing, exactly as a record
+    # holding invalid JSON does today), the rest of the line renders,
+    # and the helper exits clean - no signal, no crash.
+    my $home = _small_home(
+        [ 'alpha', 'A', 'ok' ],
+        [ 'beta',  'B', 'ok' ],
+    );
+    my @roots = grep { -d } map { "$home/$_" } qw(projects src work);
+    require Developer::Dashboard::PathRegistry;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home            => $home,
+        cwd             => File::Spec->catdir( $home, 'work' ),
+        workspace_roots => \@roots,
+        project_roots   => \@roots,
+    );
+    my $deep_record = '{"a":' x $depth . '1' . '}' x $depth;
+    for my $root ( $paths->indicators_roots ) {
+        my $file = File::Spec->catfile( $root, 'beta', 'status.json' );
+        next if !-f $file;
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $deep_record;
+        close $fh;
+    }
+    my ( $out, $err, $raw ) = _run_ps1_raw( $home, args => [ '--mode', 'compact' ] );
+    is( $raw, 0, 'deep state: the helper exits clean, no signal, no crash' )
+      or diag "raw status $raw, stderr: $err";
+    is( _normalise($out), "(TIMESTAMP) \x{2705}A \x{1F6A8}B [~/work]\n> ",
+        'deep state: the deeply nested record is treated as missing and the rest renders' );
+
+    # A config file nested that deep, on the parser path the engine
+    # shares: the config takes its own existing undecodable path -
+    # the named refusal, a failure exit, no prompt - and again no
+    # crash.
+    my $cfg_home = Local::WebSocketProbe::make_home();
+    make_path( File::Spec->catdir( $cfg_home, 'work' ) );
+    my $cfg_file = File::Spec->catfile( $cfg_home, '.developer-dashboard', 'config', 'config.json' );
+    my $deep_config = '{"collectors":' . ( '[' x $depth ) . ( ']' x $depth ) . '}';
+    open my $cfh, '>', $cfg_file or die "write $cfg_file: $!";
+    print {$cfh} $deep_config;
+    close $cfh;
+    my ( $cout, $cerr, $craw ) = _run_ps1_raw( $cfg_home, args => [ '--mode', 'compact' ] );
+    is( $craw & 127, 0, 'deep config: no signal, no crash' )
+      or diag "raw status $craw, stderr: $cerr";
+    ok( ( $craw >> 8 ) != 0, 'deep config: refused with a failure exit, like any undecodable config' );
+    like( $cerr, qr/Unable to decode .*config\.json/, 'deep config: the refusal is the named undecodable error' );
+    is( $cout, '', 'deep config: no prompt is rendered' );
+};
 
 subtest 'one engine at every count: the same contract from zero to eighteen' => sub {
     my $one = _small_home( [ 'solo', 'S', 'ok' ] );
