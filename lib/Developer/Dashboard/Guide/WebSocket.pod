@@ -254,9 +254,9 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.resubscribe(identity)> - subscribes again on the live connection, re-priming the stream as described above.
 
-=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives as a frame at connection level.
+=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives as a frame at connection level. The call reports its outcome in its return value: true when the frame went on the wire, false when the socket was not open and nothing was sent. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
 
-=item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect.
+=item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
 =item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing.
 
