@@ -52,6 +52,54 @@ There is one engine for every indicator count and one system only:
 this loader has no Perl reimplementation to fall back to, and it dies
 when the compiled extension cannot be loaded.
 
+=head1 PURPOSE
+
+Give the staged C<ps1> helper exactly one way into the native prompt
+engine: load the compiled extension, hand it the argument list, and
+exit with the code it returns.  Nothing about the prompt itself is
+decided in Perl any more.
+
+=head1 WHY IT EXISTS
+
+The prompt runs on every shell draw, so its cost is paid constantly.
+The flow used to load the Config, IndicatorStore, PathRegistry, Prompt
+and PathIdentity modules at compile time, and that module graph was
+the load: a median of 129 milliseconds end to end for an ordinary
+five-collector state.  Moving the whole flow into the compiled engine
+cut that to about 13 milliseconds, but the helper still needs a Perl
+entry point the staged launcher can call, and the engine still needs
+its boot discipline kept in one place.  This loader is that entry
+point and nothing more.
+
+=head1 WHEN TO USE
+
+Use this module when a Perl entry point has to run the prompt flow:
+the staged C<ps1> helper is the caller today.  Code that wants the
+prompt's building blocks for some other purpose should not come here;
+the engine is a whole-flow replacement for the helper, not a library
+of prompt parts, and it deliberately exposes the single C<run_ps1>
+entry and no smaller pieces.
+
+=head1 HOW TO USE
+
+Load the module once, then call C<run_ps1> with a reference to the
+argument array and exit with the integer it returns.  The arguments
+are the helper's own spellings: C<--jobs>, C<--cwd>, C<--mode>,
+C<--color> and C<--no-color>, C<--max-age>, C<--width>, and
+C<--no-indicators> with its negations, each as C<--name value> or
+C<--name=value>.  The engine parses them, reads and syncs the state,
+renders the prompt bytes to stdout itself, and returns the exit code;
+the caller prints nothing of its own.  Loading dies when the compiled
+extension is missing, so a caller that cannot tolerate that must not
+load this module speculatively.
+
+=head1 WHAT USES IT
+
+The staged prompt helper F<share/private-cli/ps1> loads this module
+and passes its C<@ARGV> straight through, exiting with the returned
+code.  No other shipped code calls it; the engine's behaviour is
+pinned end to end through the helper by the ps1 output battery.
+
 =head1 FUNCTIONS
 
 =head2 run_ps1
@@ -68,6 +116,19 @@ Input: an array reference of command-line argument strings.
 
 Output: an integer exit code; the rendered prompt is written to
 stdout as a side effect.
+
+=head1 EXAMPLES
+
+Run the prompt for the current directory with the default compact mode:
+
+  use Developer::Dashboard::Ps1 ();
+  exit( Developer::Dashboard::Ps1::run_ps1( [] ) );
+
+Render an extended prompt for a specific working directory with two jobs:
+
+  use Developer::Dashboard::Ps1 ();
+  my $code = Developer::Dashboard::Ps1::run_ps1(
+      [ '--cwd', '/home/user/work', '--mode', 'extended', '--jobs', '2' ] );
 
 =head1 SEE ALSO
 
