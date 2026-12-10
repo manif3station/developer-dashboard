@@ -88,7 +88,10 @@ sub _summary_title {
 # Output: the entry's helper text.
 sub _wire_entry_text {
     my ($entry) = @_;
-    my $label = defined $entry->{label} ? $entry->{label} : $entry->{name};
+    my $label = defined $entry->{label} && !ref( $entry->{label} )
+      && $entry->{label} ne '' && $entry->{label} ne $entry->{name}
+      ? $entry->{label}
+      : '';
     return join q{},
       grep { defined && $_ ne q{} }
       Developer::Dashboard::IndicatorStore->prompt_status_icon($entry),
@@ -225,11 +228,11 @@ sub _macos_summary_items {
               ? $state->{icon}
               : defined $indicator->{icon} && !ref( $indicator->{icon} )
               && !_is_template_text( $indicator->{icon} ) ? $indicator->{icon} : '',
-            label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne ''
+            label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne '' && $state->{label} ne $record_name
               ? $state->{label}
-              : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne ''
+              : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne '' && $indicator->{label} ne $record_name
               ? $indicator->{label}
-              : $record_name,
+              : '',
             status => $state && defined $state->{status} && !ref( $state->{status} ) && $state->{status} ne ''
               ? $state->{status}
               : 'missing',
@@ -363,9 +366,9 @@ sub refresh_summary {
               ? $record->{icon}
               : '';
             $next{label} = defined $record->{label} && !ref( $record->{label} )
-              && $record->{label} ne ''
+              && $record->{label} ne '' && $record->{label} ne $entry->{name}
               ? $record->{label}
-              : $entry->{name};
+              : '';
         }
         push @entries, \%next;
     }
