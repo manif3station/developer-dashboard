@@ -1460,20 +1460,27 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     die "system-menu-foreground requires a menu items array\n"
       if ref($items) ne 'ARRAY';
     my $menu = Developer::Dashboard::System::Menu::menu();
+    my $stopping = 0;
+    my $respawn;
 
     # Item 86: a lone summary item (the D2 item with its counts and its
     # collector list) is translated by SystemMenu->wire_items into one
     # status item whose title is the symbol title and whose menu
     # entries are live items reading as d2 ps1 renders each collector
-    # (item 90). The worker then follows the collectors' live sources
-    # itself - the collectors' own status records, since loop
-    # outcomes never reach the indicator store: a repeating timer
-    # recomputes the summary from those records - membership stays
-    # exactly the set it was handed - and pushes the changed titles
-    # through the menu's icon update. The same poll watches the
-    # service pid it was handed at spawn: when that process dies,
-    # the worker stops its menu, removes the items file as the
-    # runner's clean stop does, and ends, so the item never
+    # (item 90). The worker then follows the collectors' live state
+    # itself on a repeating timer: each cycle recomputes the summary
+    # from the current configuration and the live records (item 90's
+    # membership family - a stop removes a member, a start or a
+    # config edit brings one in, a timer window pauses one) and
+    # pushes the changed titles through the menu's icon update. When
+    # a cycle computes a membership that differs from the set the
+    # helper was spawned with, icon updates cannot express it - the
+    # helper's item set is fixed at spawn - so the poll stops the
+    # menu and the branch below respawns the helper with the fresh
+    # set, in both directions, with no service restart. The same poll
+    # watches the service pid it was handed at spawn: when that
+    # process dies, the worker stops its menu, removes the items file
+    # as the runner's clean stop does, and ends, so the item never
     # outlives the service. A failed poll skips a beat; it never
     # takes the menu down.
     require Developer::Dashboard::SystemMenu;
@@ -1490,6 +1497,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $current_wire = $wire_items->[0];
         $poll = sub {
             if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
+                $stopping = 1;
                 $menu->stop;
                 unlink $items_path if defined $items_path && $items_path ne '';
                 return;
@@ -1527,6 +1535,20 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             } or return;
             my $next_wire =
               Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];
+            my $spawned_names = join "\0", map { $_->{name} } @{ $current_wire->{menu} // [] };
+            my $next_names    = join "\0", map { $_->{name} } @{ $next_wire->{menu} // [] };
+            if ( $next_names ne $spawned_names ) {
+                # Membership changed: the helper's item set is the one
+                # it was spawned with, so no icon update can add or
+                # remove a member. Hand the fresh wire set to the
+                # branch's run loop as a respawn and stop this run;
+                # the loop starts the helper again on the fresh set.
+                $current      = $next;
+                $current_wire = $next_wire;
+                $respawn      = [$next_wire];
+                $menu->stop;
+                return;
+            }
             if ( $next_wire->{icon} ne $current_wire->{icon} ) {
                 if ( my $root = $menu->item('D2') ) {
                     $root->icon( $next_wire->{icon} );
@@ -1549,12 +1571,19 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # asks the menu to stop cleanly: the run loop sees active=0, exits,
     # and the native helper is stopped. Without this the child would die
     # at once and leave the helper running.
-    local $SIG{TERM} = sub { $menu->stop; };
-    local $SIG{INT}  = sub { $menu->stop; };
+    local $SIG{TERM} = sub { $stopping = 1; $menu->stop; };
+    local $SIG{INT}  = sub { $stopping = 1; $menu->stop; };
     if ($poll) {
         local $SIG{ALRM} = sub { $poll->(); };
-        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
-        $menu->run($wire_items);
+        while (1) {
+            $wire_items = $respawn if $respawn;
+            $respawn = undef;
+            Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
+            $menu->run($wire_items);
+            last if $stopping || !$respawn;
+            $wire_items = $respawn;
+        }
+        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
     }
     else {
         $menu->run($wire_items);
