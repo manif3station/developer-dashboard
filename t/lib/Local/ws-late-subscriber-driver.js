@@ -234,8 +234,7 @@ async function scenarioRefusal(kind) {
   const { D2WS } = world;
   D2WS.connect({ port: 7531 });
   const shot = oneShot(D2WS, CMD, 'ping', 1500);
-  if (kind === 'send') world.sockets[0].open();
-  else world.sockets[0].open();
+  world.sockets[0].open();
   await sleep(30);
   if (kind === 'subscription') {
     world.sockets[0].receive(
