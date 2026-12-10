@@ -109,7 +109,7 @@ is( _entry( $iconless, 'cpu.status' )->{icon}, q{},
     'before: a record with no defined icon projects an empty entry icon, not the configured template' );
 
 my $wire_start = eval { Developer::Dashboard::SystemMenu->wire_items( [$at_start] ) };
-my ($wire_cpu) = grep { $_->{name} eq 'cpu.status' } @{ $wire_start->[0]{menu} // [] };
+my ($wire_cpu) = grep { ( $_->{click} // '' ) eq 'cpu.status' } @{ $wire_start->[0]{menu} // [] };
 unlike( $wire_cpu->{icon} // q{}, qr/\[%/,
     'before: the text handed to the helper carries no raw template' );
 
@@ -131,7 +131,7 @@ is( _entry( $after, 'cpu.status' )->{icon}, '7 CPU',
 my $prompt = Developer::Dashboard::Prompt->new( indicators => $store, paths => $paths );
 my $ps1_line = $prompt->render( mode => 'extended' );
 my $wire_after = eval { Developer::Dashboard::SystemMenu->wire_items( [$after] ) };
-my ($wire_cpu_after) = grep { $_->{name} eq 'cpu.status' } @{ $wire_after->[0]{menu} // [] };
+my ($wire_cpu_after) = grep { ( $_->{click} // '' ) eq 'cpu.status' } @{ $wire_after->[0]{menu} // [] };
 ok( defined $wire_cpu_after->{icon} && index( $ps1_line, $wire_cpu_after->{icon} ) >= 0,
     'after: the entry text handed to the helper is found in what d2 ps1 itself renders for that collector' );
 
@@ -177,7 +177,7 @@ is( _entry( $refreshed2, 'cpu.status' )->{icon}, '42 CPU',
 is( _entry( $refreshed2, 'cpu.status' )->{label}, 'CPU load',
     'refresh: the entry label is re-derived from the current record on the refresh cycle' );
 my $wire_refreshed = eval { Developer::Dashboard::SystemMenu->wire_items( [$refreshed2] ) };
-my ($wire_cpu_refreshed) = grep { $_->{name} eq 'cpu.status' } @{ $wire_refreshed->[0]{menu} // [] };
+my ($wire_cpu_refreshed) = grep { ( $_->{click} // '' ) eq 'cpu.status' } @{ $wire_refreshed->[0]{menu} // [] };
 ok( defined $wire_cpu_refreshed->{icon} && index( $ps1_line, $wire_cpu_refreshed->{icon} ) >= 0,
     'refresh: the refreshed entry text matches what d2 ps1 renders for that collector' );
 
