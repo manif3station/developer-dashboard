@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::SeededPages;
 use strict;
 use warnings;
 
-our $VERSION = '6.48';
+our $VERSION = '6.49';
 
 use File::Spec;
 use Developer::Dashboard::JSON qw(json_decode json_encode);

@@ -1,3 +1,13 @@
+6.49  2026-12-10
+
+  - The macOS menu bar item now shows the collector state
+    counts as symbols: a face for the leading state, then
+    the non-zero counts as a green, red or orange circle
+    or the pause symbol. Menu entries follow the d2 ps1
+    rendering for each collector live, including templated
+    icons, and membership follows the configuration and
+    the collector lifecycle as they change.
+
 6.48  2026-12-10
 
   - Fixed the status JSON encoding: boolean and blessed

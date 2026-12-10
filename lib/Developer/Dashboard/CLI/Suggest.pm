@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::Suggest;
 use strict;
 use warnings;
 
-our $VERSION = '6.48';
+our $VERSION = '6.49';
 
 use File::Basename qw(basename);
 use File::Spec;
