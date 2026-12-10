@@ -52,7 +52,10 @@ my $NEXT_SERVER_ID = 0;
 #        idle_seconds (how long an identity may sit with no listener
 #        before its producer is terminated; 30 when omitted, which is
 #        the production window - the constructor argument is the
-#        configuration seam the tests use).
+#        configuration seam the tests use) and optional
+#        handshake_seconds (how long a connection may take to
+#        complete its handshake before the server closes it; 30
+#        when omitted, the same production window).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -60,11 +63,15 @@ sub new {
     my $idle  = defined $args{idle_seconds} ? $args{idle_seconds} : 30;
     die "idle_seconds must be a non-negative number\n"
       if $idle !~ /\A\d+(?:\.\d+)?\z/;
+    my $handshake = defined $args{handshake_seconds} ? $args{handshake_seconds} : 30;
+    die "handshake_seconds must be a non-negative number\n"
+      if $handshake !~ /\A\d+(?:\.\d+)?\z/;
     my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
     my $self = bless {
         id           => $id,
         paths        => $paths,
         idle_seconds => $idle + 0,
+        handshake_seconds => $handshake + 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -120,6 +127,7 @@ sub start {
         wide_open    => $host eq '0.0.0.0' ? 1 : 0,
         windows      => is_windows() ? 1 : 0,
         idle_seconds => $self->{idle_seconds},
+        handshake_seconds => $self->{handshake_seconds},
         listener_fd  => fileno($listener),
         chan_registry => $self->{chan_registry},
         ctx_run       => $self->{ctx_run},
@@ -513,18 +521,51 @@ sub _cmd_identity {
 # ---------------------------------------------------------------------
 
 # _serve($cfg)
-# The go() callback: runs the serving loop until the run context is
-# cancelled, then releases everything and marks the waitgroup done,
-# whatever happened inside. A serving-loop failure is surfaced as
-# a warning naming the error, never swallowed silently.
+# The go() callback and the serving routine's supervisor: runs the
+# serving loop until the run context is cancelled. If the loop ever
+# exits for any other reason - a failure that escaped the loop's own
+# slice containment, or the force-exit seam - the supervisor starts
+# it again after a short pause, so serving resumes without a web
+# service restart; a loop that exits at once (the seam held) is
+# retried at the same pace until the cause clears. A serving-loop
+# failure is surfaced as a warning naming the error, never
+# swallowed silently. The waitgroup is marked done only when the
+# context is cancelled, which is what stop() waits on.
 # Input: configuration hash reference from start().
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
-    my $finished = eval { _serve_loop($cfg); 1 };
-    warn "websocket serving loop failed: $@" if !$finished;
+    while (1) {
+        my $finished = eval { _serve_loop($cfg); 1 };
+        if ( !$finished ) {
+            my $err = $@ || 'unknown error';
+            warn "websocket serving loop failed: $err";
+        }
+        last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+        Time::HiRes::sleep(0.25);
+    }
     waitgroup( done => $cfg->{wg} );
     return;
+}
+
+# _guard($step, $code)
+# Runs one slice step of the serving loop contained: an error the
+# step throws is logged with the step's name and the loop carries
+# on with the next step, so ordinary client activity that makes
+# any one step throw (a session lookup, a producer dereference, a
+# status row build, a collector tick read) cannot end serving.
+# The error is surfaced in the log, never swallowed.
+# Input: step name and the code reference to run.
+# Output: true when the step ran clean, false when it threw.
+sub _guard {
+    my ( $step, $code ) = @_;
+    my $ok = eval { $code->(); 1 };
+    if ( !$ok ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        warn "websocket serving: $step step failed and was contained: $error\n";
+    }
+    return $ok;
 }
 
 # _serve_loop($cfg)
@@ -587,32 +628,41 @@ sub _serve_loop {
         started_at  => time(),
     };
 
+    # The force-exit seam (item 100): while this file exists in the
+    # sessions root the loop leaves at the next slice boundary, and
+    # the supervisor's restart leaves again, so serving is held
+    # down until the file is removed. It is the test contract for
+    # the supervision behaviour, and an operator's brake besides.
+    my $force_exit = File::Spec->catfile( $paths->sessions_root, 'ws-force-exit' );
+
     while (1) {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+        last if -e $force_exit;
 
         my ( $readers, $writers ) = _select_sets($state);
         my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
         for my $sock ( @{ $ready_r || [] } ) {
             if ( $sock == $listener ) {
-                _accept_clients( $cfg, $state );
+                _guard( 'accept', sub { _accept_clients( $cfg, $state ) } );
             }
             else {
-                _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
+                _guard( 'read', sub { _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher ) } );
             }
         }
         for my $sock ( @{ $ready_w || [] } ) {
             my $fd = fileno $sock;
             next if !defined $fd;
             my $client = $state->{clients}{$fd} or next;
-            _flush_client( $state, $client );
+            _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
-        _flush_pending($state);
-        _tick_producers( $cfg, $state, $collectors );
-        _reap_idle( $cfg, $state );
-        _tick_liveness($state);
+        _guard( 'flush pending', sub { _flush_pending($state) } );
+        _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
+        _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
+        _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
+        _guard( 'liveness',      sub { _tick_liveness($state) } );
         if ( $state->{dirty} ) {
-            _publish_registry( $cfg, $state );
-            $state->{dirty} = 0;
+            my $published = _guard( 'registry publish', sub { _publish_registry( $cfg, $state ) } );
+            $state->{dirty} = 0 if $published;
         }
     }
 
@@ -663,6 +713,7 @@ sub _accept_clients {
             sock        => $sock,
             fd          => $fd,
             phase       => 'handshake',
+            accepted_at => time(),
             in          => '',
             out         => '',
             cookie      => undef,
@@ -2182,6 +2233,33 @@ sub _collector_running {
     return 0;
 }
 
+# _reap_handshakes($cfg, $state)
+# The handshake bound: a connection that has not completed its
+# handshake within handshake_seconds of being accepted is closed,
+# so a client that connects and stalls (or sends nothing) cannot
+# hold a slot for the life of the routine. Completed handshakes
+# leave the phase and are never reaped here.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _reap_handshakes {
+    my ( $cfg, $state ) = @_;
+    my $bound = $cfg->{handshake_seconds};
+    return if !defined $bound;
+    my $now = time();
+    # Collect first, drop after: _drop_client deletes from the
+    # clients hash, and deleting while iterating its values can
+    # silently skip entries, which would let a stalled connection
+    # escape this reap pass.
+    my @stalled;
+    for my $client ( values %{ $state->{clients} } ) {
+        next if $client->{phase} ne 'handshake';
+        next if $now - $client->{accepted_at} < $bound;
+        push @stalled, $client;
+    }
+    _drop_client( $cfg, $state, $_ ) for @stalled;
+    return;
+}
+
 # _reap_idle($cfg, $state)
 # The idle rule: an identity with no listener for longer than the
 # idle window is terminated and freed. A collector producer simply
@@ -2379,8 +2457,9 @@ tools that need a server bound to a fixture home's web settings.
 =head1 HOW TO USE
 
   my $server = Developer::Dashboard::WebSocket->new(
-      paths        => $paths,
-      idle_seconds => 30,    # optional; 30 is the production default
+      paths             => $paths,
+      idle_seconds      => 30,    # optional; 30 is the production default
+      handshake_seconds => 30,    # optional; 30 is the production default
   );
   $server->start;            # binds web_settings' websocket_port
   my $port  = $server->port;
@@ -2389,10 +2468,10 @@ tools that need a server bound to a fixture home's web settings.
   $server->stop;             # releases the listener
 
 Construction requires the paths registry and dies without it;
-idle_seconds is optional and must be a non-negative number. start
-binds the listener before anything is served, and a bind failure
-dies there, synchronously, rather than leaving a half-started
-server behind.
+idle_seconds and handshake_seconds are optional and must each be
+a non-negative number. start binds the listener before anything
+is served, and a bind failure dies there, synchronously, rather
+than leaving a half-started server behind.
 
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
@@ -2413,9 +2492,11 @@ layer.
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled
 fragmented message is capped in total at the 4 MB single-frame
-payload cap, and at most 64 clients are held open at once - in
-each case the excess is dropped on the usual drop path, and a
-client inside every bound is unaffected.
+payload cap, at most 64 clients are held open at once, and a
+connection that has not completed its handshake within 30
+seconds of being accepted is dropped - in each case the excess
+is dropped on the usual drop path, and a client inside every
+bound is unaffected.
 
 The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as

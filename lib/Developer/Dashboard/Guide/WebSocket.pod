@@ -21,7 +21,9 @@ server's pages, built into the product: core sockets for
 transport, the RFC 6455 handshake and framing in
 L<Developer::Dashboard::WebSocket>, and the GoRoutine family for
 all concurrency. There is nothing extra to install and no
-separate service to run.
+separate service to run. A connection that has not completed
+its handshake within 30 seconds of being accepted is dropped,
+so a stuck client cannot hold the listener open.
 
 =head1 Configuring It
 
@@ -54,6 +56,15 @@ service starts the stream server on its port; stopping the web
 releases the listener; a restart is a stop and a start, so the
 listener is released and rebound with the web's. There is no
 separate start or stop for it.
+
+Inside that lifecycle, serving looks after itself. An error
+thrown while the server is accepting, reading, writing or
+ticking a producer is logged with the step that failed, and
+serving carries on with the next step, so ordinary client
+activity cannot end serving. If the serving routine ever exits
+for any reason other than the web stopping, it is started
+again after a short pause: serving resumes on its own, without
+a web service restart.
 
 =head1 Subscribing
 
