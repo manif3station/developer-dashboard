@@ -1,3 +1,11 @@
+6.48  2026-12-10
+
+  - Fixed the status JSON encoding: boolean and blessed
+    values in a collector status payload no longer kill
+    the encode. Values are normalized at the status
+    boundary, an encoder failure is located, and the
+    encode is retried in the flipped process.
+
 6.47  2026-12-09
 
   - Correct the security contact address in the shipped

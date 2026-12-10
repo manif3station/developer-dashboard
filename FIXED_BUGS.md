@@ -1,5 +1,13 @@
 # Fixed Bugs
 
+## 6.48
+
+- A collector status payload carrying a boolean or
+  blessed value killed the JSON encode, so the status
+  could not be served. Values are now normalized at
+  the status boundary, encoder failures are located,
+  and the encode is retried in the flipped process.
+
 ## 6.47
 
 - The security policy named a contact address that did not
