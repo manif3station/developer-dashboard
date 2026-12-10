@@ -33,6 +33,12 @@ use warnings;
 # ws:cmd@wsroute.bbb on one socket; phase 1 tallies each
 # handler's frames by producer, phase 2 (no session) tallies
 # each handler's refusals and the identity each one names.
+# Phase 2 is presented from a non-loopback peer on a wide
+# bind (the item 96 re-pin): since the loopback session
+# ruling a loopback peer is exempt from the session gate, so
+# only a non-loopback presentation can draw the refusal; the
+# phase skips by name where the environment cannot present
+# one.
 #
 # EXPECTED STATE: Red at the item 85 head: phase 1 handlers
 # each receive both producers' lines, and phase 2 handlers
@@ -42,6 +48,7 @@ use warnings;
 
 use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
+use IO::Socket::INET;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -65,7 +72,43 @@ use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 use Developer::Dashboard::WebSocket;
 
+$SIG{PIPE} = 'IGNORE';
+
 my $JSON = JSON::PP->new->allow_nonref;
+
+# The machine's non-loopback interface address, when one can
+# be derived and a throwaway connection to it completes (the
+# t/1077 mechanism): phase 2's presentation address.
+sub lan_ip {
+    my $s = IO::Socket::INET->new(
+        PeerAddr => '192.0.2.1', PeerPort => 9, Proto => 'udp' );
+    return undef if !$s;
+    my $ip = $s->sockhost;
+    return undef if !$ip || $ip eq '127.0.0.1' || $ip eq '0.0.0.0';
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0', LocalPort => 0,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    );
+    return undef if !$listener;
+    my $port = $listener->sockport;
+    require Developer::Dashboard::GoRoutine;
+    my $probe = "use IO::Socket::INET (); my \$c = IO::Socket::INET->new( PeerAddr => '$ip', PeerPort => $port, Proto => 'tcp', Timeout => 3 ); exit( \$c ? 0 : 1 );";
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', $probe ], {} );
+    my $deadline = time() + 8;
+    my $exited;
+    while ( time() < $deadline ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) { $exited = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    if ( !$exited ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        close $listener;
+        return undef;
+    }
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    close $listener;
+    return ( defined $status && $status == 0 ) ? $ip : undef;
+}
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
@@ -154,12 +197,49 @@ SKIP: {
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
     $server->start;
+
+    # Phase 2's presentation (the item 96 re-pin): since the
+    # loopback session ruling, a sessionless command
+    # subscription is refused only for a non-loopback peer, so
+    # the driver's refusal phase runs against a wide-bind
+    # server through the machine's non-loopback interface
+    # address, its handshake Host header naming the loopback
+    # alias as a local page would send it - the peer the gate
+    # decides on is the kernel-presented address, never the
+    # header. The presentation is probed before the driver
+    # runs: a handshake to the wide server at that address
+    # whose subscription draws any frame proves the exchange
+    # can be carried here; where it cannot, phase 2's two
+    # assertions skip by name below.
+    my $LAN = lan_ip();
+    my $wide_port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '0.0.0.0', websocket_port => $wide_port } );
+    my $wide = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+    my $wide_started = $wide && eval { $wide->start; 1 };
+    my $presented = 0;
+    if ( $LAN && $wide_started ) {
+        my ( $probe_sock, undef ) = Local::WebSocketProbe::ws_handshake(
+            $wide_port, host => $LAN, host_header => "127.0.0.1:$wide_port" );
+        if ($probe_sock) {
+            eval { Local::WebSocketProbe::ws_send_text( $probe_sock, 'ws:cmd@wsroute.aaa' ) };
+            my ( undef, $frame ) =
+              eval { Local::WebSocketProbe::ws_recv_frame( $probe_sock, 5 ) };
+            $presented = 1 if defined $frame;
+            close $probe_sock;
+        }
+    }
+    my @phase2_args = $presented
+      ? ( "ws://$LAN:$wide_port/ws", "127.0.0.1:$wide_port" )
+      : ();
+
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-routing-driver.js' );
     my $libfile = File::Spec->catfile( $dir, 'websocket.js' );
     my ($out) = capture {
-        system( 'timeout', '90', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie );
+        system( 'timeout', '90', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie, @phase2_args );
     };
     $server->stop;
+    eval { $wide->stop } if $wide_started;
 
     my %obs;
     for my $line ( split /\n/, $out // '' ) {
@@ -175,10 +255,16 @@ SKIP: {
     ok( ( $p1b->{other} // 99 ) == 0, 'routing: the bbb handler receives none of the aaa producer lines' );
     my $p2a = $obs{phase2A} || {};
     my $p2b = $obs{phase2B} || {};
-    ok( ( $p2a->{refusals} // 0 ) == 1 && ( $p2a->{named} && $p2a->{named}[0] eq 'ws:cmd@wsroute.aaa' ),
-        'refusal routing: the aaa handler receives only the refusal answering aaa, naming it' );
-    ok( ( $p2b->{refusals} // 0 ) == 1 && ( $p2b->{named} && $p2b->{named}[0] eq 'ws:cmd@wsroute.bbb' ),
-        'refusal routing: the bbb handler receives only the refusal answering bbb, naming it' );
+    my $p2presented = $presented
+      && $obs{phase2Present} && $obs{phase2Present}{presented};
+  SKIP: {
+        skip 'a non-loopback peer could not be presented in this environment', 2
+          if !$p2presented;
+        ok( ( $p2a->{refusals} // 0 ) == 1 && ( $p2a->{named} && $p2a->{named}[0] eq 'ws:cmd@wsroute.aaa' ),
+            'refusal routing: the aaa handler receives only the refusal answering aaa, naming it' );
+        ok( ( $p2b->{refusals} // 0 ) == 1 && ( $p2b->{named} && $p2b->{named}[0] eq 'ws:cmd@wsroute.bbb' ),
+            'refusal routing: the bbb handler receives only the refusal answering bbb, naming it' );
+    }
     my $mix = $obs{phase1Mix} || {};
     ok( ( $mix->{colSnaps} // 0 ) >= 1, 'mixed kinds: the collectors handler receives the snapshot payload' );
     ok( ( $mix->{colLeaks} // 99 ) == 0, 'mixed kinds: the collectors handler receives no command lines' );
@@ -205,7 +291,11 @@ websocket-js-frame-routing - item 87 acceptance pins, client half
 Pin per-identity routing in the served bridge: two command
 subscriptions on one socket each receive only their own
 producer's frames, unwrapped, and a refusal reaches only
-the handlers of the identity it answers.
+the handlers of the identity it answers. The refusal phase
+is presented from a non-loopback peer on a wide bind (the
+item 96 re-pin): since the loopback session ruling a
+loopback peer is exempt from the session gate, so only a
+non-loopback presentation can draw the refusal.
 
 =head1 WHY IT EXISTS
 

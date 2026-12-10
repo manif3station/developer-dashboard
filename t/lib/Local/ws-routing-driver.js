@@ -8,9 +8,15 @@
 // lines, the other producer's lines, anything else. Phase 2: a
 // fresh library load with NO session cookie; both command
 // subscriptions are refused, and each handler's refusals are
-// tallied with the identity each refusal names, if any.
+// tallied with the identity each refusal names, if any. Since
+// the loopback session ruling, a loopback peer is exempt from
+// the gate, so phase 2 runs against a second URL - the wide
+// bind's non-loopback address - when the test passes one
+// (argv[5], with the handshake Host header override in
+// argv[6]); with no second URL it reports presented 0 and the
+// test skips the phase by name.
 //
-// Usage: node ws-routing-driver.js <ws-url> <library-file> <cookie>
+// Usage: node ws-routing-driver.js <ws-url> <library-file> <cookie> [phase2-url] [phase2-host-header]
 // Output: lines of "OBS <phase> <json>".
 
 'use strict';
@@ -20,6 +26,9 @@ const fs = require('fs');
 
 const [, , url, libFile] = process.argv;
 let currentCookie = process.argv[4] || '';
+const phase2Url = process.argv[5] || '';
+const phase2HostHeader = process.argv[6] || '';
+let currentHostHeader = '';
 const source = fs.readFileSync(libFile, 'utf8');
 
 function obs(name, value) { process.stdout.write('OBS ' + name + ' ' + JSON.stringify(value) + '\n'); }
@@ -38,7 +47,7 @@ class CookieWebSocket {
     this._sock = net.connect(Number(m[2]), m[1], () => {
       const lines = [
         'GET ' + m[3] + ' HTTP/1.1',
-        'Host: ' + m[1] + ':' + m[2],
+        'Host: ' + (currentHostHeader || (m[1] + ':' + m[2])),
         'Upgrade: websocket',
         'Connection: Upgrade',
         'Sec-WebSocket-Key: ' + key,
@@ -177,18 +186,34 @@ function tallyRefusals(lines) {
   await sleep(300);
 
   // Phase 2: no session - both subscriptions refused; a refusal
-  // belongs to the subscription it answers.
+  // belongs to the subscription it answers. The connection goes
+  // to the wide bind's non-loopback address (phase2Url), so the
+  // peer the gate decides on is not loopback; the handshake's
+  // Host header names the loopback alias, as a local page would
+  // send it. With no phase2Url the phase cannot be presented
+  // and reports presented 0.
   currentCookie = '';
-  const lib2 = loadLibrary();
-  const a2 = [], b2 = [];
-  lib2.connect({ url });
-  lib2.subscribe(AAA, recorder(a2));
-  lib2.subscribe(BBB, recorder(b2));
-  await sleep(4000);
-  obs('phase2A', tallyRefusals(a2));
-  obs('phase2B', tallyRefusals(b2));
-  lib2.close();
-  await sleep(300);
+  if (!phase2Url) {
+    obs('phase2Present', { presented: 0 });
+    obs('phase2A', { refusals: 0, named: [] });
+    obs('phase2B', { refusals: 0, named: [] });
+  } else {
+    currentHostHeader = phase2HostHeader;
+    const lib2 = loadLibrary();
+    const a2 = [], b2 = [];
+    let opened = 0;
+    lib2.onstate((st) => { if (st === 'open' || st === 'reconnected') opened = 1; });
+    lib2.connect({ url: phase2Url });
+    lib2.subscribe(AAA, recorder(a2));
+    lib2.subscribe(BBB, recorder(b2));
+    await sleep(4000);
+    obs('phase2Present', { presented: opened });
+    obs('phase2A', tallyRefusals(a2));
+    obs('phase2B', tallyRefusals(b2));
+    lib2.close();
+    currentHostHeader = '';
+    await sleep(300);
+  }
 
   // Phase 3: an attributed refusal marks its subscription
   // not-live - after an unexpected socket drop and the
