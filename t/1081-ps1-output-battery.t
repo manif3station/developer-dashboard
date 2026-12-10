@@ -1,0 +1,351 @@
+use strict;
+use warnings;
+use utf8;
+
+# Item 98 battery: d2 ps1 moves underneath to C with XS, and its visible
+# behaviour must not change at all. This file pins today's behaviour byte
+# for byte: fixed fixture states are built through the product's own
+# writers, the staged helper is run as a subprocess exactly as the shell
+# runs it, and its output is compared against the recorded bytes for
+# every mode. The one field no run can freeze is the wall-clock
+# timestamp the prompt prints; it is normalised to a TIMESTAMP slot on
+# both sides and every other byte must match exactly. The battery is
+# implementation-agnostic - it drives the helper from outside - so it
+# runs unchanged against the Perl path today, the C path when it lands,
+# and the fallback path with the XS piece unloadable.
+
+use Test::More;
+use Capture::Tiny qw(capture);
+use File::Spec;
+use File::Path qw(make_path);
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Local::WebSocketProbe;
+
+my $REPO   = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+my $HELPER = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
+my $TS     = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
+
+sub _normalise {
+    my ($out) = @_;
+    $out = defined $out ? $out : '';
+    utf8::decode($out) if !utf8::is_utf8($out);
+    $out =~ s/$TS/TIMESTAMP/g;
+    return $out;
+}
+
+sub _run_ps1 {
+    my ( $home, %opts ) = @_;
+    my @args = @{ $opts{args} || [] };
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    my ( $out, $err, $exit );
+    {
+        local $ENV{HOME} = $home;
+        local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+        local $ENV{PERL5LIB} = join ':',
+          File::Spec->catdir( $REPO, 'blib', 'lib' ),
+          File::Spec->catdir( $REPO, 'blib', 'arch' ),
+          File::Spec->catdir( $REPO, 'lib' ),
+          ( $ENV{PERL5LIB} || '' );
+        _run_capture( \@args, $cwd, \$out, \$err, \$exit );
+    }
+    return ( $out, $err, $exit );
+}
+
+sub _run_capture {
+    my ( $args, $cwd, $out_r, $err_r, $exit_r ) = @_;
+    my ( $o, $e ) = capture {
+        my $rc = system( $^X, $HELPER, '--cwd', $cwd, @{$args} );
+        ${$exit_r} = $rc >> 8;
+    };
+    ${$out_r}  = $o;
+    ${$err_r}  = $e;
+    return;
+}
+
+# Builds a fixture home through d2 init, with the paths constructed the
+# way the helper itself constructs them, so fixture state lands in the
+# root the helper subprocess reads.
+sub _fixture_home {
+    my (%opts) = @_;
+    my $home = Local::WebSocketProbe::make_home();
+    make_path( File::Spec->catdir( $home, 'work' ) );
+    my @roots = grep { -d } map { "$home/$_" } qw(projects src work);
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::Config;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home            => $home,
+        cwd             => File::Spec->catdir( $home, 'work' ),
+        workspace_roots => \@roots,
+        project_roots   => \@roots,
+    );
+    my $config = Developer::Dashboard::Config->for_path_config($paths);
+    if ( $opts{jobs} ) {
+        my $global = $config->load_global;
+        $global->{collectors} = $opts{jobs};
+        $config->save_global($global);
+    }
+    return ( $home, $paths, $config );
+}
+
+sub _jobs {
+    return [
+        map {
+            +{
+                name      => $_,
+                command   => 'true',
+                cwd       => 'home',
+                interval  => 60,
+                indicator => { name => $_, icon => uc( substr( $_, 0, 1 ) ), priority => 1 },
+            }
+        } qw(alpha beta gamma delta epsilon)
+    ];
+}
+
+sub _set_indicator_fields {
+    my ( $paths, $name, %fields ) = @_;
+    require Developer::Dashboard::JSON;
+    for my $root ( $paths->indicators_roots ) {
+        my $file = File::Spec->catfile( $root, $name, 'status.json' );
+        next if !-f $file;
+        open my $fh, '<', $file or die $!;
+        local $/;
+        my $rec = Developer::Dashboard::JSON::json_decode(<$fh>);
+        close $fh;
+        $rec->{$_} = $fields{$_} for keys %fields;
+        open my $out, '>', $file or die $!;
+        print {$out} Developer::Dashboard::JSON::json_encode($rec);
+        close $out;
+        return $file;
+    }
+    die "no indicator record file for $name";
+}
+
+sub _set_collector_fields {
+    my ( $paths, $name, %fields ) = @_;
+    require Developer::Dashboard::JSON;
+    my $file = File::Spec->catfile( $paths->collector_dir($name), 'status.json' );
+    open my $fh, '<', $file or die $!;
+    local $/;
+    my $rec = Developer::Dashboard::JSON::json_decode(<$fh>);
+    close $fh;
+    $rec->{$_} = $fields{$_} for keys %fields;
+    open my $out, '>', $file or die $!;
+    print {$out} Developer::Dashboard::JSON::json_encode($rec);
+    close $out;
+    return $file;
+}
+
+# The full state: alpha ran clean, beta ran and failed, gamma has never
+# run, delta is running now, epsilon ran clean and was then stopped by
+# the user, so it leaves the prompt line entirely.
+sub _full_home {
+    my (%opts) = @_;
+    my ( $home, $paths, $config ) = _fixture_home( jobs => _jobs() );
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    $collector->mark_run_started( 'alpha', { last_started_at => '2026-01-01T00:00:00' } );
+    $collector->mark_run_finished( 'alpha', exit_code => 0 );
+    $collector->mark_run_started( 'beta', { last_started_at => '2026-01-01T00:00:00' } );
+    $collector->mark_run_finished( 'beta', exit_code => 1 );
+    $collector->mark_run_started( 'delta', { last_started_at => '2026-01-01T00:00:00' } );
+    $collector->mark_run_started( 'epsilon', { last_started_at => '2026-01-01T00:00:00' } );
+    $collector->mark_run_finished( 'epsilon', exit_code => 0 );
+    $collector->record_stopped('epsilon');
+    # The stop and the finish can land in the same second; the stop only
+    # reads as a stop when it is later than every completion, so the
+    # completion is set back to a fixed earlier time.
+    _set_collector_fields(
+        $paths, 'epsilon',
+        last_completed_at => '2026-01-01T00:00:01',
+        last_run          => '2026-01-01T00:00:01',
+        last_success_at   => '2026-01-01T00:00:01',
+    );
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    _set_indicator_fields( $paths, 'alpha',   status => 'ok' );
+    _set_indicator_fields( $paths, 'beta',    status => 'error' );
+    _set_indicator_fields( $paths, 'delta',   status => 'running' );
+    _set_indicator_fields( $paths, 'epsilon', status => 'ok' );
+    if ( $opts{stale_alpha} ) {
+        my $rec_file = _set_indicator_fields( $paths, 'alpha', status => 'ok' );
+        require Developer::Dashboard::JSON;
+        open my $fh, '<', $rec_file or die $!;
+        local $/;
+        my $rec = Developer::Dashboard::JSON::json_decode(<$fh>);
+        close $fh;
+        _set_indicator_fields( $paths, 'alpha', updated_at => $rec->{updated_at} - 86400 );
+    }
+    return ( $home, $paths, $config );
+}
+
+sub _expect {
+    my ( $home, $label, $args, $expected ) = @_;
+    my ( $out, $err, $exit ) = _run_ps1( $home, args => $args );
+    is( $exit, 0, "$label: exit 0" );
+    is( _normalise($out), $expected, "$label: output matches the recorded bytes" );
+    return;
+}
+
+subtest 'full state: every mode renders the recorded bytes' => sub {
+    my ($home) = _full_home();
+    _expect( $home, 'compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work]\n> " );
+    _expect( $home, 'extended', ['--mode', 'extended'],
+        "(TIMESTAMP) \x{2705}Aalpha \x{1F6A8}Bbeta \x{1F6A8}Ggamma \x{2705}Ddelta [~/work]\n> " );
+    _expect( $home, 'tmux-status', ['--mode', 'tmux-status'],
+        "\x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D \x{1F552}TIMESTAMP" );
+    _expect( $home, 'tmux-status-top', ['--mode', 'tmux-status-top'],
+        "\x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D \x{1F552}TIMESTAMP" );
+    _expect( $home, 'tmux-status-bottom', ['--mode', 'tmux-status-bottom'], '' );
+    _expect( $home, 'compact --color', ['--mode', 'compact', '--color'],
+        "(TIMESTAMP) \e[32m\x{2705}A\e[0m \e[31m\x{1F6A8}B\e[0m \e[31m\x{1F6A8}G\e[0m \e[36m\x{2705}D\e[0m [~/work]\n> " );
+    _expect( $home, 'compact --no-indicators', ['--mode', 'compact', '--no-indicators'],
+        "(TIMESTAMP) [~/work]\n> " );
+    _expect( $home, 'compact --jobs 2', ['--mode', 'compact', '--jobs', '2'],
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work] (2 jobs)\n> " );
+};
+
+subtest 'stale state: colour marks the stale indicator yellow' => sub {
+    my ($home) = _full_home( stale_alpha => 1 );
+    _expect( $home, 'stale compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work]\n> " );
+    _expect( $home, 'stale compact --color', ['--mode', 'compact', '--color'],
+        "(TIMESTAMP) \e[33m\x{2705}A\e[0m \e[31m\x{1F6A8}B\e[0m \e[31m\x{1F6A8}G\e[0m \e[36m\x{2705}D\e[0m [~/work]\n> " );
+};
+
+subtest 'empty config: no collectors, no records' => sub {
+    my ($home) = _fixture_home();
+    _expect( $home, 'empty compact', ['--mode', 'compact'], "(TIMESTAMP) [~/work]\n> " );
+    _expect( $home, 'empty extended', ['--mode', 'extended'], "(TIMESTAMP) [~/work]\n> " );
+    _expect( $home, 'empty tmux-status', ['--mode', 'tmux-status'], "\x{1F552}TIMESTAMP" );
+    _expect( $home, 'empty tmux-status-bottom', ['--mode', 'tmux-status-bottom'], '' );
+};
+
+subtest 'missing state: the first run syncs, the second run writes nothing' => sub {
+    my ( $home, $paths ) = _fixture_home( jobs => _jobs() );
+    my @roots = $paths->indicators_roots;
+    my @before = grep { -f } map { File::Spec->catfile( $_, 'alpha', 'status.json' ) } @roots;
+    is( scalar @before, 0, 'missing: no indicator records before the first run' );
+    _expect( $home, 'missing first run compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{1F6A8}A \x{1F6A8}B \x{1F6A8}G \x{1F6A8}D \x{1F6A8}E [~/work]\n> " );
+    my %bytes;
+    for my $name (qw(alpha beta gamma delta epsilon)) {
+        my ($file) = grep { -f } map { File::Spec->catfile( $_, $name, 'status.json' ) } @roots;
+        ok( $file, "missing: the sync wrote the $name record" );
+        open my $fh, '<', $file or die $!;
+        local $/;
+        $bytes{$name} = <$fh>;
+        close $fh;
+    }
+    _expect( $home, 'missing second run compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{1F6A8}A \x{1F6A8}B \x{1F6A8}G \x{1F6A8}D \x{1F6A8}E [~/work]\n> " );
+    for my $name (qw(alpha beta gamma delta epsilon)) {
+        my ($file) = grep { -f } map { File::Spec->catfile( $_, $name, 'status.json' ) } @roots;
+        open my $fh, '<', $file or die $!;
+        local $/;
+        my $now = <$fh>;
+        close $fh;
+        is( $now, $bytes{$name}, "missing: the second run left the $name record byte-identical" );
+    }
+};
+
+subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
+    my ($home) = _fixture_home();
+    my $bin = File::Spec->catdir( $home, 'fakebin' );
+    make_path($bin);
+    my $log = File::Spec->catfile( $home, 'tmux-calls.log' );
+    my $fake = File::Spec->catfile( $bin, 'tmux' );
+    open my $fh, '>', $fake or die $!;
+    print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> \"$log\"\nif [ \"\$1\" = \"show-environment\" ]; then printf 'TICKET_REF=ABC-123\\n'; fi\n";
+    close $fh;
+    chmod 0755, $fake or die $!;
+    {
+        local $ENV{PATH} = "$bin:$ENV{PATH}";
+        local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
+        delete local $ENV{TICKET_REF};
+        my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+        is( $exit, 0, 'tmux priming: exit 0' );
+        is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:ABC-123 [~/work]\n> ",
+            'tmux priming: the ticket from tmux is rendered' );
+        ok( -f $log, 'tmux priming: the fake tmux was consulted' );
+    }
+    unlink $log;
+    {
+        local $ENV{PATH} = "$bin:$ENV{PATH}";
+        local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
+        local $ENV{TICKET_REF} = 'XYZ-9';
+        my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+        is( $exit, 0, 'tmux preset: exit 0' );
+        is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:XYZ-9 [~/work]\n> ",
+            'tmux preset: the exported ticket is rendered' );
+        ok( !-f $log, 'tmux preset: tmux was not consulted when the ticket is already set' );
+    }
+};
+
+done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+t/1081-ps1-output-battery.t - the recorded output battery for the d2 ps1 helper
+
+=head1 PURPOSE
+
+Pins the exact output of the ps1 prompt helper across fixed fixture
+states and every render mode, so the item 98 move of the ps1 underneath
+to C with XS can be verified byte for byte against today's behaviour.
+
+=head1 WHY IT EXISTS
+
+Item 98 changes the whole implementation underneath d2 ps1 for speed
+while promising the visible behaviour does not change at all. A promise
+like that is only checkable against a recorded battery: fixed states,
+every mode, exact bytes. This file is that battery, plus the two side
+behaviours a rewrite could lose silently - the collector sync write at
+prompt time and the tmux TICKET_REF priming.
+
+=head1 WHEN TO USE
+
+Run it whenever the ps1 helper, the prompt renderer, the indicator
+store, or the C underneath changes. It must pass unchanged against the
+current Perl implementation, against the C implementation, and against
+the fallback path taken when the XS piece cannot load.
+
+=head1 HOW TO USE
+
+Run it with prove in the usual way. It builds its fixture homes through
+d2 init in temporary directories, writes collector and indicator state
+through the product's own writers, and runs the staged helper as a
+subprocess with the fixture home. The prompt's wall-clock timestamp is
+normalised to a TIMESTAMP slot on both sides of each comparison; every
+other byte is compared exactly.
+
+=head1 WHAT USES IT
+
+The item 98 work: the tester's before-timing and behaviour pins, the
+developer's C implementation proof, and the merge proof set for the
+ps1 branch.
+
+=head1 EXAMPLES
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1081-ps1-output-battery.t
+
+=head1 EXPECTED STATE
+
+All subtests pass: the full state renders the recorded bytes in every
+mode with the user-stopped collector absent, the stale indicator takes
+the yellow colour wrap, the empty config renders the bare prompt, the
+missing state syncs on the first run and writes nothing on the second,
+and the tmux priming renders the ticket from tmux only when TICKET_REF
+is not already exported.
+
+=cut
