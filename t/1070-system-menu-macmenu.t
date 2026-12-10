@@ -246,7 +246,10 @@ for my $status (qw(missing running ok error)) {
 }
 
 # I3: build.status, which did not opt in, still appears in the
-# browser dashboard status and in d2 ps1, unchanged.
+# browser dashboard status and in d2 ps1, unchanged. The ps1 half is
+# read off macOS: on macOS an opted-in collector moves to the menu
+# and leaves ps1 (Michael's item 90 amendment, pinned in t/1073);
+# the dashboard half stands on every platform.
 my @header_items = $store->page_header_items;
 ok( ( grep { $_->{prog} eq 'build.status' } @header_items ), 'I3: build.status appears in the dashboard status items' );
 ok( ( grep { $_->{prog} eq 'tests.status' } @header_items ), 'I3: tests.status appears in the dashboard status items as today' );
@@ -254,7 +257,7 @@ ok( ( grep { $_->{prog} eq 'tests.status' } @header_items ), 'I3: tests.status a
 my $prompt = Developer::Dashboard::Prompt->new( indicators => $store, paths => $paths );
 my $ps1 = $prompt->render( jobs => 0, cwd => $home, mode => 'extended', color => 0 );
 like( $ps1, qr/build\.status/, 'I3: build.status appears in the d2 ps1 prompt' );
-like( $ps1, qr/tests\.status/, 'I3: tests.status appears in the d2 ps1 prompt as today' );
+like( $ps1, qr/tests\.status/, 'I3: tests.status appears in the d2 ps1 prompt as today, off macOS' );
 
 # I4: the collector with no indicator hash appears on neither
 # surface, as the store half above already showed for the menu.
