@@ -592,6 +592,117 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     }
 };
 
+subtest 'item 101: the Getopt emulation path parses the full option list' => sub {
+    my ( $home, $paths, $config ) = _fixture_home();
+    # The canonical spelling stays on the fast parser.
+    my ( $want_out, $want_err, $want_exit ) = _run_ps1( $home,
+        args => [ '--width', '80', '--no-indicators', '--jobs', '2' ] );
+    is( $want_exit, 0, 'emulation path: the canonical list exits 0' );
+    is( $want_err, '', 'emulation path: the canonical list is silent' );
+    # One abbreviated option makes the fast parser refuse the list,
+    # so the whole list is re-parsed by the Getopt emulation. The
+    # emulation must agree with the fast parser and with real
+    # Getopt::Long: a full spec name matches before any "no-"
+    # negation reading, and options after --no-indicators are
+    # still applied.
+    my ( $out, $err, $exit ) = _run_ps1( $home,
+        args => [ '--wid', '80', '--no-indicators', '--jobs', '2' ] );
+    is( $exit, 0, 'emulation path: the abbreviated list exits 0' );
+    is( $err, '', 'emulation path: no option warns as unknown' );
+    is( _normalise($out), _normalise($want_out),
+        'emulation path: the render is byte-identical to the canonical list' );
+    like( $out, qr/ \(2 jobs\)/,
+        'emulation path: the option after --no-indicators is applied' );
+};
+
+subtest 'item 101: the engine header keeps its Unix-only pieces behind the Windows guard' => sub {
+    my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
+    open my $fh, '<', $header or die "read Ps1Engine.h: $!";
+    local $/;
+    my $source = <$fh>;
+    close $fh;
+    # The guarded regions: an #ifndef _WIN32 (or the equivalent
+    # #if !defined form) through its #endif. Every Unix-only piece
+    # must live inside one, and none may stand outside the guards:
+    # the pwd.h include, the getpwuid fallback, the sys/wait.h
+    # include, and the tmux priming spawn body's process calls
+    # (pipe, fork, dup2, execlp, waitpid - none has a Windows form;
+    # on Windows the priming returns after its environment checks).
+    my @guarded = $source =~ /(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$/gms;
+    my $guarded = join "\n", @guarded;
+    like( $guarded, qr/#include <pwd\.h>/,
+        'windows guard: the pwd.h include is inside the guard' );
+    like( $guarded, qr/getpwuid/,
+        'windows guard: the getpwuid fallback is inside the guard' );
+    like( $guarded, qr/#include <sys\/wait\.h>/,
+        'windows guard: the sys/wait.h include is inside the guard' );
+    for my $call (qw(pipe fork dup2 execlp waitpid)) {
+        like( $guarded, qr/\b\Q$call\E\s*\(/,
+            "windows guard: the priming body's $call call is inside the guard" );
+    }
+    my $unguarded = $source;
+    $unguarded =~ s/(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$//gms;
+    unlike( $unguarded, qr/#include <pwd\.h>/,
+        'windows guard: no pwd.h include stands outside the guard' );
+    unlike( $unguarded, qr/getpwuid/,
+        'windows guard: no getpwuid call stands outside the guard' );
+    unlike( $unguarded, qr/#include <sys\/wait\.h>/,
+        'windows guard: no sys/wait.h include stands outside the guard' );
+    for my $call (qw(pipe fork dup2 execlp waitpid)) {
+        unlike( $unguarded, qr/\b\Q$call\E\s*\(/,
+            "windows guard: no $call call stands outside the guard" );
+    }
+
+    # The helper layer: each remaining platform difference lives
+    # in one ps1_* helper defined once near the top of the header,
+    # the engine's call sites go through the helpers, and the raw
+    # calls appear only inside the helper definitions (or, for
+    # the priming body's setenv, inside the Windows guard above).
+    # Worked on a comment-stripped copy: the helpers' own comment
+    # blocks name the raw calls they wrap.
+    my $nc = $source;
+    $nc =~ s{/\*.*?\*/}{}gs;
+    like( $nc, qr/#define ps1_open_mode\(path, flags, mode\) _open\(path, flags, mode\)/,
+        'windows layer: ps1_open_mode maps to _open on Windows' );
+    like( $nc, qr/#define ps1_open_mode\(path, flags, mode\) open\(path, flags, mode\)/,
+        'windows layer: ps1_open_mode stays the system open elsewhere' );
+    like( $nc, qr/struct ps1_dirent \{/,
+        'windows layer: the finder carries its own dirent struct' );
+    like( $nc, qr/static Ps1Dir \*ps1_opendir\(/,
+        'windows layer: the finder opens through ps1_opendir' );
+    like( $nc, qr/static struct ps1_dirent \*ps1_readdir\(/,
+        'windows layer: the finder reads through ps1_readdir' );
+    like( $nc, qr/static int ps1_closedir\(/,
+        'windows layer: the finder closes through ps1_closedir' );
+    like( $nc, qr/#define opendir ps1_opendir/,
+        'windows layer: opendir is retargeted to the finder' );
+    like( $nc, qr/#define readdir ps1_readdir/,
+        'windows layer: readdir is retargeted to the finder' );
+    like( $nc, qr/#define closedir ps1_closedir/,
+        'windows layer: closedir is retargeted to the finder' );
+    like( $nc, qr/static void ps1_localtime\(/,
+        'windows layer: ps1_localtime is defined' );
+    like( $nc, qr/static char \*ps1_realpath\(/,
+        'windows layer: ps1_realpath is defined' );
+    like( $nc, qr/static int ps1_setenv\(/,
+        'windows layer: ps1_setenv is defined' );
+    my $rest = $nc;
+    $rest =~ s/(?:#ifndef _WIN32|#if !defined\(_WIN32\)).*?^#endif[^\n]*$//gms;
+    $rest =~ s/static void ps1_localtime\(.*?^\}//gms;
+    $rest =~ s/static char \*ps1_realpath\(.*?^\}//gms;
+    $rest =~ s/static int ps1_setenv\(.*?^\}//gms;
+    unlike( $rest, qr/\blocaltime(?:_r)?\s*\(/,
+        'windows layer: no raw localtime call stands outside ps1_localtime' );
+    unlike( $rest, qr/\brealpath\s*\(/,
+        'windows layer: no raw realpath call stands outside ps1_realpath' );
+    unlike( $rest, qr/\bsetenv\s*\(/,
+        'windows layer: no raw setenv call stands outside ps1_setenv and the guards' );
+    for my $helper (qw(ps1_open_mode ps1_localtime ps1_realpath ps1_setenv)) {
+        like( $rest, qr/\b\Q$helper\E\s*\(/,
+            "windows layer: the engine calls through $helper" );
+    }
+};
+
 done_testing();
 
 __END__

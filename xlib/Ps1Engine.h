@@ -28,13 +28,117 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#ifndef _WIN32
 #include <pwd.h>
+#endif
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/file.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 
 extern char **environ;
+
+#ifdef _WIN32
+/* Directory iteration for the Windows build. The system dirent
+ * type is not visible inside the Windows XS unit, so the header
+ * carries its own narrow finder over the Win32 file search - the
+ * loops below only ever read the entry name. The macros retarget
+ * this header's own loop calls only; every system and Perl header
+ * is already included above them. */
+#include <windows.h>
+struct ps1_dirent {
+    char d_name[260];
+};
+typedef struct {
+    HANDLE           handle;
+    int              first;
+    WIN32_FIND_DATAA found;
+    struct ps1_dirent entry;
+} Ps1Dir;
+static Ps1Dir *ps1_opendir(const char *path) {
+    char pattern[4096];
+    size_t len = strlen(path);
+    if (len + 3 > sizeof pattern) return NULL;
+    memcpy(pattern, path, len);
+    memcpy(pattern + len, "\\*", 3);
+    Ps1Dir *dir = (Ps1Dir *)malloc(sizeof(Ps1Dir));
+    if (!dir) return NULL;
+    dir->handle = FindFirstFileA(pattern, &dir->found);
+    if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
+    dir->first = 1;
+    return dir;
+}
+static struct ps1_dirent *ps1_readdir(Ps1Dir *dir) {
+    if (!dir->first) {
+        if (!FindNextFileA(dir->handle, &dir->found)) return NULL;
+    }
+    dir->first = 0;
+    size_t len = strlen(dir->found.cFileName);
+    if (len >= sizeof dir->entry.d_name) len = sizeof dir->entry.d_name - 1;
+    memcpy(dir->entry.d_name, dir->found.cFileName, len);
+    dir->entry.d_name[len] = '\0';
+    return &dir->entry;
+}
+static int ps1_closedir(Ps1Dir *dir) {
+    if (dir->handle != INVALID_HANDLE_VALUE) FindClose(dir->handle);
+    free(dir);
+    return 0;
+}
+#define DIR Ps1Dir
+#define dirent ps1_dirent
+#define opendir ps1_opendir
+#define readdir ps1_readdir
+#define closedir ps1_closedir
+/* The three-argument open: in the Windows XS unit the open name is
+ * Perl's two-argument macro, so the mode-taking form goes to the
+ * CRT's _open there and stays the system open elsewhere. */
+#define ps1_open_mode(path, flags, mode) _open(path, flags, mode)
+#else
+#define ps1_open_mode(path, flags, mode) open(path, flags, mode)
+#endif
+
+/* ps1_localtime(when, out): localtime_r where it exists; the
+ * Windows unit does not declare it, so there the CRT localtime
+ * result is copied out instead. */
+static void ps1_localtime(time_t when, struct tm *out) {
+#ifdef _WIN32
+    struct tm *lt = localtime(&when);
+    if (lt) *out = *lt;
+    else memset(out, 0, sizeof *out);
+#else
+    localtime_r(&when, out);
+#endif
+}
+
+/* ps1_realpath(path, resolved, size): realpath where it exists.
+ * The Windows CRT has no realpath; its _fullpath resolves the
+ * same way except that it does not require the path to exist, so
+ * the existence check realpath implies is made explicitly. */
+static char *ps1_realpath(const char *path, char *resolved, size_t size) {
+#ifdef _WIN32
+    struct stat st;
+    if (!_fullpath(resolved, path, size)) return NULL;
+    if (stat(resolved, &st) != 0) return NULL;
+    return resolved;
+#else
+    (void)size;
+    return realpath(path, resolved);
+#endif
+}
+
+/* ps1_setenv(name, value, overwrite): setenv where it exists;
+ * the Windows CRT form is _putenv_s, with the no-overwrite case
+ * honoured by the getenv check first. */
+static int ps1_setenv(const char *name, const char *value, int overwrite) {
+#ifdef _WIN32
+    if (!overwrite && getenv(name)) return 0;
+    return _putenv_s(name, value) == 0 ? 0 : -1;
+#else
+    return setenv(name, value, overwrite);
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* Growable byte buffer                                                */
@@ -842,7 +946,7 @@ static char *spec_canonpath(const char *path) {
 static char *spec_abs_path(const char *path) {
     char resolved[4096];
     if (!path || !*path) return NULL;
-    if (!realpath(path, resolved)) return NULL;
+    if (!ps1_realpath(path, resolved, sizeof resolved)) return NULL;
     return xstrdup(resolved);
 }
 
@@ -1113,10 +1217,12 @@ static char *state_root_user(void) {
     if (!raw || !*raw) raw = getenv("LOGNAME");
     if (!raw || !*raw) raw = getenv("USERNAME");
     char *name = NULL;
+#ifndef _WIN32
     if (!raw || !*raw) {
         struct passwd *pw = getpwuid(geteuid());
         if (pw && pw->pw_name) name = xstrdup(pw->pw_name);
     }
+#endif
     if (!name) name = xstrdup(raw && *raw ? raw : "user");
     for (char *s = name; *s; s++) {
         unsigned char c = (unsigned char)*s;
@@ -2339,7 +2445,7 @@ static int cron_expression_matches_now(const char *expr) {
     if (f[4].values[7]) { f[4].values[0] = 1; f[4].values[7] = 0; }
     time_t now = time(NULL);
     struct tm tmv;
-    localtime_r(&now, &tmv);
+    ps1_localtime(now, &tmv);
     int ok = 1;
     if (!f[0].values[tmv.tm_min]) ok = 0;
     if (!f[1].values[tmv.tm_hour]) ok = 0;
@@ -2746,7 +2852,7 @@ static void set_indicator(Paths *p, const char *name, Val *data, char **preserve
     char *dir = indicator_dir(p, name);
     char *file = catfile2(dir, "status.json");
     char *lock = catfile2(dir, ".lock");
-    int lock_fd = open(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    int lock_fd = ps1_open_mode(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (lock_fd < 0) ps1_die_errno("open", lock);
     if (flock(lock_fd, LOCK_EX) != 0) ps1_die_errno("lock", lock);
 
@@ -3089,7 +3195,7 @@ static void remove_legacy_core_docker_indicator(Paths *p) {
         char *file = catfile2(dir, "status.json");
         if (fs_is_file(file)) {
             char *lock = catfile2(dir, ".lock");
-            int lock_fd = open(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            int lock_fd = ps1_open_mode(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
             if (lock_fd < 0) ps1_die_errno("open", lock);
             if (flock(lock_fd, LOCK_EX) != 0) ps1_die_errno("lock", lock);
             Val *indicator = read_indicator_file(file);
@@ -3114,7 +3220,7 @@ static void remove_legacy_core_docker_indicator(Paths *p) {
 static void prompt_timestamp(Buf *out) {
     time_t now = time(NULL);
     struct tm tmv;
-    localtime_r(&now, &tmv);
+    ps1_localtime(now, &tmv);
     char tmp[32];
     strftime(tmp, sizeof tmp, "%Y-%m-%d %H:%M:%S", &tmv);
     buf_puts(out, tmp);
@@ -3676,6 +3782,7 @@ static void prime_ticket_ref_env(void) {
     if (existing && *existing) return;
     const char *tmux = getenv("TMUX");
     if (!tmux || !*tmux) return;
+#ifndef _WIN32
     int pipefd[2];
     if (pipe(pipefd) != 0) return;
     pid_t pid = fork();
@@ -3708,6 +3815,7 @@ static void prime_ticket_ref_env(void) {
         }
     }
     buf_free(&out);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -3834,23 +3942,33 @@ static int getopt_long_parse(char **argv, int argc, Ps1Options *o) {
         const char *value = eq ? eq + 1 : NULL;
         int negate = 0;
         const char *match_base = namepart;
-        if (starts_with(namepart, "no-") || starts_with(namepart, "no_")) {
-            negate = 1;
-            match_base = namepart + 3;
-        }
-        /* find unique prefix matches (case-insensitive, like
-           Getopt::Long's default) */
+        /* The full name is matched first, exactly as Getopt::Long
+           matches a spec name: an option whose own name begins with
+           "no-" (no-indicators) is itself, not a negation. Only when
+           the full name matches nothing is the "no-" prefix read as
+           a negation of the name that follows it. */
         int matches[7];
         int n_matches = 0;
-        int exact = -1;
-        for (int k = 0; k < 7; k++) {
-            if (strcasecmp(names[k], match_base) == 0) exact = k;
-            else if (strncasecmp(names[k], match_base, strlen(match_base)) == 0 && *match_base)
-                matches[n_matches++] = k;
-        }
         int chosen = -1;
-        if (exact >= 0) chosen = exact;
-        else if (n_matches == 1) chosen = matches[0];
+        for (int attempt = 0; attempt < 2 && chosen < 0; attempt++) {
+            if (attempt == 1) {
+                if (!starts_with(namepart, "no-") && !starts_with(namepart, "no_")) break;
+                negate = 1;
+                match_base = namepart + 3;
+            }
+            /* find unique prefix matches (case-insensitive, like
+               Getopt::Long's default) */
+            n_matches = 0;
+            int exact = -1;
+            for (int k = 0; k < 7; k++) {
+                if (strcasecmp(names[k], match_base) == 0) exact = k;
+                else if (strncasecmp(names[k], match_base, strlen(match_base)) == 0 && *match_base)
+                    matches[n_matches++] = k;
+            }
+            if (exact >= 0) chosen = exact;
+            else if (n_matches == 1) chosen = matches[0];
+            else if (n_matches > 1) break;
+        }
         if (chosen < 0) {
             if (n_matches > 1)
                 fprintf(stderr, "Option %s is ambiguous (%s)\n", namepart,
@@ -3939,13 +4057,13 @@ static int ps1_run(char **argv, int argc) {
     if (!home_env || !*home_env) {
         const char *up = getenv("USERPROFILE");
         if (up && *up) {
-            setenv("HOME", up, 1);
+            ps1_setenv("HOME", up, 1);
         } else {
             const char *hd = getenv("HOMEDRIVE");
             const char *hp = getenv("HOMEPATH");
             if (hd && *hd && hp && *hp) {
                 char *joined = catdir2(hd, hp);
-                setenv("HOME", joined, 1);
+                ps1_setenv("HOME", joined, 1);
                 free(joined);
             }
         }
