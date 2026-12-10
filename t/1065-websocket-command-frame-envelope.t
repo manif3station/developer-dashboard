@@ -258,6 +258,7 @@ sub lan_ip {
     }
     if ( !$exited ) {
         Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        close $listener;
         return undef;
     }
     my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
