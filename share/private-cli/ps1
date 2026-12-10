@@ -53,6 +53,9 @@ ps1 - private prompt helper for Developer Dashboard
 
 This private helper is staged under F<~/.developer-dashboard/cli/dd/> so the main
 C<d2> command can keep prompt rendering on a lightweight handoff path.
+There is no Perl fallback behind C<d2 ps1>: an install whose compiled
+extension cannot load is a broken install, and the command fails rather
+than rendering another way.
 
 =for comment FULL-POD-DOC START
 
