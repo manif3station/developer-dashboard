@@ -7,8 +7,10 @@ use warnings;
 $SIG{PIPE} = 'IGNORE';
 
 use Test::More;
+use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Socket::INET ();
 use lib File::Spec->catdir( $Bin, 'lib' );
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Time::HiRes qw(sleep time);
@@ -22,34 +24,54 @@ require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::RuntimeManager;
 
 # ----------------------------------------------------------------
-# Item 103, the AC4 guard: the dashboard started in background
-# mode through its own shape - RuntimeManager::start_web in
-# background mode, which spawns the staged web-foreground helper
-# as a detached child - serves its websocket companion: a client
-# handshake completes with 101 and the first status frame
-# arrives. This passes on a clean home today and stands as the
-# guard over the background startup order: the listener bind and
-# the go() of the serving routine happen inside the child before
-# its HTTP service runs, and the companion must be answering by
-# the time the start reports success.
+# Item 103. Three pins over the dashboard's background-mode start
+# (RuntimeManager::start_web in background mode, which spawns the
+# staged web-foreground helper as a detached child):
 #
-# The parent process's app_builder is never invoked on the
-# background path - the child builds its own web stack inside
-# the staged helper - so the builder here only has to exist.
+# 1. The AC4 guard: on a clean fixture home the companion serves
+#    - a client handshake completes with 101 and the first status
+#    frame arrives. Green today; it holds the healthy startup
+#    order the issue contrasts against.
+#
+# 2. The failure-visibility pin, against the ruled seam: a file
+#    named ws-setup-fail in the sessions root of the server's own
+#    paths makes the serving routine's setup die before it adopts
+#    the listener, for as long as the file stands. While it
+#    stands, the companion must not serve, and the issue's
+#    signature - a successful start report standing over a bound,
+#    accepting, unserved listener - must not stand either: the
+#    start reports the failure, or the listener is not left bound
+#    and accepting, or serving actually happens. With the file
+#    removed, a fresh background start serves. At the master this
+#    item opened on, no seam exists, the file is ignored and the
+#    companion serves with it standing - the does-not-serve
+#    assertion is the red one.
+#
+# 3. The corrupt-config guard: a global config that does not
+#    decode makes the start report the failure and leaves nothing
+#    bound. Green at master by measurement - every start path
+#    re-reads the global config before anything binds - and kept
+#    as a guard, never as the visibility pin.
+#
+# One fixture home serves the whole file: the folder registry is
+# a process-wide singleton, so a second home in the same process
+# would poison the first one's paths. The parent process's
+# app_builder is never invoked on the background path - the
+# child builds its own web stack inside the staged helper - so
+# the builder here only has to exist.
 # ----------------------------------------------------------------
 
 my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
-subtest 'background-mode start: handshake and first status frame' => sub {
-    my $home = Local::WebSocketProbe::make_home();
-    local $ENV{HOME} = $home;
-    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
-    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-    my $http_port = Local::WebSocketProbe::free_port();
-    my $ws_port   = Local::WebSocketProbe::free_port();
-    Local::WebSocketProbe::set_web_config( $config,
-        { host => '127.0.0.1', websocket_port => $ws_port } );
+my %FIXTURE;
 
+sub _fixture {
+    return \%FIXTURE if $FIXTURE{paths};
+    my $home = Local::WebSocketProbe::make_home();
+    # The registry binds to $ENV{HOME} at construction, so the
+    # fixture home must be the ambient home while it is built.
+    local $ENV{HOME} = $home;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
     my $files  = Developer::Dashboard::FileRegistry->new( paths => $paths );
     my $runner = Developer::Dashboard::CollectorRunner->new(
         collectors => Developer::Dashboard::Collector->new( paths => $paths ),
@@ -57,54 +79,172 @@ subtest 'background-mode start: handshake and first status frame' => sub {
         indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
         paths      => $paths,
     );
-    my $runtime = Developer::Dashboard::RuntimeManager->new(
-        app_builder => sub { die "the background path never builds in the parent\n" },
-        config      => $config,
-        files       => $files,
-        paths       => $paths,
-        runner      => $runner,
+    %FIXTURE = (
+        home   => $home,
+        paths  => $paths,
+        config => $config,
+        files  => $files,
+        runner => $runner,
     );
+    return \%FIXTURE;
+}
 
-    my $pid = eval { $runtime->start_web( host => '127.0.0.1', port => $http_port, workers => 1 ) };
-    my $start_error = $@;
-    ok( $pid, 'the background start reports a running service' )
-      or diag "start_web failed: $start_error";
+sub _manager {
+    my ($f) = @_;
+    return Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "the background path never builds in the parent\n" },
+        config      => $f->{config},
+        files       => $f->{files},
+        paths       => $f->{paths},
+        runner      => $f->{runner},
+    );
+}
 
-    my $frame;
-    if ($pid) {
-        # The companion starts inside the child before its HTTP
-        # service runs, and start_web returns once the HTTP port
-        # accepts, so the websocket handshake should complete at
-        # once; the deadline only absorbs process startup jitter.
-        my $sock;
-        my $deadline = time() + 30;
-        while ( time() < $deadline ) {
-            my ( $try, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
-            if ( $try && defined $status && $status =~ /101/ ) { $sock = $try; last; }
-            close $try if $try;
-            sleep 0.25;
-        }
-        ok( $sock, 'a client handshake completes with 101 against the background service' );
-        if ($sock) {
-            # The status command from a loopback peer needs no
-            # session (item 92); its first snapshot is the first
-            # status frame.
+# Polls the companion for up to $seconds: returns (handshake_ok,
+# first_status_frame). The status command from a loopback peer
+# needs no session (item 92); its first snapshot is the first
+# status frame.
+sub _serve_check {
+    my ( $ws_port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
+        if ( $sock && defined $status && $status =~ /101/ ) {
             Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd@d2.ws.status' );
-            my $until = time() + 15;
+            my $until = time() + 10;
+            my $frame;
             while ( time() < $until ) {
                 my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 2 );
                 next if !defined $op;
                 if ( defined $payload && $payload =~ /d2\.ws\.status/ ) { $frame = $payload; last; }
             }
             close $sock;
+            return ( 1, $frame );
         }
+        close $sock if $sock;
+        sleep 0.25;
     }
-    ok( $frame, 'the first status frame arrives from the background service' );
+    return ( 0, undef );
+}
+
+sub _accepting {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2,
+    );
+    return 0 if !$sock;
+    close $sock;
+    return 1;
+}
+
+sub _start {
+    my ( $f, $http_port, $ws_port ) = @_;
+    Local::WebSocketProbe::set_web_config( $f->{config},
+        { host => '127.0.0.1', port => $http_port, websocket_port => $ws_port } );
+    my $runtime = _manager($f);
+    my $pid     = eval { $runtime->start_web( host => '127.0.0.1', port => $http_port, workers => 1 ) };
+    return ( $runtime, $pid, $@ );
+}
+
+subtest 'background-mode start: handshake and first status frame' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $http_port = Local::WebSocketProbe::free_port();
+    my $ws_port   = Local::WebSocketProbe::free_port();
+
+    my ( $runtime, $pid, $start_error ) = _start( $f, $http_port, $ws_port );
+    ok( $pid, 'the background start reports a running service' )
+      or diag "start_web failed: $start_error";
+
+    # The companion starts inside the child before its HTTP
+    # service runs, and start_web returns once the HTTP port
+    # accepts, so the websocket handshake should complete at
+    # once; the deadline only absorbs process startup jitter.
+    my ( $handshake, $frame ) = $pid ? _serve_check( $ws_port, 30 ) : ( 0, undef );
+    ok( $handshake, 'a client handshake completes with 101 against the background service' );
+    ok( $frame,     'the first status frame arrives from the background service' );
 
     # Teardown always runs: the background child must not outlive
     # the test.
     eval { $runtime->stop_web };
     ok( !$pid || !kill( 0, $pid ), 'the background service is stopped at the end' );
+};
+
+subtest 'a setup failure leaves no bound, accepting, unserved listener' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $http_port = Local::WebSocketProbe::free_port();
+    my $ws_port   = Local::WebSocketProbe::free_port();
+
+    # The ruled seam: while this file stands in the sessions root
+    # of the server's own paths, the serving routine's setup dies
+    # before it adopts the listener.
+    my $sessions_root = $f->{paths}->sessions_root;
+    make_path($sessions_root) if !-d $sessions_root;
+    my $seam = File::Spec->catfile( $sessions_root, 'ws-setup-fail' );
+    open my $sf, '>', $seam or die "plant the seam file: $!";
+    close $sf;
+
+    my ( $runtime, $pid, $start_error ) = _start( $f, $http_port, $ws_port );
+    my $start_failed = !$pid || $start_error ? 1 : 0;
+
+    # The observation window: long enough for a healthy companion
+    # to be answering (the guard above answers at once) and for a
+    # failed first setup to settle under the ruled design.
+    my ( $handshake, $frame ) = _serve_check( $ws_port, 15 );
+    my $served    = $handshake && $frame ? 1 : 0;
+    my $accepting = _accepting($ws_port);
+
+    ok( !$served, 'while ws-setup-fail stands, the companion does not serve' );
+    ok( $start_failed || !$accepting || $served,
+        'the issue signature does not stand: no successful start report over a bound, accepting, unserved listener' );
+
+    eval { $runtime->stop_web } if $pid;
+    ok( !_accepting($ws_port),
+        'after the stop, the websocket port does not remain bound and accepting' );
+
+    # With the file removed, the guard shape serves.
+    unlink $seam;
+    my $http2 = Local::WebSocketProbe::free_port();
+    my $ws2   = Local::WebSocketProbe::free_port();
+    my ( $runtime2, $pid2, $error2 ) = _start( $f, $http2, $ws2 );
+    ok( $pid2, 'with ws-setup-fail removed, a fresh background start reports a running service' )
+      or diag "start_web failed: $error2";
+    my ( $handshake2, $frame2 ) = $pid2 ? _serve_check( $ws2, 30 ) : ( 0, undef );
+    ok( $handshake2, 'with ws-setup-fail removed, the handshake completes with 101' );
+    ok( $frame2,     'with ws-setup-fail removed, the first status frame arrives' );
+    eval { $runtime2->stop_web } if $pid2;
+    ok( !$pid2 || !kill( 0, $pid2 ), 'the recovery service is stopped at the end' );
+};
+
+subtest 'a corrupt global config makes the start report the failure' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $http_port = Local::WebSocketProbe::free_port();
+    my $ws_port   = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $f->{config},
+        { host => '127.0.0.1', port => $http_port, websocket_port => $ws_port } );
+
+    # Runs last in the file: it corrupts the fixture's shared
+    # global config, and nothing after it needs the config.
+    my $gfile = $f->{config}->_global_config_file;
+    open my $out, '>', $gfile or die "corrupt the global config: $!";
+    print {$out} "{ this is not json ";
+    close $out;
+
+    # Not through _start: its set_web_config would meet the
+    # corrupt file outside the eval. The start itself is what
+    # must report the failure.
+    my $runtime = _manager($f);
+    my $pid     = eval { $runtime->start_web( host => '127.0.0.1', port => $http_port, workers => 1 ) };
+    my $start_error = $@;
+    ok( !$pid && $start_error, 'a corrupt global config makes the start report the failure' );
+    ok( !_accepting($ws_port),   'the websocket port is not left bound' );
+    ok( !_accepting($http_port), 'the HTTP port is not left bound' );
+    eval { $runtime->stop_web };
 };
 
 done_testing();
@@ -115,34 +255,38 @@ __END__
 
 =head1 NAME
 
-t/1084-websocket-background-startup.t - the background-mode startup guard for the websocket companion
+t/1084-websocket-background-startup.t - the background-mode startup guard and setup-failure visibility pin
 
 =head1 PURPOSE
 
-Pins the healthy background startup: started through the dashboard's
-own RuntimeManager background shape on a clean fixture home, the
-websocket companion completes a client handshake and delivers its
-first status frame.
+Pins item 103: the dashboard started in background mode serves its
+websocket companion on a clean home; a serving setup failure cannot
+leave a bound, accepting, unserved listener standing behind a
+successful start report; and a corrupt global config makes the start
+report the failure.
 
 =head1 WHY IT EXISTS
 
-Item 103: on an affected install the dashboard's listener stood bound
-and accepting with HTTP healthy while no websocket accept was ever
-answered from the start - the serving routine's setup phase is the
-suspect window. This guard holds the clean-home behaviour the issue
-contrasts against, so a regression in the background startup order is
-caught the day it appears.
+On the affected install the listener stood bound and accepting with
+HTTP healthy while no websocket accept was ever answered from the
+start: the serving routine's setup phase died (or stalled) and
+nothing made the failure visible - the start reported success on the
+HTTP port alone, and the companion's own listener reference kept the
+socket bound for the life of the process.
 
 =head1 WHEN TO USE
 
-Run it when the web startup, the websocket companion's start path or
-the RuntimeManager background machinery changes.
+Run it when the web startup, the websocket companion's start or
+setup path, the supervisor, or the RuntimeManager background
+machinery changes.
 
 =head1 HOW TO USE
 
-Run with prove in the usual way. It starts a real background web
-service child on free loopback ports inside a fixture home and stops
-it again at the end.
+Run with prove in the usual way. It starts real background web
+service children on free loopback ports inside one fixture home and
+stops them again at the end. The visibility subtest plants the ruled
+ws-setup-fail seam file in the fixture's sessions root and removes
+it again inside the subtest.
 
 =head1 WHAT USES IT
 
@@ -154,8 +298,11 @@ Nothing in the product uses this file; it is a test.
 
 =head1 EXPECTED STATE
 
-All tests pass on a clean checkout: the background start reports a
-running service, the handshake completes with 101, the first status
-frame arrives, and the service is stopped at the end.
+At the item 103 fix: all tests pass. At the master the item opened
+on, the corrupt-config guard is already green (every start path
+re-reads the global config before anything binds) and the
+visibility subtest fails on its does-not-serve assertion: no seam
+exists, the planted file is ignored, and the companion serves with
+it standing.
 
 =cut
