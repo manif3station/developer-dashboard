@@ -216,6 +216,12 @@ sub _expect {
     my ( $home, $label, $args, $expected ) = @_;
     my ( $out, $err, $exit ) = _run_ps1( $home, args => $args );
     is( $exit, 0, "$label: exit 0" );
+    if ( $exit != 0 ) {
+
+        # A failed run must name its cause in the log: the captured
+        # stderr is the evidence, never dropped.
+        diag "$label: ps1 exited $exit; stderr: " . ( defined $err && $err ne '' ? $err : '(empty)' );
+    }
     is( _normalise($out), $expected, "$label: output matches the recorded bytes" );
     return;
 }
@@ -389,7 +395,7 @@ sub _small_home {
 sub _compact_parts {
     my ($home) = @_;
     my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
-    die "ps1 run failed" if $exit != 0;
+    die "ps1 run failed (exit $exit); stderr: $err" if $exit != 0;
     my $line = _normalise($out);
     $line =~ s/^\(TIMESTAMP\)// or die "unexpected prompt head: $line";
     my $info;
