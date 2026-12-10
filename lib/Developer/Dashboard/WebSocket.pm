@@ -2241,15 +2241,19 @@ sub _collector_running {
 sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
-    my @to_drop;
-    for my $client ( values %{ $state->{clients} } ) {
+    return if !defined $bound;
     my $now = time();
+    # Collect first, drop after: _drop_client deletes from the
+    # clients hash, and deleting while iterating its values can
+    # silently skip entries, which would let a stalled connection
+    # escape this reap pass.
+    my @stalled;
     for my $client ( values %{ $state->{clients} } ) {
-        push @to_drop, $client;
+        next if $client->{phase} ne 'handshake';
         next if $now - $client->{accepted_at} < $bound;
-    _drop_client( $cfg, $state, $_ ) for @to_drop;
-        _drop_client( $cfg, $state, $client );
+        push @stalled, $client;
     }
+    _drop_client( $cfg, $state, $_ ) for @stalled;
     return;
 }
 
