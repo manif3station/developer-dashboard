@@ -2483,9 +2483,11 @@ layer.
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled
 fragmented message is capped in total at the 4 MB single-frame
-payload cap, and at most 64 clients are held open at once - in
-each case the excess is dropped on the usual drop path, and a
-client inside every bound is unaffected.
+payload cap, at most 64 clients are held open at once, and a
+connection that has not completed its handshake within 30
+seconds of being accepted is dropped - in each case the excess
+is dropped on the usual drop path, and a client inside every
+bound is unaffected.
 
 The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
