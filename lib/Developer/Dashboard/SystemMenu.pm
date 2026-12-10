@@ -99,10 +99,16 @@ sub _wire_entry_text {
 # Translates projected items into the helper's wire form. A macOS
 # summary item becomes the root D2 item carrying the symbol title
 # and one live entry per listed collector - each entry's icon is
-# its ps1-shaped text and each carries a click (its own name), so
-# the helper renders it as a live menu item rather than greyed
-# text. Any other item passes through unchanged, so the one
-# translation serves every platform's payload.
+# its ps1-shaped text and each carries a click, so the helper
+# renders it as a live menu item rather than greyed text. The
+# click value is the entry's own presented text, never its name:
+# the helper takes the click event's target from the name field,
+# while System::Menu's event loop treats a scalar click value as
+# the item's replacement icon, so a click replaces the entry's
+# text with the click value itself - the entry presents only its
+# ps1-shaped text before, during and after a click. Any other
+# item passes through unchanged, so the one translation serves
+# every platform's payload.
 # Input: array reference of projected items.
 # Output: array reference of wire items.
 sub wire_items {
@@ -120,10 +126,11 @@ sub wire_items {
                 icon => $item->{title},
                 menu => [
                     map {
+                        my $text = _wire_entry_text($_);
                         +{
                             name  => $_->{name},
-                            icon  => _wire_entry_text($_),
-                            click => $_->{name},
+                            icon  => $text,
+                            click => $text,
                         }
                     } @{ $item->{menu} }
                 ],
