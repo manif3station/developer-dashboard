@@ -122,26 +122,19 @@ my ($wire_cpu_after) = grep { $_->{name} eq 'cpu.status' } @{ $wire_after->[0]{m
 ok( defined $wire_cpu_after->{icon} && index( $ps1_line, $wire_cpu_after->{icon} ) >= 0,
     'after: the entry text handed to the helper is found in what d2 ps1 itself renders for that collector' );
 
-# --- Case 3: refresh re-derives icon and label, no restart ----------
-# A second run whose payload carries a label moves the record's label
-# through the same production write path, so the refresh has
-# something to re-derive that the serve-start entry does not hold.
-my $labelled_job = {
-    %$cpu_job,
-    indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
-};
-$runner->run_once($labelled_job);
-$live_record = $store->get_indicator('cpu.status');
-is( $live_record->{label}, 'CPU load',
-    'refresh: the second run moves the record label (premise)' );
-$ps1_line = $prompt->render( mode => 'extended' );
-my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
-    $at_start,
-    [   {   name           => 'cpu.status',
+# --- Case 3: refresh follows successive change, no restart ----------
+# Michael's live-update standard: if anything changes, the menu items
+# change too. The refresh must follow the record at every cycle, not
+# land one update: serve-start entry, first refresh after the first
+# run, second refresh after a second run renders a different figure.
+sub _sources {
+    my ($record) = @_;
+    return [
+        {   name           => 'cpu.status',
             running        => 0,
             last_exit_code => 0,
-            icon           => $live_record->{icon},
-            label          => $live_record->{label},
+            icon           => $record->{icon},
+            label          => $record->{label},
         },
         {   name           => 'plain.status',
             running        => 0,
@@ -149,13 +142,34 @@ my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
             icon           => 'P',
             label          => 'Plain',
         },
-    ]
-);
+    ];
+}
+
+my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
+    $at_start, _sources($live_record) );
 is( _entry( $refreshed, 'cpu.status' )->{icon}, '7 CPU',
     'refresh: the entry icon is re-derived from the current record on the refresh cycle' );
-is( _entry( $refreshed, 'cpu.status' )->{label}, $live_record->{label},
+
+my $second_job = {
+    %$cpu_job,
+    command   => q{printf '{"cpu":{"load":42}}'},
+    indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
+};
+$runner->run_once($second_job);
+$live_record = $store->get_indicator('cpu.status');
+is( $live_record->{icon}, '42 CPU',
+    'refresh: the second run renders a different figure into the record (premise)' );
+is( $live_record->{label}, 'CPU load',
+    'refresh: the second run moves the record label (premise)' );
+$ps1_line = $prompt->render( mode => 'extended' );
+
+my $refreshed2 = Developer::Dashboard::SystemMenu->refresh_summary(
+    $refreshed, _sources($live_record) );
+is( _entry( $refreshed2, 'cpu.status' )->{icon}, '42 CPU',
+    'refresh: a successive change moves the entry to the new figure on the next cycle, without a restart' );
+is( _entry( $refreshed2, 'cpu.status' )->{label}, 'CPU load',
     'refresh: the entry label is re-derived from the current record on the refresh cycle' );
-my $wire_refreshed = eval { Developer::Dashboard::SystemMenu->wire_items( [$refreshed] ) };
+my $wire_refreshed = eval { Developer::Dashboard::SystemMenu->wire_items( [$refreshed2] ) };
 my ($wire_cpu_refreshed) = grep { $_->{name} eq 'cpu.status' } @{ $wire_refreshed->[0]{menu} // [] };
 ok( defined $wire_cpu_refreshed->{icon} && index( $ps1_line, $wire_cpu_refreshed->{icon} ) >= 0,
     'refresh: the refreshed entry text matches what d2 ps1 renders for that collector' );
