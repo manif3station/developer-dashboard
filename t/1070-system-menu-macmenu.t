@@ -156,7 +156,7 @@ is_deeply(
         {
             name   => 'tests.status',
             icon   => 'T',
-            label  => 'tests.status',
+            label  => '',
             status => 'running',
         }
     ],

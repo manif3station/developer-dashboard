@@ -88,7 +88,10 @@ sub _summary_title {
 # Output: the entry's helper text.
 sub _wire_entry_text {
     my ($entry) = @_;
-    my $label = defined $entry->{label} ? $entry->{label} : $entry->{name};
+    my $label = defined $entry->{label} && !ref( $entry->{label} )
+      && $entry->{label} ne '' && $entry->{label} ne $entry->{name}
+      ? $entry->{label}
+      : '';
     return join q{},
       grep { defined && $_ ne q{} }
       Developer::Dashboard::IndicatorStore->prompt_status_icon($entry),
@@ -99,12 +102,25 @@ sub _wire_entry_text {
 # Translates projected items into the helper's wire form. A macOS
 # summary item becomes the root D2 item carrying the symbol title
 # and one live entry per listed collector - each entry's icon is
-# its ps1-shaped text and each carries a click (its own name), so
-# the helper renders it as a live menu item rather than greyed
-# text. Any other item passes through unchanged, so the one
-# translation serves every platform's payload.
+# its ps1-shaped text and each carries a click, so the helper
+# renders it as a live menu item rather than greyed text. The
+# click is one shared no-op code reference: System::Menu's event
+# loop calls a code click with the item and writes nothing itself,
+# so a click never replaces the entry's text - the text stands at
+# whatever the last icon update set, and no stored click value
+# exists to freeze at build time and go stale behind a later
+# correction. (A scalar click value would be written back as the
+# item's replacement icon under Menu's documented contract, which
+# stays untouched for its other callers.) The helper takes the
+# click event's target from the name field and enables the item
+# on the callback marker the code click produces, exactly as it
+# did on the text marker. Any other item passes through
+# unchanged, so the one translation serves every platform's
+# payload.
 # Input: array reference of projected items.
 # Output: array reference of wire items.
+my $ENTRY_CLICK = sub { return };
+
 sub wire_items {
     my ( $class, $items ) = @_;
     die "items must be an array reference\n" if ref($items) ne 'ARRAY';
@@ -123,7 +139,7 @@ sub wire_items {
                         +{
                             name  => $_->{name},
                             icon  => _wire_entry_text($_),
-                            click => $_->{name},
+                            click => $ENTRY_CLICK,
                         }
                     } @{ $item->{menu} }
                 ],
@@ -218,11 +234,11 @@ sub _macos_summary_items {
               ? $state->{icon}
               : defined $indicator->{icon} && !ref( $indicator->{icon} )
               && !_is_template_text( $indicator->{icon} ) ? $indicator->{icon} : '',
-            label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne ''
+            label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne '' && $state->{label} ne $record_name
               ? $state->{label}
-              : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne ''
+              : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne '' && $indicator->{label} ne $record_name
               ? $indicator->{label}
-              : $record_name,
+              : '',
             status => $state && defined $state->{status} && !ref( $state->{status} ) && $state->{status} ne ''
               ? $state->{status}
               : 'missing',
@@ -356,9 +372,9 @@ sub refresh_summary {
               ? $record->{icon}
               : '';
             $next{label} = defined $record->{label} && !ref( $record->{label} )
-              && $record->{label} ne ''
+              && $record->{label} ne '' && $record->{label} ne $entry->{name}
               ? $record->{label}
-              : $entry->{name};
+              : '';
         }
         push @entries, \%next;
     }
