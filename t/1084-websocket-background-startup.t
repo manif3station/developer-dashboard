@@ -22,9 +22,28 @@ require Developer::Dashboard::CollectorRunner;
 require Developer::Dashboard::FileRegistry;
 require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::RuntimeManager;
+require Developer::Dashboard::WebSocket;
+
+# Scope guard for planted seam files: however the subtest that
+# planted them ends - including dying before its own unlink - the
+# files are removed when the guard goes out of scope, so a seam
+# can never stand into a later subtest sharing this fixture home.
+package Local::SeamFileGuard;
+
+sub new {
+    my ( $class, @paths ) = @_;
+    return bless { paths => \@paths }, $class;
+}
+
+sub DESTROY {
+    my ($self) = @_;
+    unlink grep { -e } @{ $self->{paths} };
+}
+
+package main;
 
 # ----------------------------------------------------------------
-# Item 103. Three pins over the dashboard's background-mode start
+# Item 103. Pins over the dashboard's background-mode start
 # (RuntimeManager::start_web in background mode, which spawns the
 # staged web-foreground helper as a detached child):
 #
@@ -59,7 +78,14 @@ require Developer::Dashboard::RuntimeManager;
 #    ignored, so the restart serves again: the does-not-resume
 #    assertion is the red one.
 #
-# 4. The corrupt-config guard: a global config that does not
+# 4. The same-object pin: on ONE WebSocket object, a start with
+#    the seam standing fails, and start again on the same object
+#    with the seam removed serves, then stops clean. The other
+#    pins use a fresh manager per start, so a failed start leaving
+#    the object itself spent - a waitgroup count never drained, a
+#    listener half-held - is visible only here.
+#
+# 5. The corrupt-config guard: a global config that does not
 #    decode makes the start report the failure and leaves nothing
 #    bound. Green at master by measurement - every start path
 #    re-reads the global config before anything binds - and kept
@@ -115,28 +141,37 @@ sub _manager {
 # Polls the companion for up to $seconds: returns (handshake_ok,
 # first_status_frame). The status command from a loopback peer
 # needs no session (item 92); its first snapshot is the first
-# status frame.
+# status frame. A completed handshake whose first frame has not
+# arrived inside the inner window does not end the check: polling
+# continues within the outer deadline, and only the deadline
+# expiring settles the answer.
 sub _serve_check {
     my ( $ws_port, $seconds ) = @_;
     my $deadline = time() + $seconds;
+    my $handshake_seen = 0;
     while ( time() < $deadline ) {
         my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($ws_port);
         if ( $sock && defined $status && $status =~ /101/ ) {
+            $handshake_seen = 1;
             Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd@d2.ws.status' );
-            my $until = time() + 10;
-            my $frame;
+            my $until = time() + 3;
+            $until = $deadline if $deadline < $until;
             while ( time() < $until ) {
-                my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 2 );
+                my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
                 next if !defined $op;
-                if ( defined $payload && $payload =~ /d2\.ws\.status/ ) { $frame = $payload; last; }
+                if ( defined $payload && $payload =~ /d2\.ws\.status/ ) {
+                    close $sock;
+                    return ( 1, $payload );
+                }
             }
             close $sock;
-            return ( 1, $frame );
         }
-        close $sock if $sock;
+        else {
+            close $sock if $sock;
+        }
         sleep 0.25;
     }
-    return ( 0, undef );
+    return ( $handshake_seen ? 1 : 0, undef );
 }
 
 sub _accepting {
@@ -198,6 +233,7 @@ subtest 'a setup failure leaves no bound, accepting, unserved listener' => sub {
     my $seam = File::Spec->catfile( $sessions_root, 'ws-setup-fail' );
     open my $sf, '>', $seam or die "plant the seam file: $!";
     close $sf;
+    my $seam_guard = Local::SeamFileGuard->new($seam);
 
     my ( $runtime, $pid, $start_error ) = _start( $f, $http_port, $ws_port );
     my $start_failed = !$pid || $start_error ? 1 : 0;
@@ -269,6 +305,7 @@ subtest 'a restart whose setup fails retries three times and stops as down' => s
         open my $sf, '>', $seam or die "plant the seam file: $!";
         close $sf;
     }
+    my $seam_guard = Local::SeamFileGuard->new( $exit_seam, $setup_seam );
 
     # Serving stops: the current routine exits on its seam.
     my $down = 0;
@@ -335,6 +372,57 @@ subtest 'a restart whose setup fails retries three times and stops as down' => s
     my ( $handshake2, $frame2 ) = $pid2 ? _serve_check( $ws2, 30 ) : ( 0, undef );
     ok( $handshake2 && $frame2, 'restart pin: the fresh start serves' );
     eval { $runtime2->stop_web } if $pid2;
+};
+
+subtest 'the same websocket object starts again after a failed start' => sub {
+    my $f = _fixture();
+    local $ENV{HOME} = $f->{home};
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    my $ws_port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $f->{config},
+        { host => '127.0.0.1', websocket_port => $ws_port } );
+
+    my $sessions_root = $f->{paths}->sessions_root;
+    make_path($sessions_root) if !-d $sessions_root;
+    my $seam = File::Spec->catfile( $sessions_root, 'ws-setup-fail' );
+    open my $sf, '>', $seam or die "plant the seam file: $!";
+    close $sf;
+    my $seam_guard = Local::SeamFileGuard->new($seam);
+
+    # The sequence is bounded: if a failed start leaves the object
+    # in a state where a later start or stop blocks, the bound
+    # names the phase instead of hanging the file.
+    my $phase = 'construct';
+    my ( $first_error, $second_error, $handshake, $frame );
+    eval {
+        local $SIG{ALRM} = sub { die "same-object sequence bound reached during: $phase\n" };
+        alarm 90;
+        my $server = Developer::Dashboard::WebSocket->new( paths => $f->{paths} );
+
+        $phase = 'first start, seam standing';
+        eval { $server->start };
+        $first_error = $@;
+
+        $phase = 'second start, seam removed';
+        unlink $seam;
+        eval { $server->start };
+        $second_error = $@;
+
+        $phase = 'serve check';
+        ( $handshake, $frame ) = !$second_error ? _serve_check( $ws_port, 30 ) : ( 0, undef );
+
+        $phase = 'stop';
+        eval { $server->stop };
+        alarm 0;
+    };
+    my $sequence_error = $@;
+    ok( !$sequence_error, 'same object: the start, start-again, serve and stop sequence completes inside its bound' )
+      or diag $sequence_error;
+    ok( $first_error, 'same object: the first start, with ws-setup-fail standing, dies carrying the setup error' );
+    ok( !$second_error, 'same object: with the seam removed, start on the same object succeeds' )
+      or diag "second start failed: $second_error";
+    ok( $handshake && $frame, 'same object: the same object serves after the failed start' );
+    ok( !_accepting($ws_port), 'same object: after the stop, the websocket port does not remain bound and accepting' );
 };
 
 subtest 'a corrupt global config makes the start report the failure' => sub {
@@ -423,6 +511,8 @@ visibility subtest fails on its does-not-serve assertion (no seam
 exists, the planted file is ignored, and the companion serves with
 it standing); and the restart subtest fails on its does-not-resume
 assertion (the seam is ignored, so the forced restart serves
-again, where the ruled shape retries three times and stops).
+again, where the ruled shape retries three times and stops). The
+same-object subtest pins that a failed start leaves the WebSocket
+object itself reusable: start again on the same object serves.
 
 =cut
