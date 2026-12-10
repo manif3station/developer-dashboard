@@ -7,7 +7,7 @@ our $VERSION = '6.47';
 
 use Exporter 'import';
 use JSON::XS ();
-use Scalar::Util qw(blessed refaddr reftype);
+use Scalar::Util qw(blessed refaddr);
 use overload ();
 
 our @EXPORT_OK = qw(json_encode json_encode_with_options json_decode json_decode_state json_canonical_boolean json_normalize_booleans);
@@ -30,16 +30,15 @@ sub json_encode {
 }
 
 # _encode_with_salvage($encode_sub, $value)
-# Runs one encoder over a value, and when the encoder refuses the value
-# outright, applies the house salvage contract before giving up: a blessed
-# scalar reference is replaced by the plain scalar it wraps (the reported
-# live failure was exactly that shape - a blessed scalar carrying 1), the
-# encode is retried once, and if a blessed value the encoder cannot handle
-# still remains, the failure names the path to the first such value and its
-# class - never the value itself - instead of the bare backend text. A
-# failure with no blessed culprit (a recursive structure, invalid text) is
-# rethrown exactly as the backend raised it. The happy path is untouched:
-# no walk runs unless the first encode already failed.
+# Runs one encoder over a value. The happy path is untouched. When the
+# encoder refuses the value and the refusal is a blessed value it cannot
+# encode, the failure is replaced by a located one: the walk names the
+# path to the first unencodable blessed value and its class - never the
+# value itself - instead of the bare backend text. A failure with no
+# blessed culprit (a recursive structure, invalid text) is rethrown
+# exactly as the backend raised it. Nothing is converted here: a value
+# that presents as a boolean is normalized at the payload boundary (see
+# json_normalize_booleans), never silently unwrapped by the encoder.
 # Input: encoder callback and the value to encode.
 # Output: JSON text string.
 sub _encode_with_salvage {
@@ -47,45 +46,13 @@ sub _encode_with_salvage {
     my $encoded = eval { $encode_sub->($value) };
     return $encoded if !$@;
     my $original_error = $@;
-    my $prepared = _salvage_prepare($value);
-    my $retry = eval { $encode_sub->($prepared) };
-    return $retry if !$@;
-    my $culprit = _first_unencodable($prepared);
+    my $culprit = _first_unencodable($value);
     if ($culprit) {
         my ( $path, $class ) = @{$culprit};
         die "Unable to encode the value at $path: it is a blessed value of class '$class', "
           . "which the house JSON encoder does not support\n";
     }
     die $original_error;
-}
-
-# _salvage_prepare($value)
-# Deep-copies a value, replacing every blessed scalar or ref reference by
-# the prepared plain value it wraps. Plain structures are copied as they
-# are; any other blessed value is left in place for the encoder (and the
-# locating walk) to deal with. A reference seen twice (a cycle or a shared
-# container) is left as the original reference, so the copy walk always
-# terminates and the encoder's own recursion error is preserved.
-# Input: any Perl value.
-# Output: the prepared copy.
-sub _salvage_prepare {
-    my ( $value, $seen ) = @_;
-    $seen ||= {};
-    return $value if !ref $value;
-    if ( blessed($value) && ( reftype($value) eq 'SCALAR' || reftype($value) eq 'REF' ) ) {
-        return $value if $seen->{ refaddr($value) }++;
-        return _salvage_prepare( ${$value}, $seen );
-    }
-    return $value if blessed $value;
-    if ( ref $value eq 'HASH' ) {
-        return $value if $seen->{ refaddr($value) }++;
-        return { map { $_ => _salvage_prepare( $value->{$_}, $seen ) } keys %{$value} };
-    }
-    if ( ref $value eq 'ARRAY' ) {
-        return $value if $seen->{ refaddr($value) }++;
-        return [ map { _salvage_prepare( $_, $seen ) } @{$value} ];
-    }
-    return $value;
 }
 
 # _first_unencodable($value)
