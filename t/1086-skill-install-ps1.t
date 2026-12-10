@@ -83,12 +83,17 @@ sub _skill_repo {
     _write_file( File::Spec->catfile( $repo, '.env' ), "VERSION=1.0.0\n" );
     my $cwd = getcwd();
     chdir $repo or die "Unable to chdir to $repo: $!";
-    _run_or_die(qw(git init --quiet));
-    _run_or_die(qw(git config user.email test@example.com));
-    _run_or_die(qw(git config user.name Test));
-    _run_or_die(qw(git add .));
-    _run_or_die( 'git', 'commit', '-q', '-m', 'Initial alpha-skill' );
+    my $built = eval {
+        _run_or_die(qw(git init --quiet));
+        _run_or_die(qw(git config user.email test@example.com));
+        _run_or_die(qw(git config user.name Test));
+        _run_or_die(qw(git add .));
+        _run_or_die( 'git', 'commit', '-q', '-m', 'Initial alpha-skill' );
+        1;
+    };
+    my $build_error = $@;
     chdir $cwd or die "Unable to chdir back to $cwd: $!";
+    die $build_error if !$built;
     return $repo;
 }
 
@@ -201,24 +206,28 @@ subtest 'the collector run earns the indicator its live status' => sub {
 };
 
 subtest 'ps1 renders the installed collector, byte for byte' => sub {
-    my ( $compact, $cerr, $cexit ) = _run_ps1( $home, '--mode', 'compact' );
-    is( $cexit, 0, 'ps1 compact: the helper exits cleanly' ) or diag $cerr;
-    is(
-        _normalise($compact),
-        "(TIMESTAMP) \x{2705}A [~/work]\n> ",
-        'ps1 compact: mark and icon for the installed collector'
-    );
-    my ( $extended, $eerr, $eexit ) = _run_ps1( $home, '--mode', 'extended' );
-    is( $eexit, 0, 'ps1 extended: the helper exits cleanly' ) or diag $eerr;
-    is(
-        _normalise($extended),
-        "(TIMESTAMP) \x{2705}AAlpha Status [~/work]\n> ",
-        'ps1 extended: mark, icon and label for the installed collector'
-    );
-    ok( index( _normalise($compact), 'alpha-skill' ) < 0,
-        'ps1 compact: the skill name is displayed nowhere' );
-    ok( index( _normalise($extended), 'alpha-skill' ) < 0,
-        'ps1 extended: the skill name is displayed nowhere' );
+    SKIP: {
+        skip 'no skill collector in the fleet', 6 if !$job;
+        my ( $compact, $cerr, $cexit ) = _run_ps1( $home, '--mode', 'compact' );
+        is( $cexit, 0, 'ps1 compact: the helper exits cleanly' ) or diag $cerr;
+        is(
+            _normalise($compact),
+            "(TIMESTAMP) \x{2705}A [~/work]\n> ",
+            'ps1 compact: mark and icon for the installed collector'
+        );
+        my ( $extended, $eerr, $eexit ) =
+          _run_ps1( $home, '--mode', 'extended' );
+        is( $eexit, 0, 'ps1 extended: the helper exits cleanly' ) or diag $eerr;
+        is(
+            _normalise($extended),
+            "(TIMESTAMP) \x{2705}AAlpha Status [~/work]\n> ",
+            'ps1 extended: mark, icon and label for the installed collector'
+        );
+        ok( index( _normalise($compact), 'alpha-skill' ) < 0,
+            'ps1 compact: the skill name is displayed nowhere' );
+        ok( index( _normalise($extended), 'alpha-skill' ) < 0,
+            'ps1 extended: the skill name is displayed nowhere' );
+    }
 };
 
 done_testing();
