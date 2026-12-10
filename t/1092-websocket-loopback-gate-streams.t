@@ -1,4 +1,4 @@
-# t/1090-websocket-loopback-gate-streams.t
+# t/1092-websocket-loopback-gate-streams.t
 #
 # Item 109: the loopback exemption reaches the built-in streams.
 # The settled rule (Michael's ruling, completing item 92): a
@@ -42,7 +42,7 @@
 # never sees one), so acceptance 2 is pinned where such a peer
 # can exist: the wide bind.
 #
-# HOW TO USE: prove -Ilib t/1090-websocket-loopback-gate-streams.t
+# HOW TO USE: prove -Ilib t/1092-websocket-loopback-gate-streams.t
 
 use strict;
 use warnings;
@@ -388,7 +388,7 @@ __END__
 
 =head1 NAME
 
-t/1090-websocket-loopback-gate-streams.t - pins for the loopback exemption on the built-in streams
+t/1092-websocket-loopback-gate-streams.t - pins for the loopback exemption on the built-in streams
 
 =head1 PURPOSE
 
@@ -404,7 +404,7 @@ Run it when changing the WebSocket subscription gate, the loopback exemption, or
 
 =head1 HOW TO USE
 
-prove -Ilib t/1090-websocket-loopback-gate-streams.t - the non-loopback cases connect through the machine's own non-loopback interface address, presenting a loopback-alias Host header so the handshake completes, and skip by name where no such peer can be presented.
+prove -Ilib t/1092-websocket-loopback-gate-streams.t - the non-loopback cases connect through the machine's own non-loopback interface address, presenting a loopback-alias Host header so the handshake completes, and skip by name where no such peer can be presented.
 
 =head1 WHAT USES IT
 
@@ -412,7 +412,7 @@ Nothing in the product uses this file; it is a test. It uses Developer::Dashboar
 
 =head1 EXAMPLES
 
-prove -Ilib t/1090-websocket-loopback-gate-streams.t
+prove -Ilib t/1092-websocket-loopback-gate-streams.t
 
 =head1 EXPECTED STATE
 

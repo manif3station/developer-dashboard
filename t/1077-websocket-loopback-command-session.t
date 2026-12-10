@@ -14,7 +14,7 @@
 # for any subscription kind, the built-in streams included,
 # while a non-loopback peer stays gated on the wide bind. The
 # one wide-bind loopback collector cell below is re-pinned to
-# that completion; t/1090 holds the stream cells in full. This
+# that completion; t/1092 holds the stream cells in full. This
 # amends the every-bind session rule for loopback peers only.
 #
 # The wide-bind cases present a non-loopback peer by connecting
