@@ -15,14 +15,19 @@ use Developer::Dashboard::PathRegistry    ();
 use Developer::Dashboard::Prompt          ();
 use Developer::Dashboard::SystemMenu      ();
 
-# Item 95: a menu entry's visible text is exactly its ps1-shaped
-# text. Michael's standard: what d2 ps1 shows, the menu shows the
-# same. ps1 never shows a collector's name as a name - a collector's
-# piece of the line is its prompt status icon plus its rendered
-# icon and label. The wire entry today also carries the record's
-# name as a presented field, and the helper displays that field as
-# the item's text, so the menu shows the name on top of the ps1
-# content. The name may survive only where the click needs it.
+# Item 95: a menu entry presents only its ps1-shaped text - before,
+# during and after a click. Michael's standard: what d2 ps1 shows,
+# the menu shows the same. The helper never draws an entry's name
+# field: the name is the entry's identity and the dispatch key for
+# its clicks, and every visible text comes from the entry's icon
+# field, which already carries the ps1-shaped text at rest. The
+# bare name reaches the screen by one path only - the click.
+# System::Menu's event loop treats a scalar click value as the
+# item's replacement icon, and wire_items sets each entry's click
+# to its own bare name, so clicking an entry replaces its ps1 text
+# with the bare collector name, where it stays until the entry's
+# state next changes. The click value must be the entry's own
+# presented text, so a click replaces the text with itself.
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -41,10 +46,20 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 
-my $TEMPLATE = '[% cpu.load %] CPU';
-my $cpu_job  = {
+sub _write_file {
+    my ( $path, $content ) = @_;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} $content;
+    close $fh or die "Unable to close $path: $!";
+    return;
+}
+
+my $TEMPLATE   = '[% cpu.load %] CPU';
+my $value_file = File::Spec->catfile( $home, 'value.json' );
+_write_file( $value_file, '{"cpu":{"load":7}}' );
+my $cpu_job = {
     name      => 'cpu.status',
-    command   => q{printf '{"cpu":{"load":7}}'},
+    command   => "cat $value_file",
     cwd       => $home,
     indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
 };
@@ -61,29 +76,33 @@ $store->sync_collectors( $config->{collectors} );
 my $run = $runner->run_once($cpu_job);
 is( $run->{exit_code}, 0, 'the collector run succeeds (premise)' );
 
-my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
-    config     => $config,
-    indicators => [ $store->list_indicators ],
-    platform   => 'macos',
-)->[0];
+sub _wire {
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    my %source = map { $_->{name} => $_ } @{ $summary->{menu} };
+    return ( $summary, $wire, \%entry, \%source );
+}
+
+my ( $summary, $wire, $wire_entry, $summary_entry ) = _wire();
 ok( $summary, 'the summary item stands (premise)' );
-my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
 is( $wire->[0]{name}, 'D2', 'the root item keeps its identity (guard)' );
 is( $wire->[0]{icon}, $summary->{title},
     'the root item presents the title, unchanged (guard)' );
+is( scalar keys %{$wire_entry}, 3, 'the wire form lists all three collectors' );
 
 my $prompt = Developer::Dashboard::Prompt->new(
     indicators => $store, paths => $paths );
 my $ps1_line = $prompt->render( mode => 'extended' );
 
-my %summary_entry = map { $_->{name} => $_ } @{ $summary->{menu} };
-my %wire_entry = map { $_->{click} => $_ } @{ $wire->[0]{menu} };
-is( scalar keys %wire_entry, 3, 'the wire form lists all three collectors' );
-
 for my $name (qw(cpu.status plain.status bare.status)) {
-    my $entry   = $wire_entry{$name};
-    my $source  = $summary_entry{$name};
-    my $label   = defined $source->{label} ? $source->{label} : $source->{name};
+    my $entry  = $wire_entry->{$name};
+    my $source = $summary_entry->{$name};
+    my $label  = defined $source->{label} ? $source->{label} : $source->{name};
     my $ps1_text = join q{},
       grep { defined && $_ ne q{} }
       Developer::Dashboard::IndicatorStore->prompt_status_icon($source),
@@ -93,16 +112,28 @@ for my $name (qw(cpu.status plain.status bare.status)) {
         "entry text: $name presents exactly its ps1-shaped text (status icon, rendered icon, label)" );
     ok( index( $ps1_line, $entry->{icon} ) >= 0,
         "entry text: what $name presents is found in what d2 ps1 itself renders" );
-
+    is( $entry->{click}, $entry->{icon},
+        "click: ${name}'s click value is its own presented text, so a click replaces the text with itself" );
     my @name_fields = sort grep { defined $entry->{$_} && $entry->{$_} eq $name }
       keys %{$entry};
-    is_deeply( \@name_fields, ['click'],
-        "entry text: the collector's name survives in exactly one field of ${name}'s entry - the click" );
-    ok( !defined $entry->{name} || $entry->{name} eq $entry->{icon},
-        "entry text: ${name}'s entry carries no name as display text - its name field, where one exists, is the presented text itself" );
-    is( $entry->{click}, $name,
-        "click: clicking ${name}'s entry still targets its collector" );
+    is_deeply( \@name_fields, ['name'],
+        "entry text: the collector's name survives in exactly one field of ${name}'s entry - the name field, its identity" );
+    is( $entry->{name}, $name,
+        "click: dispatch still reads ${name}'s name field, which carries the collector's name untouched" );
 }
+
+# The click tracks the current text: after the collector's value
+# changes and the entry's presented text moves with it, the click
+# value is the new text, not a frozen copy and never the bare name.
+_write_file( $value_file, '{"cpu":{"load":42}}' );
+my $run2 = $runner->run_once($cpu_job);
+is( $run2->{exit_code}, 0, 'the second run succeeds (premise)' );
+my ( undef, undef, $wire_entry2, undef ) = _wire();
+my $moved = $wire_entry2->{'cpu.status'};
+isnt( $moved->{icon}, $wire_entry->{'cpu.status'}{icon},
+    'successive: the presented text moved with the new value (premise)' );
+is( $moved->{click}, $moved->{icon},
+    'successive: the click value is the current presented text after the change' );
 
 done_testing();
 
@@ -110,26 +141,30 @@ __END__
 
 =head1 NAME
 
-t/1079-system-menu-entry-text.t - the macOS menu entry presents only its ps1-shaped text
+t/1079-system-menu-entry-text.t - a macOS menu entry presents only its ps1-shaped text, clicks included
 
 =head1 PURPOSE
 
-Pin item 95: a menu entry's visible text is exactly the text d2 ps1
-shows for that collector, and the collector's name is displayed
-nowhere in the entry.
+Pin item 95: a menu entry's visible text is its ps1-shaped text
+before, during and after a click, and the bare collector name
+never reaches the screen.
 
 =head1 WHY IT EXISTS
 
 Michael's standard is that the menu shows the same information as
-d2 ps1, in a second place - not a richer version of it. The wire
-entry carried the record's name as a presented field and the
-helper displayed that field, so the menu showed each collector's
-name on top of the ps1 content ps1 itself never shows.
+d2 ps1, in a second place. The helper never draws an entry's name
+field - the name is the entry's identity and click dispatch key -
+and the visible text comes from the entry's icon field, which is
+correct at rest. But the menu event loop treats a scalar click
+value as the item's replacement icon, and the wire form set each
+entry's click to its bare name, so one click replaced the entry's
+ps1 text with the bare collector name until the next state change.
 
 =head1 WHEN TO USE
 
-Run it whenever SystemMenu's wire translation or the helper's
-entry shape changes, and as part of the standing menu set.
+Run it whenever SystemMenu's wire translation or the menu event
+loop's click handling changes, and as part of the standing menu
+set.
 
 =head1 HOW TO USE
 
@@ -144,8 +179,9 @@ changes.
 
 =head1 EXAMPLES
 
-The cpu.status entry, after a run rendering 7 CPU, presents the
-ps1-shaped text for that collector; the string cpu.status appears
-in exactly one field of its wire entry, the click.
+The cpu.status entry presents its ps1-shaped text; its click
+value is that same text, so clicking it changes nothing on
+screen, while its name field still carries cpu.status for
+dispatch.
 
 =cut
