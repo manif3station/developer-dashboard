@@ -2531,8 +2531,11 @@ exercise it directly.
 The listener binds the web host setting and defaults to loopback,
 like the web itself. Command subscriptions run real commands with
 the caller's privileges, so they are gated on the web's own
-session check on every bind, loopback included, and sending
-input to a command inherits that gate, because a connection can
+session check on every bind, with one exception: a connection
+whose peer is loopback needs no session for a command
+subscription - the exemption follows the peer, not the bind. A
+connection from anywhere else keeps the session requirement, and
+sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
 gated on that check under a non-loopback bind. The security
