@@ -66,9 +66,10 @@ sub render {
     my @indicator_parts = $no_indicators
       ? ()
       : $self->_indicator_parts(
-          color   => $color,
-          max_age => $max_age,
-          mode    => $mode,
+          color    => $color,
+          max_age  => $max_age,
+          mode     => $mode,
+          platform => $args{platform},
       );
 
     my $ticket = defined $ENV{WORKSPACE_REF} && $ENV{WORKSPACE_REF} ne ''
@@ -119,10 +120,20 @@ sub _indicator_parts {
     my $mode = $args{mode} || 'compact';
     my $color = exists $args{color} ? $args{color} : 0;
     my $max_age = defined $args{max_age} ? $args{max_age} : 300;
+    my $platform = $args{platform};
 
     my @indicator_parts;
     for my $indicator ( $self->{indicators}->list_indicators ) {
         next if exists $indicator->{prompt_visible} && !$indicator->{prompt_visible};
+        # Item 90 amendment: on macOS a macmenu-true collector is moved
+        # to the menu bar and leaves the prompt line, saving terminal
+        # space. Only a caller that names the macOS platform takes the
+        # move; every other platform, and every caller that names none,
+        # renders the collector as today. The record's own macmenu key
+        # is read tolerantly - a prompt render never dies on it.
+        next
+          if defined $platform && $platform eq 'macos'
+          && defined $indicator->{macmenu} && $indicator->{macmenu};
         my $status_icon = $self->{indicators}->prompt_status_icon($indicator);
         my $icon = defined $indicator->{icon} ? $indicator->{icon} : '';
         my $label = defined $indicator->{label} ? $indicator->{label} : $indicator->{name};
@@ -170,9 +181,10 @@ sub _tmux_status_lines {
     my $max_age = defined $args{max_age} ? $args{max_age} : 300;
     my $width = defined $args{width} && $args{width} =~ /\A\d+\z/ ? $args{width} + 0 : 0;
     my @parts = $self->_indicator_parts(
-        color   => $color,
-        max_age => $max_age,
-        mode    => 'compact',
+        color    => $color,
+        max_age  => $max_age,
+        mode     => 'compact',
+        platform => $args{platform},
     );
     my $timestamp = "🕒" . $self->_timestamp;
     @parts = ( @parts, $timestamp );

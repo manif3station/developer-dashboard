@@ -1506,7 +1506,8 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                         last_exit_code => $record->{last_exit_code},
                       };
                 }
-                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources );
+                my @records = eval { $indicators->list_indicators };
+                Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources, \@records );
             } or return;
             my $next_wire =
               Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];

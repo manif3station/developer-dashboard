@@ -131,6 +131,20 @@ sub wire_items {
 # menu lists the opted-in collectors in configuration order.
 # Input: merged config hash and indicator-state array.
 # Output: ordered array reference holding zero or one summary item.
+# _is_template_text($text)
+# Reports whether a configured icon is Template Toolkit source rather
+# than a display value, by the store's own test (the text carries a
+# "[%" marker). A template is never a display value: the record holds
+# it as icon_template, and its icon field carries the rendered text,
+# or nothing before the first run materializes it.
+# Input: text or undef.
+# Output: 1 when the text is template source, otherwise 0.
+sub _is_template_text {
+    my ($text) = @_;
+    return 0 if !defined $text || $text eq '';
+    return index( $text, '[%' ) >= 0 ? 1 : 0;
+}
+
 sub _macos_summary_items {
     my ( $config, $states ) = @_;
 
@@ -173,7 +187,8 @@ sub _macos_summary_items {
             name => $record_name,
             icon => $state && defined $state->{icon} && !ref( $state->{icon} )
               ? $state->{icon}
-              : defined $indicator->{icon} && !ref( $indicator->{icon} ) ? $indicator->{icon} : '',
+              : defined $indicator->{icon} && !ref( $indicator->{icon} )
+              && !_is_template_text( $indicator->{icon} ) ? $indicator->{icon} : '',
             label => $state && defined $state->{label} && !ref( $state->{label} ) && $state->{label} ne ''
               ? $state->{label}
               : defined $indicator->{label} && !ref( $indicator->{label} ) && $indicator->{label} ne ''
@@ -221,22 +236,29 @@ sub _derived_status {
     return $source->{last_exit_code} == 0 ? 'ok' : 'error';
 }
 
-# refresh_summary($summary, $sources)
+# refresh_summary($summary, $sources, $records?)
 # Recomputes a macOS summary item against the listed collectors' live
-# source records, keeping the summary's membership and order exactly
-# as they stand: only each listed collector's derived status, and
-# through it the counts and the title, move. The menu worker uses
-# this to follow state changes while the service runs, without any
-# membership change taking effect before a restart. (Under serve,
-# loop outcomes never reach the indicator store, so the worker reads
-# the same live sources the dashboard reads rather than the store.)
-# Input: a summary item from items_for_platform and a source-record array.
+# state, keeping the summary's membership and order exactly as they
+# stand. Each listed collector's derived status comes from its source
+# record (the collector's own status record), and through it the
+# counts and the title move. When the caller also hands the indicator
+# records as the third argument, each listed entry's icon and label
+# are re-derived from its current indicator record on the same cycle,
+# exactly as ps1 reads them, so a run that materializes a new icon or
+# moves a label shows in the menu without a restart; a two-argument
+# call keeps its standing meaning and leaves icon and label as they
+# are. The menu worker uses this to follow state changes while the
+# service runs.
+# Input: a summary item from items_for_platform, a source-record
+# array, and optionally the indicator-record array.
 # Output: a new summary item hash reference.
 sub refresh_summary {
-    my ( $class, $summary, $sources ) = @_;
+    my ( $class, $summary, $sources, $records ) = @_;
     die "summary must be a hash reference\n" if ref($summary) ne 'HASH';
     die "source records must be an array reference\n" if ref($sources) ne 'ARRAY';
     die "summary menu must be an array reference\n" if ref( $summary->{menu} ) ne 'ARRAY';
+    die "indicator records must be an array reference\n"
+      if defined $records && ref($records) ne 'ARRAY';
 
     my %source_by_name;
     for my $source ( @{$sources} ) {
@@ -245,13 +267,31 @@ sub refresh_summary {
         $source_by_name{ $source->{name} } = $source;
     }
 
+    my %record_by_name;
+    if ($records) {
+        for my $record ( @{$records} ) {
+            next if ref($record) ne 'HASH';
+            next if !defined $record->{name} || ref( $record->{name} ) || $record->{name} eq '';
+            $record_by_name{ $record->{name} } = $record;
+        }
+    }
+
     my @entries;
     for my $entry ( @{ $summary->{menu} } ) {
-        push @entries,
-          {
+        my %next = (
             %{$entry},
             status => _derived_status( $source_by_name{ $entry->{name} } ),
-          };
+        );
+        if ( $records && ( my $record = $record_by_name{ $entry->{name} } ) ) {
+            $next{icon} = defined $record->{icon} && !ref( $record->{icon} )
+              ? $record->{icon}
+              : '';
+            $next{label} = defined $record->{label} && !ref( $record->{label} )
+              && $record->{label} ne ''
+              ? $record->{label}
+              : $entry->{name};
+        }
+        push @entries, \%next;
     }
 
     my $counts = _bucket_counts(@entries);
