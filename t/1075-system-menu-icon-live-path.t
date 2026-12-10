@@ -30,6 +30,7 @@ use Developer::Dashboard::FileRegistry    ();
 use Developer::Dashboard::IndicatorStore  ();
 use Developer::Dashboard::PathRegistry    ();
 use Developer::Dashboard::Prompt          ();
+use Developer::Dashboard::RuntimeManager  ();
 use Developer::Dashboard::SystemMenu      ();
 
 my $TEMPLATE = '[% cpu.load %] CPU';
@@ -37,6 +38,14 @@ my $GREEN  = "\N{U+1F7E2}";
 my $RED    = "\N{U+1F534}";
 my $ORANGE = "\N{U+1F7E0}";
 my $PAUSE  = "\N{U+23F8}\N{U+FE0F}";
+
+sub _write_file {
+    my ( $path, $content ) = @_;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} $content;
+    close $fh or die "Unable to close $path: $!";
+    return;
+}
 
 # -------------------------------------------------------------------
 # Cases 1-3: the templated icon through the live arrival path.
@@ -389,6 +398,124 @@ is( scalar @{ $cycle7->{menu} }, 0,
     'title: with every member gone the menu is empty' );
 is( $cycle7->{title}, "\N{U+1F64A}",
     'title: when all four counts are zero the title is the speak-no-evil face alone' );
+
+# --- Case 6: the production round trip keeps the indicator ----------
+# Desktop seam 1: run_once rewrites the stored job from a fixed field
+# list that omits the indicator, while the loop's own write keeps the
+# whole job - so after the first tick the stored job has no indicator
+# hash, and every later tick reads a job that never materializes
+# again; the menu keeps the first icon for the life of the serve.
+# The pin drives the production round trip: run, re-read the stored
+# job, run again against the re-read job - the second run's new value
+# must materialize into the record.
+my $home4 = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home4;
+chdir $home4 or die "Unable to chdir to $home4: $!";
+my $paths4 = Developer::Dashboard::PathRegistry->new;
+my $files4 = Developer::Dashboard::FileRegistry->new( paths => $paths4 );
+my $collectors4 = Developer::Dashboard::Collector->new(
+    files => $files4, paths => $paths4 );
+my $store4 = Developer::Dashboard::IndicatorStore->new(
+    files => $files4, paths => $paths4 );
+my $runner4 = Developer::Dashboard::CollectorRunner->new(
+    collectors => $collectors4,
+    files      => $files4,
+    indicators => $store4,
+    paths      => $paths4,
+);
+my $value_file = File::Spec->catfile( $home4, 'value.json' );
+_write_file( $value_file, '{"cpu":{"load":7}}' );
+my $rt_job = {
+    name      => 'rt.status',
+    command   => "cat $value_file",
+    cwd       => $home4,
+    indicator => { macmenu => 1, icon => $TEMPLATE, label => 'RT' },
+};
+$store4->sync_collectors( [$rt_job] );
+my $rt_run1 = $runner4->run_once($rt_job);
+is( $rt_run1->{exit_code}, 0, 'round trip: the first run succeeds (premise)' );
+is( $store4->get_indicator('rt.status')->{icon}, '7 CPU',
+    'round trip: the first run materializes the rendered icon (premise)' );
+my $reread_job = $collectors4->read_job('rt.status');
+ok( $reread_job && $reread_job->{indicator} && ( $reread_job->{indicator}{icon} // '' ) eq $TEMPLATE,
+    'round trip: the stored job still carries its indicator after run_once rewrites it' );
+_write_file( $value_file, '{"cpu":{"load":42}}' );
+my $rt_run2 = $runner4->run_once( $reread_job || $rt_job );
+is( $rt_run2->{exit_code}, 0, 'round trip: the second run succeeds (premise)' );
+is( $store4->get_indicator('rt.status')->{icon}, '42 CPU',
+    'round trip: the second run, against the re-read job, materializes the new value into the record' );
+
+# --- Case 7: the stop path reaches configured collectors with no loop -
+# Desktop seam 2: the stop path builds its targets from loop evidence
+# only (a pidfile or a live loop state), so a configured collector
+# with no loop is silently never stopped and no stopped_at ever
+# lands. Both kinds are pinned through the production stop:
+# a never-run collector, and one added to the config after the
+# service started. The fix shape: the stop target set is the
+# configured collectors; loop evidence decides only whether a loop
+# is killed.
+my $home5 = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home5;
+chdir $home5 or die "Unable to chdir to $home5: $!";
+my $paths5 = Developer::Dashboard::PathRegistry->new;
+my $files5 = Developer::Dashboard::FileRegistry->new( paths => $paths5 );
+my $collectors5 = Developer::Dashboard::Collector->new(
+    files => $files5, paths => $paths5 );
+my $store5 = Developer::Dashboard::IndicatorStore->new(
+    files => $files5, paths => $paths5 );
+my $runner5 = Developer::Dashboard::CollectorRunner->new(
+    collectors => $collectors5,
+    files      => $files5,
+    indicators => $store5,
+    paths      => $paths5,
+);
+my $never2_job = {
+    name      => 'never2.status',
+    command   => q{printf 'ok'},
+    indicator => { macmenu => 1, icon => 'N', label => 'Never2' },
+};
+my $added_job = {
+    name      => 'added.status',
+    command   => q{printf 'ok'},
+    indicator => { macmenu => 1, icon => 'A', label => 'Added' },
+};
+# The service started with never2 alone; added joins the config later.
+$store5->sync_collectors( [$never2_job] );
+my $config5 = { collectors => [ $never2_job, $added_job ] };
+$store5->sync_collectors( $config5->{collectors} );
+my $manager5 = Developer::Dashboard::RuntimeManager->new(
+    app_builder => sub { return },
+    collectors  => $collectors5,
+    config      => $config5,
+    files       => $files5,
+    paths       => $paths5,
+    runner      => $runner5,
+);
+my $before_stop = Developer::Dashboard::SystemMenu->items_for_platform(
+    config     => $config5,
+    indicators => [ $store5->list_indicators ],
+    platform   => 'macos',
+)->[0];
+ok( _entry( $before_stop, 'never2.status' ) && _entry( $before_stop, 'added.status' ),
+    'stop path: both no-loop collectors stand in the menu before the stop (premise)' );
+$manager5->stop_collectors( names => [ 'never2.status', 'added.status' ] );
+my $never2_record = $collectors5->read_status('never2.status');
+ok( $never2_record && $never2_record->{stopped_at},
+    'stop path: stopping a never-run collector lands stopped_at on its record' );
+my $added_record = $collectors5->read_status('added.status');
+ok( $added_record && $added_record->{stopped_at},
+    'stop path: stopping a collector added by a live config edit lands stopped_at on its record' );
+my $after_stop = Developer::Dashboard::SystemMenu->refresh_summary(
+    $before_stop,
+    [ map { +{ name => $_, running => 0, last_exit_code => undef } } qw(never2.status added.status) ],
+    [ $store5->list_indicators ],
+    $config5,
+);
+my $never2_after = grep { $_->{name} eq 'never2.status' } @{ $after_stop->{menu} };
+my $added_after  = grep { $_->{name} eq 'added.status' } @{ $after_stop->{menu} };
+is( $never2_after + $added_after, 0,
+    'stop path: both stopped collectors leave the menu on the refresh cycle' );
+
 
 done_testing();
 
