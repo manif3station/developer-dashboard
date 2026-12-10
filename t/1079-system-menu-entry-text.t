@@ -77,11 +77,15 @@ my $run = $runner->run_once($cpu_job);
 is( $run->{exit_code}, 0, 'the collector run succeeds (premise)' );
 
 sub _wire {
-    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+    my $items = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => $config,
         indicators => [ $store->list_indicators ],
         platform   => 'macos',
-    )->[0];
+    );
+    my $summary = $items->[0];
+    die "premise failure: no macOS summary item was projected "
+      . "for the opted-in collectors\n"
+      if !defined $summary;
     my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
     my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
     my %source = map { $_->{name} => $_ } @{ $summary->{menu} };
