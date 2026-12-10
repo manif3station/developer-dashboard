@@ -40,6 +40,78 @@
 
 extern char **environ;
 
+#ifdef _WIN32
+/* Directory iteration for the Windows build. The system dirent
+ * type is not visible inside the Windows XS unit, so the header
+ * carries its own narrow finder over the Win32 file search - the
+ * loops below only ever read the entry name. The macros retarget
+ * this header's own loop calls only; every system and Perl header
+ * is already included above them. */
+#include <windows.h>
+struct ps1_dirent {
+    char d_name[260];
+};
+typedef struct {
+    HANDLE           handle;
+    int              first;
+    WIN32_FIND_DATAA found;
+    struct ps1_dirent entry;
+} Ps1Dir;
+static Ps1Dir *ps1_opendir(const char *path) {
+    char pattern[4096];
+    size_t len = strlen(path);
+    if (len + 3 > sizeof pattern) return NULL;
+    memcpy(pattern, path, len);
+    memcpy(pattern + len, "\\*", 3);
+    Ps1Dir *dir = (Ps1Dir *)malloc(sizeof(Ps1Dir));
+    if (!dir) return NULL;
+    dir->handle = FindFirstFileA(pattern, &dir->found);
+    if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
+    dir->first = 1;
+    return dir;
+}
+static struct ps1_dirent *ps1_readdir(Ps1Dir *dir) {
+    if (!dir->first) {
+        if (!FindNextFileA(dir->handle, &dir->found)) return NULL;
+    }
+    dir->first = 0;
+    size_t len = strlen(dir->found.cFileName);
+    if (len >= sizeof dir->entry.d_name) len = sizeof dir->entry.d_name - 1;
+    memcpy(dir->entry.d_name, dir->found.cFileName, len);
+    dir->entry.d_name[len] = '\0';
+    return &dir->entry;
+}
+static int ps1_closedir(Ps1Dir *dir) {
+    if (dir->handle != INVALID_HANDLE_VALUE) FindClose(dir->handle);
+    free(dir);
+    return 0;
+}
+#define DIR Ps1Dir
+#define dirent ps1_dirent
+#define opendir ps1_opendir
+#define readdir ps1_readdir
+#define closedir ps1_closedir
+/* The three-argument open: in the Windows XS unit the open name is
+ * Perl's two-argument macro, so the mode-taking form goes to the
+ * CRT's _open there and stays the system open elsewhere. */
+#define ps1_open_mode(path, flags, mode) _open(path, flags, mode)
+#else
+#define ps1_open_mode(path, flags, mode) open(path, flags, mode)
+#endif
+
+/* ps1_localtime(when, out): localtime_r where it exists; the
+ * Windows unit does not declare it, so there the CRT localtime
+ * result is copied out instead. */
+static void ps1_localtime(time_t when, struct tm *out) {
+#ifdef _WIN32
+    struct tm *lt = localtime(&when);
+    if (lt) *out = *lt;
+    else memset(out, 0, sizeof *out);
+#else
+    localtime_r(&when, out);
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 /* Growable byte buffer                                                */
 /* ------------------------------------------------------------------ */
@@ -2345,7 +2417,7 @@ static int cron_expression_matches_now(const char *expr) {
     if (f[4].values[7]) { f[4].values[0] = 1; f[4].values[7] = 0; }
     time_t now = time(NULL);
     struct tm tmv;
-    localtime_r(&now, &tmv);
+    ps1_localtime(now, &tmv);
     int ok = 1;
     if (!f[0].values[tmv.tm_min]) ok = 0;
     if (!f[1].values[tmv.tm_hour]) ok = 0;
@@ -2752,7 +2824,7 @@ static void set_indicator(Paths *p, const char *name, Val *data, char **preserve
     char *dir = indicator_dir(p, name);
     char *file = catfile2(dir, "status.json");
     char *lock = catfile2(dir, ".lock");
-    int lock_fd = open(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    int lock_fd = ps1_open_mode(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (lock_fd < 0) ps1_die_errno("open", lock);
     if (flock(lock_fd, LOCK_EX) != 0) ps1_die_errno("lock", lock);
 
@@ -3095,7 +3167,7 @@ static void remove_legacy_core_docker_indicator(Paths *p) {
         char *file = catfile2(dir, "status.json");
         if (fs_is_file(file)) {
             char *lock = catfile2(dir, ".lock");
-            int lock_fd = open(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            int lock_fd = ps1_open_mode(lock, O_WRONLY | O_CREAT | O_APPEND, 0666);
             if (lock_fd < 0) ps1_die_errno("open", lock);
             if (flock(lock_fd, LOCK_EX) != 0) ps1_die_errno("lock", lock);
             Val *indicator = read_indicator_file(file);
@@ -3120,7 +3192,7 @@ static void remove_legacy_core_docker_indicator(Paths *p) {
 static void prompt_timestamp(Buf *out) {
     time_t now = time(NULL);
     struct tm tmv;
-    localtime_r(&now, &tmv);
+    ps1_localtime(now, &tmv);
     char tmp[32];
     strftime(tmp, sizeof tmp, "%Y-%m-%d %H:%M:%S", &tmv);
     buf_puts(out, tmp);
