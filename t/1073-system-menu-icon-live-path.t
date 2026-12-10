@@ -205,6 +205,13 @@ ok( scalar grep { index( $_, 'Stay' ) >= 0 } @mac_parts,
 ok( scalar grep { index( $_, 'Bare' ) >= 0 } @mac_parts,
     'ps1 move: on macOS a collector with no macmenu key stays in the prompt' );
 
+# The move reaches the terminal prompt only: the browser-shell
+# status (the page header payload the WebSocket host serves) is
+# built from the same store and is NOT filtered, on any platform.
+my @header_items = $store2->page_header_items;
+ok( ( grep { $_->{prog} eq 'mv.status' } @header_items ),
+    'ps1 move: the browser-shell status still carries the macmenu-true collector while ps1 omits it on macOS' );
+
 my @win_parts = $prompt2->_indicator_parts( mode => 'extended', platform => 'windows' );
 ok( scalar grep { index( $_, 'Moved' ) >= 0 } @win_parts,
     'ps1 move: off macOS the macmenu-true collector still renders in the prompt' );
