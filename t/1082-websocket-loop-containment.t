@@ -340,9 +340,9 @@ subtest 'supervision: a forced routine exit is restarted without a server restar
         }
         Time::HiRes::sleep(0.2) if !$down;
     }
-    ok( $down, 'with the exit seam placed, handshakes stop completing (the routine is down)' );
-
     unlink $seam;
+
+    ok( $down, 'with the exit seam placed, handshakes stop completing (the routine is down)' );
     my $up = 0;
     $deadline = time() + 25;
     while ( time() < $deadline && !$up ) {
