@@ -1076,7 +1076,7 @@ sub stop_collectors {
     my ( $self, %args ) = @_;
     my $progress = $args{progress};
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
-    my @targets = $self->_collector_stop_targets( \%wanted );
+    my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
     my @names = map { $_->{name} } @targets;
     if (%wanted) {
         $self->_remove_collector_supervisor_targets( \@names );
@@ -1117,11 +1117,14 @@ sub stop_collectors {
             # no loop to kill: a configured collector with no loop
             # evidence carries the same stopped_at a looped stop
             # leaves at the end of stop_loop, so the menu and ps1
-            # lifecycle control can see it. The runtime's internal
+            # lifecycle control can see it. The write is the command
+            # layer's own (record_stopped): it lands even when the
+            # collector has no status file yet, where the bare
+            # mark_stopped is a no-op. The runtime's internal
             # stop_collectors calls (start and restart rollbacks,
             # serve cycles, the service shutdown) never pass
             # structured, and never record a user stop.
-            $self->{collectors}->mark_stopped($name);
+            $self->{collectors}->record_stopped($name);
         }
         $self->_progress_emit(
             $progress,
@@ -1191,7 +1194,7 @@ sub _collector_supervisor_targets_without {
 # Input: hash reference of wanted collector names, or an empty hash for "all".
 # Output: ordered list of collector loop hash references.
 sub _collector_stop_targets {
-    my ( $self, $wanted ) = @_;
+    my ( $self, $wanted, $structured ) = @_;
     $wanted ||= {};
     my %wanted = %{$wanted};
     my @running = $self->{runner}->running_loops;
@@ -1231,20 +1234,24 @@ sub _collector_stop_targets {
         };
     }
 
-    # The target set is the configured collectors, not the
-    # loop-evidence set: loop evidence above decided whether there
-    # is a loop to kill, but a configured collector with no loop
-    # evidence (never run, or added by a config edit) is still a
-    # stop target, so its stop is recorded like any other. A name
+    # On the command layer's calls (structured - the d2 collector
+    # commands), the target set is the configured collectors, not
+    # the loop-evidence set: loop evidence above decided whether
+    # there is a loop to kill, but a configured collector with no
+    # loop evidence (never run, or added by a config edit) is still
+    # a stop target, so its stop is recorded like any other. Plain
+    # internal callers keep the loop-evidence set alone. A name
     # that is not a configured collector stays unresolvable. (The
     # fallback loop above marks every name it merely checked in
     # %present, so membership here is read from the targets
     # themselves.)
-    my %targeted = map { $_->{name} => 1 } @targets;
-    for my $name ( $self->_configured_collector_names ) {
-        next if $targeted{$name}++;
-        next if %wanted && !$wanted{$name};
-        push @targets, { name => $name, pid => undef, state => {} };
+    if ($structured) {
+        my %targeted = map { $_->{name} => 1 } @targets;
+        for my $name ( $self->_configured_collector_names ) {
+            next if $targeted{$name}++;
+            next if %wanted && !$wanted{$name};
+            push @targets, { name => $name, pid => undef, state => {} };
+        }
     }
 
     @targets = sort { $a->{name} cmp $b->{name} } @targets;

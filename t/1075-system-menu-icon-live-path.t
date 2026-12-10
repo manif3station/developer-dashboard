@@ -288,6 +288,21 @@ $runner3->run_once($life_job);
 $runner3->run_once($cronout_job);
 $runner3->run_once($cronin_job);
 
+# The stops in this case are user stops, driven through the
+# command layer's stop (stop_target, the entry d2 collector
+# stop takes), as in Case 7 - item 94's ruling: the bare
+# mark_stopped contract pinned in t/14 and t/89 does not
+# create a record, and the fresh-record write for a stop on a
+# never-run collector lives at this layer.
+my $manager3 = Developer::Dashboard::RuntimeManager->new(
+    app_builder => sub { return },
+    collectors  => $collectors3,
+    config      => $config3,
+    files       => $files3,
+    paths       => $paths3,
+    runner      => $runner3,
+);
+
 sub _collector_source {
     my ($name) = @_;
     my $record = $collectors3->read_status($name) || {};
@@ -331,7 +346,7 @@ is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
 # The timed writes are a second apart so the later-than comparisons
 # in the stopped rule are deterministic at second resolution.
 sleep 1;
-$collectors3->mark_stopped('life.status');
+$manager3->stop_target( scope => 'collector', name => 'life.status' );
 my $stopped_record = $collectors3->read_status('life.status');
 ok( $stopped_record && $stopped_record->{stopped_at},
     'membership: the stop lands on the collector record (premise)' );
@@ -356,7 +371,7 @@ is( _entry( $cycle3, 'life.status' )->{status}, 'ok',
     'membership: a stop older than a later start is a member again - the restarted collector returns, good' );
 
 # The gap case: stopping a never-run collector records the stop.
-$collectors3->mark_stopped('never.status');
+$manager3->stop_target( scope => 'collector', name => 'never.status' );
 my $never_record = $collectors3->read_status('never.status');
 ok( $never_record && $never_record->{stopped_at},
     'membership: a stop on a never-run collector lands stopped_at on a fresh record' );
@@ -392,7 +407,7 @@ is( _entry( $cycle6, 'cronout.status' )->{status}, 'paused',
 # The title's all-zero case: with the last member stopped, every
 # bucket is zero and the title is the speak-no-evil face alone.
 sleep 1;
-$collectors3->mark_stopped('cronout.status');
+$manager3->stop_target( scope => 'collector', name => 'cronout.status' );
 my $cycle7 = _refresh3( $cycle6, $config3_gone );
 is( scalar @{ $cycle7->{menu} }, 0,
     'title: with every member gone the menu is empty' );
