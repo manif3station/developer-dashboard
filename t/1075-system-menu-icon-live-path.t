@@ -315,7 +315,7 @@ is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
     'membership: a cron collector inside its window keeps the status its runs produced' );
 is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
-is( $cycle1->{title}, "\N{U+1F435} ${GREEN}2 ${PAUSE}2",
+is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
     'membership: the title counts the two paused apart from the two good' );
 
 # Stop removes, on the refresh cycle and in ps1 on every platform.

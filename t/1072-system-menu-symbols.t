@@ -31,8 +31,8 @@ sub _title {
     my $face =
         $done >= 1        ? "\N{U+1F648}"
       : $collecting >= 1  ? "\N{U+1F412}"
-      : $good >= 1        ? "\N{U+1F435}"
       : $not_started >= 1 ? "\N{U+1F649}"
+      : $good >= 1        ? "\N{U+1F435}"
       :                     "\N{U+1F64A}";
     my @pairs = (
         ( $good       ? "$GREEN$good"             : () ),
