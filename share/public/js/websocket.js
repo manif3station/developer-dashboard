@@ -37,7 +37,14 @@
 // text line stays a string, a JSON snapshot stays a value). The
 // library routes on the envelope identity alone and delivers
 // the payload unwrapped, so each handler hears only its own
-// subscription. A refusal travels in an envelope naming the
+// subscription. One identity has two spellings: a command
+// subscription whose name is the command itself can be written
+// in the long form (ws:cmd:<command>:<command>) or the short
+// form (ws:cmd@<command>), and the server treats the two as one
+// subscription whose frames travel under the short form. The
+// library canonicalises that pair the same way wherever an
+// identity enters or leaves it, so a page may subscribe with
+// either spelling and hear the stream. A refusal travels in an envelope naming the
 // identity it answers: it is delivered to that subscription's
 // handlers (with the envelope itself as the frame's json, so the
 // caller can see which identity was refused) and marks the
@@ -58,6 +65,20 @@
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
   var currentState = null;   // the last state fired, for late onstate replay
+
+  // The canonical form of a subscription identity: the long
+  // form of a command subscription whose name is the command
+  // itself (ws:cmd:<command>:<command>, with any arguments
+  // suffix kept) canonicalises to the short form
+  // (ws:cmd@<command>), the spelling the server sends that
+  // producer's frames under. Every other identity is its own
+  // canonical form.
+  function canonicalIdentity(identity) {
+    if (typeof identity !== 'string') return identity;
+    var m = /^ws:cmd:([^:]+):([^?]+)(?:\?([\s\S]*))?$/.exec(identity);
+    if (!m || m[1] !== m[2]) return identity;
+    return 'ws:cmd@' + m[2] + (m[3] ? '?' + m[3] : '');
+  }
   var socket = null;
   var connecting = false;
   var closedByUser = false;
@@ -155,21 +176,22 @@
     // subscribe attempt on the reserved identity and takes the
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
+    var identity = canonicalIdentity(env.identity);
     var payload = env.payload;
     if (typeof payload === 'string') {
       if (/^(Subscription|Send) refused:/.test(payload)) {
-        deliverRefusal(env.identity, { raw: payload, json: env });
+        deliverRefusal(identity, { raw: payload, json: env });
         return;
       }
       var json = null;
       try { json = JSON.parse(payload); } catch (err) { json = null; }
-      deliver(env.identity, {
+      deliver(identity, {
         raw: payload,
         json: json && typeof json === 'object' ? json : null
       });
       return;
     }
-    deliver(env.identity, { raw: JSON.stringify(payload), json: payload });
+    deliver(identity, { raw: JSON.stringify(payload), json: payload });
   }
 
   function sendRaw(text) {
@@ -215,6 +237,7 @@
       openSocket();
     },
     subscribe: function (identity, handler) {
+      identity = canonicalIdentity(identity);
       var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
       if (!sub.live) {
@@ -224,12 +247,14 @@
       }
     },
     unsubscribe: function (identity) {
+      identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub || !sub.live) return;
       sub.live = false;
       sendRaw('unsubscribe ' + identity);
     },
     resubscribe: function (identity) {
+      identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
       if (sub.live) sendRaw('unsubscribe ' + identity);
@@ -239,7 +264,7 @@
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
-        socket.send('send ' + identity + ' ' + text);
+        socket.send('send ' + canonicalIdentity(identity) + ' ' + text);
         return true;
       }
       return false;
