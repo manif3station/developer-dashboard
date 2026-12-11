@@ -2457,6 +2457,16 @@ called by its fully qualified name. The module also installs a small
 source filter, so the named-call form of C<go> is rewritten into a
 plain call while the importing file compiles.
 
+The names can also be taken at runtime, by requiring the module and
+calling its import after the caller's file has compiled. A runtime
+import exports the names without registering the source filter -
+there is no source left for the filter to rewrite - so every
+function works under its imported name, and a program that loads
+the module this way, runs a spawn and wait cycle and finishes,
+exits clean. A compile-time use is unchanged, the filter and the
+prototypes exactly as before, including a use inside a file that
+is itself required at runtime, and a use inside an eval string.
+
 =head2 go
 
 Exported. Starts a routine: a Perl callback on the C engine. A
