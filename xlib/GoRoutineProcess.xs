@@ -105,6 +105,13 @@ write_stdin(pid, bytes)
             sigemptyset(&block_set);
             sigaddset(&block_set, SIGPIPE);
             pthread_sigmask(SIG_BLOCK, &block_set, &old_set);
+            /* The count handed to write is bounded at
+               SSIZE_MAX, mirroring the Windows branch's
+               bound: past it the call fails EINVAL instead
+               of writing what fits, and this surface's
+               contract is a partial count for a short
+               write, never an error for a long one. */
+            if (len > (STRLEN)SSIZE_MAX) len = (STRLEN)SSIZE_MAX;
             ssize_t written = write(entry->end, data, (size_t)len);
             int error = errno;
             if (written < 0 && error == EPIPE) {
