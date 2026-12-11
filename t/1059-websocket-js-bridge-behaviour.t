@@ -148,6 +148,7 @@ my $dead_port = Local::WebSocketProbe::free_port();
 my %obs;
 SKIP: {
     skip 'node is not available on this machine', 20 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 20 if !command_in_path('timeout');
     skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
 
     my $dir = tempdir( CLEANUP => 1 );
