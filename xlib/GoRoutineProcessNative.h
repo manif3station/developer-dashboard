@@ -459,10 +459,19 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         write_sa.nLength = sizeof(write_sa);
         write_sa.lpSecurityDescriptor = NULL;
         write_sa.bInheritHandle = FALSE;
+        /* The buffer is sized to the capacity the POSIX side
+           presents by default (65536 bytes): a write larger than
+           the buffer cannot complete while the child is not
+           reading, so at the anonymous pipe's 4096 default an
+           8192-byte write into an empty pipe came back as
+           would-block with nothing accepted, where POSIX accepts
+           it whole. At this size a write the pipe can hold is
+           accepted whole, and would-block is reported only once
+           the pipe is genuinely full. */
         pipe_write = CreateNamedPipeA(pipe_name,
             PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            1, 4096, 4096, 0, &write_sa);
+            1, 65536, 65536, 0, &write_sa);
         if (pipe_write == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
             free(line); free(argv);
