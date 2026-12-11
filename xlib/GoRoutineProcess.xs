@@ -108,10 +108,29 @@ write_stdin(pid, bytes)
             ssize_t written = write(entry->end, data, (size_t)len);
             int error = errno;
             if (written < 0 && error == EPIPE) {
+                /* Drain a SIGPIPE left pending by the failed
+                   write before the mask is restored, or it is
+                   delivered on the restore and kills the caller.
+                   sigtimedwait is not portable - macOS, a
+                   supported platform, has no such call - so the
+                   Linux build keeps the timed drain and the
+                   other POSIX builds take the same consumption
+                   by another route: sigpending names what is
+                   waiting, and sigwait takes a pending SIGPIPE
+                   synchronously. */
+#if defined(__linux__)
                 struct timespec zero;
                 zero.tv_sec = 0;
                 zero.tv_nsec = 0;
                 while (sigtimedwait(&block_set, NULL, &zero) > 0) { }
+#else
+                sigset_t pending;
+                if (sigpending(&pending) == 0
+                    && sigismember(&pending, SIGPIPE) == 1) {
+                    int drained;
+                    sigwait(&block_set, &drained);
+                }
+#endif
             }
             pthread_sigmask(SIG_SETMASK, &old_set, NULL);
             dd_stdin_release(entry);
