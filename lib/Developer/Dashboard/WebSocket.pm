@@ -2258,7 +2258,7 @@ sub _note_output_read_failure {
     return if !$producer->{offset};
     $producer->{read_failed} = 1;
     warn "websocket producer " . _subscription_form($producer)
-      . ": its output can no longer be read";
+      . ": its output can no longer be read\n";
     return;
 }
 
