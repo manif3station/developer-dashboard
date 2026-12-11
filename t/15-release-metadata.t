@@ -583,6 +583,8 @@ my @operator_local_files = qw(
         t/lib/Local/ws-late-subscriber-driver.js
         t/1091-header-ws-label-driver.t
         t/lib/Local/header-label-driver.js
+        t/1095-websocket-js-longform-routing.t
+        t/lib/Local/ws-longform-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
