@@ -61,32 +61,47 @@ write_stdin(pid, bytes)
                 int synchronous = ok ? 1 : 0;
                 DWORD error = ok ? ERROR_SUCCESS : GetLastError();
                 int report_eagain = 0;
+                DWORD settled = 0;
                 if (!ok && error == ERROR_IO_PENDING) {
                     DWORD wait_result = WaitForSingleObject(event, 0);
                     if (wait_result == WAIT_OBJECT_0) {
                         ok = TRUE;
                     }
                     else {
-                        /* WAIT_TIMEOUT: the pipe is full and the
-                           child is not reading. WAIT_FAILED or
-                           any other outcome: the wait itself
-                           failed, so the write's state is
-                           unknown. Both are the same honest
-                           answer - the write did not complete -
-                           so cancel the operation, settle it,
-                           and report would-block; a failed wait
-                           never folds into the success path. */
-                        DWORD count = 0;
+                        /* WAIT_TIMEOUT: the pipe is full and
+                           the child is not reading.
+                           WAIT_FAILED or any other outcome:
+                           the wait itself failed, so the
+                           write's state is unknown. Either
+                           way the operation is cancelled and
+                           settled, and the settled count is
+                           kept: bytes transferred before the
+                           cancel are already the child's,
+                           and reporting would-block over
+                           them would make the caller resend
+                           them and deliver them twice. A
+                           failed wait never folds into the
+                           success path - only the settle's
+                           own count is believed. */
                         CancelIoEx(end, &overlapped);
-                        GetOverlappedResult(end, &overlapped, &count, TRUE);
+                        GetOverlappedResult(end, &overlapped, &settled, TRUE);
                         report_eagain = 1;
                     }
                 }
                 if (report_eagain) {
                     CloseHandle(event);
                     dd_stdin_release(entry);
-                    SETERRNO(EAGAIN, EAGAIN);
-                    RETVAL = &PL_sv_undef;
+                    /* A settled count above zero is a
+                       successful partial write, the POSIX
+                       shape: the caller advances by it and
+                       retries only the remainder. Would-
+                       block is reported only when nothing
+                       was transferred. */
+                    if (settled > 0) RETVAL = newSViv((IV)settled);
+                    else {
+                        SETERRNO(EAGAIN, EAGAIN);
+                        RETVAL = &PL_sv_undef;
+                    }
                 }
                 else {
                     DWORD count = synchronous ? transferred : 0;
