@@ -353,13 +353,13 @@ entry updates at once, in place, presenting the fresh
 result exactly as a rebuilt menu would present it: the
 entry's text recomposed from the new capture, with the
 fresh status. Moving the pointer over
-an entry fades in a hint showing a summary of the last
-captured result for that collector, and moving the pointer
-away fades the hint out. Clicking the hint opens a window
-with the full last captured detail, in a scrollable view,
-with a close button that dismisses it; the window is modal,
-and opening it disturbs neither the menu nor any running
-collector. Hovering and opening the detail window never run
+an entry opens the entry's submenu, whose one item shows
+the hint: a summary of the last captured result for that
+collector. Moving the pointer away closes the submenu.
+Clicking the hint item opens a window with the full last
+captured detail, in a scrollable view, with a close button
+that dismisses it; the window is modal, and opening it
+disturbs neither the menu nor any running collector. Hovering and opening the detail window never run
 anything themselves: both show the last captured result,
 exactly as it stands. The hint and the detail keep pace
 with the entry: after a click-run they take the fresh
