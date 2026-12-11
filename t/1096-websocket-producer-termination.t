@@ -282,13 +282,13 @@ sub _run_unit_child {
     my ($mode) = @_;
     my $out    = File::Spec->catfile( $home, "unit-$mode.tap" );
     my $errf   = $out . '.err';
-    my $script = File::Spec->catfile( $Bin, '1095-websocket-producer-termination.t' );
+    my $script = File::Spec->catfile( $Bin, '1096-websocket-producer-termination.t' );
     my $pid    = fork();
     die "cannot fork the unit child" if !defined $pid;
     if ( $pid == 0 ) {
         open STDOUT, '>', $out  or exit 127;
         open STDERR, '>', $errf or exit 127;
-        $ENV{D2_1095_UNIT} = $mode;
+        $ENV{D2_1096_UNIT} = $mode;
         exec { $^X } $^X, '-Ilib', '-Iblib/lib', '-Iblib/arch', $script;
         exit 127;
     }
@@ -326,7 +326,7 @@ sub _unit_subtest {
     };
 }
 
-if ( my $mode = $ENV{D2_1095_UNIT} ) {
+if ( my $mode = $ENV{D2_1096_UNIT} ) {
     _run_unit_scenario($mode);
 }
 
@@ -508,7 +508,7 @@ __END__
 
 =head1 NAME
 
-t/1095-websocket-producer-termination.t - issue 266: a command producer's termination completes at both ends
+t/1096-websocket-producer-termination.t - issue 266: a command producer's termination completes at both ends
 
 =head1 PURPOSE
 
@@ -553,7 +553,7 @@ state.
 
 =head1 EXAMPLES
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1095-websocket-producer-termination.t
+    prove -Ilib -Iblib/lib -Iblib/arch t/1096-websocket-producer-termination.t
 
 =head1 EXPECTED STATE
 
