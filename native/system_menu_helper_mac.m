@@ -352,7 +352,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     window.delegate = self;
     self.detailWindow = window;
     self.detailTextView = textView;
-    DD287DIAG("detailWindowOrCreate CREATED window=%p", (void *)window);
+    DD287DIAG("detailWindowOrCreate CREATED window=%p", (__bridge void *)window);
     return window;
 }
 
@@ -362,7 +362,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
               name.UTF8String, (unsigned long)text.length);
     NSWindow *window = [self detailWindowOrCreate];
     DD287DIAG("presentDetail window=%p app_windows=%lu",
-              (void *)window, (unsigned long)NSApp.windows.count);
+              (__bridge void *)window, (unsigned long)NSApp.windows.count);
     window.title = name ?: @"";
     self.detailTextView.string = text ?: @"";
     [window center];
