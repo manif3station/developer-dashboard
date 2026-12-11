@@ -2030,6 +2030,7 @@ sub _new_command_producer {
             exit_seen_at  => undef,
             output_moved_at => undef,
             escape_warned => 0,
+            read_failed   => 0,
             in_fifo       => $fifo,
             in_keeper     => $keeper,
             in_fh         => undef,
@@ -2201,20 +2202,31 @@ sub _poll_collector {
 # _poll_tail($producer)
 # Reads every complete line appended to the producer's file since
 # the last poll. A file that shrank (rotated or recreated) restarts
-# from its beginning.
+# from its beginning. The trailing segment without a newline stays
+# in the producer's partial field until a later segment completes
+# it; the completion path delivers a held partial as the final
+# line (see _tick_command). A file that can no longer be read is
+# not silent: once content has been observed from it, the loss is
+# noted on the record (see _note_output_read_failure).
 # Input: producer record.
 # Output: list of lines (no trailing newlines).
 sub _poll_tail {
     my ($producer) = @_;
     my $file = $producer->{file};
-    return if !-f $file;
+    if ( !-f $file ) {
+        _note_output_read_failure($producer);
+        return;
+    }
     my $size = -s $file;
     if ( $size < $producer->{offset} ) {
         $producer->{offset}  = 0;
         $producer->{partial} = '';
     }
     return if $size == $producer->{offset};
-    open my $fh, '<:raw', $file or return;
+    open my $fh, '<:raw', $file or do {
+        _note_output_read_failure($producer);
+        return;
+    };
     seek $fh, $producer->{offset}, 0;
     local $/;
     my $bytes = <$fh>;
@@ -2226,6 +2238,28 @@ sub _poll_tail {
     $producer->{partial} = pop @lines;
     for (@lines) { s/\r\z// }
     return @lines;
+}
+
+# _note_output_read_failure($producer)
+# The producer's output file can no longer be read. That is a
+# failure only once content has been observed from it (the poll
+# offset has moved): a file gone before any content existed -
+# including the start window before the first write lands - is
+# not known to have lost anything and stays silent. The first
+# detection warns once, naming the producer by its subscription
+# form, and the record carries the fact so the completion closes
+# the stream with the loss named instead of the clean end (see
+# _tick_command). The record still completes; nothing wedges.
+# Input: producer record.
+# Output: nothing.
+sub _note_output_read_failure {
+    my ($producer) = @_;
+    return if $producer->{read_failed};
+    return if !$producer->{offset};
+    $producer->{read_failed} = 1;
+    warn "websocket producer " . _subscription_form($producer)
+      . ": its output can no longer be read";
+    return;
 }
 
 # _broadcast($state, $producer, $payload)
@@ -2415,8 +2449,19 @@ sub _tick_command {
     return if !$complete;
     my @rest = _poll_tail($producer);
     _broadcast( $state, $producer, $_, 1 ) for @rest;
+    # A held partial segment is the producer's final line: the
+    # command has ended, so no later segment can complete it,
+    # and discarding it would lose the tail of the output.
+    if ( length( $producer->{partial} // '' ) ) {
+        my $tail = $producer->{partial};
+        $tail =~ s/\r\z//;
+        _broadcast( $state, $producer, $tail, 1 );
+        $producer->{partial} = '';
+    }
     _broadcast( $state, $producer,
-        "Command '$producer->{command}' finished - stream ended" );
+        $producer->{read_failed}
+          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+          : "Command '$producer->{command}' finished - stream ended" );
     wait_process( $producer->{pid} ) if $producer->{pid};
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
