@@ -380,8 +380,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                     : [[detail componentsSeparatedByString:@"\n"] firstObject] ?: @"";
                 NSMenuItem *hintItem = [[NSMenuItem alloc]
                     initWithTitle:hintTitle action:nil keyEquivalent:@""];
+                // The pair coalesces on both sides, as the
+                // payload update path already does: an entry
+                // carrying a hint but no detail is a legitimate
+                // wire shape, and a dictionary literal throws on
+                // a nil insertion - the build must not crash on
+                // the shape the update path accepts.
                 hintItem.representedObject =
-                    @{ @"name" : name, @"detail" : detail };
+                    @{ @"name" : (name ?: @""), @"detail" : (detail ?: @"") };
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
