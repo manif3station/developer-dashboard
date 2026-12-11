@@ -344,8 +344,12 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
    block a spawn. Returns 1 when the buffer was filled, else 0. */
 typedef long (WINAPI *dd_bcrypt_gen_random_fn)(void *, unsigned char *,
                                                unsigned long, unsigned long);
-static dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
-static int dd_bcrypt_gen_random_tried = 0;
+/* Both lazy-load statics are volatile: the double-checked pattern
+   reads them outside the lock, and without volatile an optimising
+   compiler may cache those outer reads across the lock boundary,
+   so a thread could act on a stale flag or pointer. */
+static volatile dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
+static volatile int dd_bcrypt_gen_random_tried = 0;
 
 static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
     if (!dd_bcrypt_gen_random_tried) {
