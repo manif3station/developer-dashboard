@@ -90,7 +90,14 @@ write_stdin(pid, bytes)
                 }
                 else {
                     DWORD count = synchronous ? transferred : 0;
-                    if (ok && !synchronous) ok = GetOverlappedResult(end, &overlapped, &count, FALSE);
+                    /* A pending write that completed during
+                       the zero wait is read back with the
+                       wait flag set: its event is already
+                       signalled, so the read cannot block,
+                       and the write can no longer be
+                       discarded as ERROR_IO_INCOMPLETE on a
+                       technicality when it succeeded. */
+                    if (ok && !synchronous) ok = GetOverlappedResult(end, &overlapped, &count, TRUE);
                     error = ok ? ERROR_SUCCESS : GetLastError();
                     CloseHandle(event);
                     dd_stdin_release(entry);
