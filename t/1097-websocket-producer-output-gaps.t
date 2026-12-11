@@ -47,6 +47,7 @@ use FindBin qw($Bin);
 use lib "$Bin/lib";
 use lib "$Bin/../lib";
 use Test::More;
+use Config ();
 use Time::HiRes ();
 use Local::WebSocketProbe;
 use JSON::PP ();
@@ -124,6 +125,8 @@ sub _status_row {
 }
 
 sub _start_server {
+    plan skip_all => 'this perl is built without interpreter threads'
+      if !$Config::Config{useithreads};
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new(

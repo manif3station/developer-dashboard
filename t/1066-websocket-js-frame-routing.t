@@ -54,6 +54,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::PP ();
 use Test::More;
+use Config ();
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -191,6 +192,7 @@ SKIP: {
     skip 'the library was not served, so the driver cannot run', 13 if !$served;
     skip 'node is not available on this machine', 13 if !command_in_path('node');
     skip 'timeout is not available on this machine', 13 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 13 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
