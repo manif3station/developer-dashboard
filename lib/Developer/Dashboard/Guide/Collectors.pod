@@ -361,10 +361,12 @@ with a close button that dismisses it; the window is modal,
 and opening it disturbs neither the menu nor any running
 collector. Hovering and opening the detail window never run
 anything themselves: both show the last captured result,
-exactly as it stands. The hint and the detail are rebuilt
-with the menu, so after a click-run they take the fresh
-capture at the next rebuild; the entry itself has already
-updated.
+exactly as it stands. The hint and the detail keep pace
+with the entry: after a click-run they take the fresh
+capture at once, as the entry does, and whenever a newer
+result is captured while the menu stands they refresh to
+it - a hint already on screen updates its text where it
+stands.
 
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
