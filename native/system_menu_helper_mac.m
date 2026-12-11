@@ -431,6 +431,19 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
               item.target ? [item.target respondsToSelector:item.action] : -1);
 }
 
+- (void)menuWillOpen:(NSMenu *)menu
+{
+    NSMenuItem *first = menu.itemArray.firstObject;
+    if (![first.view isKindOfClass:[DDHintItemView class]]) return;
+    DD287DIAG("wiring at-open item=%p singleton=%p target=%p target_class=%s action=%s responds=%d",
+              (__bridge void *)first,
+              (__bridge void *)DDSystemMenuControllerInstance,
+              (__bridge void *)first.target,
+              first.target ? NSStringFromClass([first.target class]).UTF8String : "(nil)",
+              first.action ? NSStringFromSelector(first.action).UTF8String : "(nil)",
+              first.target ? [first.target respondsToSelector:first.action] : -1);
+}
+
 - (void)menuDidClose:(NSMenu *)menu
 {
     NSMenuItem *first = menu.itemArray.firstObject;
