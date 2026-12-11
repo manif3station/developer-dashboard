@@ -259,3 +259,46 @@ the layer variable visible, the layer precedence identical, the
 overlay scoped to the child, an unloadable environment stopping
 the spawn with a general terminal error line and no leaked
 values, and unsubscribe cleanup and framing preserved.
+
+=head1 WHY IT EXISTS
+
+Issue 280: the WebSocket command producer resolved only the
+command path and spawned the command with no environment, while
+the normal dispatcher builds the skill environment and loads the
+skill layers before running the same command. A command that
+depends on skill-level configuration therefore worked through
+the dispatcher and failed through a browser subscription.
+Replication at master showed the subscribed command printing
+PROBE=ABSENT and exiting 7 while the dispatched command printed
+PROBE=available and exited 0, with the subscription transport,
+allow-listing and completion framing all working - the only
+difference was the invocation path.
+
+=head1 WHEN TO USE
+
+Run when changing the WebSocket command producer, the skill
+environment loading, or the dispatcher's environment
+construction: the producer spawn options, the EnvLoader layer
+order, or the skill command resolution the producer draws on.
+
+=head1 HOW TO USE
+
+Run with prove as part of the suite. The file builds a fresh
+dashboard home through the product's own init, lays down three
+fixture skills (envprobe with root and CLI env layers,
+plainprobe with none, badenv whose .env.pl dies), takes the
+normal dispatcher's answers on the envprobe fixture as the
+control, then runs a real WebSocket server with a two-second
+idle window and subscribes to each command over a real socket
+with the helper-login session the command gate requires.
+
+=head1 WHAT USES IT
+
+The test suite; the issue 280 fix verifies against it, and the
+pin author's double-check of that fix is run from this file.
+
+=head1 EXAMPLES
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1101-websocket-command-skill-env.t
+
+=cut
