@@ -1,0 +1,154 @@
+use strict;
+use warnings;
+
+# Issue 276 pins: a process that takes the GoRoutine process
+# functions spawn, process_exited and wait_process by runtime import
+# (a require plus import carried out after compile time) and then
+# performs a single spawn and wait cycle completes the work
+# correctly, then dies by SIGSEGV during interpreter teardown,
+# exit 139. The same cycle exits clean when the functions are
+# imported at compile time with use, and when the calls are made
+# fully qualified (t/1007, which calls them fully qualified, passes
+# whole at master 52ffdbb6).
+#
+# Each case runs in a separate child interpreter, so the teardown
+# death shows up as that child's exit status instead of
+# killing this test file. The child prints its WORK_DONE marker
+# before it exits, so the pins can tell the work completing (which
+# happens in every shape) apart from the process surviving its own
+# teardown (which is what the ticket is about).
+#
+# The child loads File::Spec at compile time before the runtime
+# import. That is the reproducing shape found in the investigation
+# probes on this platform: with no module loaded at compile time
+# before the runtime import, the teardown death does not occur in
+# this environment (10 clean exits out of 10); with File::Spec
+# loaded first it occurs every time (10 out of 10 for a Perl child
+# and 10 out of 10 for /bin/true, each after printing WORK_DONE).
+# The preload is part of the pin, stated here so the fixer can see
+# exactly which shape is pinned.
+
+use Test::More;
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+my $root = File::Spec->catdir( $Bin, '..' );
+my @inc  = map { File::Spec->catdir( $root, $_ ) } ( 'lib', 'blib/lib', 'blib/arch' );
+
+my $dir    = tempdir( CLEANUP => 1 );
+my $child  = File::Spec->catfile( $dir, 'runtime-import-cycle.pl' );
+my $script = <<'CHILD';
+use strict;
+use warnings;
+use File::Spec;
+
+require Developer::Dashboard::GoRoutine;
+Developer::Dashboard::GoRoutine->import(qw(spawn process_exited wait_process));
+
+my $kind = $ARGV[0] || 'perl';
+my $argv = $kind eq 'perl' ? [ $^X, '-e', 'exit 0;' ] : ['/bin/true'];
+
+my $pid = spawn( $argv, {} );
+die "spawn returned no pid\n" if !defined $pid || $pid < 1;
+
+my $exited   = 0;
+my $deadline = time() + 10;
+while ( time() < $deadline ) {
+    if ( process_exited($pid) ) { $exited = 1; last }
+    select undef, undef, undef, 0.05;
+}
+my $status = wait_process($pid);
+print "WORK_DONE kind=$kind exited=$exited status=$status\n";
+CHILD
+
+open my $cfh, '>', $child or die "cannot write $child: $!";
+print {$cfh} $script;
+close $cfh or die "cannot close $child: $!";
+
+sub _run_case {
+    my ($kind) = @_;
+    my $out_file = File::Spec->catfile( $dir, "out-$kind.txt" );
+    my $err_file = File::Spec->catfile( $dir, "err-$kind.txt" );
+    my @cmd = ( $^X, ( map { "-I$_" } @inc ), $child, $kind );
+    my $shell = join( ' ', map { "'$_'" } @cmd ) . " >'$out_file' 2>'$err_file'";
+    system $shell;
+    my $rc = $?;
+    open my $ofh, '<', $out_file or die "cannot read $out_file: $!";
+    local $/;
+    my $out = <$ofh> // '';
+    close $ofh;
+    return ( $rc, $out );
+}
+
+for my $kind (qw(perl true)) {
+    my ( $rc, $out ) = _run_case($kind);
+    my $exit = $rc >> 8;
+    like( $out, qr/WORK_DONE kind=$kind exited=1 status=0/,
+        "$kind child: the runtime-import spawn and wait cycle completes its work" );
+    # The child is run through the shell form of system, so a
+    # teardown SIGSEGV surfaces as exit 139 (128 + 11), the shape
+    # the ticket names. A clean teardown is exit 0.
+    is( $exit, 0, "$kind child: the process exits clean through its teardown" )
+      or diag "got exit $exit (139 is the teardown SIGSEGV shape), output: $out";
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1100-goroutine-runtime-import-teardown.t - issue 276 pins for the GoRoutine runtime-import teardown segfault
+
+=head1 PURPOSE
+
+Pins that a single spawn and wait cycle, performed with spawn,
+process_exited and wait_process taken by runtime require plus
+import, leaves the calling process alive through its own teardown:
+exit status 0, for a Perl child and for a non-Perl
+child (/bin/true). At master 52ffdbb6 both cases complete their
+work and then die by SIGSEGV in teardown (exit 139), so both cases
+fail on the exit assertions and on nothing else.
+
+=head1 WHY IT EXISTS
+
+A tester investigation during issue 273 found that the
+runtime-import shape segfaults at teardown while the compile-time
+use shape and the fully qualified shape exit clean. Issue 276 is
+the product ticket for that defect; these pins are its failing
+tests, written before any fix.
+
+=head1 WHEN TO USE
+
+Run this file whenever the GoRoutine import path, the process
+functions (spawn, process_exited, wait_process) or the XS bundle
+loading changes.
+
+=head1 HOW TO USE
+
+    prove -v t/1100-goroutine-runtime-import-teardown.t
+
+Each case runs in a child interpreter, so a teardown segfault is
+reported as that child's exit status rather than
+killing the test harness.
+
+=head1 WHAT USES IT
+
+Nothing calls this file directly. It guards
+lib/Developer/Dashboard/GoRoutine.pm's runtime-import path for the
+process functions.
+
+=head1 EXAMPLES
+
+A runtime-import cycle that exits clean prints, in the child:
+
+    WORK_DONE kind=perl exited=1 status=0
+
+and the child itself exits with status 0.
+
+=cut
