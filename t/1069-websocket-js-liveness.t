@@ -10,10 +10,11 @@ use warnings;
 # and marks it stale through onstate after 45 seconds of
 # silence (three missed 15 second heartbeats, pinned on the
 # wire in t/1068); a frame arriving after the stale mark
-# clears it. The dashboard page reflects the state in its
-# indicators area through a dedicated element, so "connected,
-# nothing to report" and "not working" no longer look the
-# same.
+# clears it. The dashboard page originally reflected the
+# state in its indicators area through a dedicated element;
+# issue 256 took that element and its wiring out of the
+# shared header, and the page assertions below are re-pinned
+# to the label's absence. The library half stands as pinned.
 #
 # WHY IT EXISTS: The silent-indicators observation against
 # the 6.44 release: the collectors stream speaks only on
@@ -50,6 +51,8 @@ use warnings;
 # and page assertions fail while the open control passes. On
 # the implemented head every assertion passes. On a machine
 # with no node binary the driver block skips, naming node.
+# Under issue 256 the page assertions invert: they pass only
+# while the header carries no connection state element.
 
 use Capture::Tiny qw(capture);
 use File::Spec;
@@ -113,17 +116,20 @@ my ( $rstatus, undef, $rbody ) = $response ? @$response : ();
 my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
-# The dashboard reflection: the page carries a state element
-# in its indicators area and wires the bridge state into it.
+# The dashboard reflection, as re-pinned under issue 256:
+# the shared header no longer carries a connection state
+# element and the page wires no bridge state into its
+# indicators area. The library's own state marking below is
+# unchanged; only the page's reflection of it was taken out.
 my $page_response = $app->handle(
     path => '/', query => '', remote_addr => '127.0.0.1',
     headers => { host => '127.0.0.1:7890' } );
 my ( $pstatus, undef, $pbody ) = $page_response ? @$page_response : ();
 my $page = ( $pstatus // 0 ) == 200 ? ( $pbody // '' ) : '';
-ok( $page =~ /id="status-ws-state"/, 'dashboard: the indicators area carries a connection state element' );
-ok( $page =~ /D2WS\.onstate/, 'dashboard: the page wires the bridge connection state into the indicators area' );
-ok( $page =~ /status-ws-state/ && $page =~ /stale/,
-    'dashboard: the page distinguishes the stale state in that element' );
+ok( $page !~ /id="status-ws-state"/, 'dashboard: the indicators area carries no connection state element (issue 256)' );
+ok( $page !~ /D2WS\.onstate/, 'dashboard: the page wires no bridge connection state into the indicators area (issue 256)' );
+ok( $page !~ /status-ws-state/,
+    'dashboard: no part of the page addresses a connection state element (issue 256)' );
 
 SKIP: {
     skip 'the library was not served, so the driver cannot run', 4 if !$served;
@@ -173,9 +179,10 @@ websocket-js-liveness - item 87 acceptance pins, client half: the stale threshol
 =head1 PURPOSE
 
 Pin the library's stale marking (onstate after 45 seconds
-of silence, cleared by the next frame) and the dashboard
-page's reflection of connected versus stale in a dedicated
-indicators element.
+of silence, cleared by the next frame) and, since issue 256
+removed the dashboard page's reflection of it, the absence
+of any connection state element or state wiring from the
+shared header.
 
 =head1 WHY IT EXISTS
 
@@ -208,6 +215,7 @@ transport, and the mark clear when a frame arrives.
 Red at the item 85 head on the stale and page assertions,
 the open control passing; green whole on the implemented
 head. The driver block skips, naming node, on a machine
-with no node binary.
+with no node binary. The page assertions were re-pinned
+under issue 256: they now hold the label's absence.
 
 =cut
