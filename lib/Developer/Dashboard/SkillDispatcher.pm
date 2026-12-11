@@ -1592,6 +1592,18 @@ sub _looks_like_skill_page_instruction {
     return $first_content =~ /\A(?:TITLE|ICON|BOOKMARK|STASH|NOTE|HEAD|HTML|CODE\d+)\s*:/i ? 1 : 0;
 }
 
+# skill_env(%args)
+# Public delegation to _skill_env for callers outside the
+# dispatcher (the WebSocket command producer builds the same base
+# environment for a subscribed command): the isolated environment
+# passed to skill hooks and commands.
+# Input: skill name, skill path, skill layers, and command name.
+# Output: hash of environment variables.
+sub skill_env {
+    my ( $self, %args ) = @_;
+    return $self->_skill_env(%args);
+}
+
 # _skill_env(%args)
 # Builds the isolated environment passed to skill hooks and commands.
 # Input: skill name, skill path, and command name.

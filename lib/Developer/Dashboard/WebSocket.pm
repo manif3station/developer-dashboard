@@ -15,6 +15,7 @@ use Scalar::Util qw(refaddr);
 use Time::HiRes ();
 
 use Developer::Dashboard::Config;
+use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
@@ -744,6 +745,11 @@ sub _serve_setup {
     require Developer::Dashboard::FileRegistry;
     require Developer::Dashboard::Auth;
     require Developer::Dashboard::Config;
+    # Named in its own right, not left to arrive transitively:
+    # _command_env_overlay localises the EnvAudit inventory in
+    # this interpreter, and a local on a package that was never
+    # loaded here would isolate nothing.
+    require Developer::Dashboard::EnvAudit;
     require File::Temp;
 
     my $paths       = $cfg->{paths};
@@ -1938,18 +1944,92 @@ sub _new_collector_producer {
     return $producer;
 }
 
+# _command_env_overlay($cfg, $dispatcher, $skill, $spec)
+# Builds the environment overlay a command subscription hands to
+# its command, the same merged skill environment the normal
+# dispatcher builds for the same command: the dispatcher's skill
+# environment base (the DEVELOPER_DASHBOARD_SKILL_* values and the
+# child PERL5LIB) with EnvLoader's runtime layers loaded over it in
+# their established order (home first, then skill root layers, then
+# skill CLI layers, then deeper runtime layers, so a later layer
+# wins for the same name). The load runs against a localised copy
+# of the server environment, with the EnvAudit inventory and @INC
+# localised alongside it (the same isolation EnvLoader's own
+# into-hash loads use), so the server process's own environment is
+# never mutated; the result is only the keys the base and the
+# layers add or change, which is exactly the overlay spawn's env
+# option applies to the child. No environment value is placed in
+# the subscription identity or the status stream.
+# Input: configuration, the dispatcher, the skill name, and the
+# dispatcher's command spec for the command.
+# Output: overlay hash reference, or undef when the environment
+# could not be loaded (the caller then does not spawn at all; the
+# underlying error is deliberately not propagated, because it can
+# carry values from the failing environment file).
+sub _command_env_overlay {
+    my ( $cfg, $dispatcher, $skill, $spec ) = @_;
+    my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
+    my $overlay = eval {
+        my %base = $dispatcher->skill_env(
+            skill_name   => $skill,
+            skill_path   => $spec->{skill_path},
+            skill_layers => \@env_layers,
+            command      => $spec->{command_name},
+        );
+        my %before = %ENV;
+        my %merged;
+        {
+            local %ENV = ( %ENV, %base );
+            local $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT};
+            local %Developer::Dashboard::EnvAudit::AUDIT;
+            local @INC = @INC;
+            Developer::Dashboard::EnvLoader->load_skill_runtime_layers(
+                paths        => $cfg->{paths},
+                skill_layers => \@env_layers,
+            );
+            %merged = %ENV;
+        }
+        my %out;
+        for my $key ( sort keys %merged ) {
+            # The audit switch is server-side bookkeeping, not a
+            # skill environment value, and the localised copy above
+            # leaves it undefined in the merged hash; spawn env
+            # values must be defined scalars, so an undefined merged
+            # value never enters the overlay.
+            next if $key eq 'DEVELOPER_DASHBOARD_ENV_AUDIT';
+            next if !defined $merged{$key};
+            next
+              if exists $before{$key}
+              && defined $before{$key}
+              && $before{$key} eq $merged{$key};
+            $out{$key} = $merged{$key};
+        }
+        \%out;
+    };
+    return $overlay;
+}
+
 # _new_command_producer($cfg, $parsed, $dispatcher)
 # Resolves the dotted command through the skill dispatcher and
 # starts it once through spawn(), its merged output redirected to a
-# fresh file the producer tails.
+# fresh file the producer tails. The command is spawned with the
+# merged skill environment overlay the normal dispatcher would
+# give it (see _command_env_overlay), scoped to the child through
+# spawn's env option; when that environment cannot be loaded the
+# command is not spawned at all and the subscription is refused
+# with a terminal line naming the failure in general words.
 # Input: configuration, the parsed subscription, and the dispatcher.
 # Output: (producer record, undef) or (undef, refusal string).
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
-    my $path = $command ? $dispatcher->command_path( $skill, $command ) : undef;
+    my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
+    my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
       if !$path;
+    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
+    return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
+      if !$env_overlay;
     my @args = defined $parsed->{args} ? grep { $_ ne '' } split /\s+/, $parsed->{args} : ();
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
@@ -2004,6 +2084,7 @@ sub _new_command_producer {
                 stdout        => $file,
                 stderr        => File::Spec->devnull(),
                 process_group => 1,
+                env           => $env_overlay,
             },
         );
     };
