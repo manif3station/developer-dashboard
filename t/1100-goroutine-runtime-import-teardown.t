@@ -27,17 +27,26 @@ use warnings;
 # and 10 out of 10 for /bin/true, each after printing WORK_DONE).
 # The preload is part of the pin, stated here so the fixer can see
 # exactly which shape is pinned.
+#
+# The child is also launched with the test-harness environment
+# kept out of it: prove rewrites this process's environment
+# (HARNESS_ACTIVE and its companions, and the repo lib paths
+# prepended to PERL5LIB), and with that environment inherited the
+# child exits clean and the pins pass whole under prove at the
+# broken head, as Faye's double-check of the first version found.
+# See _run_case.
 
 use Test::More;
 use File::Spec;
 use File::Temp qw(tempdir);
+use Cwd qw(abs_path);
 use FindBin qw($Bin);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
-my $root = File::Spec->catdir( $Bin, '..' );
+my $root = abs_path( File::Spec->catdir( $Bin, '..' ) );
 my @inc  = map { File::Spec->catdir( $root, $_ ) } ( 'lib', 'blib/lib', 'blib/arch' );
 
 my $dir    = tempdir( CLEANUP => 1 );
@@ -76,8 +85,44 @@ sub _run_case {
     my $err_file = File::Spec->catfile( $dir, "err-$kind.txt" );
     my @cmd = ( $^X, ( map { "-I$_" } @inc ), $child, $kind );
     my $shell = join( ' ', map { "'$_'" } @cmd ) . " >'$out_file' 2>'$err_file'";
-    system $shell;
-    my $rc = $?;
+    # The child is launched with the test-harness environment kept
+    # out of it. Faye's double-check of the first version of these
+    # pins found the file passes whole under prove at the broken
+    # head: prove rewrites this process's environment for the
+    # harness (HARNESS_ACTIVE=1 and its companions, TAP_VERSION,
+    # TEST_ACTIVE, and the repo's lib paths prepended to PERL5LIB),
+    # a child inherits all of it, and under that inherited
+    # environment the child exits clean. A pin is only a pin if it
+    # shows its shape under the standard runner, so for the child
+    # launch only: the harness variables are deleted, and PERL5LIB
+    # is filtered back to the entries that were not added by the
+    # harness - the repo lib paths prove prepends are dropped,
+    # because the child already receives those exact paths as -I
+    # flags above. This process's own environment is restored when
+    # the block ends. (Verified in investigation: with the harness
+    # PERL5LIB entries present the child exits 0; with them filtered
+    # out it dies at 139, with and without HARNESS_ACTIVE set.)
+    my $rc;
+    {
+        local %ENV = %ENV;
+        delete @ENV{
+            grep { /\AHARNESS_/ or $_ eq 'TAP_VERSION' or $_ eq 'TEST_ACTIVE' or $_ eq 'TEST2_ACTIVE' }
+              keys %ENV
+        };
+        if ( defined $ENV{PERL5LIB} ) {
+            my %repo_path = map { $_ => 1 } @inc;
+            my @kept = grep {
+                my $abs = File::Spec->file_name_is_absolute($_)
+                  ? $_
+                  : File::Spec->catdir( $root, $_ );
+                !$repo_path{$abs};
+            } split /:/, $ENV{PERL5LIB};
+            if (@kept) { $ENV{PERL5LIB} = join ':', @kept }
+            else       { delete $ENV{PERL5LIB} }
+        }
+        system $shell;
+        $rc = $?;
+    }
     open my $ofh, '<', $out_file or die "cannot read $out_file: $!";
     local $/;
     my $out = <$ofh> // '';
