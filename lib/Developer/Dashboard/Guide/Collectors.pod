@@ -358,8 +358,10 @@ the hint: a summary of the last captured result for that
 collector. Moving the pointer away closes the submenu.
 Clicking the hint item opens a window with the full last
 captured detail, in a scrollable view, with a close button
-that dismisses it; the window is modal, and opening it
-disturbs neither the menu nor any running collector. Hovering and opening the detail window never run
+that dismisses it. The window is modal: choosing the hint
+item closes the menu, as choosing any menu item does,
+while the window stands, and opening it disturbs no
+running collector. Hovering and opening the detail window never run
 anything themselves: both show the last captured result,
 exactly as it stands. The hint and the detail keep pace
 with the entry: after a click-run they take the fresh
