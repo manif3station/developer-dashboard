@@ -54,14 +54,18 @@ use warnings;
 #   keeps the ended refusal distinct from not-held; it clears
 #   at connection close, so after a reconnect the two collapse
 #   (documented, deliberately unpinned).
-# - The platform gate: on Windows there is no FIFO equivalent
-#   in this item, stdin stays devnull, and send draws a named
-#   platform no-input refusal. The AMD64 harness cannot run
-#   Windows, so the gate is pinned through the product's
-#   platform seams - Platform::is_windows and the WebSocket
-#   module's own is_windows glob if it imports one, localised
-#   for the life of a dedicated server, the serving clone
-#   taking the values in force at start - and the gate is named
+# - The platform gate (re-shaped for issue 272 part 1): the
+#   flag once meant no input on Windows - stdin on the null
+#   device and a named platform no-input refusal. It now
+#   selects the native pipe path instead, so this cell pins
+#   delivery under the flag: the send reaches the command and
+#   echoes, and no platform refusal is drawn. The AMD64
+#   harness cannot run Windows, so the gate is pinned through
+#   the product's platform seams - Platform::is_windows and
+#   the WebSocket module's own is_windows glob if it imports
+#   one, localised for the life of a dedicated server, the
+#   serving clone taking the values in force at start - and
+#   the Windows native behaviour itself is named as unproven
 #   here rather than a Windows run being faked.
 # - I4's presentation (item 92 re-pin): the session gate now
 #   exempts a loopback peer, so the I4 control's sessionless
@@ -438,19 +442,16 @@ SKIP: {
     my $pstarted = eval { $pserver->start; 1 };
     ok( $pstarted, 'platform gate: the dedicated server started' );
   SKIP: {
-        skip 'platform server did not start', 1 if !$pstarted;
+        skip 'platform server did not start', 2 if !$pstarted;
         my ( $c, undef ) = Local::WebSocketProbe::ws_handshake( $pport, cookie => $pcookie );
         Local::WebSocketProbe::ws_send_text( $c, $ECHO_A );
         Local::WebSocketProbe::ws_collect_text( $c, 8 );
         Local::WebSocketProbe::ws_send_text( $c, "send $ECHO_A hello platform" );
-        my @hits;
-        my $deadline = time() + 6;
-        while ( time() < $deadline ) {
-            my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $c, 1 );
-            next if !defined $opcode || $opcode != 1;
-            push @hits, $payload if refusal_with( $payload, qr/platform|windows/i );
-        }
-        ok( @hits >= 1, 'platform gate: under is_windows the send draws the named platform no-input refusal' );
+        my $all = drain_matching( $c, 6, sub { 1 } );
+        ok( ( grep { /echo: hello platform/ } @$all ) >= 1,
+            'platform gate: under is_windows the send is delivered through the pipe path and echoed' );
+        ok( ( grep { refusal_with( $_, qr/platform|windows/i ) } @$all ) == 0,
+            'platform gate: no platform no-input refusal under is_windows' );
         Local::WebSocketProbe::ws_send_close($c);
         close $c;
     }

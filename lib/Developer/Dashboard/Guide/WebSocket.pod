@@ -188,9 +188,9 @@ whole - part of a payload is never accepted. When a command
 ends or is terminated, including under the idle rule, its input
 closes with it, and a later send draws the ended refusal.
 
-On Windows there is no input channel in this shape: a command's
-stdin stays on devnull, and send draws a named platform no-input
-refusal instead.
+Sending input works the same on Windows as on Linux and
+macOS: the same per-command queue, the same bound and the
+same refusals, with no platform exception.
 
 =head2 Every collector's status
 

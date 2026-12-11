@@ -31,6 +31,124 @@ static const char *dd_option_text(pTHX_ HV *options, const char *name) {
     return text;
 }
 
+static int dd_option_flag(pTHX_ HV *options, const char *name) {
+    SV **slot = hv_fetch(options, name, (I32)strlen(name), 0);
+    if (slot == NULL || !SvOK(*slot)) return 0;
+    if (SvROK(*slot)) croak("GoRoutine process option '%s' must be a scalar", name);
+    return SvTRUE(*slot) ? 1 : 0;
+}
+
+/* The stdin pipe registry (issue 272 part 1): when a spawn
+   takes the stdin_pipe option, the parent keeps the pipe's
+   write end, held here against the child's pid, so the caller
+   can write to the child's stdin after spawn and close the end
+   to deliver end of input. The write end is created
+   non-inheritable (and close-on-exec on POSIX), so no child
+   ever inherits another producer's write end. The lock is a
+   statically initialised mutex on both platforms, because
+   spawns and writes can arrive from more than one engine
+   routine. An entry carries a reference count: a writer
+   acquires the entry and writes against it while the count
+   holds the end open, and the close call unlinks the entry
+   and closes the end at once only when no writer holds it -
+   otherwise the last release closes it. An end can therefore
+   never be closed, or its descriptor reused, under an
+   in-flight write. */
+#ifdef _WIN32
+typedef HANDLE dd_stdin_end;
+static SRWLOCK dd_stdin_lock = SRWLOCK_INIT;
+#  define DD_STDIN_LOCK AcquireSRWLockExclusive(&dd_stdin_lock)
+#  define DD_STDIN_UNLOCK ReleaseSRWLockExclusive(&dd_stdin_lock)
+#else
+typedef int dd_stdin_end;
+#  include <pthread.h>
+static pthread_mutex_t dd_stdin_lock = PTHREAD_MUTEX_INITIALIZER;
+#  define DD_STDIN_LOCK pthread_mutex_lock(&dd_stdin_lock)
+#  define DD_STDIN_UNLOCK pthread_mutex_unlock(&dd_stdin_lock)
+#endif
+
+typedef struct dd_stdin_entry {
+    UV pid;
+    dd_stdin_end end;
+    long refs;
+    int closing;
+    struct dd_stdin_entry *next;
+} dd_stdin_entry;
+
+static dd_stdin_entry *dd_stdin_entries = NULL;
+
+static void dd_stdin_close_end(dd_stdin_end end) {
+#ifdef _WIN32
+    CloseHandle(end);
+#else
+    close(end);
+#endif
+}
+
+static void dd_stdin_register(UV pid, dd_stdin_end end) {
+    dd_stdin_entry *entry = (dd_stdin_entry *)malloc(sizeof(dd_stdin_entry));
+    if (entry == NULL) {
+        dd_stdin_close_end(end);
+        croak("out of memory registering a GoRoutine stdin pipe");
+    }
+    entry->pid = pid;
+    entry->end = end;
+    entry->refs = 0;
+    entry->closing = 0;
+    DD_STDIN_LOCK;
+    entry->next = dd_stdin_entries;
+    dd_stdin_entries = entry;
+    DD_STDIN_UNLOCK;
+}
+
+static dd_stdin_entry *dd_stdin_acquire(UV pid) {
+    dd_stdin_entry *found = NULL;
+    DD_STDIN_LOCK;
+    for (dd_stdin_entry *entry = dd_stdin_entries; entry != NULL; entry = entry->next) {
+        if (entry->pid == pid) { entry->refs++; found = entry; break; }
+    }
+    DD_STDIN_UNLOCK;
+    return found;
+}
+
+static void dd_stdin_release(dd_stdin_entry *entry) {
+    int close_now = 0;
+    DD_STDIN_LOCK;
+    entry->refs--;
+    if (entry->refs == 0 && entry->closing) close_now = 1;
+    DD_STDIN_UNLOCK;
+    if (close_now) {
+        dd_stdin_close_end(entry->end);
+        free(entry);
+    }
+}
+
+static int dd_stdin_close(UV pid) {
+    int found = 0;
+    int close_now = 0;
+    dd_stdin_end end = (dd_stdin_end)0;
+    DD_STDIN_LOCK;
+    dd_stdin_entry **link = &dd_stdin_entries;
+    while (*link != NULL) {
+        if ((*link)->pid == pid) {
+            dd_stdin_entry *entry = *link;
+            *link = entry->next;
+            entry->closing = 1;
+            end = entry->end;
+            if (entry->refs == 0) {
+                free(entry);
+                close_now = 1;
+            }
+            found = 1;
+            break;
+        }
+        link = &(*link)->next;
+    }
+    DD_STDIN_UNLOCK;
+    if (close_now) dd_stdin_close_end(end);
+    return found;
+}
+
 static char **dd_argv_from_av(pTHX_ AV *array, I32 *argc_out) {
     I32 last = av_len(array);
     if (last < 0) croak("GoRoutine spawn requires a non-empty argv array");
@@ -226,6 +344,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     const char *stdout_path = dd_option_text(aTHX_ options, "stdout");
     const char *stderr_path = dd_option_text(aTHX_ options, "stderr");
     const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
+    int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
     STARTUPINFOA startup;
     PROCESS_INFORMATION process;
     /* As with the stdout/stderr redirects below, the stdin file handle
@@ -234,7 +353,47 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     inherit_sa.nLength = sizeof(inherit_sa);
     inherit_sa.lpSecurityDescriptor = NULL;
     inherit_sa.bInheritHandle = TRUE;
-    HANDLE child_in = stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
+    /* The stdin_pipe shape (issue 272 part 1): the child's stdin
+       is a pipe created here; the read end goes to the child and
+       the write end, made non-inheritable so no other child can
+       inherit it, is registered against the pid at the end of a
+       successful spawn for write_stdin and close_stdin. */
+    HANDLE pipe_read = NULL;
+    HANDLE pipe_write = NULL;
+    if (stdin_pipe) {
+        if (!CreatePipe(&pipe_read, &pipe_write, &inherit_sa, 0)) {
+            DWORD error = GetLastError();
+            free(line); free(argv);
+            croak("unable to create GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
+        }
+        if (!SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0)) {
+            DWORD error = GetLastError();
+            CloseHandle(pipe_read); CloseHandle(pipe_write);
+            free(line); free(argv);
+            croak("unable to clear GoRoutine child stdin pipe inherit flag (Windows error %lu)", (unsigned long)error);
+        }
+        /* CreatePipe hands back a synchronous handle, and on a
+           synchronous handle WriteFile never returns
+           ERROR_IO_PENDING - it blocks until the write completes,
+           so write_stdin's would-block path could never be taken
+           and a full pipe would stall its caller. Reopen the write
+           end for overlapped use; the read end stays synchronous,
+           which is what the child wants. */
+        {
+            HANDLE overlapped_write = ReOpenFile(pipe_write, GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OVERLAPPED);
+            if (overlapped_write == INVALID_HANDLE_VALUE) {
+                DWORD error = GetLastError();
+                CloseHandle(pipe_read); CloseHandle(pipe_write);
+                free(line); free(argv);
+                croak("unable to reopen GoRoutine child stdin pipe for overlapped use (Windows error %lu)", (unsigned long)error);
+            }
+            CloseHandle(pipe_write);
+            pipe_write = overlapped_write;
+        }
+    }
+    HANDLE child_in = stdin_pipe ? pipe_read
+        : stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
         : GetStdHandle(STD_INPUT_HANDLE);
     HANDLE child_out = dd_windows_redirect(stdout_path, GENERIC_WRITE);
@@ -250,6 +409,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
         free(line); free(argv);
         croak("unable to open GoRoutine child stdout (Windows error %lu)", (unsigned long)error);
     }
@@ -257,6 +417,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
         free(line); free(argv);
         croak("unable to open GoRoutine child stderr (Windows error %lu)", (unsigned long)error);
     }
@@ -264,12 +425,16 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
         croak("unable to seek GoRoutine child stdout");
     }
     if (stderr_path && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
         croak("unable to seek GoRoutine child stderr");
     }
     ZeroMemory(&startup, sizeof(startup));
@@ -284,14 +449,16 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
         free(line); free(argv);
         croak("unable to create GoRoutine child process (Windows error %lu)", (unsigned long)error);
     }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
-    if (stdin_path) CloseHandle(child_in);
+    if (stdin_path || stdin_pipe) CloseHandle(child_in);
     if (stdout_path) CloseHandle(child_out);
     if (stderr_path) CloseHandle(child_err);
+    if (stdin_pipe) dd_stdin_register((UV)process.dwProcessId, pipe_write);
     free(line); free(argv);
     return (UV)process.dwProcessId;
 }
@@ -304,6 +471,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     const char *stdout_path = dd_option_text(aTHX_ options, "stdout");
     const char *stderr_path = dd_option_text(aTHX_ options, "stderr");
     const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
+    int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
     char **child_env = dd_child_environment(aTHX_ options);
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
@@ -312,13 +480,67 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     int process_group = 0;
     SV **group_slot = hv_fetch(options, "process_group", 13, 0);
     if (group_slot != NULL && SvOK(*group_slot)) process_group = SvTRUE(*group_slot) ? 1 : 0;
+    /* The stdin_pipe shape (issue 272 part 1): the child's stdin
+       is a pipe created here; the read end is duplicated onto the
+       child's stdin by the file actions, and the write end -
+       nonblocking, so a caller never waits on a full pipe, and
+       close-on-exec, so no other child inherits it - is
+       registered against the pid after a successful spawn for
+       write_stdin and close_stdin. */
+    int pipe_fds[2] = { -1, -1 };
+    if (stdin_pipe) {
+        if (pipe(pipe_fds) != 0) {
+            int error = errno;
+            dd_child_environment_free(child_env); free(argv);
+            croak("unable to create GoRoutine child stdin pipe: %s", strerror(error));
+        }
+        /* Both ends must sit above descriptor 2 before the file
+           actions are built: a parent whose own standard
+           descriptors are closed can be handed 0, 1 or 2 by
+           pipe(), and an end sitting on a standard descriptor
+           would be closed by the actions' own addclose steps
+           after the dup onto the child's stdin. */
+        for (int i = 0; i < 2; i++) {
+            if (pipe_fds[i] < 3) {
+                int raised = fcntl(pipe_fds[i], F_DUPFD, 3);
+                if (raised < 0) {
+                    int error = errno;
+                    close(pipe_fds[0]); close(pipe_fds[1]);
+                    dd_child_environment_free(child_env); free(argv);
+                    croak("unable to raise GoRoutine child stdin pipe descriptor: %s", strerror(error));
+                }
+                close(pipe_fds[i]);
+                pipe_fds[i] = raised;
+            }
+        }
+        if (fcntl(pipe_fds[0], F_SETFD, FD_CLOEXEC) < 0
+            || fcntl(pipe_fds[1], F_SETFD, FD_CLOEXEC) < 0) {
+            int error = errno;
+            close(pipe_fds[0]); close(pipe_fds[1]);
+            dd_child_environment_free(child_env); free(argv);
+            croak("unable to set GoRoutine child stdin pipe close-on-exec: %s", strerror(error));
+        }
+        int flags = fcntl(pipe_fds[1], F_GETFL, 0);
+        if (flags < 0 || fcntl(pipe_fds[1], F_SETFL, flags | O_NONBLOCK) < 0) {
+            int error = errno;
+            close(pipe_fds[0]); close(pipe_fds[1]);
+            dd_child_environment_free(child_env); free(argv);
+            croak("unable to set GoRoutine child stdin pipe non-blocking: %s", strerror(error));
+        }
+    }
     int rc = posix_spawn_file_actions_init(&actions);
-    if (rc != 0) { dd_child_environment_free(child_env); free(argv); croak("unable to initialise GoRoutine process actions: %s", strerror(rc)); }
+    if (rc != 0) { if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); } dd_child_environment_free(child_env); free(argv); croak("unable to initialise GoRoutine process actions: %s", strerror(rc)); }
     if (stdin_path) rc = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, stdin_path, O_RDONLY, 0);
+    if (rc == 0 && stdin_pipe) {
+        rc = posix_spawn_file_actions_adddup2(&actions, pipe_fds[0], STDIN_FILENO);
+        if (rc == 0) rc = posix_spawn_file_actions_addclose(&actions, pipe_fds[0]);
+        if (rc == 0) rc = posix_spawn_file_actions_addclose(&actions, pipe_fds[1]);
+    }
     if (rc == 0 && stdout_path) rc = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdout_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (rc == 0 && stderr_path) rc = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, stderr_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (rc != 0) {
-        posix_spawn_file_actions_destroy(&actions); dd_child_environment_free(child_env); free(argv);
+        if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); }
+            posix_spawn_file_actions_destroy(&actions); dd_child_environment_free(child_env); free(argv);
         croak("unable to configure GoRoutine child file actions: %s", strerror(rc));
     }
     if (process_group) {
@@ -329,6 +551,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         if (rc == 0) rc = posix_spawnattr_setpgroup(&attributes, 0);
         if (rc != 0) {
             if (attributes_initialized) posix_spawnattr_destroy(&attributes);
+            if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); }
             posix_spawn_file_actions_destroy(&actions); dd_child_environment_free(child_env); free(argv);
             croak("unable to configure GoRoutine child process group: %s", strerror(rc));
         }
@@ -340,6 +563,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
 #if defined(__GLIBC__) || defined(__APPLE__)
         rc = posix_spawn_file_actions_addchdir_np(&actions, cwd);
         if (rc != 0) {
+            if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); }
             posix_spawn_file_actions_destroy(&actions); dd_child_environment_free(child_env); free(argv);
             croak("unable to set GoRoutine child working directory: %s", strerror(rc));
         }
@@ -347,6 +571,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         static char chdir_script[] = "cd \"$1\" || exit; shift; exec \"$@\"";
         wrapped_argv = (char **)calloc((size_t)argc + 5, sizeof(char *));
         if (wrapped_argv == NULL) {
+            if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); }
             posix_spawn_file_actions_destroy(&actions); dd_child_environment_free(child_env); free(argv);
             croak("out of memory preparing GoRoutine child working directory");
         }
@@ -366,6 +591,11 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     free(wrapped_argv);
     free(argv);
     dd_child_environment_free(child_env);
+    if (pipe_fds[0] >= 0) {
+        close(pipe_fds[0]);
+        if (rc == 0) dd_stdin_register((UV)pid, pipe_fds[1]);
+        else close(pipe_fds[1]);
+    }
     if (rc != 0) croak("unable to spawn GoRoutine child process: %s", strerror(rc));
     return (UV)pid;
 }
