@@ -745,6 +745,11 @@ sub _serve_setup {
     require Developer::Dashboard::FileRegistry;
     require Developer::Dashboard::Auth;
     require Developer::Dashboard::Config;
+    # Named in its own right, not left to arrive transitively:
+    # _command_env_overlay localises the EnvAudit inventory in
+    # this interpreter, and a local on a package that was never
+    # loaded here would isolate nothing.
+    require Developer::Dashboard::EnvAudit;
     require File::Temp;
 
     my $paths       = $cfg->{paths};
@@ -1965,7 +1970,7 @@ sub _command_env_overlay {
     my ( $cfg, $dispatcher, $skill, $spec ) = @_;
     my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
     my $overlay = eval {
-        my %base = $dispatcher->_skill_env(
+        my %base = $dispatcher->skill_env(
             skill_name   => $skill,
             skill_path   => $spec->{skill_path},
             skill_layers => \@env_layers,
