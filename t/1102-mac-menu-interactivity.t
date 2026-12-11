@@ -1,0 +1,409 @@
+use strict;
+use warnings;
+
+# t/1102-mac-menu-interactivity.t
+#
+# Issue 287 (Michael's feature): make the macOS menu entries
+# interactive when a collector opts in with macmenu true.
+#
+#   1. Click to run: clicking a menu entry runs that entry's
+#      collector once, and the entry then updates with the fresh
+#      result (value, status and capture time).
+#   2. Hover hint: hovering an entry fades in a hint showing a
+#      summary of the LAST CAPTURED result for that collector.
+#   3. Hint click: clicking the hint opens a modal detail window
+#      with the full last captured detail, scrollable, with a
+#      close button.
+#
+# With macmenu unset or false, everything behaves exactly as
+# today: entries are display only, the click is the shared no-op,
+# and no hint or detail exists.
+#
+# What this file pins is the Perl-side contract the native helper
+# is handed, at the seams every surface renders from:
+#
+# - Developer::Dashboard::SystemMenu->items_for_platform is the
+#   projection the menu Runner consumes; ->wire_items is the
+#   translation into the helper's wire form, and the per-collector
+#   behaviour is selected at wire time from the same macmenu gate
+#   that builds the entry (the seat Ryan confirmed for this item).
+# - Developer::Dashboard::System::Menu is the event loop that
+#   builds the helper spec from the wire form and dispatches the
+#   helper's click events to the entries' click handlers. The
+#   dispatch is driven in-process here with the native side
+#   stubbed at the XS subs, the shape t/1079 established.
+#
+# A wire entry today carries exactly name, icon and click. The
+# pins therefore read an entry's PAYLOAD as every string value on
+# the entry outside the name, icon and click fields: at master
+# the payload is empty, so every payload pin is red for the right
+# reason, and the pins do not dictate the field names the payload
+# travels under - only that the content reaches the wire entry
+# and, through System::Menu's build, the JSON handed to the
+# helper.
+#
+# The click pin is behavioural, not structural: the fixture
+# collector's command appends to a counter file on every run, so
+# a click driven through the real dispatch must move the counter
+# by exactly one, for that collector only, and a rebuilt wire
+# entry must then present the fresh captured value. At master
+# the click is a no-op and the counter never moves.
+#
+# What this file cannot prove, and does not claim: the helper's
+# live UI behaviour on a real Mac - that AppKit delivers the
+# click, that the hover hint fades in and out, and that the
+# detail window opens as a modal, scrolls, and dismisses from
+# its close button. Those are Peter's Mac rig proofs, as the
+# earlier menu items were proven. These pins cover the data and
+# routing the helper is handed.
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+use lib 't/lib';
+
+use Developer::Dashboard::Collector       ();
+use Developer::Dashboard::CollectorRunner ();
+use Developer::Dashboard::FileRegistry    ();
+use Developer::Dashboard::IndicatorStore  ();
+use Developer::Dashboard::PathRegistry    ();
+use Developer::Dashboard::SystemMenu      ();
+use Developer::Dashboard::System::Menu    ();
+use JSON::XS                              ();
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths      = Developer::Dashboard::PathRegistry->new;
+my $files      = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $collectors = Developer::Dashboard::Collector->new(
+    files => $files, paths => $paths );
+my $store = Developer::Dashboard::IndicatorStore->new(
+    files => $files, paths => $paths );
+my $runner = Developer::Dashboard::CollectorRunner->new(
+    collectors => $collectors,
+    files      => $files,
+    indicators => $store,
+    paths      => $paths,
+);
+
+sub _write_file {
+    my ( $path, $content ) = @_;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} $content;
+    close $fh or die "Unable to close $path: $!";
+    return;
+}
+
+sub _count_lines {
+    my ($path) = @_;
+    return 0 if !-e $path;
+    open my $fh, '<', $path or die "Unable to read $path: $!";
+    my $n = 0;
+    $n++ while <$fh>;
+    close $fh or die "Unable to close $path: $!";
+    return $n;
+}
+
+# Fixture collectors. cpu.status renders its value from a JSON
+# capture through an icon template and counts its own runs;
+# lines.status captures three plain lines so the full detail is
+# distinguishable from any summary; fail.status fails with a
+# marker on stderr; fresh.status never runs; off.status opts
+# out with macmenu false and must not appear at all.
+my $value_file   = File::Spec->catfile( $home, 'value.json' );
+my $cpu_counter  = File::Spec->catfile( $home, 'cpu.runs' );
+my $fail_counter = File::Spec->catfile( $home, 'fail.runs' );
+_write_file( $value_file, '{"cpu":{"load":7}}' );
+
+my $cpu_job = {
+    name    => 'cpu.status',
+    command => "echo run >> $cpu_counter; cat $value_file",
+    cwd     => $home,
+    indicator =>
+      { macmenu => 1, icon => '[% cpu.load %] CPU', label => 'CPU load' },
+};
+my $lines_job = {
+    name    => 'lines.status',
+    command => 'echo FIRST_LINE; echo SECOND_LINE; echo THIRD_LINE_MARKER',
+    cwd     => $home,
+    indicator => { macmenu => 1, icon => 'L', label => 'Lines' },
+};
+my $fail_job = {
+    name    => 'fail.status',
+    command => "echo run >> $fail_counter; echo FAILURE_MARKER_287 >&2; exit 3",
+    cwd     => $home,
+    indicator => { macmenu => 1, icon => 'F', label => 'Failing' },
+};
+my $fresh_job = {
+    name      => 'fresh.status',
+    command   => 'echo never seen',
+    cwd       => $home,
+    indicator => { macmenu => 1, icon => 'N', label => 'Fresh' },
+};
+my $off_job = {
+    name      => 'off.status',
+    command   => 'echo opted out',
+    cwd       => $home,
+    indicator => { macmenu => 0, icon => 'O', label => 'Off' },
+};
+my $config = {
+    collectors => [ $cpu_job, $lines_job, $fail_job, $fresh_job, $off_job ]
+};
+$store->sync_collectors( $config->{collectors} );
+
+# Premise captures: cpu, lines and fail have each run once
+# through the real runner; fresh has never run; off ran too, so
+# its absence from the menu is the macmenu gate, not a missing
+# capture.
+my $cpu_run = $runner->run_once($cpu_job);
+is( $cpu_run->{exit_code}, 0, 'premise: the cpu collector run succeeds' );
+my $lines_run = $runner->run_once($lines_job);
+is( $lines_run->{exit_code}, 0, 'premise: the lines collector run succeeds' );
+my $fail_run = $runner->run_once($fail_job);
+is( $fail_run->{exit_code}, 3, 'premise: the failing collector run fails' );
+my $off_run = $runner->run_once($off_job);
+is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
+is( _count_lines($cpu_counter), 1, 'premise: cpu has run exactly once' );
+
+sub _wire {
+    my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    );
+    my $summary = $items->[0];
+    die "premise failure: no macOS summary item was projected\n"
+      if !defined $summary;
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry  = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    my %source = map { $_->{name} => $_ } @{ $summary->{menu} };
+    return ( $summary, $wire, \%entry, \%source );
+}
+
+# An entry's payload: every string it carries outside the name,
+# icon and click fields - where the hint summary and the full
+# detail must travel to reach the helper.
+sub _payload {
+    my ($entry) = @_;
+    return join "\n",
+      grep { defined && !ref }
+      map  { $entry->{$_} }
+      grep { $_ ne 'name' && $_ ne 'icon' && $_ ne 'click' }
+      keys %{$entry};
+}
+
+my ( $summary, $wire, $entry, $source ) = _wire();
+
+# --- Guards: the shipped shape stands (AC7, AC2) ---------------
+
+is_deeply(
+    [ map { $_->{name} } @{ $summary->{menu} } ],
+    [qw(cpu.status lines.status fail.status fresh.status)],
+    'guard: the menu lists the opted-in collectors in config order, '
+      . 'and the macmenu-false collector is absent'
+);
+ok( $entry->{'cpu.status'}, 'guard: the cpu entry is present in the wire form' );
+is( ref( $entry->{'cpu.status'}{click} ), 'CODE',
+    'guard: the cpu entry click is a code reference, as shipped' );
+like( $entry->{'cpu.status'}{icon}, qr/7/,
+    'guard: the cpu entry presents the captured value 7' );
+is( $source->{'fail.status'}{status}, 'error',
+    'guard: the failing collector projects the error status' );
+is( $source->{'fresh.status'}{status}, 'missing',
+    'guard: the never-run collector projects the missing status' );
+
+# --- Payloads are built from captured state, and building them
+# --- runs nothing (AC3, AC4 data half; AC1's data premise) ----
+
+my $cpu_payload = _payload( $entry->{'cpu.status'} );
+like( $cpu_payload, qr/\Q{"cpu":{"load":7}}\E/,
+    'detail: the cpu entry carries the full last captured output' );
+like( $cpu_payload, qr/\bok\b/,
+    'hint: the cpu entry carries a summary naming the ok status' );
+is( _count_lines($cpu_counter), 1,
+    'no run: building the wire payloads ran no collector' );
+
+my $lines_payload = _payload( $entry->{'lines.status'} );
+like( $lines_payload, qr/THIRD_LINE_MARKER/,
+    'detail: the lines entry carries the full captured output, '
+      . 'down to its last line' );
+
+# --- Failure surfaces in the payloads (AC5, data half) --------
+
+my $fail_payload = _payload( $entry->{'fail.status'} );
+like( $fail_payload, qr/FAILURE_MARKER_287/,
+    'failure: the failing entry carries the error summary from '
+      . 'its last captured run' );
+like( $fail_payload, qr/\berror\b/,
+    'failure: the failing entry summary names the error status' );
+
+# --- No capture yet: a plain statement (AC6) -------------------
+
+my $fresh_payload = _payload( $entry->{'fresh.status'} );
+ok( length $fresh_payload,
+    'no capture: the never-run entry still carries a hint and detail' );
+ok( $fresh_payload =~ /no/i && $fresh_payload =~ /captur|result/i,
+    'no capture: the statement says in plain words that there is '
+      . 'no captured result yet' );
+unlike( $fresh_payload, qr/THIRD_LINE_MARKER|FAILURE_MARKER_287/,
+    'no capture: the statement carries no other collector\'s data' );
+
+# --- The payloads reach the helper spec (AC3, AC4 wire half) --
+
+my @ops;
+my $menu = Developer::Dashboard::System::Menu->menu();
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub { q{} };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 1 ? 1 : 0;
+    };
+    $menu->run($wire);
+}
+my ($run_op) = grep { ( $_->{op} // '' ) eq 'run' } @ops;
+ok( $run_op, 'helper spec: the menu run command reached the helper seam' );
+my %helper_entry =
+  map { $_->{name} => $_ } @{ $run_op->{items}[0]{menu} // [] };
+is( $helper_entry{'cpu.status'}{click} // '', 'callback',
+    'helper spec: the cpu entry still reaches the helper as a callback' );
+my $helper_cpu = join "\n",
+  grep { defined && !ref } values %{ $helper_entry{'cpu.status'} // {} };
+like( $helper_cpu, qr/\Q{"cpu":{"load":7}}\E/,
+    'helper spec: the full captured detail reaches the helper '
+      . 'for the cpu entry' );
+my $helper_fresh = join "\n",
+  grep { defined && !ref } values %{ $helper_entry{'fresh.status'} // {} };
+ok( $helper_fresh =~ /no/i && $helper_fresh =~ /captur|result/i,
+    'helper spec: the plain no-result statement reaches the helper' );
+
+# --- Click runs the collector once, and only that one (AC1) ---
+
+_write_file( $value_file, '{"cpu":{"load":42}}' );
+my ( undef, $wire2 ) = _wire();
+my $click_menu = Developer::Dashboard::System::Menu->menu();
+my $reads = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        return q{} if $reads == 1;
+        return JSON::XS->new->utf8->encode(
+            { event => 'click', name => 'cpu.status' } ) . "\n";
+    };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 2 ? 1 : 0;
+    };
+    $click_menu->run($wire2);
+}
+is( _count_lines($cpu_counter), 2,
+    'click: one click ran the cpu collector exactly once more' );
+is( _count_lines($fail_counter), 1,
+    'click: the click ran no other collector' );
+my ( undef, undef, $entry3, $source3 ) = _wire();
+like( $entry3->{'cpu.status'}{icon}, qr/42/,
+    'click: the rebuilt entry presents the fresh value 42' );
+like( _payload( $entry3->{'cpu.status'} ), qr/\Q{"cpu":{"load":42}}\E/,
+    'click: the rebuilt entry payload carries the fresh capture' );
+is( $source3->{'fresh.status'}{status}, 'missing',
+    'click: the never-run collector still has no capture' );
+
+# --- A failed click-run keeps the menu whole (AC5) ------------
+
+my $fail_click_menu = Developer::Dashboard::System::Menu->menu();
+$reads = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        return q{} if $reads == 1;
+        return JSON::XS->new->utf8->encode(
+            { event => 'click', name => 'fail.status' } ) . "\n";
+    };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 2 ? 1 : 0;
+    };
+    $fail_click_menu->run($wire2);
+}
+is( _count_lines($fail_counter), 2,
+    'failed click: the click ran the failing collector once more' );
+my ( $summary4, undef, $entry4, $source4 ) = _wire();
+is( scalar @{ $summary4->{menu} }, 4,
+    'failed click: the menu still lists every opted-in collector' );
+is( $source4->{'fail.status'}{status}, 'error',
+    'failed click: the entry shows the failure as a scheduled '
+      . 'failure is shown' );
+like( _payload( $entry4->{'fail.status'} ), qr/FAILURE_MARKER_287/,
+    'failed click: the payload still carries the error summary' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1102-mac-menu-interactivity.t - pins for issue 287: interactive
+macOS menu entries (click to run, hover hint, modal detail).
+
+=head1 PURPOSE
+
+Hold the acceptance criteria of issue 287 at the Perl wire seams:
+macmenu-true entries carry a click that runs their collector
+once, a hint summary and the full last captured detail; macmenu
+off changes nothing; failures and the no-capture case surface in
+the same payloads.
+
+=head1 WHY IT EXISTS
+
+The macOS menu entries were display only: a user seeing a stale
+or interesting value had no way to act from the menu itself.
+Michael asked for click-to-run, a hover hint with the last
+captured summary, and a modal detail window behind the hint.
+Without pins at the wire seams, the payloads the helper needs
+could silently stop being built while the menu still renders.
+
+=head1 WHEN TO USE
+
+Run this file when changing SystemMenu's projection or wire
+translation, System::Menu's spec building or event dispatch, or
+the collector capture store the payloads are built from.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1102-mac-menu-interactivity.t
+
+The fixtures are real collectors in a temporary home, run
+through the real CollectorRunner, so the captured state the
+payloads are built from is the state production writes.
+
+=head1 WHAT USES IT
+
+Nothing in production uses this file; it is a test. The Jenkins
+proof set runs it with the rest of the suite on the Linux AMD64
+leg. The helper's live UI behaviour (hover fade, the modal
+window itself) is proven separately on the Mac rig.
+
+=head1 EXAMPLES
+
+The click pins drive a click event for cpu.status through
+System::Menu's own dispatch with the native side stubbed, and
+read the fixture collector's run counter file to prove exactly
+one run happened.
+
+=cut
