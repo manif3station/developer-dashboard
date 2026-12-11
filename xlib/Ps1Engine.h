@@ -3100,10 +3100,11 @@ static const char *prompt_status_icon(Val *indicator) {
     char *status = val_cstring(status_v);
     ascii_lower(status);
     static const char *ok_set[5] = { "yes", "running", "secure", "ok", "clean" };
-    static const char *error_set[9] = { "wrong", "stopped", "paused", "insecure", "reloading", "missing", "error", "dirty", "down" };
+    static const char *error_set[8] = { "wrong", "stopped", "insecure", "reloading", "missing", "error", "dirty", "down" };
     const char *result = NULL;
     for (int i = 0; i < 5; i++) if (strcmp(status, ok_set[i]) == 0) result = "\xE2\x9C\x85"; /* check mark */
-    if (!result) for (int i = 0; i < 9; i++) if (strcmp(status, error_set[i]) == 0) result = "\xF0\x9F\x9A\xA8"; /* siren */
+    if (!result && strcmp(status, "paused") == 0) result = "\xE2\x8F\xB8\xEF\xB8\x8F"; /* pause */
+    if (!result) for (int i = 0; i < 8; i++) if (strcmp(status, error_set[i]) == 0) result = "\xF0\x9F\x9A\xA8"; /* siren */
     free(status);
     if (result) return result;
     Val *icon = hash_get(indicator, "icon");
