@@ -152,7 +152,7 @@ sub _build_item {
 
     die "each menu setting must be a hashref\n" unless ref($spec) eq 'HASH';
 
-    my %allowed = map { $_ => 1 } qw(name icon click menu click_stay);
+    my %allowed = map { $_ => 1 } qw(name icon click menu click_stay hint detail);
     for my $key (keys %$spec) {
         die "unknown menu setting '$key'\n" unless $allowed{$key};
     }
@@ -162,6 +162,12 @@ sub _build_item {
 
     my $name = _text($spec->{name}, 'name');
     my $icon = _text($spec->{icon}, "menu setting '$name' icon");
+    my $hint = exists $spec->{hint}
+        ? _text($spec->{hint}, "menu setting '$name' hint")
+        : undef;
+    my $detail = exists $spec->{detail}
+        ? _text($spec->{detail}, "menu setting '$name' detail")
+        : undef;
     die "menu setting requires non-empty name\n" unless length $name;
     die "duplicate menu name '$name'\n" if $seen->{$name}++;
 
@@ -207,6 +213,8 @@ sub _build_item {
         icon       => $icon,
         click_stay => $click_stay ? JSON::XS::true : JSON::XS::false,
     );
+    $native{hint}   = $hint   if defined $hint;
+    $native{detail} = $detail if defined $detail;
 
     if (exists $spec->{click}) {
         $native{click} = ref($spec->{click}) eq 'CODE'
