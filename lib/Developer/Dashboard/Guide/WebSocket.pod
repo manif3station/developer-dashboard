@@ -36,18 +36,20 @@ Unset, it defaults to 7531. The server binds the web's host
 setting: 127.0.0.1 by default, so the streams are reachable only
 from the same machine. The web's helper login - the browser
 presenting the web's own session, the C<dashboard_session>
-cookie, exactly as for the web's pages - gates the two
-subscription kinds differently: a command subscription requires
-it on every bind, because a command subscription runs a real
-command, with one exception: a connection whose peer is
-loopback (127.0.0.1) needs no session for a command
-subscription, on either bind and on both ports the streams are
-served on, 7890 and 7531 - the exemption follows the peer, not
-the bind. A connection from anywhere else keeps the session
-requirement unchanged. A collector subscription, and the
-all-collectors status subscription below, require it under a
-0.0.0.0 bind, unchanged. The security shape is the web's shape,
-not a new one.
+cookie, exactly as for the web's pages - gates a command
+subscription on every bind, because a command subscription
+runs a real command, and every subscription under a 0.0.0.0
+bind. Inside that gate, a connection whose peer is loopback
+(127.0.0.1) needs no session for a subscription of any kind -
+command, collector or the all-collectors status subscription
+below - on either bind and on both ports the streams are
+served on, 7890 and 7531: the exemption follows the peer, not
+the bind and not the kind, decided once when the connection
+is accepted. A connection from anywhere else must present
+the session wherever the gate applies, and a collector or
+status subscription on a loopback bind never reaches the
+gate at all. The security shape is the web's shape, not a
+new one.
 
 =head1 Lifecycle
 
