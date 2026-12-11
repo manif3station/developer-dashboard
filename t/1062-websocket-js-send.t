@@ -103,6 +103,7 @@ if ($served) {
     my $libfile  = File::Spec->catfile( $dir, 'websocket.js' );
   SKIP: {
         skip 'node is not available on this machine', 1 if !command_in_path('node');
+        skip 'timeout is not available on this machine', 1 if !command_in_path('timeout');
         my ($out) = capture {
             system( 'timeout', '60', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie, $identity );
         };

@@ -129,6 +129,23 @@ closes with a terminal error line saying the skill
 environment could not be loaded, in general words, with no
 value from the failing file shown.
 
+When the command finishes, the stream closes with a final
+line naming the command: C<Command '<command>' finished -
+stream ended>. The output is delivered whole: a last piece
+of output with no newline at its end is still delivered, as
+a final line of its own, before that closing line. A partial
+line is held only while the command runs, never discarded
+at the end.
+
+If a command's output can no longer be read after some of
+it was already delivered, the stream does not close as a
+clean end: the closing line reads C<Command '<command>'
+finished - output could not be read, stream ended>, and the
+server logs a warning naming the producer. An output file
+that is simply not there yet when a producer starts is not
+an error and is never reported as one: the failure is a
+file that was being read and then could not be.
+
 =head2 Sending input to a command
 
   send <identity> <payload>
