@@ -1,7 +1,20 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <stdio.h>
 #import <unistd.h>
+
+// DIAGNOSTIC BUILD (diag/issue287-item3, not for the PR branch):
+// item 3's click reaches the hint view's window but no detail
+// window ever opens. These lines go to stderr (the stdout JSON
+// event protocol stays untouched), prefixed DD287DIAG, one at
+// each step of the click path, so a single rig drive names the
+// step the chain breaks at.
+#define DD287DIAG(...) do { \
+    fprintf(stderr, "DD287DIAG " __VA_ARGS__); \
+    fputc('\n', stderr); \
+    fflush(stderr); \
+} while (0)
 
 @class DDSystemMenuController;
 
@@ -105,6 +118,9 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)mouseDown:(NSEvent *)event
 {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    DD287DIAG("entryview mouseDown name=%s hasClick=%d in_bounds=%d",
+              self.itemName.UTF8String, self.hasClick,
+              NSPointInRect(p, self.bounds));
     if (!NSPointInRect(p, self.bounds)) return;
     if (!self.hasClick) return;
     [self.controller emitClick:self.itemName];
@@ -175,6 +191,9 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _label = label;
 
     [self setHint:hint detail:detail];
+    DD287DIAG("hintview init name=%s hint_len=%lu detail_len=%lu",
+              name.UTF8String, (unsigned long)hint.length,
+              (unsigned long)detail.length);
     return self;
 }
 
@@ -201,17 +220,31 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     self.frame = NSMakeRect(0.0, 0.0, 280.0, height);
     self.label.frame = NSInsetRect(self.bounds, 10.0, 8.0);
     self.needsDisplay = YES;
+    DD287DIAG("hintview setHint detail_len=%lu text_len=%lu frame=%.0fx%.0f",
+              (unsigned long)self.detailText.length,
+              (unsigned long)text.length,
+              self.frame.size.width, self.frame.size.height);
 }
 
 - (void)mouseDown:(NSEvent *)event
 {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    if (!NSPointInRect(p, self.bounds)) return;
+    NSView *hit = [self hitTest:p];
+    DD287DIAG("hintview mouseDown ENTER point=%.0f,%.0f bounds=%.0fx%.0f hit=%s detail_len=%lu",
+              p.x, p.y, self.bounds.size.width, self.bounds.size.height,
+              hit ? NSStringFromClass([hit class]).UTF8String : "(nil)",
+              (unsigned long)self.detailText.length);
+    if (!NSPointInRect(p, self.bounds)) {
+        DD287DIAG("hintview mouseDown RETURN point outside bounds");
+        return;
+    }
     // A view inside a menu item owns its clicks: the menu does
     // not perform a selection for it and the chain stays open,
     // so the modal session this opens runs with the menu
     // standing, and closing the window returns to it untouched.
+    DD287DIAG("hintview mouseDown CALL openDetail");
     [self.controller openDetailForName:self.itemName detail:self.detailText];
+    DD287DIAG("hintview mouseDown RETURN openDetail returned");
 }
 
 @end
@@ -258,8 +291,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // from that click, below.
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
-    if (!detail.length) return;
+    DD287DIAG("openDetail ENTER name=%s detail_len=%lu",
+              name.UTF8String, (unsigned long)detail.length);
+    if (!detail.length) {
+        DD287DIAG("openDetail RETURN early: detail empty");
+        return;
+    }
     [self presentDetailForName:(name ?: @"") text:detail];
+    DD287DIAG("openDetail RETURN presentDetail returned");
 }
 
 // The detail window: the entry's full captured text in a
@@ -269,6 +308,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // helper's items are never rebuilt or removed for it.
 - (NSWindow *)detailWindowOrCreate
 {
+    DD287DIAG("detailWindowOrCreate ENTER cached=%d", self.detailWindow != nil);
     if (self.detailWindow) return self.detailWindow;
 
     NSWindow *window = [[NSWindow alloc]
@@ -312,17 +352,25 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     window.delegate = self;
     self.detailWindow = window;
     self.detailTextView = textView;
+    DD287DIAG("detailWindowOrCreate CREATED window=%p", (void *)window);
     return window;
 }
 
 - (void)presentDetailForName:(NSString *)name text:(NSString *)text
 {
+    DD287DIAG("presentDetail ENTER name=%s text_len=%lu",
+              name.UTF8String, (unsigned long)text.length);
     NSWindow *window = [self detailWindowOrCreate];
+    DD287DIAG("presentDetail window=%p app_windows=%lu",
+              (void *)window, (unsigned long)NSApp.windows.count);
     window.title = name ?: @"";
     self.detailTextView.string = text ?: @"";
     [window center];
     self.detailModalActive = YES;
-    [NSApp runModalForWindow:window];
+    DD287DIAG("presentDetail CALL runModalForWindow");
+    NSInteger response = [NSApp runModalForWindow:window];
+    DD287DIAG("presentDetail runModal RETURNED response=%ld visible=%d",
+              (long)response, window.isVisible);
     self.detailModalActive = NO;
 }
 
@@ -336,6 +384,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)windowWillClose:(NSNotification *)notification
 {
+    DD287DIAG("windowWillClose object_is_detail=%d modal_active=%d",
+              notification.object == self.detailWindow, self.detailModalActive);
     if (notification.object == self.detailWindow && self.detailModalActive) {
         [NSApp stopModal];
     }
