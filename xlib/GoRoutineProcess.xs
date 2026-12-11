@@ -46,7 +46,19 @@ write_stdin(pid, bytes)
                 OVERLAPPED overlapped;
                 ZeroMemory(&overlapped, sizeof(overlapped));
                 overlapped.hEvent = event;
-                BOOL ok = WriteFile(end, data, (DWORD)len, NULL, &overlapped);
+                /* The byte count travels in a real variable,
+                   never NULL: a write that completes
+                   synchronously reports its count through
+                   WriteFile's own out parameter, while a
+                   count read back through
+                   GetOverlappedResult without waiting can
+                   call that finished write incomplete and
+                   throw its bytes away down the EIO path.
+                   The overlapped read below stays for the
+                   path that went pending. */
+                DWORD transferred = 0;
+                BOOL ok = WriteFile(end, data, (DWORD)len, &transferred, &overlapped);
+                int synchronous = ok ? 1 : 0;
                 DWORD error = ok ? ERROR_SUCCESS : GetLastError();
                 int report_eagain = 0;
                 if (!ok && error == ERROR_IO_PENDING) {
@@ -77,8 +89,8 @@ write_stdin(pid, bytes)
                     RETVAL = &PL_sv_undef;
                 }
                 else {
-                    DWORD count = 0;
-                    if (ok) ok = GetOverlappedResult(end, &overlapped, &count, FALSE);
+                    DWORD count = synchronous ? transferred : 0;
+                    if (ok && !synchronous) ok = GetOverlappedResult(end, &overlapped, &count, FALSE);
                     error = ok ? ERROR_SUCCESS : GetLastError();
                     CloseHandle(event);
                     dd_stdin_release(entry);
