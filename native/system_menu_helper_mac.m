@@ -1,7 +1,25 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <stdio.h>
 #import <unistd.h>
+
+// DIAGNOSTIC BUILD (diag/issue287-item3-action, not for the PR
+// branch): at d72fba18 the hint item highlights but three clicks
+// produced no selection and no action, and the earlier session's
+// zero mouseDown lines sit oddly with the view intercepting the
+// click. These lines go to stderr only (stdout's JSON protocol
+// untouched), prefixed DD287DIAG, at both ends of the gap: the
+// hint view's hit test (who the click is aimed at) and its
+// mouseDown/mouseUp (log-and-super, so the handling measured is
+// the current head's own), and the item action's entry. The
+// label is left exactly as built, so the surface measured is
+// the surface that failed.
+#define DD287DIAG(...) do { \
+    fprintf(stderr, "DD287DIAG " __VA_ARGS__); \
+    fputc('\n', stderr); \
+    fflush(stderr); \
+} while (0)
 
 @class DDSystemMenuController;
 
@@ -204,6 +222,29 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     self.needsDisplay = YES;
 }
 
+- (NSView *)hitTest:(NSPoint)point
+{
+    NSView *hit = [super hitTest:point];
+    DD287DIAG("hintview hitTest point=%.0f,%.0f hit=%s",
+              point.x, point.y,
+              hit ? NSStringFromClass([hit class]).UTF8String : "(nil)");
+    return hit;
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    DD287DIAG("hintview mouseDown ENTER detail_len=%lu",
+              (unsigned long)self.detailText.length);
+    [super mouseDown:event];
+    DD287DIAG("hintview mouseDown RETURN");
+}
+
+- (void)mouseUp:(NSEvent *)event
+{
+    DD287DIAG("hintview mouseUp ENTER");
+    [super mouseUp:event];
+}
+
 @end
 
 @implementation DDSystemMenuController
@@ -250,15 +291,20 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // the chain closes, and its Close button ends the session.
 - (void)hintItemClicked:(NSMenuItem *)sender
 {
+    DD287DIAG("hintItemClicked ENTER view_class=%s",
+              sender.view ? NSStringFromClass([sender.view class]).UTF8String : "(nil)");
     if (![sender.view isKindOfClass:[DDHintItemView class]]) return;
     DDHintItemView *view = (DDHintItemView *)sender.view;
     [self openDetailForName:view.itemName detail:view.detailText];
+    DD287DIAG("hintItemClicked RETURN");
 }
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
+    DD287DIAG("openDetail ENTER detail_len=%lu", (unsigned long)detail.length);
     if (!detail.length) return;
     [self presentDetailForName:(name ?: @"") text:detail];
+    DD287DIAG("openDetail RETURN");
 }
 
 // The detail window: the entry's full captured text in a
@@ -315,12 +361,17 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)presentDetailForName:(NSString *)name text:(NSString *)text
 {
+    DD287DIAG("presentDetail ENTER text_len=%lu", (unsigned long)text.length);
     NSWindow *window = [self detailWindowOrCreate];
+    DD287DIAG("presentDetail window=%p", (__bridge void *)window);
     window.title = name ?: @"";
     self.detailTextView.string = text ?: @"";
     [window center];
     self.detailModalActive = YES;
-    [NSApp runModalForWindow:window];
+    DD287DIAG("presentDetail CALL runModalForWindow");
+    NSInteger response = [NSApp runModalForWindow:window];
+    DD287DIAG("presentDetail runModal RETURNED response=%ld visible=%d",
+              (long)response, window.isVisible);
     self.detailModalActive = NO;
 }
 
