@@ -130,7 +130,7 @@ sub _capture_collector {
 # Output: (hint, detail) strings.
 sub _entry_payloads {
     my ( $entry, $collector ) = @_;
-    my $output = eval { $collector->read_output( $entry->{name} ) } || {};
+    my $output = eval { $collector->read_output( $entry->{name} ) } // {};
     my $last_run = $output->{last_run};
     if ( !defined $last_run || $last_run eq '' ) {
         my $statement = 'No captured result yet.';
