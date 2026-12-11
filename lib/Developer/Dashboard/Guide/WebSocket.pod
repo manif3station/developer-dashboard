@@ -332,15 +332,13 @@ asking for it is refused.
 The bridge tracks when the connection last carried a frame
 and reports the connection stale through the state hooks
 after 45 seconds of silence, three missed beats; a frame
-arriving after the stale mark clears it. The dashboard page
-shows the state in its indicators area, in an element of its
-own, so a connected page with nothing to report no longer
-looks the same as a connection that has stopped working. The
-stale mark is the page's own view: it means this page has
-seen nothing for 45 seconds, and under heavy congestion a
-live connection can read stale while the server counts it
-healthy; the three-beat threshold is what absorbs ordinary
-bursts.
+arriving after the stale mark clears it. The state is the
+page's to use through those hooks: the shared header does
+not display it. The stale mark is the page's own view: it
+means this page has seen nothing for 45 seconds, and under
+heavy congestion a live connection can read stale while the
+server counts it healthy; the three-beat threshold is what
+absorbs ordinary bursts.
 
 =head1 Sharing: One Producer Per Identity
 
