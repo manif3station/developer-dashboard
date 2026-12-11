@@ -87,7 +87,10 @@ static void dd_stdin_close_end(dd_stdin_end end) {
 
 static void dd_stdin_register(UV pid, dd_stdin_end end) {
     dd_stdin_entry *entry = (dd_stdin_entry *)malloc(sizeof(dd_stdin_entry));
-    if (entry == NULL) croak("out of memory registering a GoRoutine stdin pipe");
+    if (entry == NULL) {
+        dd_stdin_close_end(end);
+        croak("out of memory registering a GoRoutine stdin pipe");
+    }
     entry->pid = pid;
     entry->end = end;
     entry->refs = 0;
@@ -364,6 +367,25 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             croak("unable to create GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
         }
         SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0);
+        /* CreatePipe hands back a synchronous handle, and on a
+           synchronous handle WriteFile never returns
+           ERROR_IO_PENDING - it blocks until the write completes,
+           so write_stdin's would-block path could never be taken
+           and a full pipe would stall its caller. Reopen the write
+           end for overlapped use; the read end stays synchronous,
+           which is what the child wants. */
+        {
+            HANDLE overlapped_write = ReOpenFile(pipe_write, GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OVERLAPPED);
+            if (overlapped_write == INVALID_HANDLE_VALUE) {
+                DWORD error = GetLastError();
+                CloseHandle(pipe_read); CloseHandle(pipe_write);
+                free(line); free(argv);
+                croak("unable to reopen GoRoutine child stdin pipe for overlapped use (Windows error %lu)", (unsigned long)error);
+            }
+            CloseHandle(pipe_write);
+            pipe_write = overlapped_write;
+        }
     }
     HANDLE child_in = stdin_pipe ? pipe_read
         : stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
@@ -484,8 +506,13 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
                 pipe_fds[i] = raised;
             }
         }
-        fcntl(pipe_fds[0], F_SETFD, FD_CLOEXEC);
-        fcntl(pipe_fds[1], F_SETFD, FD_CLOEXEC);
+        if (fcntl(pipe_fds[0], F_SETFD, FD_CLOEXEC) < 0
+            || fcntl(pipe_fds[1], F_SETFD, FD_CLOEXEC) < 0) {
+            int error = errno;
+            close(pipe_fds[0]); close(pipe_fds[1]);
+            dd_child_environment_free(child_env); free(argv);
+            croak("unable to set GoRoutine child stdin pipe close-on-exec: %s", strerror(error));
+        }
         int flags = fcntl(pipe_fds[1], F_GETFL, 0);
         if (flags >= 0) fcntl(pipe_fds[1], F_SETFL, flags | O_NONBLOCK);
     }
