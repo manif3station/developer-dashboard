@@ -414,9 +414,11 @@ my $_EXPORTER_IMPORT  = \&Exporter::import;
 # _import_caller_is_compiling()
 # Walks the caller stack looking for a BEGIN frame, which marks an
 # import reached from a use while the caller's source is still being
-# compiled. Input: none. Output: boolean.
+# compiled. The walk starts at level 2: level 1 is the import
+# wrapper frame itself, and the first frame that can carry evidence
+# is the one above it. Input: none. Output: boolean.
 sub _import_caller_is_compiling {
-    for ( my $level = 1; ; $level++ ) {
+    for ( my $level = 2; ; $level++ ) {
         my $sub = ( caller($level) )[3];
         return 0 if !defined $sub;
         return 1 if $sub =~ /::BEGIN\z/;
