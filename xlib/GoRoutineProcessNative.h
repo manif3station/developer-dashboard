@@ -366,7 +366,12 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             free(line); free(argv);
             croak("unable to create GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
         }
-        SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0);
+        if (!SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0)) {
+            DWORD error = GetLastError();
+            CloseHandle(pipe_read); CloseHandle(pipe_write);
+            free(line); free(argv);
+            croak("unable to clear GoRoutine child stdin pipe inherit flag (Windows error %lu)", (unsigned long)error);
+        }
         /* CreatePipe hands back a synchronous handle, and on a
            synchronous handle WriteFile never returns
            ERROR_IO_PENDING - it blocks until the write completes,
@@ -421,6 +426,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
         if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
         croak("unable to seek GoRoutine child stdout");
     }
     if (stderr_path && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
@@ -428,6 +434,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
         if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
         croak("unable to seek GoRoutine child stderr");
     }
     ZeroMemory(&startup, sizeof(startup));
@@ -514,7 +521,12 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             croak("unable to set GoRoutine child stdin pipe close-on-exec: %s", strerror(error));
         }
         int flags = fcntl(pipe_fds[1], F_GETFL, 0);
-        if (flags >= 0) fcntl(pipe_fds[1], F_SETFL, flags | O_NONBLOCK);
+        if (flags < 0 || fcntl(pipe_fds[1], F_SETFL, flags | O_NONBLOCK) < 0) {
+            int error = errno;
+            close(pipe_fds[0]); close(pipe_fds[1]);
+            dd_child_environment_free(child_env); free(argv);
+            croak("unable to set GoRoutine child stdin pipe non-blocking: %s", strerror(error));
+        }
     }
     int rc = posix_spawn_file_actions_init(&actions);
     if (rc != 0) { if (pipe_fds[0] >= 0) { close(pipe_fds[0]); close(pipe_fds[1]); } dd_child_environment_free(child_env); free(argv); croak("unable to initialise GoRoutine process actions: %s", strerror(rc)); }
