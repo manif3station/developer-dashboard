@@ -1,5 +1,28 @@
 # Fixed Bugs
 
+## 6.55
+
+- A disabled collector could still join the macOS
+  menu. It no longer does.
+- The loopback exemption covered only some
+  subscription kinds, so a loopback command
+  subscription could be refused. It now covers
+  every kind.
+- A skill nested below another skill never joined
+  the fleet, so its collectors never ran. They
+  now join.
+- A paused collector's menu entry showed the
+  error alarm mark while the title counted it as
+  paused. It now carries the pause mark.
+- A long-form command subscription did not
+  receive its stream. It now does, under either
+  spelling.
+- Producer termination could fail when the
+  producer had already been reaped, and escaped
+  work could be presented as finished. Both are
+  fixed.
+
+
 ## 6.54
 
 - A failure during the WebSocket background startup

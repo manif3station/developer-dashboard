@@ -3,7 +3,7 @@ package Developer::Dashboard::Ps1;
 use strict;
 use warnings;
 
-our $VERSION = '6.54';
+our $VERSION = '6.55';
 
 # The prompt engine lives entirely in the compiled Developer::Dashboard
 # extension (xlib/Ps1.xs over xlib/Ps1Engine.h).  There is deliberately

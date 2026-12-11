@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::Paths;
 use strict;
 use warnings;
 
-our $VERSION = '6.54';
+our $VERSION = '6.55';
 
 use Cwd qw(abs_path);
 use File::Basename qw(basename);

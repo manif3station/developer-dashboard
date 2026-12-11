@@ -1,3 +1,21 @@
+6.55  2026-12-11
+
+  - A disabled collector no longer joins the macOS
+    menu.
+  - The loopback exemption covers every subscription
+    kind: a command subscription from a loopback
+    connection streams with no helper login.
+  - A child skill's collectors join the fleet.
+  - A paused collector carries the pause mark, not
+    the error alarm.
+  - The WebSocket connection label is removed from
+    the shared header.
+  - A long-form command subscription receives its
+    stream, under either spelling of the command.
+  - Producer termination completes on an
+    already-reaped pid, and escaped work is not
+    presented as finished.
+
 6.54  2026-12-10
 
   - The WebSocket background startup is guarded: a

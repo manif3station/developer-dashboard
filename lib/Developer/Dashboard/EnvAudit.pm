@@ -3,7 +3,7 @@ package Developer::Dashboard::EnvAudit;
 use strict;
 use warnings;
 
-our $VERSION = '6.54';
+our $VERSION = '6.55';
 
 use Developer::Dashboard::JSON qw(json_decode json_encode);
 

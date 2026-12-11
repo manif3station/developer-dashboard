@@ -3,7 +3,7 @@ package Developer::Dashboard::Housekeeper;
 use strict;
 use warnings;
 
-our $VERSION = '6.54';
+our $VERSION = '6.55';
 
 use File::Path qw(remove_tree);
 use File::Spec;

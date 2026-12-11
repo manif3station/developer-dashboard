@@ -6,7 +6,7 @@ use JSON::XS ();
 use Developer::Dashboard::CronSchedule   ();
 use Developer::Dashboard::IndicatorStore ();
 
-our $VERSION = '6.54';
+our $VERSION = '6.55';
 
 my %BUCKET_FOR_STATUS = (
     ok      => 'good',
