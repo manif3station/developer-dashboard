@@ -56,6 +56,20 @@ use warnings;
 # from the fresh capture after the run - on success and on
 # failure alike - to exactly what a wire rebuild would present.
 #
+# The last pin blocks cover the payload-refresh addition
+# (Marco's finding, Option A ruled): the menu worker's poll
+# recomputes every entry's hint and detail from the capture
+# store every two seconds and then discards them - the live
+# channel carried only the icon op and the Item held no hint
+# or detail, so the helper kept its spawn-time payloads until
+# a respawn. The ruled contract: the Item stores hint and
+# detail and gains a payloads setter beside the icon setter,
+# sending one {op => 'payloads', name, hint, detail} command
+# through the same path; the poll compares hint and detail
+# beside the icon and calls the setter on a difference only;
+# and _entry_click sets the payloads through the same setter
+# at once after a click-run, as it already does the icon.
+#
 # What this file cannot prove, and does not claim: the helper's
 # live UI behaviour on a real Mac - that AppKit delivers the
 # click, that the hover hint fades in and out, and that the
@@ -66,6 +80,7 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use FindBin qw($Bin);
 use Test::More;
 
 use lib 't/lib';
@@ -446,6 +461,224 @@ isnt( $built_toggle->icon, $pre_toggle_icon,
 is( $built_toggle->icon, $entry7->{'toggle.status'}{icon},
     'live item: after a failed click the live entry presents '
       . 'exactly what a wire rebuild presents from the fresh capture' );
+
+# --- The Item stores payloads, with a payloads setter ---------
+#
+# Option A's seam: beside icon(), the Item holds the hint and
+# detail it was built with, reads them back as a pair, and a
+# payloads setter taking both values stores the pair and sends
+# exactly one payloads command - op, name, hint, detail, no
+# other keys - through the same JSON command path the icon
+# setter uses. At a45c1f4c the Item has no payloads method at
+# all, so every pin in this block is red for that reason.
+
+my ( undef, $wireA ) = _wire();
+my ($wire_cpu) =
+  grep { $_->{name} eq 'cpu.status' } @{ $wireA->[0]{menu} };
+my $seam_menu = Developer::Dashboard::System::Menu->menu();
+my @seam_ops;
+my $seam_item;
+$reads = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @seam_ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        $seam_item = $seam_menu->item('cpu.status') if $reads == 1;
+        return q{};
+    };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 1 ? 1 : 0;
+    };
+    $seam_menu->run($wireA);
+    ok( $seam_item, 'payloads seam: the built cpu item was reached (premise)' );
+    my @held = eval { $seam_item->payloads };
+    ok( !$@ && @held == 2,
+        'payloads seam: the item reads its payloads back as a pair' );
+    is_deeply(
+        \@held,
+        [ $wire_cpu->{hint}, $wire_cpu->{detail} ],
+        'payloads seam: the item holds the hint and detail '
+          . 'it was built with'
+    );
+    @seam_ops = ();
+    my $set_ok = eval {
+        $seam_item->payloads( 'HINT_MARKER_287', 'DETAIL_MARKER_287' );
+        1;
+    };
+    ok( $set_ok, 'payloads seam: the payloads setter accepts the pair' );
+    my @payload_ops =
+      grep { ( $_->{op} // '' ) eq 'payloads' } @seam_ops;
+    is( scalar @payload_ops, 1,
+        'payloads seam: the setter sends exactly one payloads command' );
+    is_deeply(
+        $payload_ops[0],
+        {   op     => 'payloads',
+            name   => 'cpu.status',
+            hint   => 'HINT_MARKER_287',
+            detail => 'DETAIL_MARKER_287',
+        },
+        'payloads seam: the command carries exactly op, name, '
+          . 'hint and detail'
+    );
+    my @now = eval { $seam_item->payloads };
+    is_deeply(
+        \@now,
+        [ 'HINT_MARKER_287', 'DETAIL_MARKER_287' ],
+        'payloads seam: after the set the item reads back the new pair'
+    );
+}
+
+# --- The poll compares payloads beside the icon ---------------
+#
+# The poll is a closure inside the _dashboard-core script - its
+# menu needs the native helper, so the foreground process
+# cannot run in a test on this platform. Following t/1085, the
+# construction itself is source-pinned: the poll block must
+# read the wire entries' hint and detail, compare them between
+# the current and next wire sets, and call the item's payloads
+# setter with the comparison standing guard before the call,
+# so an unchanged cycle emits no payloads command. The
+# behavioural premise below is what the comparison reads: a
+# fresh capture changes the rebuilt wire entry's payloads. At
+# a45c1f4c the poll block never mentions hint or detail and
+# never calls a payloads setter - the source pins are red.
+
+_write_file( $value_file, '{"cpu":{"load":123}}' );
+my $cpu_run2 = $runner->run_once($cpu_job);
+is( $cpu_run2->{exit_code}, 0,
+    'poll payloads: the premise run succeeds (premise)' );
+my ( undef, undef, $entryB ) = _wire();
+like( $entryB->{'cpu.status'}{detail}, qr/\Q{"cpu":{"load":123}}\E/,
+    'poll payloads: a wire rebuild after a fresh capture carries '
+      . 'the fresh detail (premise)' );
+isnt( $entryB->{'cpu.status'}{detail}, $wire_cpu->{detail},
+    'poll payloads: the rebuilt detail differs from the earlier '
+      . 'wire build, so a comparison has a difference to find (premise)' );
+
+my $core_path =
+  File::Spec->catfile( $Bin, '..', 'share', 'private-cli', '_dashboard-core' );
+open my $core_fh, '<', $core_path or die "read _dashboard-core: $!";
+my $core_source = do { local $/; <$core_fh> };
+close $core_fh or die "close _dashboard-core: $!";
+my ($poll_block) = $core_source =~
+  /(\$poll = sub \{.*?\$current_wire = \$next_wire;\s*\};)/s;
+ok( $poll_block, 'poll payloads: the foreground poll block is found (premise)' );
+SKIP: {
+    skip 'poll block not found', 4 if !$poll_block;
+    like( $poll_block, qr/\{hint\}/,
+        'poll payloads: the poll reads the wire entries hint' );
+    like( $poll_block, qr/\{detail\}/,
+        'poll payloads: the poll reads the wire entries detail' );
+    like( $poll_block, qr/->payloads\s*\(/,
+        'poll payloads: the poll calls the items payloads setter' );
+    my $hint_at = index( $poll_block, '{hint}' );
+    my $call_at = index( $poll_block, '->payloads(' );
+    my $guard_region =
+      ( $hint_at >= 0 && $call_at > $hint_at )
+      ? substr( $poll_block, $hint_at, $call_at - $hint_at )
+      : q{};
+    like( $guard_region, qr/\b(?:ne|eq)\b/,
+        'poll payloads: a difference comparison on the payloads '
+          . 'stands before the setter call, so an unchanged cycle '
+          . 'emits no payloads command' );
+}
+
+# --- The click sets the payloads at once, too -----------------
+#
+# After a click-run the live item must take the fresh capture's
+# payloads through the same setter, at once, beside the icon
+# update - on success and on failure alike. The commands are
+# captured at the JSON seam while two clicks are driven through
+# the real dispatch: cpu with a fresh value waiting, then the
+# toggle collector with its failure flag set. At a45c1f4c the
+# click sets only the icon, so no payloads command follows
+# either click and the count pins are red.
+
+unlink $toggle_flag;
+my $toggle_run2 = $runner->run_once($toggle_job);
+is( $toggle_run2->{exit_code}, 0,
+    'click payloads: the toggle premise run succeeds (premise)' );
+_write_file( $value_file, '{"cpu":{"load":555}}' );
+my ( undef, $wireC ) = _wire();
+my $click2_menu = Developer::Dashboard::System::Menu->menu();
+my @click_ops;
+$reads = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @click_ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        return q{} if $reads == 1;
+        if ( $reads == 2 ) {
+            return JSON::XS->new->utf8->encode(
+                { event => 'click', name => 'cpu.status' } ) . "\n";
+        }
+        _write_file( $toggle_flag, "fail\n" );
+        return JSON::XS->new->utf8->encode(
+            { event => 'click', name => 'toggle.status' } ) . "\n";
+    };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 3 ? 1 : 0;
+    };
+    $click2_menu->run($wireC);
+}
+is( _count_lines($cpu_counter), 5,
+    'click payloads: the cpu click ran the collector (premise)' );
+my ( undef, undef, $entryC, $sourceC ) = _wire();
+is( $sourceC->{'toggle.status'}{status}, 'error',
+    'click payloads: the toggle click run failed (premise)' );
+my @cpu_payload_ops = grep {
+         ( $_->{op} // '' ) eq 'payloads'
+      && ( $_->{name} // '' ) eq 'cpu.status'
+} @click_ops;
+is( scalar @cpu_payload_ops, 1,
+    'click payloads: exactly one payloads command follows '
+      . 'the successful click' );
+is_deeply(
+    $cpu_payload_ops[0],
+    {   op     => 'payloads',
+        name   => 'cpu.status',
+        hint   => $entryC->{'cpu.status'}{hint},
+        detail => $entryC->{'cpu.status'}{detail},
+    },
+    'click payloads: the successful click sets the fresh '
+      . 'capture payloads at once'
+);
+my @toggle_payload_ops = grep {
+         ( $_->{op} // '' ) eq 'payloads'
+      && ( $_->{name} // '' ) eq 'toggle.status'
+} @click_ops;
+is( scalar @toggle_payload_ops, 1,
+    'click payloads: exactly one payloads command follows '
+      . 'the failed click' );
+is_deeply(
+    $toggle_payload_ops[0],
+    {   op     => 'payloads',
+        name   => 'toggle.status',
+        hint   => $entryC->{'toggle.status'}{hint},
+        detail => $entryC->{'toggle.status'}{detail},
+    },
+    'click payloads: the failed click sets the fresh failure '
+      . 'payloads at once'
+);
+my @cpu_icon_ops = grep {
+         ( $_->{op} // '' ) eq 'icon'
+      && ( $_->{name} // '' ) eq 'cpu.status'
+} @click_ops;
+ok( @cpu_icon_ops,
+    'click payloads: the icon command still accompanies the '
+      . 'click, beside the payloads command (premise)' );
 
 done_testing();
 
