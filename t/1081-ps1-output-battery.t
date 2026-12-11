@@ -260,6 +260,41 @@ subtest 'full state: every mode renders the recorded bytes' => sub {
         "(TIMESTAMP) \x{2705}A \x{1F6A8}B \x{1F6A8}G \x{2705}D [~/work] (2 jobs)\n> " );
 };
 
+subtest 'paused state: the paused indicator renders the pause glyph' => sub {
+    # Issue 261: the C engine's own copy of the status sets files paused
+    # among the error words, so a paused indicator renders the alarm
+    # mark here while the menu title counts the same state as pause.
+    # The expectation states the pause glyph literally.
+    my ( $home, $paths, $config ) = _fixture_home(
+        jobs => [
+            map {
+                +{
+                    name      => $_,
+                    command   => 'true',
+                    cwd       => 'home',
+                    interval  => 60,
+                    indicator => { name => $_, icon => uc( substr( $_, 0, 1 ) ), priority => 1 },
+                }
+            } qw(alpha zeta)
+        ]
+    );
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    $collector->mark_run_started( 'alpha', { last_started_at => '2026-01-01T00:00:00' } );
+    $collector->mark_run_finished( 'alpha', exit_code => 0 );
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    _set_indicator_fields( $paths, 'alpha', status => 'ok' );
+    _set_indicator_fields( $paths, 'zeta',  status => 'paused' );
+    _expect( $home, 'paused compact', ['--mode', 'compact'],
+        "(TIMESTAMP) \x{2705}A \x{23F8}\x{FE0F}Z [~/work]\n> " );
+    _expect( $home, 'paused extended', ['--mode', 'extended'],
+        "(TIMESTAMP) \x{2705}A \x{23F8}\x{FE0F}Z [~/work]\n> " );
+    _expect( $home, 'paused tmux-status', ['--mode', 'tmux-status'],
+        "\x{2705}A \x{23F8}\x{FE0F}Z \x{1F552}TIMESTAMP" );
+};
+
 subtest 'stale state: colour marks the stale indicator yellow' => sub {
     my ($home) = _full_home( stale_alpha => 1 );
     _expect( $home, 'stale compact', ['--mode', 'compact'],
