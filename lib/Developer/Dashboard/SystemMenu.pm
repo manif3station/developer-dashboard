@@ -206,6 +206,14 @@ sub _is_template_text {
 # the browser top nav and the menu agree about which collectors
 # exist. Built-ins carry no indicator and can never opt into the
 # menu, so they are not part of this set.
+# The set carries the configuration's own job hashes, the skill
+# qualification written onto the job itself rather than onto a copy:
+# membership reads the job's own fields, so a state settled on the
+# job - a disable above all - must be visible through the set.
+# Membership settles disable (item 108): a job whose configuration
+# disables it is not a member of this set at all, on either layer,
+# so it can join no projection and no refresh built from the set,
+# and contributes nothing to any title the surface produces.
 # Input: merged config hash reference.
 # Output: ordered array reference of collector job hash references.
 sub _menu_collectors {
@@ -234,18 +242,19 @@ sub _menu_collectors {
         for my $job ( @{$skill_collectors} ) {
             next if ref($job) ne 'HASH';
             next if !defined $job->{name} || ref( $job->{name} ) || $job->{name} eq '';
-            my $qualified = $job->{name} =~ /^\Q$skill_name\E\./ ? $job->{name} : "$skill_name.$job->{name}";
-            my %copy = ( %{$job}, name => $qualified );
+            $job->{name} = "$skill_name.$job->{name}"
+              if $job->{name} !~ /^\Q$skill_name\E\./;
+            my $qualified = $job->{name};
             if ( defined $position{$qualified} ) {
-                $jobs[ $position{$qualified} ] = \%copy;
+                $jobs[ $position{$qualified} ] = $job;
             }
             else {
                 $position{$qualified} = scalar @jobs;
-                push @jobs, \%copy;
+                push @jobs, $job;
             }
         }
     }
-    return \@jobs;
+    return [ grep { ref($_) ne 'HASH' || !$_->{disable} } @jobs ];
 }
 
 sub _macos_summary_items {
