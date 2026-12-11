@@ -49,6 +49,13 @@ use warnings;
 # entry must then present the fresh captured value. At master
 # the click is a no-op and the counter never moves.
 #
+# A later pin block covers Q's blocking finding on the first
+# implementation: the click ran the collector but never updated
+# the live menu item, so the visible entry kept its pre-click
+# state. Given a live item, the click must set the item's icon
+# from the fresh capture after the run - on success and on
+# failure alike - to exactly what a wire rebuild would present.
+#
 # What this file cannot prove, and does not claim: the helper's
 # live UI behaviour on a real Mac - that AppKit delivers the
 # click, that the hover hint fades in and out, and that the
@@ -149,8 +156,25 @@ my $off_job = {
     cwd       => $home,
     indicator => { macmenu => 0, icon => 'O', label => 'Off' },
 };
+
+# toggle.status runs clean until a flag file exists, then
+# fails: it gives the live-item pin below a success-to-failure
+# transition on one entry, which a static failure cannot show.
+my $toggle_value = File::Spec->catfile( $home, 'toggle.json' );
+my $toggle_flag  = File::Spec->catfile( $home, 'toggle.fail' );
+_write_file( $toggle_value, '{"tog":{"value":5}}' );
+my $toggle_job = {
+    name    => 'toggle.status',
+    command => "if [ -f $toggle_flag ]; then "
+      . "echo TOGGLE_FAILURE_MARKER >&2; exit 3; "
+      . "else cat $toggle_value; fi",
+    cwd       => $home,
+    indicator =>
+      { macmenu => 1, icon => '[% tog.value %] TOG', label => 'Toggle' },
+};
 my $config = {
-    collectors => [ $cpu_job, $lines_job, $fail_job, $fresh_job, $off_job ]
+    collectors =>
+      [ $cpu_job, $lines_job, $fail_job, $fresh_job, $off_job, $toggle_job ]
 };
 $store->sync_collectors( $config->{collectors} );
 
@@ -166,6 +190,8 @@ my $fail_run = $runner->run_once($fail_job);
 is( $fail_run->{exit_code}, 3, 'premise: the failing collector run fails' );
 my $off_run = $runner->run_once($off_job);
 is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
+my $toggle_run = $runner->run_once($toggle_job);
+is( $toggle_run->{exit_code}, 0, 'premise: the toggle collector run succeeds' );
 is( _count_lines($cpu_counter), 1, 'premise: cpu has run exactly once' );
 
 sub _wire {
@@ -201,7 +227,7 @@ my ( $summary, $wire, $entry, $source ) = _wire();
 
 is_deeply(
     [ map { $_->{name} } @{ $summary->{menu} } ],
-    [qw(cpu.status lines.status fail.status fresh.status)],
+    [qw(cpu.status lines.status fail.status fresh.status toggle.status)],
     'guard: the menu lists the opted-in collectors in config order, '
       . 'and the macmenu-false collector is absent'
 );
@@ -348,13 +374,78 @@ $reads = 0;
 is( _count_lines($fail_counter), 2,
     'failed click: the click ran the failing collector once more' );
 my ( $summary4, undef, $entry4, $source4 ) = _wire();
-is( scalar @{ $summary4->{menu} }, 4,
+is( scalar @{ $summary4->{menu} }, 5,
     'failed click: the menu still lists every opted-in collector' );
 is( $source4->{'fail.status'}{status}, 'error',
     'failed click: the entry shows the failure as a scheduled '
       . 'failure is shown' );
 like( _payload( $entry4->{'fail.status'} ), qr/FAILURE_MARKER_287/,
     'failed click: the payload still carries the error summary' );
+
+# --- The click updates the LIVE item (Q's blocking finding) ---
+#
+# Running the collector is not enough: the item the user is
+# looking at must itself take the fresh capture's composition -
+# value, status and capture rendering - on success and on
+# failure alike. (The hint and detail payloads need no such
+# pin: they refresh at the next wire rebuild, as ruled on the
+# ticket.) At e4c11d34 the click runs the collector but never
+# touches the live item, so the built items below keep their
+# pre-click icons while a wire rebuild moves on - the equality
+# pins are red for exactly that reason.
+
+_write_file( $value_file, '{"cpu":{"load":99}}' );
+my ( undef, $wire6 ) = _wire();
+my $live_menu = Developer::Dashboard::System::Menu->menu();
+my ( $built_cpu, $built_toggle );
+my ( $pre_cpu_icon, $pre_toggle_icon );
+$reads = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_read_events = sub {
+        $reads++;
+        if ( $reads == 1 ) {
+            $built_cpu    = $live_menu->item('cpu.status');
+            $built_toggle = $live_menu->item('toggle.status');
+            $pre_cpu_icon    = $built_cpu    ? $built_cpu->icon    : undef;
+            $pre_toggle_icon = $built_toggle ? $built_toggle->icon : undef;
+            return q{};
+        }
+        if ( $reads == 2 ) {
+            return JSON::XS->new->utf8->encode(
+                { event => 'click', name => 'cpu.status' } ) . "\n";
+        }
+        _write_file( $toggle_flag, "fail\n" );
+        return JSON::XS->new->utf8->encode(
+            { event => 'click', name => 'toggle.status' } ) . "\n";
+    };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 3 ? 1 : 0;
+    };
+    $live_menu->run($wire6);
+}
+ok( $built_cpu && $built_toggle,
+    'live item: the built cpu and toggle items were reached (premise)' );
+is( _count_lines($cpu_counter), 3,
+    'live item: the cpu click ran the collector (premise)' );
+my ( undef, undef, $entry7, $source7 ) = _wire();
+is( $source7->{'toggle.status'}{status}, 'error',
+    'live item: the toggle click run failed (premise)' );
+isnt( $built_cpu->icon, $pre_cpu_icon,
+    'live item: a successful click moves the live entry off its '
+      . 'pre-click text' );
+is( $built_cpu->icon, $entry7->{'cpu.status'}{icon},
+    'live item: after a successful click the live entry presents '
+      . 'exactly what a wire rebuild presents from the fresh capture' );
+isnt( $built_toggle->icon, $pre_toggle_icon,
+    'live item: a failed click moves the live entry off its '
+      . 'pre-click text' );
+is( $built_toggle->icon, $entry7->{'toggle.status'}{icon},
+    'live item: after a failed click the live entry presents '
+      . 'exactly what a wire rebuild presents from the fresh capture' );
 
 done_testing();
 
