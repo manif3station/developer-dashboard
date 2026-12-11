@@ -200,6 +200,8 @@ sub _build_item {
         parent     => $parent,
         name       => $name,
         icon       => $icon,
+        hint       => $hint,
+        detail     => $detail,
         click      => $click,
         click_stay => $click_stay,
         children   => [],
@@ -323,6 +325,29 @@ sub _set_icon {
     return $item;
 }
 
+sub _set_payloads {
+    my ($self, $item, $hint, $detail) = @_;
+
+    # No removed-item refusal, unlike _set_icon: the payloads
+    # pair is the item's stored data as well as its native face -
+    # the poll and the click path set it on live items, and the
+    # pair stays settable and readable for the item's whole
+    # recorded life, as the payloads getter always answers.
+    $hint   = _text($hint, 'hint');
+    $detail = _text($detail, 'detail');
+    $item->{hint}   = $hint;
+    $item->{detail} = $detail;
+
+    _json_command({
+        op     => 'payloads',
+        name   => $item->{name},
+        hint   => $hint,
+        detail => $detail,
+    });
+
+    return $item;
+}
+
 sub _dispatch_events {
     my ($self, $rt) = @_;
     return unless $rt && $rt->{active};
@@ -401,6 +426,13 @@ sub icon {
     return $self->{icon} unless @args;
     die "icon() takes exactly one value\n" unless @args == 1;
     return $self->{root}->_set_icon($self, $args[0]);
+}
+
+sub payloads {
+    my ($self, @args) = @_;
+    return ($self->{hint}, $self->{detail}) unless @args;
+    die "payloads() takes exactly two values\n" unless @args == 2;
+    return $self->{root}->_set_payloads($self, @args);
 }
 
 sub menu { return $_[0]{root} }

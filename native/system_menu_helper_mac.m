@@ -644,6 +644,25 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
 }
 
+- (void)setPayloadsHint:(NSString *)hint detail:(NSString *)detail forName:(NSString *)name
+{
+    id object = self.objectsByName[name];
+    if ([object isKindOfClass:[NSMenuItem class]]) {
+        NSMenuItem *item = (NSMenuItem *)object;
+        if ([item.view isKindOfClass:[DDStayMenuItemView class]]) {
+            [(DDStayMenuItemView *)item.view setHint:hint detail:detail];
+        }
+    }
+    // If this entry's hint is on screen now, the panel and the
+    // detail it would open take the fresh pair too, so what the
+    // user is reading never lags the store the poll just read.
+    if ([self.hintItemName isEqualToString:name] && self.hintPanel.isVisible) {
+        self.hintDetailText = detail ?: @"";
+        NSString *text = hint.length ? hint : detail;
+        self.hintPanelLabel.stringValue = text ?: @"";
+    }
+}
+
 - (void)removeName:(NSString *)name
 {
     id object = self.objectsByName[name];
@@ -673,6 +692,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
         NSString *icon = [command[@"icon"] isKindOfClass:[NSString class]] ? command[@"icon"] : @"";
         if (name.length) [self setIcon:icon forName:name];
+        return;
+    }
+    if ([op isEqualToString:@"payloads"]) {
+        NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
+        NSString *hint = [command[@"hint"] isKindOfClass:[NSString class]] ? command[@"hint"] : @"";
+        NSString *detail = [command[@"detail"] isKindOfClass:[NSString class]] ? command[@"detail"] : @"";
+        if (name.length) [self setPayloadsHint:hint detail:detail forName:name];
         return;
     }
     if ([op isEqualToString:@"remove"]) {

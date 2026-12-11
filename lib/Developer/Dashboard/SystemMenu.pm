@@ -169,9 +169,11 @@ sub _entry_payloads {
 # the user is looking at presents exactly what a wire rebuild
 # presents, at once - the same in-place update System::Menu
 # applies to a scalar click and the menu worker's poll applies
-# when a rebuilt icon differs.
-# (The hint and detail payloads are not the live item's to set:
-# they refresh at the next wire rebuild, as ruled on the ticket.)
+# when a rebuilt icon differs. The entry's hint and detail
+# payloads are set through the item's payloads setter in the
+# same pass, recomposed from the fresh capture by the same
+# _entry_payloads the wire build uses, so the live entry's
+# hover and detail are as fresh as its text.
 # The run changes nothing about the collector's schedule or
 # configuration, and a collector with no persisted job has
 # nothing to run. System::Menu's dispatch already guards the
@@ -219,6 +221,8 @@ sub _entry_click {
               && $state->{status} ne '' ? $state->{status} : 'missing',
         };
         $item->icon( _wire_entry_text($entry) );
+        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors );
+        $item->payloads( $hint, $detail );
         return;
     };
 }
