@@ -336,6 +336,32 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
         CloseHandle(child_err);
 }
 
+/* The unguessable component of the stdin pipe's name: bytes from
+   the platform's cryptographic generator, BCryptGenRandom, loaded
+   on first use the way this project loads its crypto library
+   elsewhere, so the build gains no new link dependency. A pipe
+   name no local process can predict cannot be pre-created to
+   block a spawn. Returns 1 when the buffer was filled, else 0. */
+typedef long (WINAPI *dd_bcrypt_gen_random_fn)(void *, unsigned char *,
+                                               unsigned long, unsigned long);
+static dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
+static int dd_bcrypt_gen_random_tried = 0;
+
+static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
+    if (!dd_bcrypt_gen_random_tried) {
+        HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
+        dd_bcrypt_gen_random_tried = 1;
+        if (bcrypt) {
+            dd_bcrypt_gen_random = (dd_bcrypt_gen_random_fn)
+                GetProcAddress(bcrypt, "BCryptGenRandom");
+        }
+    }
+    if (!dd_bcrypt_gen_random) return 0;
+    /* 0x02 is BCRYPT_USE_SYSTEM_PREFERRED_RNG, valid with a NULL
+       algorithm handle; the call returns an NTSTATUS, 0 on success. */
+    return dd_bcrypt_gen_random(NULL, buffer, length, 0x02) == 0;
+}
+
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     I32 argc = 0;
     char **argv = dd_argv_from_av(aTHX_ argv_array, &argc);
@@ -366,20 +392,33 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
            overlapped use - the endpoint admits one open at a
            time and answers a reopen busy - so the pipe is a
            named pipe created in the shape write_stdin needs,
-           under a name unique to this spawn (the process id, a
-           process-wide counter and the tick count). The write
-           end is created non-inheritable, so no other child can
-           inherit it; the read end is opened inheritable and
-           goes to the child as its stdin, as the anonymous
-           pipe's read end did. */
+           under a name unique to this spawn and unguessable: the
+           process id, a process-wide counter and the tick count
+           make it unique, and sixteen bytes from the platform's
+           cryptographic generator, hex encoded, make it
+           unpredictable, so no local process can pre-create the
+           name to block the spawn. The write end is created
+           non-inheritable, so no other child can inherit it; the
+           read end is opened inheritable and goes to the child
+           as its stdin, as the anonymous pipe's read end did. */
         static volatile LONG dd_pipe_counter = 0;
-        char pipe_name[128];
+        char pipe_name[160];
+        char random_hex[33];
+        unsigned char random_bytes[16];
         SECURITY_ATTRIBUTES write_sa;
         LONG sequence = InterlockedIncrement(&dd_pipe_counter);
+        int index;
+        if (!dd_pipe_name_random(random_bytes, sizeof(random_bytes))) {
+            free(line); free(argv);
+            croak("unable to draw randomness for the GoRoutine child stdin pipe name");
+        }
+        for (index = 0; index < 16; index++)
+            snprintf(random_hex + index * 2, 3, "%02x", random_bytes[index]);
+        random_hex[32] = '\0';
         snprintf(pipe_name, sizeof(pipe_name),
-            "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu",
+            "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu-%s",
             (unsigned long)GetCurrentProcessId(), (long)sequence,
-            (unsigned long long)GetTickCount64());
+            (unsigned long long)GetTickCount64(), random_hex);
         write_sa.nLength = sizeof(write_sa);
         write_sa.lpSecurityDescriptor = NULL;
         write_sa.bInheritHandle = FALSE;
