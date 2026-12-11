@@ -288,6 +288,12 @@ ok( $helper_fresh =~ /no/i && $helper_fresh =~ /captur|result/i,
 # --- Click runs the collector once, and only that one (AC1) ---
 
 _write_file( $value_file, '{"cpu":{"load":42}}' );
+
+# The payloads in $wire2 still reflect the earlier capture (load
+# 7): the value file has moved on, but the collector has not yet
+# run with the new value at this point. The click below is what
+# runs it, and the later payload check rebuilds the wire form
+# after that click run, which is where load 42 is asserted.
 my ( undef, $wire2 ) = _wire();
 my $click_menu = Developer::Dashboard::System::Menu->menu();
 my $reads = 0;
