@@ -200,6 +200,21 @@ sub _already_reaped_pid {
     return $pid;
 }
 
+# A real child of this process that has exited and stands
+# unreaped (a zombie): the state an escape-warned producer's
+# recorded pid is in at shutdown - dead, but never collected.
+sub _zombie_pid {
+    my $pid = spawn( [ $^X, '-e', 'sleep 30' ], {} );
+    die "cannot spawn staging child" if !$pid;
+    kill 'TERM', $pid;
+    my $deadline = Time::HiRes::time() + 5;
+    while ( !process_exited($pid) ) {
+        die "staging child did not exit" if Time::HiRes::time() > $deadline;
+        Time::HiRes::sleep(0.01);
+    }
+    return $pid;
+}
+
 sub _producer_rec {
     my ( $identity, $pid, %extra ) = @_;
     return {
@@ -255,6 +270,42 @@ sub _unit_scenarios {
             my $err2 = eval { Developer::Dashboard::WebSocket::_reap_idle( $cfg, $state ); undef } || $@;
             ok( !$err2, 'a second reap over the cleared state also completes' )
               or diag "threw: $err2";
+        },
+        shutdown_collect => sub {
+            # The Q finding on the implementation (PR 270): the
+            # serving loop's shutdown block runs _terminate_command
+            # over every live command producer, but for an
+            # escape-warned producer whose recorded pid has
+            # already exited, the escape early return skips the
+            # wait - so the pid is never collected and stands as
+            # a zombie until the serving process itself exits.
+            my $id  = 'ws:cmd:demo:wsfixture.daemonize';
+            my $pid = _zombie_pid();
+            my $rec = _producer_rec( $id, $pid, escape_warned => 1 );
+            my $err = eval { Developer::Dashboard::WebSocket::_terminate_command($rec); undef } || $@;
+            ok( !$err, 'shutdown termination completes without throwing' )
+              or diag "threw: $err";
+            my $got = waitpid( $pid, 1 );    # WNOHANG is 1
+            is( $got, -1,
+                'the exited pid is collected by the termination, not left as a zombie' )
+              or diag "the scenario's own wait still found the pid (waitpid returned $got): it was never collected";
+        },
+        escape_not_freed => sub {
+            # The other half of the same finding: collecting the
+            # pid must not free the record early during normal
+            # serving. The idle reap over a listener-less
+            # escape-warned producer past the idle window calls
+            # the same termination; the record must still stand
+            # afterwards - it is freed by its tick under the
+            # quiet-output rule, not here.
+            my $id  = 'ws:cmd:demo:wsfixture.daemonize';
+            my $rec = _producer_rec( $id, _zombie_pid(),
+                escape_warned => 1, last_empty_at => time() - 100 );
+            my $state = { producers => { $id => $rec }, clients => {}, dirty => 0 };
+            my $err = eval { Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 30 }, $state ); undef } || $@;
+            ok( !$err, 'the idle reap completes without throwing' ) or diag "threw: $err";
+            ok( exists $state->{producers}{$id},
+                'the escape-warned record is not freed early during normal serving' );
         },
     };
 }
@@ -333,6 +384,10 @@ if ( my $mode = $ENV{D2_1096_UNIT} ) {
 _unit_subtest( 'reap', '(a) unit: the wedged reap completes for an already-reaped pid' );
 
 _unit_subtest( 'reap_deadline', '(a) unit: past the kill deadline the wedged branch completes, twice' );
+
+_unit_subtest( 'shutdown_collect', '(a) unit: shutdown termination collects the exited pid of an escape-warned producer' );
+
+_unit_subtest( 'escape_not_freed', 'guard unit: the idle reap does not free an escape-warned producer early' );
 
 # ----------------------------------------------------------------
 # Guards at integration level: the issue's own criteria on the
@@ -557,10 +612,15 @@ state.
 
 =head1 EXPECTED STATE
 
-At the pre-fix head the (a) unit subtests throw the wait error
-and leave the record standing, the wedged integration cells
-leave the producer in the registry, and the (b) cell presents
+At the pre-fix head the (a) unit subtests threw the wait error
+and left the record standing, the wedged integration cells
+left the producer in the registry, and the (b) cell presented
 the escaped producer as finished while its daemon keeps
-running. After the fix every subtest passes.
+running; the implementation head passes all of those. At that
+head one pin still fails: shutdown termination leaves an
+escape-warned producer's exited pid uncollected, standing as
+a zombie until the serving process exits. The guard beside
+it - the idle reap must not free an escape-warned record
+early - passes there and must stay green.
 
 =cut
