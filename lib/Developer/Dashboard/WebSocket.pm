@@ -477,7 +477,10 @@ sub _handle_send {
 # is held for the producer's whole life, which is what keeps
 # end of input away between sends there. A write to a dead
 # reader drops the queue: the exit path frees the producer
-# itself.
+# itself, and on the pipe path a fatal write error also closes
+# the pipe and clears the producer's pipe pid, as the FIFO path
+# closes its handle on the same condition, so a later drain
+# never retries the dead pipe.
 # Input: producer record.
 # Output: nothing.
 sub _drain_input {
@@ -487,7 +490,9 @@ sub _drain_input {
             my $written = write_stdin( $producer->{in_pipe_pid}, $producer->{in_queue} );
             if ( !defined $written ) {
                 return if $!{EAGAIN} || $!{EWOULDBLOCK};
-                $producer->{in_queue} = '';
+                close_stdin( $producer->{in_pipe_pid} );
+                $producer->{in_pipe_pid} = undef;
+                $producer->{in_queue}    = '';
                 return;
             }
             last if $written == 0;
