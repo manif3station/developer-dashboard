@@ -1,4 +1,4 @@
-# t/1097-websocket-windows-pipe-input.t
+# t/1099-websocket-windows-pipe-input.t
 #
 # Issue 272 part 1: sending input to a running command on the
 # Windows path. Today the platform flag (the serving config's
@@ -305,7 +305,7 @@ __END__
 
 =head1 NAME
 
-t/1097-websocket-windows-pipe-input.t - issue 272 part 1: command input on the Windows pipe path
+t/1099-websocket-windows-pipe-input.t - issue 272 part 1: command input on the Windows pipe path
 
 =head1 PURPOSE
 
@@ -328,7 +328,7 @@ or the native spawn changes.
 
 =head1 HOW TO USE
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1097-websocket-windows-pipe-input.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1099-websocket-windows-pipe-input.t
 
 =head1 WHAT USES IT
 
