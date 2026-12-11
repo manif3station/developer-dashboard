@@ -103,6 +103,21 @@ prove -lv t/08-web-update-coverage.t t/web_app_static_files.t t/17-web-server-ss
   directory traversal, secret leaks, weak cookie/session handling, or unsafe
   command execution paths are introduced.
 
+**Scoped exception - JSON::PP in JSON.pm (ticket 275):**
+
+The t/47 gate checks the forbidden `JSON::PP` pattern over the repository
+code body with one file excluded for that pattern only:
+`lib/Developer/Dashboard/JSON.pm`. The reason is the salvage design:
+JSON.pm's pure-Perl encoder is the deliberate retry behind the main
+encoder - when the XS encoder refuses a value, the encode retries once
+through the pure-Perl backend under identical settings. The exception
+cannot widen: the gate pins JSON.pm to exactly its four known `JSON::PP`
+lines (the module load, the two salvage call sites, and the comment
+naming the boolean class), and every `JSON::PP` occurrence in the whole
+code body must be one of those four, so a hit in any other file still
+fails the gate. Every other forbidden pattern in the gate applies to
+JSON.pm in full.
+
 ## 3. OWASP Top 10 2021 Cross-Check
 
 **Tool:** manual threat mapping against the active change
