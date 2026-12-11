@@ -29,6 +29,8 @@ our @EXPORT = qw(
     process_running
     process_exited
     wait_process
+    write_stdin
+    close_stdin
     terminate_process
 );
 
@@ -121,6 +123,12 @@ sub _keep_spawn_handle {
 sub _spawn_wrapper ($$) {
     my ( $argv, $options ) = @_;
     my $pid;
+    if (   ref($options) eq 'HASH'
+        && $options->{stdin_pipe}
+        && defined $options->{stdin} )
+    {
+        die "GoRoutine spawn options 'stdin' and 'stdin_pipe' are alternatives; give only one\n";
+    }
     if (   $^O eq 'MSWin32'
         && ref($options) eq 'HASH'
         && ref( $options->{env} ) eq 'HASH'
@@ -2344,7 +2352,7 @@ drain, as before.
 
 C<spawn(\@argv, \%options)> starts an independent operating-system process
 through the Dashboard XS bundle. It accepts literal argument strings and
-supports C<cwd>, C<env>, C<stdin>, C<stdout>, C<stderr>, and C<process_group>
+supports C<cwd>, C<env>, C<stdin>, C<stdin_pipe>, C<stdout>, C<stderr>, and C<process_group>
 options. The returned positive process id identifies the child independently
 of the Perl interpreter. This API is separate from C<go>: a go routine runs a
 Perl callback inside this process, on the engine, while C<spawn> starts a
@@ -2903,8 +2911,15 @@ Takes: an array reference of literal argument strings, run without a
 shell, and an options hash reference. The options are C<cwd> (the
 child's working directory), C<env> (a hash reference of environment
 overrides), C<stdin>, C<stdout> and C<stderr> (stream redirection),
-and C<process_group> (a true value puts the child in its own process
-group).
+C<stdin_pipe> (a true value gives the child a pipe for its stdin
+instead of a C<stdin> path; the two are alternatives and giving
+both is an error), and C<process_group> (a true value puts the
+child in its own process group).
+
+With C<stdin_pipe>, the parent keeps the pipe's write end, held
+against the child's process id: L</write_stdin> writes to it and
+L</close_stdin> closes it to deliver end of input. The write end
+is never inherited by any child.
 
 Returns: the child's positive process id.
 
@@ -2963,6 +2978,32 @@ Throws: an invalid identifier is an exception: on Windows a process
 id of 0, or one above the Windows range, reaches the native layer,
 which reports C<invalid GoRoutine child process identifier>.
 Operating system errors are also reported as exceptions.
+
+=head2 write_stdin
+
+Exported. Writes bytes to the stdin pipe of a child spawned with
+the C<stdin_pipe> option (see L</spawn>). The return shape mirrors
+C<syswrite>, so a caller drains a queue through it exactly as it
+would through a nonblocking filehandle.
+
+Takes: a process id and a byte string. Returns: the number of
+bytes written, which may be less than the length given on a
+partial write (the caller keeps the rest). Returns C<undef> when
+nothing could be written: with C<$!{EAGAIN}> when the pipe is
+full and the child is not reading (the call never blocks), with
+C<$!{EPIPE}> when the child has exited or closed its stdin, and
+with C<$!{EBADF}> when the pid has no open stdin pipe (never
+spawned with C<stdin_pipe>, unknown, or already closed).
+
+=head2 close_stdin
+
+Exported. Closes the parent's write end of a child's stdin pipe,
+so the child sees end of input once it has read what was already
+written.
+
+Takes: a process id. Returns: 1 when this call closed an open
+pipe, and 0 when the pid had no open stdin pipe. Throws: nothing;
+calling it twice is safe.
 
 =head2 reap_child
 

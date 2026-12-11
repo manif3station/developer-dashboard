@@ -11,6 +11,119 @@ spawn(argv_array, options)
   OUTPUT:
     RETVAL
 
+SV *
+write_stdin(pid, bytes)
+    UV pid
+    SV *bytes
+  CODE:
+    {
+        STRLEN len = 0;
+        const char *data = SvPVbyte(bytes, len);
+        dd_stdin_end end;
+        if (!dd_stdin_lookup(pid, &end)) {
+            SETERRNO(EBADF, EBADF);
+            RETVAL = &PL_sv_undef;
+        }
+#ifdef _WIN32
+        else if (len > 0x7fffffff) {
+            SETERRNO(EINVAL, EINVAL);
+            RETVAL = &PL_sv_undef;
+        }
+        else {
+            HANDLE event = CreateEvent(NULL, TRUE, FALSE, NULL);
+            if (event == NULL) {
+                SETERRNO(EIO, EIO);
+                RETVAL = &PL_sv_undef;
+            }
+            else {
+                OVERLAPPED overlapped;
+                ZeroMemory(&overlapped, sizeof(overlapped));
+                overlapped.hEvent = event;
+                BOOL ok = WriteFile(end, data, (DWORD)len, NULL, &overlapped);
+                DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+                int settled = 1;
+                if (!ok && error == ERROR_IO_PENDING) {
+                    if (WaitForSingleObject(event, 0) == WAIT_TIMEOUT) {
+                        /* The pipe is full and the child is not
+                           reading: cancel and report would-block
+                           rather than wait - this call never
+                           blocks its caller. */
+                        CancelIoEx(end, &overlapped);
+                        WaitForSingleObject(event, INFINITE);
+                        CloseHandle(event);
+                        SETERRNO(EAGAIN, EAGAIN);
+                        RETVAL = &PL_sv_undef;
+                        settled = 0;
+                    }
+                    else ok = TRUE;
+                }
+                if (settled) {
+                    DWORD count = 0;
+                    if (ok) ok = GetOverlappedResult(end, &overlapped, &count, FALSE);
+                    error = ok ? ERROR_SUCCESS : GetLastError();
+                    CloseHandle(event);
+                    if (ok) RETVAL = newSViv((IV)count);
+                    else if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA) {
+                        SETERRNO(EPIPE, EPIPE);
+                        RETVAL = &PL_sv_undef;
+                    }
+                    else {
+                        SETERRNO(EIO, EIO);
+                        RETVAL = &PL_sv_undef;
+                    }
+                }
+            }
+        }
+#else
+        else {
+            /* SIGPIPE is blocked for the duration of the write:
+               a dead reader must come back as EPIPE, never as a
+               signal that kills the calling process. A pending
+               SIGPIPE raised by this write is consumed before
+               the mask is restored. */
+            sigset_t block_set, old_set;
+            sigemptyset(&block_set);
+            sigaddset(&block_set, SIGPIPE);
+            pthread_sigmask(SIG_BLOCK, &block_set, &old_set);
+            ssize_t written = write(end, data, (size_t)len);
+            int error = errno;
+            if (written < 0 && error == EPIPE) {
+                struct timespec zero;
+                zero.tv_sec = 0;
+                zero.tv_nsec = 0;
+                while (sigtimedwait(&block_set, NULL, &zero) > 0) { }
+            }
+            pthread_sigmask(SIG_SETMASK, &old_set, NULL);
+            if (written < 0) {
+                SETERRNO(error, error);
+                RETVAL = &PL_sv_undef;
+            }
+            else RETVAL = newSViv((IV)written);
+        }
+#endif
+    }
+  OUTPUT:
+    RETVAL
+
+int
+close_stdin(pid)
+    UV pid
+  CODE:
+    {
+        dd_stdin_end end;
+        if (dd_stdin_remove(pid, &end)) {
+#ifdef _WIN32
+            CloseHandle(end);
+#else
+            close(end);
+#endif
+            RETVAL = 1;
+        }
+        else RETVAL = 0;
+    }
+  OUTPUT:
+    RETVAL
+
 int
 process_running(pid)
     UV pid
