@@ -2387,9 +2387,9 @@ sub _tick_command {
     $producer->{output_moved_at} = Time::HiRes::time()
       if $producer->{offset} != $offset_before;
     _drain_input($producer) if length $producer->{in_queue};
-    return if !$producer->{pid};
+    return if !$producer->{pid} && !$producer->{escape_warned};
     return if $producer->{terminating_at} && !$producer->{escape_warned};
-    return if !process_exited( $producer->{pid} );
+    return if $producer->{pid} && !process_exited( $producer->{pid} );
     my $now = Time::HiRes::time();
     if ( !defined $producer->{exit_seen_at} ) {
         # First sight of the exit: drain what is already written
@@ -2417,7 +2417,7 @@ sub _tick_command {
     _broadcast( $state, $producer, $_, 1 ) for @rest;
     _broadcast( $state, $producer,
         "Command '$producer->{command}' finished - stream ended" );
-    wait_process( $producer->{pid} );
+    wait_process( $producer->{pid} ) if $producer->{pid};
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
     _close_producer_files($producer);
@@ -2537,7 +2537,7 @@ sub _reap_idle {
         else {
             _terminate_command($producer);
             $producer->{terminating_at} = $now;
-            if ( !$producer->{pid} ) {
+            if ( !$producer->{pid} && !$producer->{escape_warned} ) {
                 _close_producer_files($producer);
                 delete $state->{producers}{$identity};
                 $state->{dirty} = 1;
@@ -2576,10 +2576,14 @@ sub _terminate_command {
     my ($producer) = @_;
     return if !$producer->{pid};
     if ( process_exited( $producer->{pid} ) ) {
-        # An escaped producer's record and pid stay with its tick
-        # (issue 266): the wait here would free it as completed
-        # while surviving output is still arriving.
-        return if $producer->{escape_warned};
+        # Collecting the pid never frees the record: the record's
+        # owner decides when it goes (the tick, under the
+        # quiet-output rule for an escaped producer). The wait
+        # itself must not be skipped for an escape-warned
+        # producer - on the shutdown path this call is the last
+        # chance to collect the pid, and skipping it leaves the
+        # exited pid standing as a zombie until the serving
+        # process itself exits.
         wait_process( $producer->{pid} );
         $producer->{pid} = undef;
         return;
