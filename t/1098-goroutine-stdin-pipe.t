@@ -201,6 +201,74 @@ sub _close_stdin {
 }
 
 # ----------------------------------------------------------------
+# Write after close: closing removes the pipe, so a later write
+# takes the documented no-pipe shape (undef with EBADF), and the
+# child still ends cleanly on the end of input the close
+# delivered. A guard for the close/write interplay.
+# ----------------------------------------------------------------
+{
+    my $out = File::Spec->catfile( $dir, 'afterclose.out' );
+    my $pid = spawn( [ $^X, $echo ], { stdin_pipe => 1, stdout => $out } );
+    ok( $pid, 'write-after-close cell: the echo child spawns with a pipe' );
+    my $closed = _close_stdin($pid);
+    ok( defined $closed && $closed == 1, 'the close delivers end of input and returns 1' );
+    $! = 0;
+    my $n = _write_stdin( $pid, "too late\n" );
+    my $errno = $! + 0;
+    ok( !defined $n && $errno == EBADF,
+        'a write after close is undef with EBADF, the no-pipe shape' )
+      or diag "wrote: " . ( defined $n ? $n : 'undef' ) . ", errno: $errno";
+    ok( _wait_until( 8, sub { process_exited($pid) } ),
+        'the child exits on the end of input the close delivered' );
+    eval { wait_process($pid) };
+}
+
+# ----------------------------------------------------------------
+# Closed-stdin spawn: a parent whose own stdin is closed has
+# descriptor 0 free, so the pipe's read end can land on it. The
+# spawn's file actions must still deliver that read end to the
+# child as its stdin; if the actions close descriptor 0 after
+# duplicating it onto itself, the child is left with no stdin
+# and the first write meets a pipe with no reader. The case
+# runs in a child interpreter (a driver that closes its own
+# stdin first), so this file's own stdin is never disturbed.
+# The driver loads GoRoutine at compile time on purpose: the
+# runtime-import shape is issue 276's subject, not this pin's.
+# ----------------------------------------------------------------
+my $stdinless = _write_file( 'stdinless.pl',
+        "use strict;\nuse warnings;\n"
+      . "use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process write_stdin close_stdin);\n"
+      . "close STDIN;\n"
+      . "my (\$echo, \$out) = \@ARGV;\n"
+      . "my \$pid = spawn( [ \$^X, \$echo ], { stdin_pipe => 1, stdout => \$out } );\n"
+      . "print 'spawned ', (defined \$pid ? \$pid : 'undef'), \"\\n\";\n"
+      . "my \$n = write_stdin( \$pid, \"line from a stdin-less parent\\n\" );\n"
+      . "print 'wrote ', (defined \$n ? \$n : 'undef'), \"\\n\";\n"
+      . "print 'closed ', close_stdin(\$pid), \"\\n\";\n"
+      . "my \$deadline = time() + 8;\n"
+      . "while (!process_exited(\$pid) && time() < \$deadline) { select undef, undef, undef, 0.05; }\n"
+      . "print 'exited ', (process_exited(\$pid) ? 1 : 0), \"\\n\";\n"
+      . "print 'status ', wait_process(\$pid), \"\\n\";\n" );
+{
+    my $echo_out   = File::Spec->catfile( $dir, 'stdinless-echo.out' );
+    my $driver_out = File::Spec->catfile( $dir, 'stdinless-driver.out' );
+    my $dpid = spawn(
+        [ $^X, '-Ilib', '-Iblib/lib', '-Iblib/arch', $stdinless, $echo, $echo_out ],
+        { stdout => $driver_out } );
+    ok( $dpid, 'closed-stdin cell: the stdin-less driver spawns' );
+    ok( _wait_until( 8, sub { process_exited($dpid) } ), 'the driver finishes' );
+    eval { wait_process($dpid) };
+    my $report = _slurp($driver_out);
+    like( $report, qr/^spawned \d+$/m, 'the driver spawned its echo child' );
+    like( $report, qr/^wrote 30$/m,
+        'the write from a stdin-less parent is accepted whole' )
+      or diag "driver report: $report";
+    like( _slurp($echo_out), qr/echo: line from a stdin-less parent.*eof seen/s,
+        'the child of a stdin-less parent receives the line, then end of input' )
+      or diag "echo output: " . _slurp($echo_out) . "; driver report: $report";
+}
+
+# ----------------------------------------------------------------
 # Both options given is a caller error: spawn dies.
 # ----------------------------------------------------------------
 {
@@ -252,7 +320,9 @@ Nothing in production code; it is a test.
 
 The delivery cell spawns the fixture echo helper with
 stdin_pipe, writes two lines through write_stdin, and closes
-with close_stdin to deliver end of input.
+with close_stdin to deliver end of input. The closed-stdin
+cell runs a driver that closes its own stdin before spawning,
+so the pipe's read end can land on descriptor 0.
 
 =head1 EXPECTED STATE
 
