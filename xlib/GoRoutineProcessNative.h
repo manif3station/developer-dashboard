@@ -44,10 +44,16 @@ static int dd_option_flag(pTHX_ HV *options, const char *name) {
    can write to the child's stdin after spawn and close the end
    to deliver end of input. The write end is created
    non-inheritable (and close-on-exec on POSIX), so no child
-   ever inherits another producer's write end. Entries are
-   removed only by the close call; the lock is a statically
-   initialised mutex on both platforms, because spawns and
-   writes can arrive from more than one engine routine. */
+   ever inherits another producer's write end. The lock is a
+   statically initialised mutex on both platforms, because
+   spawns and writes can arrive from more than one engine
+   routine. An entry carries a reference count: a writer
+   acquires the entry and writes against it while the count
+   holds the end open, and the close call unlinks the entry
+   and closes the end at once only when no writer holds it -
+   otherwise the last release closes it. An end can therefore
+   never be closed, or its descriptor reused, under an
+   in-flight write. */
 #ifdef _WIN32
 typedef HANDLE dd_stdin_end;
 static SRWLOCK dd_stdin_lock = SRWLOCK_INIT;
@@ -64,48 +70,79 @@ static pthread_mutex_t dd_stdin_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct dd_stdin_entry {
     UV pid;
     dd_stdin_end end;
+    long refs;
+    int closing;
     struct dd_stdin_entry *next;
 } dd_stdin_entry;
 
 static dd_stdin_entry *dd_stdin_entries = NULL;
+
+static void dd_stdin_close_end(dd_stdin_end end) {
+#ifdef _WIN32
+    CloseHandle(end);
+#else
+    close(end);
+#endif
+}
 
 static void dd_stdin_register(UV pid, dd_stdin_end end) {
     dd_stdin_entry *entry = (dd_stdin_entry *)malloc(sizeof(dd_stdin_entry));
     if (entry == NULL) croak("out of memory registering a GoRoutine stdin pipe");
     entry->pid = pid;
     entry->end = end;
+    entry->refs = 0;
+    entry->closing = 0;
     DD_STDIN_LOCK;
     entry->next = dd_stdin_entries;
     dd_stdin_entries = entry;
     DD_STDIN_UNLOCK;
 }
 
-static int dd_stdin_lookup(UV pid, dd_stdin_end *out) {
-    int found = 0;
+static dd_stdin_entry *dd_stdin_acquire(UV pid) {
+    dd_stdin_entry *found = NULL;
     DD_STDIN_LOCK;
     for (dd_stdin_entry *entry = dd_stdin_entries; entry != NULL; entry = entry->next) {
-        if (entry->pid == pid) { *out = entry->end; found = 1; break; }
+        if (entry->pid == pid) { entry->refs++; found = entry; break; }
     }
     DD_STDIN_UNLOCK;
     return found;
 }
 
-static int dd_stdin_remove(UV pid, dd_stdin_end *out) {
+static void dd_stdin_release(dd_stdin_entry *entry) {
+    int close_now = 0;
+    DD_STDIN_LOCK;
+    entry->refs--;
+    if (entry->refs == 0 && entry->closing) close_now = 1;
+    DD_STDIN_UNLOCK;
+    if (close_now) {
+        dd_stdin_close_end(entry->end);
+        free(entry);
+    }
+}
+
+static int dd_stdin_close(UV pid) {
     int found = 0;
+    int close_now = 0;
+    dd_stdin_end end = (dd_stdin_end)0;
     DD_STDIN_LOCK;
     dd_stdin_entry **link = &dd_stdin_entries;
     while (*link != NULL) {
         if ((*link)->pid == pid) {
-            dd_stdin_entry *dead = *link;
-            *out = dead->end;
-            *link = dead->next;
-            free(dead);
+            dd_stdin_entry *entry = *link;
+            *link = entry->next;
+            entry->closing = 1;
+            end = entry->end;
+            if (entry->refs == 0) {
+                free(entry);
+                close_now = 1;
+            }
             found = 1;
             break;
         }
         link = &(*link)->next;
     }
     DD_STDIN_UNLOCK;
+    if (close_now) dd_stdin_close_end(end);
     return found;
 }
 
@@ -427,6 +464,25 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             int error = errno;
             dd_child_environment_free(child_env); free(argv);
             croak("unable to create GoRoutine child stdin pipe: %s", strerror(error));
+        }
+        /* Both ends must sit above descriptor 2 before the file
+           actions are built: a parent whose own standard
+           descriptors are closed can be handed 0, 1 or 2 by
+           pipe(), and an end sitting on a standard descriptor
+           would be closed by the actions' own addclose steps
+           after the dup onto the child's stdin. */
+        for (int i = 0; i < 2; i++) {
+            if (pipe_fds[i] < 3) {
+                int raised = fcntl(pipe_fds[i], F_DUPFD, 3);
+                if (raised < 0) {
+                    int error = errno;
+                    close(pipe_fds[0]); close(pipe_fds[1]);
+                    dd_child_environment_free(child_env); free(argv);
+                    croak("unable to raise GoRoutine child stdin pipe descriptor: %s", strerror(error));
+                }
+                close(pipe_fds[i]);
+                pipe_fds[i] = raised;
+            }
         }
         fcntl(pipe_fds[0], F_SETFD, FD_CLOEXEC);
         fcntl(pipe_fds[1], F_SETFD, FD_CLOEXEC);

@@ -19,19 +19,26 @@ write_stdin(pid, bytes)
     {
         STRLEN len = 0;
         const char *data = SvPVbyte(bytes, len);
-        dd_stdin_end end;
-        if (!dd_stdin_lookup(pid, &end)) {
+        /* The entry is acquired for the whole write: its
+           reference count holds the pipe end open, so a
+           concurrent close_stdin cannot close the descriptor -
+           or let its number be reused - under this write. */
+        dd_stdin_entry *entry = dd_stdin_acquire(pid);
+        if (entry == NULL) {
             SETERRNO(EBADF, EBADF);
             RETVAL = &PL_sv_undef;
         }
 #ifdef _WIN32
         else if (len > 0x7fffffff) {
+            dd_stdin_release(entry);
             SETERRNO(EINVAL, EINVAL);
             RETVAL = &PL_sv_undef;
         }
         else {
+            HANDLE end = entry->end;
             HANDLE event = CreateEvent(NULL, TRUE, FALSE, NULL);
             if (event == NULL) {
+                dd_stdin_release(entry);
                 SETERRNO(EIO, EIO);
                 RETVAL = &PL_sv_undef;
             }
@@ -41,27 +48,40 @@ write_stdin(pid, bytes)
                 overlapped.hEvent = event;
                 BOOL ok = WriteFile(end, data, (DWORD)len, NULL, &overlapped);
                 DWORD error = ok ? ERROR_SUCCESS : GetLastError();
-                int settled = 1;
+                int report_eagain = 0;
                 if (!ok && error == ERROR_IO_PENDING) {
-                    if (WaitForSingleObject(event, 0) == WAIT_TIMEOUT) {
-                        /* The pipe is full and the child is not
-                           reading: cancel and report would-block
-                           rather than wait - this call never
-                           blocks its caller. */
-                        CancelIoEx(end, &overlapped);
-                        WaitForSingleObject(event, INFINITE);
-                        CloseHandle(event);
-                        SETERRNO(EAGAIN, EAGAIN);
-                        RETVAL = &PL_sv_undef;
-                        settled = 0;
+                    DWORD wait_result = WaitForSingleObject(event, 0);
+                    if (wait_result == WAIT_OBJECT_0) {
+                        ok = TRUE;
                     }
-                    else ok = TRUE;
+                    else {
+                        /* WAIT_TIMEOUT: the pipe is full and the
+                           child is not reading. WAIT_FAILED or
+                           any other outcome: the wait itself
+                           failed, so the write's state is
+                           unknown. Both are the same honest
+                           answer - the write did not complete -
+                           so cancel the operation, settle it,
+                           and report would-block; a failed wait
+                           never folds into the success path. */
+                        DWORD count = 0;
+                        CancelIoEx(end, &overlapped);
+                        GetOverlappedResult(end, &overlapped, &count, TRUE);
+                        report_eagain = 1;
+                    }
                 }
-                if (settled) {
+                if (report_eagain) {
+                    CloseHandle(event);
+                    dd_stdin_release(entry);
+                    SETERRNO(EAGAIN, EAGAIN);
+                    RETVAL = &PL_sv_undef;
+                }
+                else {
                     DWORD count = 0;
                     if (ok) ok = GetOverlappedResult(end, &overlapped, &count, FALSE);
                     error = ok ? ERROR_SUCCESS : GetLastError();
                     CloseHandle(event);
+                    dd_stdin_release(entry);
                     if (ok) RETVAL = newSViv((IV)count);
                     else if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA) {
                         SETERRNO(EPIPE, EPIPE);
@@ -85,7 +105,7 @@ write_stdin(pid, bytes)
             sigemptyset(&block_set);
             sigaddset(&block_set, SIGPIPE);
             pthread_sigmask(SIG_BLOCK, &block_set, &old_set);
-            ssize_t written = write(end, data, (size_t)len);
+            ssize_t written = write(entry->end, data, (size_t)len);
             int error = errno;
             if (written < 0 && error == EPIPE) {
                 struct timespec zero;
@@ -94,6 +114,7 @@ write_stdin(pid, bytes)
                 while (sigtimedwait(&block_set, NULL, &zero) > 0) { }
             }
             pthread_sigmask(SIG_SETMASK, &old_set, NULL);
+            dd_stdin_release(entry);
             if (written < 0) {
                 SETERRNO(error, error);
                 RETVAL = &PL_sv_undef;
@@ -109,18 +130,7 @@ int
 close_stdin(pid)
     UV pid
   CODE:
-    {
-        dd_stdin_end end;
-        if (dd_stdin_remove(pid, &end)) {
-#ifdef _WIN32
-            CloseHandle(end);
-#else
-            close(end);
-#endif
-            RETVAL = 1;
-        }
-        else RETVAL = 0;
-    }
+    RETVAL = dd_stdin_close(pid) ? 1 : 0;
   OUTPUT:
     RETVAL
 
