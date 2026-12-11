@@ -1597,7 +1597,7 @@ sub _looks_like_skill_page_instruction {
 # dispatcher (the WebSocket command producer builds the same base
 # environment for a subscribed command): the isolated environment
 # passed to skill hooks and commands.
-# Input: skill name, skill path, and command name.
+# Input: skill name, skill path, skill layers, and command name.
 # Output: hash of environment variables.
 sub skill_env {
     my ( $self, %args ) = @_;
