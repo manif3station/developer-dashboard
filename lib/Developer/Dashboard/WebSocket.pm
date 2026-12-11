@@ -1406,13 +1406,12 @@ sub _drop_client {
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
-# gate: a command subscription requires the helper-login session on
-# every bind unless the connection's peer is loopback (a command
-# runs with caller arguments, so a remote peer is no exception on
-# the loopback bind; a loopback peer is exempt on either bind, the
-# decision taken once at accept time), and under a 0.0.0.0 bind
-# every subscription requires it; a collector subscription on a
-# loopback bind is the one shape that runs without a session.
+# gate: it is entered for a command subscription on every bind and
+# for every subscription under a 0.0.0.0 bind, and inside it a
+# loopback peer is exempt for every kind (the exemption follows
+# the peer, decided once at accept time), while a non-loopback
+# peer must present the helper-login session; a non-command
+# subscription on a loopback bind never enters the gate at all.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
@@ -1498,14 +1497,15 @@ sub _route_subscription {
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
     if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
-        # The loopback exemption (item 92): a command subscription
-        # from a loopback peer needs no helper-login session, on
-        # either bind - the decision is the peer's, taken once at
-        # accept time and carried on the client record. Every other
-        # gated case (a non-loopback command peer, and any
-        # subscription at all under a wide bind) goes through the
-        # session check exactly as before.
-        my $exempt = $parsed->{kind} eq 'cmd' && $client->{peer_is_loopback};
+        # The loopback exemption (item 92, completed by item 109):
+        # a subscription of any kind from a loopback peer needs no
+        # helper-login session, on either bind - the exemption
+        # follows the peer, not the kind, the decision taken once
+        # at accept time and carried on the client record. Every
+        # other gated case (a non-loopback peer of any kind under
+        # a wide bind, and a non-loopback command peer on either
+        # bind) goes through the session check exactly as before.
+        my $exempt = $client->{peer_is_loopback};
         if ( !$exempt ) {
             my $session = $sessions->from_cookie(
                 $client->{cookie},
@@ -2698,11 +2698,12 @@ the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
 presented as the dashboard_session cookie) is required before a
 command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription under a 0.0.0.0 bind; a command
-subscription from a loopback peer is accepted with no session on
-either bind (the exemption follows the peer, decided once at accept
-time through Auth's IP loopback semantics), and a collector
-subscription on a loopback bind runs without it.
+bind, and before any subscription from a non-loopback peer under a
+0.0.0.0 bind; a subscription of any kind from a loopback peer is
+accepted with no session on either bind (the exemption follows the
+peer, decided once at accept time through Auth's IP loopback
+semantics), and a non-command subscription on a loopback bind runs
+without it.
 
 Subscriptions arrive as one text frame after the handshake.
 Refusals are named, never silent: a malformed subscription, an
@@ -2807,13 +2808,13 @@ The listener binds the web host setting and defaults to loopback,
 like the web itself. Command subscriptions run real commands with
 the caller's privileges, so they are gated on the web's own
 session check on every bind, with one exception: a connection
-whose peer is loopback needs no session for a command
-subscription - the exemption follows the peer, not the bind. A
+whose peer is loopback needs no session for any subscription -
+the exemption follows the peer, not the bind. A
 connection from anywhere else keeps the session requirement, and
 sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
-gated on that check under a non-loopback bind. The security
-shape is the web's shape, not a new one.
+gated on that check for a non-loopback peer under a non-loopback
+bind. The security shape is the web's shape, not a new one.
 
 =cut
