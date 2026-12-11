@@ -112,6 +112,23 @@ identity: a page that subscribes under either spelling of the
 same stream receives the stream on the handler it registered,
 with nothing held back for the spelling it chose.
 
+A skill command started through a command subscription runs
+with the same environment as the same command started any
+other way: the skill's environment layers are merged and
+handed to the command, with the usual precedence - the home
+layer first, then the skill root layers, then the skill's
+command-line layers, then deeper runtime layers, so a value
+from a later layer wins over the same name in an earlier
+one, as L<The Env Files Guide|Developer::Dashboard::Guide::EnvFiles>
+sets out. The merged environment belongs to the command
+alone: the server's own environment is unchanged by it, and
+no environment value appears in the subscription's identity
+or in the status stream. If the environment cannot be
+loaded, the command is not started at all: the stream
+closes with a terminal error line saying the skill
+environment could not be loaded, in general words, with no
+value from the failing file shown.
+
 =head2 Sending input to a command
 
   send <identity> <payload>
