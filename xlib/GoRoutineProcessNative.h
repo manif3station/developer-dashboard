@@ -361,35 +361,55 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     HANDLE pipe_read = NULL;
     HANDLE pipe_write = NULL;
     if (stdin_pipe) {
-        if (!CreatePipe(&pipe_read, &pipe_write, &inherit_sa, 0)) {
+        /* The write end must be overlapped from birth: an
+           anonymous pipe's handle cannot be reopened for
+           overlapped use - the endpoint admits one open at a
+           time and answers a reopen busy - so the pipe is a
+           named pipe created in the shape write_stdin needs,
+           under a name unique to this spawn (the process id, a
+           process-wide counter and the tick count). The write
+           end is created non-inheritable, so no other child can
+           inherit it; the read end is opened inheritable and
+           goes to the child as its stdin, as the anonymous
+           pipe's read end did. */
+        static volatile LONG dd_pipe_counter = 0;
+        char pipe_name[128];
+        SECURITY_ATTRIBUTES write_sa;
+        LONG sequence = InterlockedIncrement(&dd_pipe_counter);
+        snprintf(pipe_name, sizeof(pipe_name),
+            "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu",
+            (unsigned long)GetCurrentProcessId(), (long)sequence,
+            (unsigned long long)GetTickCount64());
+        write_sa.nLength = sizeof(write_sa);
+        write_sa.lpSecurityDescriptor = NULL;
+        write_sa.bInheritHandle = FALSE;
+        pipe_write = CreateNamedPipeA(pipe_name,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1, 4096, 4096, 0, &write_sa);
+        if (pipe_write == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
             free(line); free(argv);
             croak("unable to create GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
         }
-        if (!SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0)) {
+        pipe_read = CreateFileA(pipe_name, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (pipe_read == INVALID_HANDLE_VALUE) {
+            DWORD error = GetLastError();
+            CloseHandle(pipe_write);
+            free(line); free(argv);
+            croak("unable to open GoRoutine child stdin pipe read end (Windows error %lu)", (unsigned long)error);
+        }
+        /* The read end is already open, so the connect completes
+           at once; ERROR_PIPE_CONNECTED is the success shape for
+           a client that arrived before the connect call. */
+        if (!ConnectNamedPipe(pipe_write, NULL)
+            && GetLastError() != ERROR_PIPE_CONNECTED) {
             DWORD error = GetLastError();
             CloseHandle(pipe_read); CloseHandle(pipe_write);
             free(line); free(argv);
-            croak("unable to clear GoRoutine child stdin pipe inherit flag (Windows error %lu)", (unsigned long)error);
-        }
-        /* CreatePipe hands back a synchronous handle, and on a
-           synchronous handle WriteFile never returns
-           ERROR_IO_PENDING - it blocks until the write completes,
-           so write_stdin's would-block path could never be taken
-           and a full pipe would stall its caller. Reopen the write
-           end for overlapped use; the read end stays synchronous,
-           which is what the child wants. */
-        {
-            HANDLE overlapped_write = ReOpenFile(pipe_write, GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OVERLAPPED);
-            if (overlapped_write == INVALID_HANDLE_VALUE) {
-                DWORD error = GetLastError();
-                CloseHandle(pipe_read); CloseHandle(pipe_write);
-                free(line); free(argv);
-                croak("unable to reopen GoRoutine child stdin pipe for overlapped use (Windows error %lu)", (unsigned long)error);
-            }
-            CloseHandle(pipe_write);
-            pipe_write = overlapped_write;
+            croak("unable to connect GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
         }
     }
     HANDLE child_in = stdin_pipe ? pipe_read
