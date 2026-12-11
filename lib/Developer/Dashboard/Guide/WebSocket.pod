@@ -361,7 +361,7 @@ identity is freed. What termination means depends on the kind:
 
 =item * For a collector stream, the tail stops. The collector itself is never touched and keeps running on its own schedule.
 
-=item * For a command stream, the command is stopped, and its whole process family goes with it: children the command started are terminated too, so nothing the command spawned is left running.
+=item * For a command stream, the command is stopped, and its whole process family goes with it: children the command started are terminated too, so nothing the command spawned is left running. The stop completes within a bounded interval - the idle window, a short kill grace and the reap cadence - and the producer's records are cleared with it, so the identity is free at once.
 
 =item * For the all-collectors status stream, the producer is simply freed; there is nothing running to stop.
 
@@ -369,6 +369,19 @@ identity is freed. What termination means depends on the kind:
 
 A page that subscribes again afterwards starts a fresh producer
 for the identity.
+
+One case stands outside that shape: a command that moves its
+real work outside the producer's supervision, so the work
+outlives the process the server recorded. Output still
+arriving after that process has exited is the sign. While it
+continues, the stream is not presented as finished: no end
+frame is sent, the surviving output keeps streaming while a
+listener remains, and the status stream keeps the producer in
+a non-completed state. A warning naming the producer and the
+shutdown failure is written to the server log when the escape
+is first detected. The producer's record is freed as completed
+only once the recorded process has exited and the output has
+been quiet for the idle window.
 
 =head1 SEE ALSO
 
