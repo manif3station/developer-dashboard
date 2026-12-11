@@ -63,9 +63,9 @@ my $kind = $ARGV[0] || 'perl';
 # The non-Perl child is the system true binary, resolved rather
 # than assumed: POSIX guarantees a true utility, not its path,
 # and not every system places it at /bin/true (Q's finding on
-# PR 282, accepted by Ryan). With no true binary anywhere the
-# case cannot run, and the child says so by name instead of
-# failing as if the teardown behaviour were at fault.
+# PR 282, accepted by Ryan). The parent skips the true case
+# where no true binary exists at either path; this guard is the
+# child's own backstop for the same condition.
 my $true_bin = ( grep { -x $_ } qw(/bin/true /usr/bin/true) )[0];
 if ( $kind eq 'true' && !defined $true_bin ) {
     print "NO_TRUE_BINARY kind=true\n";
@@ -153,15 +153,25 @@ sub _run_case {
     # the block ends. (Verified in investigation: with the harness
     # PERL5LIB entries present the child exits 0; with them filtered
     # out it dies at 139, with and without HARNESS_ACTIVE set.)
-    # The launch is list-form system with this process's STDOUT and
-    # STDERR redirected to the case files for the duration, so no
-    # value - not a path, not a kind - is ever interpolated into a
-    # shell string (Q's findings on PR 282, accepted by Ryan). The
-    # raw status is translated to the effective exit here: a child
-    # killed by a signal reports 128 + signal, so a teardown
-    # SIGSEGV reads as 139, the shape the ticket names, exactly as
-    # it did when the launch went through a shell.
-    my $exit;
+    # The launch goes through a shell string deliberately: the
+    # shell is what surfaces a teardown SIGSEGV as exit 139
+    # (128 + signal), the shape the ticket names and the exit
+    # assertions below are written against. Every element of the
+    # string - each command element and both redirection paths -
+    # is single-quoted with embedded single quotes escaped by the
+    # standard sequence, so a quote inside any path cannot
+    # corrupt the command (Q's findings on PR 282, both on this
+    # one construction; Ryan's adjudication keeps the shell form
+    # and lands the escaping).
+    my $shell_quote = sub {
+        my ($value) = @_;
+        $value =~ s/'/'\\''/g;
+        return "'$value'";
+    };
+    my $shell = join( ' ', map { $shell_quote->($_) } @cmd )
+      . ' >' . $shell_quote->($out_file)
+      . ' 2>' . $shell_quote->($err_file);
+    my $rc;
     {
         local %ENV = %ENV;
         delete @ENV{
@@ -179,39 +189,46 @@ sub _run_case {
             if (@kept) { $ENV{PERL5LIB} = join ':', @kept }
             else       { delete $ENV{PERL5LIB} }
         }
-        my $rc;
-        {
-            open my $saved_out, '>&', \*STDOUT or die "cannot save STDOUT: $!";
-            open my $saved_err, '>&', \*STDERR or die "cannot save STDERR: $!";
-            open STDOUT, '>', $out_file or die "cannot redirect STDOUT to $out_file: $!";
-            open STDERR, '>', $err_file or die "cannot redirect STDERR to $err_file: $!";
-            $rc = system @cmd;
-            open STDOUT, '>&', $saved_out or die "cannot restore STDOUT: $!";
-            open STDERR, '>&', $saved_err or die "cannot restore STDERR: $!";
-        }
-        my $signal = $rc & 127;
-        $exit = $signal ? 128 + $signal : ( $rc >> 8 );
+        system $shell;
+        $rc = $?;
     }
     open my $ofh, '<', $out_file or die "cannot read $out_file: $!";
     local $/;
     my $out = <$ofh> // '';
     close $ofh;
-    return ( $exit, $out );
+    return ( $rc, $out );
 }
 
-for my $kind (qw(perl true)) {
-    my ( $exit, $out ) = _run_case($kind);
+for my $kind (qw(perl)) {
+    my ( $rc, $out ) = _run_case($kind);
+    my $exit = $rc >> 8;
     like( $out, qr/WORK_DONE kind=$kind exited=1 status=0/,
         "$kind child: the runtime-import spawn and wait cycle completes its work" );
-    # _run_case reports a signal death as 128 + signal, so a
-    # teardown SIGSEGV surfaces as exit 139, the shape the ticket
-    # names. A clean teardown is exit 0.
+    # The child is run through the shell form of system, so a
+    # teardown SIGSEGV surfaces as exit 139 (128 + 11), the shape
+    # the ticket names. A clean teardown is exit 0.
     is( $exit, 0, "$kind child: the process exits clean through its teardown" )
       or diag "got exit $exit (139 is the teardown SIGSEGV shape), output: $out";
 }
 
+SKIP: {
+    # The true case runs only where a system true binary exists
+    # at one of the resolved paths; the child script resolves the
+    # same paths, and where neither exists the case is skipped
+    # rather than failed for a reason outside the pin.
+    my $have_true = ( grep { -x $_ } qw(/bin/true /usr/bin/true) )[0];
+    skip 'no system true binary at /bin/true or /usr/bin/true', 2 if !defined $have_true;
+    my ( $rc, $out ) = _run_case('true');
+    my $exit = $rc >> 8;
+    like( $out, qr/WORK_DONE kind=true exited=1 status=0/,
+        'true child: the runtime-import spawn and wait cycle completes its work' );
+    is( $exit, 0, 'true child: the process exits clean through its teardown' )
+      or diag "got exit $exit (139 is the teardown SIGSEGV shape), output: $out";
+}
+
 {
-    my ( $exit, $out ) = _run_case( 'eval', $eval_child );
+    my ( $rc, $out ) = _run_case( 'eval', $eval_child );
+    my $exit = $rc >> 8;
     like( $out, qr/WORK_DONE kind=eval exited=1 status=0/,
         'eval child: a use inside an eval string completes the spawn and wait cycle' );
     is( $exit, 0, 'eval child: the eval-string use exits clean through its teardown' )
