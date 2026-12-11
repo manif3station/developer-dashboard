@@ -148,7 +148,8 @@ _write_perl_module(
     local $ENV{HOME} = $lazy_home;
     local $ENV{PERL5OPT} = '-I' . $lazy_lib;
     local $ENV{TMUX} = '';
-    local $ENV{TICKET_REF} = undef;
+    local $ENV{TICKET_REF};
+    delete $ENV{TICKET_REF};
     my $ps1_output = qx{$^X -I$lib $d2 ps1 --cwd "$lazy_home" --mode compact --no-indicators 2>&1};
     my $ps1_exit = $? >> 8;
     is( $ps1_exit, 0, 'd2 ps1 stays on the lightweight helper path once helpers are already staged' )
