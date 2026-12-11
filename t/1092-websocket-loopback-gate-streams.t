@@ -261,14 +261,21 @@ sub subscribe_on {
 
 # Subscribe on a presented non-loopback connection and read
 # one frame: the refusal envelope's parts, or the sentinels.
+# The third return value keeps two outcomes apart that the
+# parts alone cannot (Q, PR 259): it is 1 when a frame
+# arrived, envelope or not, and 0 when nothing arrived at
+# all - no socket, or no frame on it. Only the second is
+# "the peer could not be presented"; the first is an answer,
+# and a wrong one fails its caller's assertion.
 sub refusal_on_lan {
     my ( $port, $subscription, $cookie ) = @_;
     my $sock = subscribe_on( $port, $LAN, $subscription, $cookie, "127.0.0.1:$port" );
-    return ( undef, undef ) if !$sock;
+    return ( undef, undef, 0 ) if !$sock;
     my ( undef, $frame ) = eval { Local::WebSocketProbe::ws_recv_frame( $sock, 5 ) };
     close $sock;
-    return ( undef, undef ) if !defined $frame;
-    return envelope_parts($frame);
+    return ( undef, undef, 0 ) if !defined $frame;
+    my ( $identity, $cause ) = envelope_parts($frame);
+    return ( $identity, $cause, 1 );
 }
 
 # The loopback bind: acceptance 3, unchanged in every cell.
@@ -359,14 +366,19 @@ sub refusal_on_lan {
                 # Presentation check: the first non-loopback
                 # connection must complete its handshake (on the
                 # loopback-alias Host header) and deliver its
-                # refusal frame. Where the peer cannot be presented
-                # at all, the whole non-loopback set skips by name
-                # rather than failing on the environment.
-                my ( $pres_id, $pres_cause ) = refusal_on_lan( $rport, 'ws:collectors', undef );
+                # refusal frame. Where no frame arrives at all,
+                # the peer could not be presented and the whole
+                # non-loopback set skips by name rather than
+                # failing on the environment; where a frame DID
+                # arrive, it is an answer, and a non-envelope or
+                # wrong answer fails the first assertion instead
+                # of skipping (Q, PR 259).
+                my ( $pres_id, $pres_cause, $pres_answered ) =
+                  refusal_on_lan( $rport, 'ws:collectors', undef );
 
                 SKIP: {
                     skip 'a non-loopback peer could not be presented in this environment', 7
-                      if !defined $pres_id;
+                      if !$pres_answered;
 
                     ok( ( $pres_id // '' ) eq 'ws:collectors' && $pres_cause eq $GATE_REFUSAL,
                         '(A2) non-loopback: ws:collectors without a session is refused with the named refusal' );
