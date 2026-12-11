@@ -345,6 +345,29 @@ C<d2 ps1> line, to save terminal space, while the menu
 carries it. The dashboard is unchanged by the move - the
 collector still shows in the page's status strip.
 
+The entries are interactive. Clicking an entry runs that
+entry's collector once, on demand: the run is the collector's
+own command or code, and it changes neither the collector's
+schedule nor its configuration. When the run completes, the
+entry updates with the fresh result - the value, the status
+and the capture time from that run. Moving the pointer over
+an entry fades in a hint showing a summary of the last
+captured result for that collector, and moving the pointer
+away fades the hint out. Clicking the hint opens a window
+with the full last captured detail, in a scrollable view,
+with a close button that dismisses it; the window is modal,
+and opening it disturbs neither the menu nor any running
+collector. Hovering and opening the detail window never run
+anything themselves: both show the last captured result,
+exactly as it stands.
+
+A click-run that fails shows the failure on the entry in the
+same way a scheduled failure is shown, and the hint and the
+detail window carry the error summary; a failed run never
+takes the menu down. A collector with no captured result yet
+says so in plain words, in the hint and in the detail window
+alike.
+
 A collector with an indicator but no C<macmenu> is invisible
 to the menu and unchanged everywhere else: it still shows on
 the dashboard and in C<d2 ps1> exactly as before. A
