@@ -2797,9 +2797,9 @@ takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
 distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
-payload larger than the bound is refused whole. On Windows a
-command's stdin stays on devnull and send draws the named
-platform no-input refusal.
+payload larger than the bound is refused whole. Sending input
+works the same on Windows as on the other platforms: the same
+per-command queue, the same bound and the same refusals.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
