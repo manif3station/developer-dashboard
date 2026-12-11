@@ -349,12 +349,20 @@ static int dd_bcrypt_gen_random_tried = 0;
 
 static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
     if (!dd_bcrypt_gen_random_tried) {
-        HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
-        dd_bcrypt_gen_random_tried = 1;
-        if (bcrypt) {
-            dd_bcrypt_gen_random = (dd_bcrypt_gen_random_fn)
-                GetProcAddress(bcrypt, "BCryptGenRandom");
+        /* The lazy load is guarded by the stdin lock, double-checked:
+           the flag is set last, inside the lock, only after the
+           pointer is stored, so a concurrent first use can never
+           observe the flag set with the pointer not yet visible. */
+        DD_STDIN_LOCK;
+        if (!dd_bcrypt_gen_random_tried) {
+            HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
+            if (bcrypt) {
+                dd_bcrypt_gen_random = (dd_bcrypt_gen_random_fn)
+                    GetProcAddress(bcrypt, "BCryptGenRandom");
+            }
+            dd_bcrypt_gen_random_tried = 1;
         }
+        DD_STDIN_UNLOCK;
     }
     if (!dd_bcrypt_gen_random) return 0;
     /* 0x02 is BCRYPT_USE_SYSTEM_PREFERRED_RNG, valid with a NULL
@@ -443,12 +451,16 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         /* The read end is already open, so the connect completes
            at once; ERROR_PIPE_CONNECTED is the success shape for
            a client that arrived before the connect call. */
-        if (!ConnectNamedPipe(pipe_write, NULL)
-            && GetLastError() != ERROR_PIPE_CONNECTED) {
+        if (!ConnectNamedPipe(pipe_write, NULL)) {
+            /* The error is captured once, on the call's return: a
+               second GetLastError read for the croak could report
+               a stale code. ERROR_PIPE_CONNECTED is success here. */
             DWORD error = GetLastError();
-            CloseHandle(pipe_read); CloseHandle(pipe_write);
-            free(line); free(argv);
-            croak("unable to connect GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
+            if (error != ERROR_PIPE_CONNECTED) {
+                CloseHandle(pipe_read); CloseHandle(pipe_write);
+                free(line); free(argv);
+                croak("unable to connect GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
+            }
         }
     }
     HANDLE child_in = stdin_pipe ? pipe_read
