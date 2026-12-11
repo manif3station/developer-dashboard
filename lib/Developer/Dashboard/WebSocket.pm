@@ -2031,6 +2031,7 @@ sub _new_command_producer {
             output_moved_at => undef,
             escape_warned => 0,
             read_failed   => 0,
+            content_observed => 0,
             in_fifo       => $fifo,
             in_keeper     => $keeper,
             in_fh         => undef,
@@ -2233,6 +2234,7 @@ sub _poll_tail {
     close $fh;
     return if !defined $bytes || $bytes eq '';
     $producer->{offset} += length $bytes;
+    $producer->{content_observed} = 1;
     my $data = $producer->{partial} . $bytes;
     my @lines = split /\n/, $data, -1;
     $producer->{partial} = pop @lines;
@@ -2242,8 +2244,12 @@ sub _poll_tail {
 
 # _note_output_read_failure($producer)
 # The producer's output file can no longer be read. That is a
-# failure only once content has been observed from it (the poll
-# offset has moved): a file gone before any content existed -
+# failure only once content has been observed from it: the witness
+# is the record's content_observed flag, set when the poll offset
+# first advances and never cleared - a shrink reset zeroes the
+# offset, but it must not erase the fact that reading had begun,
+# or a file that vanishes after a shrink would pass as one that
+# never held anything. A file gone before any content existed -
 # including the start window before the first write lands - is
 # not known to have lost anything and stays silent. The first
 # detection warns once, naming the producer by its subscription
@@ -2255,7 +2261,7 @@ sub _poll_tail {
 sub _note_output_read_failure {
     my ($producer) = @_;
     return if $producer->{read_failed};
-    return if !$producer->{offset};
+    return if !$producer->{content_observed};
     $producer->{read_failed} = 1;
     warn "websocket producer " . _subscription_form($producer)
       . ": its output can no longer be read\n";
