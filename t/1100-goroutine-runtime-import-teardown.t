@@ -79,11 +79,52 @@ open my $cfh, '>', $child or die "cannot write $child: $!";
 print {$cfh} $script;
 close $cfh or die "cannot close $child: $!";
 
+# The eval-string child: the same cycle, but the process functions
+# are taken by a compile-time use inside an eval string. Felix's
+# fix comment in GoRoutine.pm claims that shape for the
+# compile-time path - a use inside an eval string reaches import
+# from a BEGIN block while the eval is compiling, so the generated
+# import runs and the source filter registers as designed - and
+# Robin's review flagged that no pin covered it. This case is that
+# pin: it is a preservation case, green at master and at the fixed
+# head, and it fails if the eval-string use ever stops taking the
+# compile-time path or stops exiting clean.
+my $eval_child  = File::Spec->catfile( $dir, 'eval-use-cycle.pl' );
+my $eval_script = <<'CHILD';
+use strict;
+use warnings;
+use File::Spec;
+
+my $code = q{
+    use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process);
+    my $pid = spawn( [ $^X, '-e', 'exit 0;' ], {} );
+    die "spawn returned no pid\n" if !defined $pid || $pid < 1;
+    my $exited   = 0;
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        if ( process_exited($pid) ) { $exited = 1; last }
+        select undef, undef, undef, 0.05;
+    }
+    my $status = wait_process($pid);
+    print "WORK_DONE kind=eval exited=$exited status=$status\n";
+};
+my $ok = eval $code;
+if ( !$ok ) {
+    print "EVAL_FAILED: $@";
+    exit 3;
+}
+CHILD
+
+open my $efh, '>', $eval_child or die "cannot write $eval_child: $!";
+print {$efh} $eval_script;
+close $efh or die "cannot close $eval_child: $!";
+
 sub _run_case {
-    my ($kind) = @_;
+    my ( $kind, $script_file ) = @_;
+    $script_file = $child if !defined $script_file;
     my $out_file = File::Spec->catfile( $dir, "out-$kind.txt" );
     my $err_file = File::Spec->catfile( $dir, "err-$kind.txt" );
-    my @cmd = ( $^X, ( map { "-I$_" } @inc ), $child, $kind );
+    my @cmd = ( $^X, ( map { "-I$_" } @inc ), $script_file, $kind );
     my $shell = join( ' ', map { "'$_'" } @cmd ) . " >'$out_file' 2>'$err_file'";
     # The child is launched with the test-harness environment kept
     # out of it. Faye's double-check of the first version of these
@@ -142,6 +183,15 @@ for my $kind (qw(perl true)) {
       or diag "got exit $exit (139 is the teardown SIGSEGV shape), output: $out";
 }
 
+{
+    my ( $rc, $out ) = _run_case( 'eval', $eval_child );
+    my $exit = $rc >> 8;
+    like( $out, qr/WORK_DONE kind=eval exited=1 status=0/,
+        'eval child: a use inside an eval string completes the spawn and wait cycle' );
+    is( $exit, 0, 'eval child: the eval-string use exits clean through its teardown' )
+      or diag "got exit $exit, output: $out";
+}
+
 done_testing();
 
 __END__
@@ -158,7 +208,10 @@ import, leaves the calling process alive through its own teardown:
 exit status 0, for a Perl child and for a non-Perl
 child (/bin/true). At master 52ffdbb6 both cases complete their
 work and then die by SIGSEGV in teardown (exit 139), so both cases
-fail on the exit assertions and on nothing else.
+fail on the exit assertions and on nothing else. A third case pins
+the preservation claim in the fix's own comment: a compile-time
+use inside an eval string takes the compile-time import path and
+exits clean - green at master and at the fixed head.
 
 =head1 WHY IT EXISTS
 
