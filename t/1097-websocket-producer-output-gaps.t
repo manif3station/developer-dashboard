@@ -90,6 +90,8 @@ sub _warn_size { return -s $WARNLOG // 0 }
 "select(undef,undef,undef,2);\nprint \"slow-1\\n\";\n",
         latewrite =>
 "select(undef,undef,undef,2.5);\nprint \"late-1\\n\";\n",
+        shrinkvictim =>
+"for my \$i (1..8) { print \"S\$i\\n\"; select(undef,undef,undef,1.5); }\n",
     );
     for my $cmd ( keys %scripts ) {
         my $file = File::Spec->catfile( $cli_dir, $cmd );
@@ -159,12 +161,28 @@ sub _ended {
     return grep { /stream ended/ } @$payloads;
 }
 
-sub _newest_wslog {
-    my ($since) = @_;
-    my @files = sort { ( stat $a )[9] <=> ( stat $b )[9] }
-      grep { -f $_ && ( stat $_ )[9] >= $since - 2 }
-      glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
-    return $files[-1];
+# The producer's output file is identified by creation, never by
+# scanning the shared temp directory for the newest file by
+# modification time: a previous subtest's file can carry a later
+# mtime and win that scan, and the gap cells then exercise the
+# wrong file. A snapshot of the directory is taken before the
+# subscription spawns the producer; the producer's file is the
+# one that appears afterwards.
+sub _wslog_snapshot {
+    return { map { $_ => 1 }
+          glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) ) };
+}
+
+sub _producer_wslog {
+    my ($snapshot) = @_;
+    my $deadline = Time::HiRes::time() + 3;
+    while ( Time::HiRes::time() < $deadline ) {
+        my ($new) = grep { !$snapshot->{$_} }
+          glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
+        return $new if $new && -f $new;
+        Time::HiRes::sleep(0.05);
+    }
+    return undef;
 }
 
 open my $saved_stderr, '>&', \*STDERR or die "cannot save stderr: $!";
@@ -226,11 +244,11 @@ subtest 'gap (a): a read failure after reading has begun surfaces to the log and
     my ( $server, $port, $stsock ) = _start_server();
     my $ID = 'ws:cmd@wsfixture.longlines';
     my $warn_at = _warn_size();
-    my $t0 = Time::HiRes::time();
+    my $snap = _wslog_snapshot();
     my $sock = _subscribe( $port, $ID );
     my @p = _collect_until( $sock, $ID, 8, sub { grep { $_ eq 'L3' } @{ $_[0] } } );
     ok( ( grep { $_ eq 'L3' } @p ), 'reading has begun: L1 to L3 delivered' );
-    my $file = _newest_wslog($t0);
+    my $file = _producer_wslog($snap);
     ok( $file && -f $file, 'the producer output file is found' );
     unlink $file or die "cannot unlink the producer file: $!";
     # The producer still has seconds to run: a warning present
@@ -257,6 +275,37 @@ subtest 'gap (a): a read failure after reading has begun surfaces to the log and
     $server->stop;
 };
 
+subtest 'gap (a): a shrink to zero after reading has begun, then a vanish, names the loss' => sub {
+    my ( $server, $port, $stsock ) = _start_server();
+    my $ID = 'ws:cmd@wsfixture.shrinkvictim';
+    my $warn_at = _warn_size();
+    my $snap = _wslog_snapshot();
+    my $sock = _subscribe( $port, $ID );
+    my @p = _collect_until( $sock, $ID, 8, sub { grep { $_ eq 'S2' } @{ $_[0] } } );
+    ok( ( grep { $_ eq 'S2' } @p ), 'reading has begun: S1 and S2 delivered' );
+    my $file = _producer_wslog($snap);
+    ok( $file && -f $file, 'the producer output file is found' );
+    # Shrink the file to zero: the next poll sees it smaller than
+    # the read offset and restarts from the beginning, which today
+    # also forgets that content was ever observed - so when the
+    # file then vanishes, the read-failure note stays silent and
+    # the stream closes clean. The pin: the loss is named exactly
+    # as in the unreadable-file case above.
+    open my $tfh, '>', $file or die "cannot truncate the producer file: $!";
+    close $tfh;
+    Time::HiRes::sleep(0.6);
+    unlink $file or die "cannot unlink the producer file: $!";
+    push @p, _collect_until( $sock, $ID, 16, sub { _ended( $_[0] ) } );
+    is( $p[-1], "Command 'wsfixture.shrinkvictim' finished - output could not be read, stream ended",
+        'the stream closes with the loss named in its final line' );
+    ok( !grep( { $_ eq "Command 'wsfixture.shrinkvictim' finished - stream ended" } @p ),
+        'the clean stream-ended text never appears' );
+    my $warned_all = _warn_tail($warn_at);
+    is( scalar( () = $warned_all =~ /\Q$ID\E/g ), 1,
+        'the identity is warned about exactly once' );
+    $server->stop;
+};
+
 subtest 'gap (a): the start window is not a failure - a slow first line warns about nothing' => sub {
     my ( $server, $port, $stsock ) = _start_server();
     my $ID = 'ws:cmd@wsfixture.slowstart';
@@ -278,15 +327,9 @@ subtest 'gap (a): a file gone before any content was observed is not a failure' 
     my ( $server, $port, $stsock ) = _start_server();
     my $ID = 'ws:cmd@wsfixture.latewrite';
     my $warn_at = _warn_size();
-    my $t0 = Time::HiRes::time();
+    my $snap = _wslog_snapshot();
     my $sock = _subscribe( $port, $ID );
-    my $file;
-    my $deadline = Time::HiRes::time() + 3;
-    while ( Time::HiRes::time() < $deadline ) {
-        $file = _newest_wslog($t0);
-        last if $file && -f $file;
-        Time::HiRes::sleep(0.05);
-    }
+    my $file = _producer_wslog($snap);
     ok( $file && -f $file, 'the producer output file appears at spawn' );
     unlink $file or die "cannot unlink the producer file: $!";
     my @p = _collect_until( $sock, $ID, 12, sub { _ended( $_[0] ) } );
