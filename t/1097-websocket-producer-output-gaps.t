@@ -162,7 +162,8 @@ sub _ended {
 sub _newest_wslog {
     my ($since) = @_;
     my @files = sort { ( stat $a )[9] <=> ( stat $b )[9] }
-      grep { -f $_ && ( stat $_ )[9] >= $since - 2 } glob('/tmp/*.wslog');
+      grep { -f $_ && ( stat $_ )[9] >= $since - 2 }
+      glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
     return $files[-1];
 }
 
