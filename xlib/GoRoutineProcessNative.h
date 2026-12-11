@@ -344,34 +344,52 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
    block a spawn. Returns 1 when the buffer was filled, else 0. */
 typedef long (WINAPI *dd_bcrypt_gen_random_fn)(void *, unsigned char *,
                                                unsigned long, unsigned long);
-/* Both lazy-load statics are volatile: the double-checked pattern
-   reads them outside the lock, and without volatile an optimising
-   compiler may cache those outer reads across the lock boundary,
-   so a thread could act on a stale flag or pointer. */
+/* Both lazy-load statics are published and read through the
+   Interlocked operations, which carry full barriers: volatile
+   alone orders only the compiler, and on a weakly ordered target
+   the tried flag could be observed before the pointer store is
+   visible. The library handle is held in a static alongside the
+   function pointer, so the loaded library stays accounted for;
+   on the path where the symbol lookup fails the library is freed
+   again at once. */
 static volatile dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
-static volatile int dd_bcrypt_gen_random_tried = 0;
+static volatile LONG dd_bcrypt_gen_random_tried = 0;
+static HMODULE dd_bcrypt_module = NULL;
 
 static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
-    if (!dd_bcrypt_gen_random_tried) {
+    dd_bcrypt_gen_random_fn generate;
+    if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
         /* The lazy load is guarded by the stdin lock, double-checked:
-           the flag is set last, inside the lock, only after the
-           pointer is stored, so a concurrent first use can never
-           observe the flag set with the pointer not yet visible. */
+           the flag is published last, through InterlockedExchange,
+           only after the pointer is published the same way, so a
+           concurrent first use on any target observes either the
+           unloaded state or the fully published pair, never a
+           flag set with the pointer not yet visible. */
         DD_STDIN_LOCK;
-        if (!dd_bcrypt_gen_random_tried) {
+        if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
             HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
             if (bcrypt) {
-                dd_bcrypt_gen_random = (dd_bcrypt_gen_random_fn)
+                dd_bcrypt_gen_random_fn loaded = (dd_bcrypt_gen_random_fn)
                     GetProcAddress(bcrypt, "BCryptGenRandom");
+                if (loaded) {
+                    dd_bcrypt_module = bcrypt;
+                    InterlockedExchangePointer(
+                        (PVOID volatile *)&dd_bcrypt_gen_random, (PVOID)loaded);
+                }
+                else {
+                    FreeLibrary(bcrypt);
+                }
             }
-            dd_bcrypt_gen_random_tried = 1;
+            InterlockedExchange(&dd_bcrypt_gen_random_tried, 1);
         }
         DD_STDIN_UNLOCK;
     }
-    if (!dd_bcrypt_gen_random) return 0;
+    generate = (dd_bcrypt_gen_random_fn)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&dd_bcrypt_gen_random, NULL, NULL);
+    if (!generate) return 0;
     /* 0x02 is BCRYPT_USE_SYSTEM_PREFERRED_RNG, valid with a NULL
        algorithm handle; the call returns an NTSTATUS, 0 on success. */
-    return dd_bcrypt_gen_random(NULL, buffer, length, 0x02) == 0;
+    return generate(NULL, buffer, length, 0x02) == 0;
 }
 
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
@@ -427,10 +445,17 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         for (index = 0; index < 16; index++)
             snprintf(random_hex + index * 2, 3, "%02x", random_bytes[index]);
         random_hex[32] = '\0';
-        snprintf(pipe_name, sizeof(pipe_name),
-            "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu-%s",
-            (unsigned long)GetCurrentProcessId(), (long)sequence,
-            (unsigned long long)GetTickCount64(), random_hex);
+        /* The formatted name is checked, not assumed: on truncation
+           the spawn fails closed rather than continuing with a
+           shortened name whose unguessable component is cut down. */
+        if (snprintf(pipe_name, sizeof(pipe_name),
+                "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu-%s",
+                (unsigned long)GetCurrentProcessId(), (long)sequence,
+                (unsigned long long)GetTickCount64(), random_hex)
+            >= (int)sizeof(pipe_name)) {
+            free(line); free(argv);
+            croak("unable to format the GoRoutine child stdin pipe name");
+        }
         write_sa.nLength = sizeof(write_sa);
         write_sa.lpSecurityDescriptor = NULL;
         write_sa.bInheritHandle = FALSE;
