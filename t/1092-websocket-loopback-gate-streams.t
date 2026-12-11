@@ -42,6 +42,13 @@
 # never sees one), so acceptance 2 is pinned where such a peer
 # can exist: the wide bind.
 #
+# The refusal set runs against its own wide-bind server: an
+# accepted collectors producer stands listener-less in its
+# server's registry for the 30-second idle window after its
+# client leaves, so the no-producer assertion must read a
+# registry no accepted subscription has used, or it measures
+# the idle window instead of the refusal (proof 552).
+#
 # HOW TO USE: prove -Ilib t/1092-websocket-loopback-gate-streams.t
 
 use strict;
@@ -302,7 +309,7 @@ sub refusal_on_lan {
     ok( $started, 'wide bind: the server starts' );
 
     SKIP: {
-        skip 'wide server did not start', 4 + ( $LAN ? 7 : 1 ) if !$started;
+        skip 'wide server did not start', 12 if !$started;
 
         my ( $snapshot, $refusal ) = collectors_exchange( $port, '127.0.0.1', undef );
         ok( $snapshot && !$refusal,
@@ -329,51 +336,71 @@ sub refusal_on_lan {
         close $cmd;
 
         SKIP: {
-            skip 'no non-loopback interface address on this machine', 7 if !$LAN;
+            skip 'no non-loopback interface address on this machine', 8 if !$LAN;
 
-            # Presentation check: the first non-loopback
-            # connection must complete its handshake (on the
-            # loopback-alias Host header) and deliver its
-            # refusal frame. Where the peer cannot be presented
-            # at all, the whole non-loopback set skips by name
-            # rather than failing on the environment.
-            my ( $pres_id, $pres_cause ) = refusal_on_lan( $port, 'ws:collectors', undef );
+            # The refusal set runs against its own wide-bind
+            # server, whose registry has never held an accepted
+            # collectors subscription. On the first server the
+            # A1 cell's producer stands listener-less for the
+            # 30-second idle window after its client leaves, so
+            # a no-producer assertion there reads the idle
+            # window, not the refusal - proof 552's test 11
+            # failure, 7.5 seconds into that window.
+            my $rport = Local::WebSocketProbe::free_port();
+            Local::WebSocketProbe::set_web_config( $config,
+                { host => '0.0.0.0', websocket_port => $rport } );
+            my $rserver  = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
+            my $rstarted = $rserver && eval { $rserver->start; 1 };
+            ok( $rstarted, 'wide bind (refusal set): the server starts' );
 
             SKIP: {
-                skip 'a non-loopback peer could not be presented in this environment', 7
-                  if !defined $pres_id;
+                skip 'refusal-set server did not start', 7 if !$rstarted;
 
-                ok( ( $pres_id // '' ) eq 'ws:collectors' && $pres_cause eq $GATE_REFUSAL,
-                    '(A2) non-loopback: ws:collectors without a session is refused with the named refusal' );
-                is( $server->producer_count('ws:collectors'), 0,
-                    '(A2) non-loopback: no collectors producer stands after the refused subscription' );
+                # Presentation check: the first non-loopback
+                # connection must complete its handshake (on the
+                # loopback-alias Host header) and deliver its
+                # refusal frame. Where the peer cannot be presented
+                # at all, the whole non-loopback set skips by name
+                # rather than failing on the environment.
+                my ( $pres_id, $pres_cause ) = refusal_on_lan( $rport, 'ws:collectors', undef );
 
-                my ( $coll_id, $coll_cause ) = refusal_on_lan( $port, 'ws:collector:ws.demo', undef );
-                ok( ( $coll_id // '' ) eq 'ws:collector:ws.demo' && $coll_cause eq $GATE_REFUSAL,
-                    '(A2) non-loopback: the single-collector stream without a session is refused with the named refusal' );
+                SKIP: {
+                    skip 'a non-loopback peer could not be presented in this environment', 7
+                      if !defined $pres_id;
 
-                my ( $status_id, $status_cause ) = refusal_on_lan( $port, 'ws:cmd@d2.ws.status', undef );
-                ok( ( $status_id // '' ) eq 'ws:cmd@d2.ws.status' && $status_cause eq $GATE_REFUSAL,
-                    '(A2) non-loopback: the status identity without a session is refused with the named refusal' );
+                    ok( ( $pres_id // '' ) eq 'ws:collectors' && $pres_cause eq $GATE_REFUSAL,
+                        '(A2) non-loopback: ws:collectors without a session is refused with the named refusal' );
+                    is( $rserver->producer_count('ws:collectors'), 0,
+                        '(A2) non-loopback: no collectors producer stands after the refused subscription' );
 
-                my $lan_cmd_id = 'ws:cmd:demo:wsfixture.lines?gamma';
-                my ( $cmd_id_got, $cmd_cause ) = refusal_on_lan( $port, $lan_cmd_id, undef );
-                ok( ( $cmd_id_got // '' ) eq $lan_cmd_id && $cmd_cause eq $GATE_REFUSAL,
-                    '(A2) non-loopback: a command subscription without a session is refused with the named refusal' );
+                    my ( $coll_id, $coll_cause ) = refusal_on_lan( $rport, 'ws:collector:ws.demo', undef );
+                    ok( ( $coll_id // '' ) eq 'ws:collector:ws.demo' && $coll_cause eq $GATE_REFUSAL,
+                        '(A2) non-loopback: the single-collector stream without a session is refused with the named refusal' );
 
-                my ( $snapshot_s, $refusal_s ) =
-                  collectors_exchange( $port, $LAN, $LAN_COOKIE, "127.0.0.1:$port" );
-                ok( $snapshot_s && !$refusal_s,
-                    '(A2) non-loopback: ws:collectors with a session for its peer is accepted and its snapshot flows, as today' );
+                    my ( $status_id, $status_cause ) = refusal_on_lan( $rport, 'ws:cmd@d2.ws.status', undef );
+                    ok( ( $status_id // '' ) eq 'ws:cmd@d2.ws.status' && $status_cause eq $GATE_REFUSAL,
+                        '(A2) non-loopback: the status identity without a session is refused with the named refusal' );
 
-                my $lan_coll = subscribe_on( $port, $LAN, 'ws:collector:ws.demo', $LAN_COOKIE, "127.0.0.1:$port" );
-                my @lan_ticks = $lan_coll
-                  ? payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $lan_coll, 2 ) )
-                  : ();
-                ok( ( grep { /^tick \d+$/ } @lan_ticks ),
-                    '(A2) non-loopback: the single-collector stream with a session for its peer streams, as today' );
-                close $lan_coll if $lan_coll;
+                    my $lan_cmd_id = 'ws:cmd:demo:wsfixture.lines?gamma';
+                    my ( $cmd_id_got, $cmd_cause ) = refusal_on_lan( $rport, $lan_cmd_id, undef );
+                    ok( ( $cmd_id_got // '' ) eq $lan_cmd_id && $cmd_cause eq $GATE_REFUSAL,
+                        '(A2) non-loopback: a command subscription without a session is refused with the named refusal' );
+
+                    my ( $snapshot_s, $refusal_s ) =
+                      collectors_exchange( $rport, $LAN, $LAN_COOKIE, "127.0.0.1:$rport" );
+                    ok( $snapshot_s && !$refusal_s,
+                        '(A2) non-loopback: ws:collectors with a session for its peer is accepted and its snapshot flows, as today' );
+
+                    my $lan_coll = subscribe_on( $rport, $LAN, 'ws:collector:ws.demo', $LAN_COOKIE, "127.0.0.1:$rport" );
+                    my @lan_ticks = $lan_coll
+                      ? payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $lan_coll, 2 ) )
+                      : ();
+                    ok( ( grep { /^tick \d+$/ } @lan_ticks ),
+                        '(A2) non-loopback: the single-collector stream with a session for its peer streams, as today' );
+                    close $lan_coll if $lan_coll;
+                }
             }
+            eval { $rserver->stop } if $rserver;
         }
     }
     eval { $server->stop } if $server;
