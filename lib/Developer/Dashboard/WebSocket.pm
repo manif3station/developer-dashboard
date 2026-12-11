@@ -16,7 +16,7 @@ use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::EnvLoader;
-use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process);
+use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
 use POSIX ();
@@ -379,18 +379,16 @@ sub _send_refusal {
 # which inherits the every-bind session gate by construction.
 # Only command subscriptions take input; collector streams, the
 # collectors stream and internal producers draw the no-input
-# refusal. On Windows there is no FIFO shape in this item, the
-# command's stdin stays on the null device, and a send draws the
-# platform no-input refusal. A send to a command that has ended
-# draws the ended refusal, kept distinct from not-held by the
-# per-connection tombstone _detach_all leaves behind. An
-# accepted payload is queued on the producer (payload plus a
-# newline: the channel is line-oriented, as a terminal is),
-# bounded at INPUT_QUEUE_MAX buffered bytes - a single payload
-# over the bound is refused whole, and a send that would carry
-# the queue past it draws the queue-full refusal. _drain_input
-# moves the queue into the command's FIFO without ever blocking
-# the serving loop.
+# refusal. A send to a command that has ended draws the ended
+# refusal, kept distinct from not-held by the per-connection
+# tombstone _detach_all leaves behind. An accepted payload is
+# queued on the producer (payload plus a newline: the channel is
+# line-oriented, as a terminal is), bounded at INPUT_QUEUE_MAX
+# buffered bytes - a single payload over the bound is refused
+# whole, and a send that would carry the queue past it draws
+# the queue-full refusal. _drain_input moves the queue into the
+# command's input channel without ever blocking the serving
+# loop.
 # Input: configuration, serving state, client record, frame rest.
 # Output: nothing.
 sub _handle_send {
@@ -435,18 +433,6 @@ sub _handle_send {
         my ($token) = split /\s+/, $rest, 2;
         my ($parsed) = _parse_subscription( defined $token ? $token : '' );
         if ( $parsed && $client->{ended_subs}{ $parsed->{identity} } ) {
-            # Under the platform gate the ended answer would mask
-            # the platform one: a command whose stdin sits on the
-            # null device ends the moment it reads, so on Windows
-            # a held command is usually already ended by the time
-            # a send arrives - and the platform refusal is the
-            # true one there, since the command could never have
-            # taken input at all.
-            if ( $cfg->{windows} && $parsed->{kind} eq 'cmd' ) {
-                _send_refusal( $state, $client, $token,
-                    'Send refused: command input is not available on this platform (Windows)' );
-                return;
-            }
             _send_refusal( $state, $client, $token,
                 "Send refused: the command for '$token' has ended" );
             return;
@@ -458,11 +444,6 @@ sub _handle_send {
     my $producer = $state->{producers}{$identity};
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
-        return;
-    }
-    if ( $cfg->{windows} ) {
-        _send_refusal( $state, $client, $form,
-            'Send refused: command input is not available on this platform (Windows)' );
         return;
     }
     if ( !$producer->{pid} || $producer->{terminating_at} ) {
@@ -483,20 +464,43 @@ sub _handle_send {
 }
 
 # _drain_input($producer)
-# Moves a command producer's queued input into its FIFO: opens
-# the write end nonblocking when it is not open (the open is
-# retried on a later pass when the reader is not there yet),
-# syswrites what fits, and keeps the remainder queued - a full
-# FIFO costs a later pass, never a stalled loop. The write end
-# closes again once the queue empties; the keeper handle opened
-# at creation (see _new_command_producer) holds the read side
-# open throughout, so the command never sees an end of input
-# between sends. A write to a dead reader drops the queue: the
-# exit path frees the producer itself.
+# Moves a command producer's queued input into its input
+# channel: on the FIFO path it opens the write end nonblocking
+# when it is not open (the open is retried on a later pass when
+# the reader is not there yet), syswrites what fits, and keeps
+# the remainder queued - a full channel costs a later pass,
+# never a stalled loop. The write end closes again once the
+# queue empties; the keeper handle opened at creation (see
+# _new_command_producer) holds the read side open throughout,
+# so the command never sees an end of input between sends. On
+# the pipe path (Windows) the same contract runs through
+# write_stdin against the producer's spawn pid: the write end
+# is held for the producer's whole life, which is what keeps
+# end of input away between sends there. A write to a dead
+# reader drops the queue: the exit path frees the producer
+# itself, and on the pipe path a fatal write error also closes
+# the pipe and clears the producer's pipe pid, as the FIFO path
+# closes its handle on the same condition, so a later drain
+# never retries the dead pipe.
 # Input: producer record.
 # Output: nothing.
 sub _drain_input {
     my ($producer) = @_;
+    if ( $producer->{in_pipe_pid} ) {
+        while ( length $producer->{in_queue} ) {
+            my $written = write_stdin( $producer->{in_pipe_pid}, $producer->{in_queue} );
+            if ( !defined $written ) {
+                return if $!{EAGAIN} || $!{EWOULDBLOCK};
+                close_stdin( $producer->{in_pipe_pid} );
+                $producer->{in_pipe_pid} = undef;
+                $producer->{in_queue}    = '';
+                return;
+            }
+            last if $written == 0;
+            substr( $producer->{in_queue}, 0, $written ) = '';
+        }
+        return;
+    }
     return if !$producer->{in_fifo};
     if ( !$producer->{in_fh} ) {
         my $fh;
@@ -2060,9 +2064,11 @@ sub _new_command_producer {
     # real writer closes between sends. The write end is opened
     # per drain, nonblocking, in _drain_input. Any failure in
     # the FIFO setup falls back to the null device, the pre-item
-    # shape, and sends then drain nowhere. On Windows there is
-    # no FIFO shape in this item: stdin stays on the null device
-    # and the send verb answers with its platform refusal.
+    # shape, and sends then drain nowhere. On Windows the
+    # channel is the native spawn's stdin pipe (issue 272 part
+    # 1): the spawn creates the pipe, the serving side holds
+    # its write end against the child's pid, and _drain_input
+    # writes through it under the same contract.
     my ( $fifo, $keeper );
     if ( !$cfg->{windows} ) {
         my $candidate = "$file.fifo";
@@ -2076,17 +2082,20 @@ sub _new_command_producer {
             $keeper = undef;
         }
     }
+    my %spawn_options = (
+        stdout        => $file,
+        stderr        => File::Spec->devnull(),
+        process_group => 1,
+        env           => $env_overlay,
+    );
+    if ( $cfg->{windows} ) {
+        $spawn_options{stdin_pipe} = 1;
+    }
+    else {
+        $spawn_options{stdin} = defined $fifo ? $fifo : File::Spec->devnull();
+    }
     my $pid = eval {
-        spawn(
-            [ $^X, '-e', $wrapper, $path, @args ],
-            {
-                stdin         => defined $fifo ? $fifo : File::Spec->devnull(),
-                stdout        => $file,
-                stderr        => File::Spec->devnull(),
-                process_group => 1,
-                env           => $env_overlay,
-            },
-        );
+        spawn( [ $^X, '-e', $wrapper, $path, @args ], \%spawn_options );
     };
     if ( !$pid ) {
         close $keeper if $keeper;
@@ -2115,6 +2124,7 @@ sub _new_command_producer {
             content_observed => 0,
             in_fifo       => $fifo,
             in_keeper     => $keeper,
+            in_pipe_pid   => $cfg->{windows} ? $pid : undef,
             in_fh         => undef,
             in_queue      => '',
         },
@@ -2769,6 +2779,10 @@ sub _close_producer_files {
         unlink $producer->{in_fifo};
         $producer->{in_fifo} = undef;
     }
+    if ( $producer->{in_pipe_pid} ) {
+        close_stdin( $producer->{in_pipe_pid} );
+        $producer->{in_pipe_pid} = undef;
+    }
     $producer->{in_queue} = '';
     return;
 }
@@ -2929,9 +2943,9 @@ takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
 distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
-payload larger than the bound is refused whole. On Windows a
-command's stdin stays on devnull and send draws the named
-platform no-input refusal.
+payload larger than the bound is refused whole. Sending input
+works the same on Windows as on the other platforms: the same
+per-command queue, the same bound and the same refusals.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
