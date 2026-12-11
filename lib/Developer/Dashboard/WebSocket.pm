@@ -2027,6 +2027,9 @@ sub _new_command_producer {
             last_empty_at => undef,
             terminating_at => undef,
             killed        => 0,
+            exit_seen_at  => undef,
+            output_moved_at => undef,
+            escape_warned => 0,
             in_fifo       => $fifo,
             in_keeper     => $keeper,
             in_fh         => undef,
@@ -2356,33 +2359,70 @@ sub _tick_collector {
 
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
-# A command that has exited is drained once more, its subscribers
-# are told the stream ended and detached, and the identity is freed.
+# A command's exit is confirmed over its output, not just its
+# process (issue 266): when the recorded pid has exited, the
+# producer stands in a confirming state while its final output
+# drains. Output that still arrives after that point means work
+# has escaped supervision - it re-parented out of the recorded
+# pid and its process group - so no stream-ended frame is sent,
+# the surviving output keeps streaming to any attached receiver,
+# a warning naming the producer and the shutdown failure goes to
+# the serving loop's stderr once, and the record is freed as
+# completed only when the output has been quiet for the idle
+# window. A producer whose output stays quiet completes after a
+# short confirmation window: drained once more, its subscribers
+# told the stream ended and detached, and the identity freed.
 # Input: configuration, serving state, producer record.
 # Output: nothing.
+my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
     if ( $producer->{internal_status} ) {
         _tick_status( $cfg, $state, $producer );
         return;
     }
+    my $offset_before = $producer->{offset};
     my @lines = _poll_tail($producer);
     _broadcast( $state, $producer, $_, 1 ) for @lines;
+    $producer->{output_moved_at} = Time::HiRes::time()
+      if $producer->{offset} != $offset_before;
     _drain_input($producer) if length $producer->{in_queue};
     return if !$producer->{pid};
-    return if $producer->{terminating_at};
-    if ( process_exited( $producer->{pid} ) ) {
+    return if $producer->{terminating_at} && !$producer->{escape_warned};
+    return if !process_exited( $producer->{pid} );
+    my $now = Time::HiRes::time();
+    if ( !defined $producer->{exit_seen_at} ) {
+        # First sight of the exit: drain what is already written
+        # and stand in the confirming state. The growth baseline
+        # is taken after this drain, so the command's own final
+        # output never reads as surviving work.
+        $producer->{exit_seen_at} = $now;
         my @rest = _poll_tail($producer);
         _broadcast( $state, $producer, $_, 1 ) for @rest;
-        _broadcast( $state, $producer,
-            "Command '$producer->{command}' finished - stream ended" );
-        wait_process( $producer->{pid} );
-        $producer->{pid} = undef;
-        _detach_all( $state, $producer );
-        _close_producer_files($producer);
-        delete $state->{producers}{ $producer->{identity} };
-        $state->{dirty} = 1;
+        $producer->{output_moved_at} = $now;
+        return;
     }
+    if ( !$producer->{escape_warned}
+        && defined $producer->{output_moved_at}
+        && $producer->{output_moved_at} > $producer->{exit_seen_at} )
+    {
+        $producer->{escape_warned} = 1;
+        warn "websocket producer $producer->{identity}: the recorded process has exited but output is still arriving, so the command's work has escaped supervision and its shutdown cannot be confirmed";
+    }
+    my $complete = $producer->{escape_warned}
+      ? $now - ( $producer->{output_moved_at} // $now ) >= $cfg->{idle_seconds}
+      : $now - $producer->{exit_seen_at} >= $EXIT_CONFIRM_SECONDS;
+    return if !$complete;
+    my @rest = _poll_tail($producer);
+    _broadcast( $state, $producer, $_, 1 ) for @rest;
+    _broadcast( $state, $producer,
+        "Command '$producer->{command}' finished - stream ended" );
+    wait_process( $producer->{pid} );
+    $producer->{pid} = undef;
+    _detach_all( $state, $producer );
+    _close_producer_files($producer);
+    delete $state->{producers}{ $producer->{identity} };
+    $state->{dirty} = 1;
     return;
 }
 
@@ -2462,6 +2502,11 @@ sub _reap_idle {
     for my $identity ( sort keys %{ $state->{producers} } ) {
         my $producer = $state->{producers}{$identity} or next;
         if ( $producer->{kind} eq 'cmd' && $producer->{terminating_at} ) {
+            # An escaped producer (issue 266) is freed by its tick
+            # under the quiet-output rule, never by this branch:
+            # its recorded pid is already gone, and the record
+            # stands until the surviving output stops.
+            next if $producer->{escape_warned};
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 wait_process( $producer->{pid} );
                 $producer->{pid} = undef;
@@ -2531,6 +2576,10 @@ sub _terminate_command {
     my ($producer) = @_;
     return if !$producer->{pid};
     if ( process_exited( $producer->{pid} ) ) {
+        # An escaped producer's record and pid stay with its tick
+        # (issue 266): the wait here would free it as completed
+        # while surviving output is still arriving.
+        return if $producer->{escape_warned};
         wait_process( $producer->{pid} );
         $producer->{pid} = undef;
         return;
