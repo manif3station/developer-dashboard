@@ -349,8 +349,10 @@ The entries are interactive. Clicking an entry runs that
 entry's collector once, on demand: the run is the collector's
 own command or code, and it changes neither the collector's
 schedule nor its configuration. When the run completes, the
-entry updates with the fresh result - the value, the status
-and the capture time from that run. Moving the pointer over
+entry updates at once, in place, presenting the fresh
+result exactly as a rebuilt menu would present it: the
+entry's text recomposed from the new capture, with the
+fresh status. Moving the pointer over
 an entry fades in a hint showing a summary of the last
 captured result for that collector, and moving the pointer
 away fades the hint out. Clicking the hint opens a window
@@ -359,7 +361,10 @@ with a close button that dismisses it; the window is modal,
 and opening it disturbs neither the menu nor any running
 collector. Hovering and opening the detail window never run
 anything themselves: both show the last captured result,
-exactly as it stands.
+exactly as it stands. The hint and the detail are rebuilt
+with the menu, so after a click-run they take the fresh
+capture at the next rebuild; the entry itself has already
+updated.
 
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
