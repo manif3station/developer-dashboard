@@ -36,6 +36,7 @@
 @property(nonatomic, copy) NSString *hintItemName;
 @property(nonatomic, copy) NSString *hintDetailText;
 @property(nonatomic, assign) BOOL hintPanelShown;
+@property(nonatomic, strong) id hintClickMonitor;
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
@@ -307,10 +308,54 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
     self.hintPanelShown = YES;
     [panel orderFrontRegardless];
+    [self installHintClickMonitor];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
         context.duration = 0.15;
         panel.animator.alphaValue = 1.0;
     } completionHandler:nil];
+}
+
+// While the menu is tracking, a mouse down outside the menu
+// window's frame is the menu's own dismissal: the hint panel
+// sits beside the menu, outside that frame, so a click aimed at
+// the panel closes the menu and the panel never sees the click
+// at all (Peter's rig, at a45c1f4c: three genuine attempts, each
+// closed the menu and opened nothing). The panel's clicks are
+// therefore taken at the one point that runs before the menu's
+// dismissal - a local event monitor, installed only while the
+// panel is shown. A click inside the panel's frame is consumed
+// and handed to the panel synchronously, so the modal session
+// runs inside this event's dispatch, with the menu's tracking
+// suspended below it on the stack and still standing when the
+// session ends; every other click passes through untouched, so
+// the menu's own dismissal and item clicks behave as always.
+// The panel view's own mouseDown remains as the delivery path
+// on any system that does deliver the click to the panel - the
+// monitor consumes the event first, so the two never both fire.
+- (void)installHintClickMonitor
+{
+    if (self.hintClickMonitor) return;
+    __weak typeof(self) weakSelf = self;
+    self.hintClickMonitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+        handler:^NSEvent *(NSEvent *event) {
+            DDSystemMenuController *controller = weakSelf;
+            if (!controller) return event;
+            NSPanel *panel = controller.hintPanel;
+            if (panel.isVisible
+                && NSPointInRect([NSEvent mouseLocation], panel.frame)) {
+                [controller hintPanelClicked];
+                return nil;
+            }
+            return event;
+        }];
+}
+
+- (void)removeHintClickMonitor
+{
+    if (!self.hintClickMonitor) return;
+    [NSEvent removeMonitor:self.hintClickMonitor];
+    self.hintClickMonitor = nil;
 }
 
 - (void)hoverExitedForView:(DDStayMenuItemView *)view
@@ -338,12 +383,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (!self.hintPanelShown) {
             [panel orderOut:nil];
             [panel.parentWindow removeChildWindow:panel];
+            [self removeHintClickMonitor];
         }
     }];
 }
 
 - (void)hideHintPanelImmediately
 {
+    [self removeHintClickMonitor];
     if (!self.hintPanel) return;
     self.hintPanelShown = NO;
     self.hintItemName = nil;
