@@ -19,23 +19,11 @@
 - (void)setMenuTitle:(NSString *)title;
 @end
 
-// The hint surface: one menu item's view inside the hovered
-// entry's submenu - the display surface, proven on the rig. The
-// view is display only: it receives no mouseDown on this
-// surface (diagnostic build 2bc5b789, Peter's rig), so the
-// item's click travels its action instead, like the entry's
-// own click does (see hintItemClicked: on the controller).
-@interface DDHintItemView : NSView
-@property(nonatomic, copy) NSString *itemName;
-@property(nonatomic, copy) NSString *detailText;
-@property(nonatomic, weak) DDSystemMenuController *controller;
-@property(nonatomic, strong) NSTextField *label;
-- (instancetype)initWithName:(NSString *)name
-                        hint:(NSString *)hint
-                      detail:(NSString *)detail
-                  controller:(DDSystemMenuController *)controller;
-- (void)setHint:(NSString *)hint detail:(NSString *)detail;
-@end
+// The hint surface: a plain menu item inside the hovered
+// entry's submenu - the hint as its title, the detail held on
+// the item itself, no custom view anywhere in it. Why no view
+// is recorded at the controller's hintItemClicked: and at the
+// submenu build: the view was the block, proven on the rig.
 
 @interface DDSystemMenuController : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSMutableData *inputBuffer;
@@ -156,55 +144,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 @end
 
-@implementation DDHintItemView
-
-- (instancetype)initWithName:(NSString *)name
-                        hint:(NSString *)hint
-                      detail:(NSString *)detail
-                  controller:(DDSystemMenuController *)controller
-{
-    self = [super initWithFrame:NSMakeRect(0.0, 0.0, 280.0, 36.0)];
-    if (!self) return nil;
-
-    _itemName = [name copy];
-    _controller = controller;
-
-    NSTextField *label = [NSTextField wrappingLabelWithString:@""];
-    label.font = [NSFont menuFontOfSize:0.0];
-    label.textColor = [NSColor textColor];
-    [self addSubview:label];
-    _label = label;
-
-    [self setHint:hint detail:detail];
-    return self;
-}
-
-- (BOOL)isFlipped { return YES; }
-
-// Sizes the view to the hint text at the panel's wrap width:
-// the submenu window takes its size from this view, so the
-// hint reads as a panel beside the parent menu at the hovered
-// entry's height - the placement the separate panel window had,
-// in the one window class menu tracking delivers clicks to.
-- (void)setHint:(NSString *)hint detail:(NSString *)detail
-{
-    NSString *text = hint.length ? hint
-        : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-    self.detailText = detail ?: @"";
-    self.label.stringValue = text;
-
-    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont menuFontOfSize:0.0] };
-    NSRect measured = [text boundingRectWithSize:NSMakeSize(260.0, CGFLOAT_MAX)
-                                         options:NSStringDrawingUsesLineFragmentOrigin
-                                      attributes:attrs
-                                         context:nil];
-    CGFloat height = MAX(30.0, ceil(measured.size.height) + 16.0);
-    self.frame = NSMakeRect(0.0, 0.0, 280.0, height);
-    self.label.frame = NSInsetRect(self.bounds, 10.0, 8.0);
-    self.needsDisplay = YES;
-}
-
-@end
 
 @implementation DDSystemMenuController
 
@@ -231,28 +170,37 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     (void)write(STDOUT_FILENO, "\n", 1);
 }
 
-// Why the hint lives in a submenu, and its click on the item's
-// action: two rig findings shape this. First (at 841e1661): a
-// separate panel window beside the menu is outside the menu
-// window's frame, so a click aimed at it is taken by the
-// tracking menu as an outside dismissal, and a local event
-// monitor does not see the click either - five attempts, the
-// menu closed every time. A submenu window IS a menu window,
-// and its display side is proven. Second (diagnostic build
-// 2bc5b789): no custom view inside a menu item received a
-// mouseDown at all - the hint view's handler never fired,
-// though the view stood built and populated (hint 23 chars,
-// the full 1,439-char detail present) - while the entry's own
-// click, which works, travels the menu item's action path. So
-// the hint item carries an action like a standard item, and
-// the action opens the detail window. Choosing it closes the
-// menu chain as any selection does; the modal session runs as
-// the chain closes, and its Close button ends the session.
+// Why the hint lives in a submenu, as a plain item with no
+// view: three rig findings shape this, each one closing a road.
+// First (at 841e1661): a separate panel window beside the menu
+// is outside the menu window's frame, so a click aimed at it
+// is taken by the tracking menu as an outside dismissal, and a
+// local event monitor does not see the click either - five
+// attempts, the menu closed every time. A submenu window IS a
+// menu window, and its display side is proven. Second
+// (diagnostic builds 2bc5b789 to bf1369e8): with a custom view
+// inside the hint item, the view was hit-tested on hover but
+// never sent the press, and with the item's action wired -
+// target the live controller, selector correct, responding,
+// read at build, at open and at highlight - the dispatch still
+// died between selection and delivery: the handler was never
+// entered and the chain simply closed. The plain entry item,
+// carrying no view, performs its action on this rig every
+// time. Third (test shape at 4351a600): the hint item with no
+// view at all - hint as title, detail on the item - fired the
+// handler on a human-speed click, and the window was created,
+// centred, stood in the window list and held its modal run.
+// So the hint item is a standard item: title, representedObject,
+// target, action. Choosing it closes the menu chain as any
+// selection does; the modal session runs as the chain closes,
+// and its Close button ends the session.
 - (void)hintItemClicked:(NSMenuItem *)sender
 {
-    if (![sender.view isKindOfClass:[DDHintItemView class]]) return;
-    DDHintItemView *view = (DDHintItemView *)sender.view;
-    [self openDetailForName:view.itemName detail:view.detailText];
+    NSDictionary *held = [sender.representedObject isKindOfClass:[NSDictionary class]]
+        ? sender.representedObject : nil;
+    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
+    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
+    [self openDetailForName:name detail:detail];
 }
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
@@ -416,24 +364,24 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
             }
             if (hint.length || detail.length) {
                 // The hint surface: a one-item submenu whose
-                // item's view carries the hint text and the
-                // detail. Hovering the entry opens it beside the
-                // menu at the entry's height, as a submenu does.
-                // The click rides the item's own action, not the
-                // view: on Peter's rig evidence (diagnostic build
-                // 2bc5b789) no custom view inside a menu item
-                // received a mouseDown at all, while the entry's
-                // own click travels the item action path - so the
-                // hint item's action opens the detail window (see
-                // hintItemClicked:). An entry that already has a
+                // item is a plain menu item - the hint as its
+                // title, the detail held on the item itself in
+                // its representedObject beside the entry name,
+                // and the standard target and action the entry's
+                // own click travels (see hintItemClicked: and
+                // the controller's note there on why the item
+                // carries no view). Hovering the entry opens the
+                // submenu beside the menu at the entry's height,
+                // as a submenu does. An entry that already has a
                 // real submenu never reaches this branch.
                 NSMenu *submenu = [[NSMenu alloc] initWithTitle:@""];
                 submenu.autoenablesItems = NO;
-                DDHintItemView *hintView = [[DDHintItemView alloc]
-                    initWithName:name hint:hint detail:detail controller:self];
+                NSString *hintTitle = hint.length ? hint
+                    : [[detail componentsSeparatedByString:@"\n"] firstObject] ?: @"";
                 NSMenuItem *hintItem = [[NSMenuItem alloc]
-                    initWithTitle:(hint.length ? hint : @"") action:nil keyEquivalent:@""];
-                hintItem.view = hintView;
+                    initWithTitle:hintTitle action:nil keyEquivalent:@""];
+                hintItem.representedObject =
+                    @{ @"name" : name, @"detail" : detail };
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
@@ -508,15 +456,21 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     id object = self.objectsByName[name];
     if (![object isKindOfClass:[NSMenuItem class]]) return;
     NSMenuItem *item = (NSMenuItem *)object;
-    // The payloads live on the hint submenu's item view; a real
-    // submenu's first item never carries that view class, so
-    // only the hint surface is ever updated here. If the submenu
-    // is open at the time, the view the user is looking at takes
-    // the fresh pair in place.
+    // The payloads live on the hint submenu's item itself: the
+    // hint as its title, the detail in its representedObject.
+    // The dictionary in the representedObject is the hint
+    // item's mark - a real submenu's first item never carries
+    // one - so only the hint surface is ever updated here. If
+    // the submenu is open at the time, the item the user is
+    // looking at takes the fresh pair in place, and a click
+    // then opens the fresh detail, never the fallback text.
     NSMenuItem *hintItem = item.submenu.itemArray.firstObject;
-    if ([hintItem.view isKindOfClass:[DDHintItemView class]]) {
-        [(DDHintItemView *)hintItem.view setHint:hint detail:detail];
-    }
+    if (![hintItem.representedObject isKindOfClass:[NSDictionary class]]) return;
+    NSString *title = hint.length ? hint
+        : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject] ?: @"";
+    hintItem.title = title;
+    hintItem.representedObject =
+        @{ @"name" : name, @"detail" : (detail ?: @"") };
 }
 
 - (void)removeName:(NSString *)name
