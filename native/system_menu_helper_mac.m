@@ -291,17 +291,17 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // the chain closes, and its Close button ends the session.
 - (void)hintItemClicked:(NSMenuItem *)sender
 {
-    DD287DIAG("hintItemClicked ENTER view_class=%s",
+    DD287DIAG("hintItemClicked ENTER represented_class=%s view_class=%s",
+              sender.representedObject ? NSStringFromClass([sender.representedObject class]).UTF8String : "(nil)",
               sender.view ? NSStringFromClass([sender.view class]).UTF8String : "(nil)");
-    if (![sender.view isKindOfClass:[DDHintItemView class]]) {
-        DD287DIAG("hintItemClicked RETURN early: view is not the hint view");
-        return;
-    }
-    DDHintItemView *view = (DDHintItemView *)sender.view;
+    NSDictionary *held = [sender.representedObject isKindOfClass:[NSDictionary class]]
+        ? sender.representedObject : nil;
+    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : nil;
+    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : nil;
     DD287DIAG("hintItemClicked EXTRACTED name=%s detail_len=%lu",
-              view.itemName.UTF8String, (unsigned long)view.detailText.length);
+              (name ?: @"").UTF8String, (unsigned long)detail.length);
     @try {
-        [self openDetailForName:view.itemName detail:view.detailText];
+        [self openDetailForName:(name ?: @"") detail:(detail ?: @"")];
     } @catch (NSException *exception) {
         DD287DIAG("hintItemClicked EXCEPTION name=%s reason=%s",
                   exception.name.UTF8String,
@@ -434,7 +434,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)menuWillOpen:(NSMenu *)menu
 {
     NSMenuItem *first = menu.itemArray.firstObject;
-    if (![first.view isKindOfClass:[DDHintItemView class]]) return;
+    if (![first.representedObject isKindOfClass:[NSDictionary class]]) return;
     DD287DIAG("wiring at-open item=%p singleton=%p target=%p target_class=%s action=%s responds=%d",
               (__bridge void *)first,
               (__bridge void *)DDSystemMenuControllerInstance,
@@ -447,7 +447,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)menuDidClose:(NSMenu *)menu
 {
     NSMenuItem *first = menu.itemArray.firstObject;
-    if (![first.view isKindOfClass:[DDHintItemView class]]) return;
+    if (![first.representedObject isKindOfClass:[NSDictionary class]]) return;
     DD287DIAG("wiring at-close item=%p singleton=%p target=%p target_class=%s action=%s responds=%d",
               (__bridge void *)first,
               (__bridge void *)DDSystemMenuControllerInstance,
@@ -547,11 +547,22 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // real submenu never reaches this branch.
                 NSMenu *submenu = [[NSMenu alloc] initWithTitle:@""];
                 submenu.autoenablesItems = NO;
-                DDHintItemView *hintView = [[DDHintItemView alloc]
-                    initWithName:name hint:hint detail:detail controller:self];
+                // TEST SHAPE (this diagnostic build only): the
+                // hint item carries NO view at all. The hint is
+                // the item's title; the detail is held on the
+                // item itself, in its representedObject, beside
+                // the entry name. Same target, same action. Every
+                // dead end tonight shares the custom view inside
+                // the item; the plain entry item, which carries
+                // no view, performs its action on this rig every
+                // time. If the handler fires in this shape, this
+                // is the fix shape for the feature branch.
+                NSString *hintTitle = hint.length ? hint
+                    : [[detail componentsSeparatedByString:@"\n"] firstObject] ?: @"";
                 NSMenuItem *hintItem = [[NSMenuItem alloc]
-                    initWithTitle:(hint.length ? hint : @"") action:nil keyEquivalent:@""];
-                hintItem.view = hintView;
+                    initWithTitle:hintTitle action:nil keyEquivalent:@""];
+                hintItem.representedObject =
+                    @{ @"name" : name, @"detail" : detail };
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
