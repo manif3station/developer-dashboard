@@ -119,8 +119,8 @@ my $code = q{
     my $status = wait_process($pid);
     print "WORK_DONE kind=eval exited=$exited status=$status\n";
 };
-my $ok = eval $code;
-if ( !$ok ) {
+eval $code;
+if ($@) {
     print "EVAL_FAILED: $@";
     exit 3;
 }
