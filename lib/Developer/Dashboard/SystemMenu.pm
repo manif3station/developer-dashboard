@@ -160,17 +160,29 @@ sub _entry_payloads {
 # entry's collector once, on demand, through the real runner -
 # the persisted job is re-read and run exactly as a scheduled run
 # runs it, so the run lands in the same capture and indicator
-# records every surface reads, and the next wire build presents
-# the fresh result. The run changes nothing about the collector's
-# schedule or configuration, and a collector with no persisted
-# job has nothing to run. System::Menu's dispatch already guards
-# the loop against a dying click, and a failed run records its
-# own error state, so a click can never take the menu down.
+# records every surface reads. After the run, success or failure
+# alike, the handler sets the live item's icon to the entry's
+# wire text recomposed from the fresh capture: the entry is
+# built from the collector's indicator record - the fields the
+# summary build itself prefers for a run collector - and passed
+# through the wire build's own text composition, so the entry
+# the user is looking at presents exactly what a wire rebuild
+# presents, at once - the same in-place update System::Menu
+# applies to a scalar click and the menu worker's poll applies
+# when a rebuilt icon differs.
+# (The hint and detail payloads are not the live item's to set:
+# they refresh at the next wire rebuild, as ruled on the ticket.)
+# The run changes nothing about the collector's schedule or
+# configuration, and a collector with no persisted job has
+# nothing to run. System::Menu's dispatch already guards the
+# loop against a dying click, and a failed run records its own
+# error state, so a click can never take the menu down.
 # Input: collector record name.
 # Output: click code reference.
 sub _entry_click {
     my ($name) = @_;
     return sub {
+        my ($item) = @_;
         my $paths = Developer::Dashboard::PathRegistry->new;
         my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
         my $collectors = Developer::Dashboard::Collector->new(
@@ -190,6 +202,23 @@ sub _entry_click {
             paths      => $paths,
         );
         $runner->run_once($job);
+        return if !$item;
+        my ($state) = grep {
+            ref($_) eq 'HASH' && defined $_->{name} && $_->{name} eq $name
+        } $indicators->list_indicators;
+        return if !$state;
+        my $entry = {
+            name => $name,
+            icon => defined $state->{icon} && !ref( $state->{icon} )
+              ? $state->{icon}
+              : '',
+            label => defined $state->{label} && !ref( $state->{label} )
+              ? $state->{label}
+              : '',
+            status => defined $state->{status} && !ref( $state->{status} )
+              && $state->{status} ne '' ? $state->{status} : 'missing',
+        };
+        $item->icon( _wire_entry_text($entry) );
         return;
     };
 }
