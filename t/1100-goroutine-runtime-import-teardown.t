@@ -24,7 +24,7 @@ use warnings;
 # before the runtime import, the teardown death does not occur in
 # this environment (10 clean exits out of 10); with File::Spec
 # loaded first it occurs every time (10 out of 10 for a Perl child
-# and 10 out of 10 for /bin/true, each after printing WORK_DONE).
+# and 10 out of 10 for the system true binary, each after printing WORK_DONE).
 # The preload is part of the pin, stated here so the fixer can see
 # exactly which shape is pinned.
 #
@@ -60,7 +60,18 @@ require Developer::Dashboard::GoRoutine;
 Developer::Dashboard::GoRoutine->import(qw(spawn process_exited wait_process));
 
 my $kind = $ARGV[0] || 'perl';
-my $argv = $kind eq 'perl' ? [ $^X, '-e', 'exit 0;' ] : ['/bin/true'];
+# The non-Perl child is the system true binary, resolved rather
+# than assumed: POSIX guarantees a true utility, not its path,
+# and not every system places it at /bin/true (Q's finding on
+# PR 282, accepted by Ryan). With no true binary anywhere the
+# case cannot run, and the child says so by name instead of
+# failing as if the teardown behaviour were at fault.
+my $true_bin = ( grep { -x $_ } qw(/bin/true /usr/bin/true) )[0];
+if ( $kind eq 'true' && !defined $true_bin ) {
+    print "NO_TRUE_BINARY kind=true\n";
+    exit 4;
+}
+my $argv = $kind eq 'perl' ? [ $^X, '-e', 'exit 0;' ] : [$true_bin];
 
 my $pid = spawn( $argv, {} );
 die "spawn returned no pid\n" if !defined $pid || $pid < 1;
@@ -125,7 +136,6 @@ sub _run_case {
     my $out_file = File::Spec->catfile( $dir, "out-$kind.txt" );
     my $err_file = File::Spec->catfile( $dir, "err-$kind.txt" );
     my @cmd = ( $^X, ( map { "-I$_" } @inc ), $script_file, $kind );
-    my $shell = join( ' ', map { "'$_'" } @cmd ) . " >'$out_file' 2>'$err_file'";
     # The child is launched with the test-harness environment kept
     # out of it. Faye's double-check of the first version of these
     # pins found the file passes whole under prove at the broken
@@ -143,7 +153,15 @@ sub _run_case {
     # the block ends. (Verified in investigation: with the harness
     # PERL5LIB entries present the child exits 0; with them filtered
     # out it dies at 139, with and without HARNESS_ACTIVE set.)
-    my $rc;
+    # The launch is list-form system with this process's STDOUT and
+    # STDERR redirected to the case files for the duration, so no
+    # value - not a path, not a kind - is ever interpolated into a
+    # shell string (Q's findings on PR 282, accepted by Ryan). The
+    # raw status is translated to the effective exit here: a child
+    # killed by a signal reports 128 + signal, so a teardown
+    # SIGSEGV reads as 139, the shape the ticket names, exactly as
+    # it did when the launch went through a shell.
+    my $exit;
     {
         local %ENV = %ENV;
         delete @ENV{
@@ -161,31 +179,39 @@ sub _run_case {
             if (@kept) { $ENV{PERL5LIB} = join ':', @kept }
             else       { delete $ENV{PERL5LIB} }
         }
-        system $shell;
-        $rc = $?;
+        my $rc;
+        {
+            open my $saved_out, '>&', \*STDOUT or die "cannot save STDOUT: $!";
+            open my $saved_err, '>&', \*STDERR or die "cannot save STDERR: $!";
+            open STDOUT, '>', $out_file or die "cannot redirect STDOUT to $out_file: $!";
+            open STDERR, '>', $err_file or die "cannot redirect STDERR to $err_file: $!";
+            $rc = system @cmd;
+            open STDOUT, '>&', $saved_out or die "cannot restore STDOUT: $!";
+            open STDERR, '>&', $saved_err or die "cannot restore STDERR: $!";
+        }
+        my $signal = $rc & 127;
+        $exit = $signal ? 128 + $signal : ( $rc >> 8 );
     }
     open my $ofh, '<', $out_file or die "cannot read $out_file: $!";
     local $/;
     my $out = <$ofh> // '';
     close $ofh;
-    return ( $rc, $out );
+    return ( $exit, $out );
 }
 
 for my $kind (qw(perl true)) {
-    my ( $rc, $out ) = _run_case($kind);
-    my $exit = $rc >> 8;
+    my ( $exit, $out ) = _run_case($kind);
     like( $out, qr/WORK_DONE kind=$kind exited=1 status=0/,
         "$kind child: the runtime-import spawn and wait cycle completes its work" );
-    # The child is run through the shell form of system, so a
-    # teardown SIGSEGV surfaces as exit 139 (128 + 11), the shape
-    # the ticket names. A clean teardown is exit 0.
+    # _run_case reports a signal death as 128 + signal, so a
+    # teardown SIGSEGV surfaces as exit 139, the shape the ticket
+    # names. A clean teardown is exit 0.
     is( $exit, 0, "$kind child: the process exits clean through its teardown" )
       or diag "got exit $exit (139 is the teardown SIGSEGV shape), output: $out";
 }
 
 {
-    my ( $rc, $out ) = _run_case( 'eval', $eval_child );
-    my $exit = $rc >> 8;
+    my ( $exit, $out ) = _run_case( 'eval', $eval_child );
     like( $out, qr/WORK_DONE kind=eval exited=1 status=0/,
         'eval child: a use inside an eval string completes the spawn and wait cycle' );
     is( $exit, 0, 'eval child: the eval-string use exits clean through its teardown' )
@@ -206,7 +232,7 @@ Pins that a single spawn and wait cycle, performed with spawn,
 process_exited and wait_process taken by runtime require plus
 import, leaves the calling process alive through its own teardown:
 exit status 0, for a Perl child and for a non-Perl
-child (/bin/true). At master 52ffdbb6 both cases complete their
+child (the system true binary). At master 52ffdbb6 both cases complete their
 work and then die by SIGSEGV in teardown (exit 139), so both cases
 fail on the exit assertions and on nothing else. A third case pins
 the preservation claim in the fix's own comment: a compile-time
