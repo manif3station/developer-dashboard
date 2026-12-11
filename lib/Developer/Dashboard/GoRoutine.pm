@@ -378,6 +378,72 @@ FILTER_ONLY code => sub {
 };
 
 # -------------------------------------------------------------------------
+# import: filter registration only while the caller is compiling
+# -------------------------------------------------------------------------
+#
+# FILTER_ONLY replaced this package's import with the import
+# Filter::Simple generates. That generated import registers the source
+# filter on the caller's source stream on EVERY call (filter_add) and
+# only then chains to Exporter's import to copy the requested names.
+# Registration is the designed behaviour for a compile-time use: the
+# caller's file is still being read, the filter is consumed as the
+# source is read, and nothing is left registered.
+#
+# A runtime import (a require followed by an explicit import call,
+# after the caller's file has finished compiling) runs the same
+# registration against a source stream nobody will ever read again.
+# The filter closure is never consumed and never removed, and it is
+# left dangling into interpreter teardown, where the process dies by
+# SIGSEGV after all its work has completed (issue 276: a spawn and
+# wait cycle taken by runtime import completes, then the interpreter
+# segfaults at exit; the same cycle is clean at compile time and when
+# called fully qualified, because neither path registers a filter).
+# Whether the dangling registration is fatal depends on the layout of
+# the process around it - a compile-time load before the runtime
+# import, and the inherited environment, both flip it - which is why
+# the death is environment-sensitive. The registration is the defect,
+# not the layout, so the fix is to not register at runtime.
+#
+# The wrapper below keeps the generated import for the compile-time
+# case and exports directly for the runtime case. A compile-time use
+# always reaches import from a BEGIN block (that is how use is
+# executed, including a use inside a file that is itself being
+# required at runtime, and a use inside an eval string), so the
+# presence of a BEGIN frame in the caller stack is exactly the
+# "caller is compiling" test. A runtime import has no BEGIN frame
+# anywhere in its stack. Developer::Dashboard::import calls this
+# import from inside its own import, so the walk covers the whole
+# stack, not just the immediate caller: the BEGIN frame of the
+# original use is still there underneath it.
+
+my $_GENERATED_IMPORT = \&import;
+my $_EXPORTER_IMPORT  = \&Exporter::import;
+
+# _import_caller_is_compiling()
+# Walks the caller stack looking for a BEGIN frame, which marks an
+# import reached from a use while the caller's source is still being
+# compiled. The walk starts at level 2: level 1 is the import
+# wrapper frame itself, and the first frame that can carry evidence
+# is the one above it. Input: none. Output: boolean.
+sub _import_caller_is_compiling {
+    for ( my $level = 2; ; $level++ ) {
+        my $sub = ( caller($level) )[3];
+        return 0 if !defined $sub;
+        return 1 if $sub =~ /::BEGIN\z/;
+    }
+}
+
+{
+    no warnings 'redefine';
+    *import = sub {
+        if ( _import_caller_is_compiling() ) {
+            goto &$_GENERATED_IMPORT;
+        }
+        goto &$_EXPORTER_IMPORT;
+    };
+}
+
+# -------------------------------------------------------------------------
 # Engine: single-threaded event loop (Perl side)
 # -------------------------------------------------------------------------
 #
@@ -2400,6 +2466,16 @@ by name, as the SYNOPSIS shows. A function that is not exported is
 called by its fully qualified name. The module also installs a small
 source filter, so the named-call form of C<go> is rewritten into a
 plain call while the importing file compiles.
+
+The names can also be taken at runtime, by requiring the module and
+calling its import after the caller's file has compiled. A runtime
+import exports the names without registering the source filter -
+there is no source left for the filter to rewrite - so every
+function works under its imported name, and a program that loads
+the module this way, runs a spawn and wait cycle and finishes,
+exits clean. A compile-time use is unchanged, the filter and the
+prototypes exactly as before, including a use inside a file that
+is itself required at runtime, and a use inside an eval string.
 
 =head2 go
 
