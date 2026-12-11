@@ -107,7 +107,10 @@ The short form puts the command in the name's place:
 
 The short form with a given command and arguments is the same
 identity and the same stream as the full form with the name
-equal to the command.
+equal to the command. The page bridge delivers by that
+identity: a page that subscribes under either spelling of the
+same stream receives the stream on the handler it registered,
+with nothing held back for the spelling it chose.
 
 =head2 Sending input to a command
 
