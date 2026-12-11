@@ -355,17 +355,23 @@ typedef long (WINAPI *dd_bcrypt_gen_random_fn)(void *, unsigned char *,
 static volatile dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
 static volatile LONG dd_bcrypt_gen_random_tried = 0;
 static HMODULE dd_bcrypt_module = NULL;
+/* The load is guarded by a lock of its own, never the stdin
+   registry lock: it happens once, on the first spawn that needs
+   a pipe name, and holding the registry-wide lock across it
+   would couple that one-time delay into every concurrent write
+   and close on the registry. */
+static SRWLOCK dd_bcrypt_lock = SRWLOCK_INIT;
 
 static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
     dd_bcrypt_gen_random_fn generate;
     if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
-        /* The lazy load is guarded by the stdin lock, double-checked:
+        /* The lazy load is guarded by its own lock, double-checked:
            the flag is published last, through InterlockedExchange,
            only after the pointer is published the same way, so a
            concurrent first use on any target observes either the
            unloaded state or the fully published pair, never a
            flag set with the pointer not yet visible. */
-        DD_STDIN_LOCK;
+        AcquireSRWLockExclusive(&dd_bcrypt_lock);
         if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
             HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
             if (bcrypt) {
@@ -382,7 +388,7 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
             }
             InterlockedExchange(&dd_bcrypt_gen_random_tried, 1);
         }
-        DD_STDIN_UNLOCK;
+        ReleaseSRWLockExclusive(&dd_bcrypt_lock);
     }
     generate = (dd_bcrypt_gen_random_fn)InterlockedCompareExchangePointer(
         (PVOID volatile *)&dd_bcrypt_gen_random, NULL, NULL);
