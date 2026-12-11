@@ -55,7 +55,7 @@
 - (void)setHint:(NSString *)hint detail:(NSString *)detail;
 @end
 
-@interface DDSystemMenuController : NSObject <NSWindowDelegate>
+@interface DDSystemMenuController : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property(nonatomic, strong) NSMutableData *inputBuffer;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id> *objectsByName;
 @property(nonatomic, strong) NSMutableSet<NSString *> *topLevelNames;
@@ -420,6 +420,30 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
 }
 
+- (void)menu:(NSMenu *)menu willHighlightItem:(NSMenuItem *)item
+{
+    if (!item) return;
+    DD287DIAG("wiring highlight item=%p view_class=%s target=%p action=%s responds=%d",
+              (__bridge void *)item,
+              item.view ? NSStringFromClass([item.view class]).UTF8String : "(nil)",
+              (__bridge void *)item.target,
+              item.action ? NSStringFromSelector(item.action).UTF8String : "(nil)",
+              item.target ? [item.target respondsToSelector:item.action] : -1);
+}
+
+- (void)menuDidClose:(NSMenu *)menu
+{
+    NSMenuItem *first = menu.itemArray.firstObject;
+    if (![first.view isKindOfClass:[DDHintItemView class]]) return;
+    DD287DIAG("wiring at-close item=%p singleton=%p target=%p target_class=%s action=%s responds=%d",
+              (__bridge void *)first,
+              (__bridge void *)DDSystemMenuControllerInstance,
+              (__bridge void *)first.target,
+              first.target ? NSStringFromClass([first.target class]).UTF8String : "(nil)",
+              first.action ? NSStringFromSelector(first.action).UTF8String : "(nil)",
+              first.target ? [first.target respondsToSelector:first.action] : -1);
+}
+
 - (void)setVisibleText:(NSString *)text onStatusButton:(NSStatusBarButton *)button
 {
     button.image = nil;
@@ -520,6 +544,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 hintItem.enabled = YES;
                 [submenu addItem:hintItem];
                 item.submenu = submenu;
+                submenu.delegate = self;
+                DD287DIAG("wiring build item=%p self=%p singleton=%p target=%p target_class=%s action=%s responds=%d",
+                          (__bridge void *)hintItem, (__bridge void *)self,
+                          (__bridge void *)DDSystemMenuControllerInstance,
+                          (__bridge void *)hintItem.target,
+                          hintItem.target ? NSStringFromClass([hintItem.target class]).UTF8String : "(nil)",
+                          hintItem.action ? NSStringFromSelector(hintItem.action).UTF8String : "(nil)",
+                          hintItem.target ? [hintItem.target respondsToSelector:hintItem.action] : -1);
             }
         }
         else {
