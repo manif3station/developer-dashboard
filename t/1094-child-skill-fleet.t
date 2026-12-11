@@ -203,7 +203,9 @@ subtest 'the child menu collector reaches the menu and stays off the prompt' => 
         indicators => \@records,
         platform   => 'macos',
     );
-    my %member = map { $_->{name} => $_ } @{ $items->[0]{menu} };
+    my @menu_entries =
+      ( $items->[0] && $items->[0]{menu} ) ? @{ $items->[0]{menu} } : ();
+    my %member = map { $_->{name} => $_ } @menu_entries;
     ok( $member{'parentskill.rootstat'}, 'menu: the root collector is a member' );
     ok( $member{$CHILD_MENU}, 'menu: the child menu collector is a member' );
     ok( !$member{$CHILD_PLAIN}, 'menu: the plain child collector is not a member' );
