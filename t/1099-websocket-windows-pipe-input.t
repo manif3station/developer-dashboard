@@ -298,6 +298,47 @@ sub _flood_queue_full {
     $server->stop if $started;
 }
 
+# ----------------------------------------------------------------
+# Q round on PR 281: a fatal write error on the pipe path must
+# close the pipe and clear the producer's pipe pid, as the FIFO
+# path closes its handle on the same condition - otherwise every
+# later drain retries the dead pipe. Staged at unit level on a
+# fabricated producer record over a real pipe whose reader has
+# exited.
+# ----------------------------------------------------------------
+{
+    my $dead = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 0' ], { stdin_pipe => 1 } );
+    ok( $dead, 'dead-pipe cell: the short-lived reader spawns' );
+    my $exited = 0;
+    for my $i ( 1 .. 50 ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($dead) ) { $exited = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    ok( $exited, 'the reader has exited - its pipe read end is gone' );
+    my $producer = {
+        in_pipe_pid => $dead,
+        in_fifo     => undef,
+        in_fh       => undef,
+        in_queue    => "queued after death\n",
+    };
+    Developer::Dashboard::WebSocket::_drain_input($producer);
+    is( $producer->{in_queue}, '',
+        'a fatal write error clears the queue' );
+    ok( !defined $producer->{in_pipe_pid},
+        'a fatal write error clears the pipe pid - the dead pipe is not retried' );
+    $! = 0;
+    my $w = Developer::Dashboard::GoRoutine::write_stdin( $dead, "x\n" );
+    ok( !defined $w && $!{EBADF},
+        'the native pipe itself is closed after the fatal error (EBADF, not EPIPE)' );
+    $producer->{in_queue} = "later data\n";
+    Developer::Dashboard::WebSocket::_drain_input($producer);
+    ok( !defined $producer->{in_pipe_pid}
+          && $producer->{in_queue} eq "later data\n",
+        'a later drain leaves the closed state and the queued data untouched' );
+    eval { Developer::Dashboard::GoRoutine::wait_process($dead) };
+}
+
 $runner->stop_loop('indrun') if $loop_pid;
 done_testing();
 
