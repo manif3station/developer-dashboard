@@ -293,9 +293,20 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 {
     DD287DIAG("hintItemClicked ENTER view_class=%s",
               sender.view ? NSStringFromClass([sender.view class]).UTF8String : "(nil)");
-    if (![sender.view isKindOfClass:[DDHintItemView class]]) return;
+    if (![sender.view isKindOfClass:[DDHintItemView class]]) {
+        DD287DIAG("hintItemClicked RETURN early: view is not the hint view");
+        return;
+    }
     DDHintItemView *view = (DDHintItemView *)sender.view;
-    [self openDetailForName:view.itemName detail:view.detailText];
+    DD287DIAG("hintItemClicked EXTRACTED name=%s detail_len=%lu",
+              view.itemName.UTF8String, (unsigned long)view.detailText.length);
+    @try {
+        [self openDetailForName:view.itemName detail:view.detailText];
+    } @catch (NSException *exception) {
+        DD287DIAG("hintItemClicked EXCEPTION name=%s reason=%s",
+                  exception.name.UTF8String,
+                  (exception.reason ?: @"").UTF8String);
+    }
     DD287DIAG("hintItemClicked RETURN");
 }
 
@@ -356,23 +367,40 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     window.delegate = self;
     self.detailWindow = window;
     self.detailTextView = textView;
+    DD287DIAG("detailWindowOrCreate CREATED frame=%.0f,%.0f %.0fx%.0f visible=%d",
+              window.frame.origin.x, window.frame.origin.y,
+              window.frame.size.width, window.frame.size.height,
+              window.isVisible);
     return window;
 }
 
 - (void)presentDetailForName:(NSString *)name text:(NSString *)text
 {
     DD287DIAG("presentDetail ENTER text_len=%lu", (unsigned long)text.length);
-    NSWindow *window = [self detailWindowOrCreate];
-    DD287DIAG("presentDetail window=%p", (__bridge void *)window);
-    window.title = name ?: @"";
-    self.detailTextView.string = text ?: @"";
-    [window center];
-    self.detailModalActive = YES;
-    DD287DIAG("presentDetail CALL runModalForWindow");
-    NSInteger response = [NSApp runModalForWindow:window];
-    DD287DIAG("presentDetail runModal RETURNED response=%ld visible=%d",
-              (long)response, window.isVisible);
-    self.detailModalActive = NO;
+    @try {
+        NSWindow *window = [self detailWindowOrCreate];
+        DD287DIAG("presentDetail window=%p app_windows=%lu",
+                  (__bridge void *)window, (unsigned long)NSApp.windows.count);
+        window.title = name ?: @"";
+        self.detailTextView.string = text ?: @"";
+        [window center];
+        DD287DIAG("presentDetail CENTERED frame=%.0f,%.0f %.0fx%.0f visible=%d on_screen=%d",
+                  window.frame.origin.x, window.frame.origin.y,
+                  window.frame.size.width, window.frame.size.height,
+                  window.isVisible, window.isOnActiveSpace);
+        self.detailModalActive = YES;
+        DD287DIAG("presentDetail CALL runModalForWindow");
+        NSInteger response = [NSApp runModalForWindow:window];
+        DD287DIAG("presentDetail runModal RETURNED response=%ld visible=%d",
+                  (long)response, window.isVisible);
+        self.detailModalActive = NO;
+    } @catch (NSException *exception) {
+        DD287DIAG("presentDetail EXCEPTION name=%s reason=%s",
+                  exception.name.UTF8String,
+                  (exception.reason ?: @"").UTF8String);
+        self.detailModalActive = NO;
+    }
+    DD287DIAG("presentDetail RETURN");
 }
 
 - (void)closeDetail:(id)sender
@@ -385,6 +413,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)windowWillClose:(NSNotification *)notification
 {
+    DD287DIAG("windowWillClose object_is_detail=%d modal_active=%d",
+              notification.object == self.detailWindow, self.detailModalActive);
     if (notification.object == self.detailWindow && self.detailModalActive) {
         [NSApp stopModal];
     }
