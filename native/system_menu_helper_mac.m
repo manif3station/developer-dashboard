@@ -8,8 +8,6 @@
 @interface DDStayMenuItemView : NSView
 @property(nonatomic, copy) NSString *itemName;
 @property(nonatomic, copy) NSString *displayTitle;
-@property(nonatomic, copy) NSString *hintText;
-@property(nonatomic, copy) NSString *detailText;
 @property(nonatomic, assign) BOOL hasClick;
 @property(nonatomic, assign) BOOL clickStay;
 @property(nonatomic, weak) DDSystemMenuController *controller;
@@ -19,34 +17,35 @@
                        title:(NSString *)title
                   controller:(DDSystemMenuController *)controller;
 - (void)setMenuTitle:(NSString *)title;
-- (void)setHint:(NSString *)hint detail:(NSString *)detail;
 @end
 
-@interface DDHintPanelView : NSView
+// The hint surface: one menu item's view inside the hovered
+// entry's submenu. A submenu window is a menu window, so it is
+// the one surface beside a tracking menu that AppKit delivers
+// clicks to while the parent menu stands open - a separate
+// panel window beside the menu only ever reads as an outside
+// dismissal (see the controller's note at the submenu build).
+@interface DDHintItemView : NSView
+@property(nonatomic, copy) NSString *itemName;
+@property(nonatomic, copy) NSString *detailText;
 @property(nonatomic, weak) DDSystemMenuController *controller;
-@property(nonatomic, strong) NSTrackingArea *trackingArea;
+@property(nonatomic, strong) NSTextField *label;
+- (instancetype)initWithName:(NSString *)name
+                        hint:(NSString *)hint
+                      detail:(NSString *)detail
+                  controller:(DDSystemMenuController *)controller;
+- (void)setHint:(NSString *)hint detail:(NSString *)detail;
 @end
 
 @interface DDSystemMenuController : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSMutableData *inputBuffer;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id> *objectsByName;
 @property(nonatomic, strong) NSMutableSet<NSString *> *topLevelNames;
-@property(nonatomic, strong) NSPanel *hintPanel;
-@property(nonatomic, strong) NSTextField *hintPanelLabel;
-@property(nonatomic, copy) NSString *hintItemName;
-@property(nonatomic, copy) NSString *hintDetailText;
-@property(nonatomic, assign) BOOL hintPanelShown;
-@property(nonatomic, strong) id hintClickMonitor;
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
 - (void)emitClick:(NSString *)name;
-- (void)hoverEnteredForView:(DDStayMenuItemView *)view;
-- (void)hoverExitedForView:(DDStayMenuItemView *)view;
-- (void)hintPanelClicked;
-- (void)hintPanelHovered;
-- (void)hintPanelUnhovered;
-- (void)hideHintPanelImmediately;
+- (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
 @end
 
 static const void *DDSystemMenuNameKey = &DDSystemMenuNameKey;
@@ -89,18 +88,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     [super updateTrackingAreas];
 }
 
-- (void)setHint:(NSString *)hint detail:(NSString *)detail
-{
-    self.hintText = hint ?: @"";
-    self.detailText = detail ?: @"";
-}
-
 - (void)mouseEntered:(NSEvent *)event
 {
     (void)event;
     self.highlighted = YES;
     self.needsDisplay = YES;
-    [self.controller hoverEnteredForView:self];
 }
 
 - (void)mouseExited:(NSEvent *)event
@@ -108,7 +100,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     (void)event;
     self.highlighted = NO;
     self.needsDisplay = YES;
-    [self.controller hoverExitedForView:self];
 }
 
 - (void)mouseDown:(NSEvent *)event
@@ -122,7 +113,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // standard item does; reproduce that close here so a
         // non-stay entry behaves exactly as it did before it
         // carried a view for its hover payloads.
-        [self.controller hideHintPanelImmediately];
         [self.enclosingMenuItem.menu cancelTracking];
     }
 }
@@ -165,38 +155,63 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 @end
 
-@implementation DDHintPanelView
+@implementation DDHintItemView
 
-- (void)updateTrackingAreas
+- (instancetype)initWithName:(NSString *)name
+                        hint:(NSString *)hint
+                      detail:(NSString *)detail
+                  controller:(DDSystemMenuController *)controller
 {
-    if (self.trackingArea) [self removeTrackingArea:self.trackingArea];
-    self.trackingArea = [[NSTrackingArea alloc]
-        initWithRect:NSZeroRect
-             options:(NSTrackingMouseEnteredAndExited |
-                      NSTrackingActiveAlways |
-                      NSTrackingInVisibleRect)
-               owner:self
-            userInfo:nil];
-    [self addTrackingArea:self.trackingArea];
-    [super updateTrackingAreas];
+    self = [super initWithFrame:NSMakeRect(0.0, 0.0, 280.0, 36.0)];
+    if (!self) return nil;
+
+    _itemName = [name copy];
+    _controller = controller;
+
+    NSTextField *label = [NSTextField wrappingLabelWithString:@""];
+    label.font = [NSFont menuFontOfSize:0.0];
+    label.textColor = [NSColor textColor];
+    [self addSubview:label];
+    _label = label;
+
+    [self setHint:hint detail:detail];
+    return self;
 }
 
-- (void)mouseEntered:(NSEvent *)event
-{
-    (void)event;
-    [self.controller hintPanelHovered];
-}
+- (BOOL)isFlipped { return YES; }
 
-- (void)mouseExited:(NSEvent *)event
+// Sizes the view to the hint text at the panel's wrap width:
+// the submenu window takes its size from this view, so the
+// hint reads as a panel beside the parent menu at the hovered
+// entry's height - the placement the separate panel window had,
+// in the one window class menu tracking delivers clicks to.
+- (void)setHint:(NSString *)hint detail:(NSString *)detail
 {
-    (void)event;
-    [self.controller hintPanelUnhovered];
+    NSString *text = hint.length ? hint
+        : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject] ?: @"";
+    self.detailText = detail ?: @"";
+    self.label.stringValue = text;
+
+    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont menuFontOfSize:0.0] };
+    NSRect measured = [text boundingRectWithSize:NSMakeSize(260.0, CGFLOAT_MAX)
+                                         options:NSStringDrawingUsesLineFragmentOrigin
+                                      attributes:attrs
+                                         context:nil];
+    CGFloat height = MAX(30.0, ceil(measured.size.height) + 16.0);
+    self.frame = NSMakeRect(0.0, 0.0, 280.0, height);
+    self.label.frame = NSInsetRect(self.bounds, 10.0, 8.0);
+    self.needsDisplay = YES;
 }
 
 - (void)mouseDown:(NSEvent *)event
 {
-    (void)event;
-    [self.controller hintPanelClicked];
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!NSPointInRect(p, self.bounds)) return;
+    // A view inside a menu item owns its clicks: the menu does
+    // not perform a selection for it and the chain stays open,
+    // so the modal session this opens runs with the menu
+    // standing, and closing the window returns to it untouched.
+    [self.controller openDetailForName:self.itemName detail:self.detailText];
 }
 
 @end
@@ -226,203 +241,25 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     (void)write(STDOUT_FILENO, "\n", 1);
 }
 
-// The hover hint panel: one borderless, non-activating panel,
-// reused for every entry. It is shown as a child window of the
-// menu window, beside the menu at the hovered entry's height, so
-// it travels with the menu and can itself be clicked while the
-// menu is open. It fades in on hover and fades out when the
-// pointer leaves the entry; clicking it opens the entry's
-// detail text in the modal detail window.
-- (NSPanel *)hintPanelOrCreate
+// Why the hint lives in a submenu: while a menu is tracking,
+// AppKit delivers clicks only inside menu windows. A separate
+// panel window beside the menu - the first build's shape - is
+// outside the menu window's frame, so a click aimed at it is
+// taken by the tracking menu as an outside dismissal and the
+// panel never sees it; a local event monitor does not see the
+// click either, on Peter's rig evidence (five attempts at
+// 841e1661, the menu closed every time and no window appeared -
+// had the monitor consumed a click, it would have returned no
+// event and the menu would have stood). A submenu window IS a
+// menu window: the hovered entry's submenu opens beside the
+// menu at the entry's height, its item's view receives the
+// click during tracking, and because a view owns its clicks
+// the chain is not dismissed for it. The detail window opens
+// from that click, below.
+- (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
-    if (self.hintPanel) return self.hintPanel;
-
-    NSPanel *panel = [[NSPanel alloc]
-        initWithContentRect:NSMakeRect(0.0, 0.0, 280.0, 40.0)
-                  styleMask:(NSWindowStyleMaskBorderless |
-                             NSWindowStyleMaskNonactivatingPanel)
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    panel.backgroundColor = [NSColor controlBackgroundColor];
-    panel.level = NSStatusWindowLevel;
-    panel.hidesOnDeactivate = NO;
-    panel.alphaValue = 0.0;
-
-    DDHintPanelView *content = [[DDHintPanelView alloc] initWithFrame:panel.contentView.bounds];
-    content.controller = self;
-    content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-
-    NSTextField *label = [NSTextField wrappingLabelWithString:@""];
-    label.frame = NSInsetRect(content.bounds, 10.0, 8.0);
-    label.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    label.font = [NSFont menuFontOfSize:0.0];
-    label.textColor = [NSColor textColor];
-    [content addSubview:label];
-    panel.contentView = content;
-
-    self.hintPanel = panel;
-    self.hintPanelLabel = label;
-    return panel;
-}
-
-- (void)hoverEnteredForView:(DDStayMenuItemView *)view
-{
-    NSString *hint = view.hintText ?: @"";
-    NSString *detail = view.detailText ?: @"";
-    if (!hint.length && !detail.length) return;
-
-    self.hintItemName = view.itemName;
-    self.hintDetailText = detail;
-
-    NSPanel *panel = [self hintPanelOrCreate];
-    NSString *text = hint.length ? hint : detail;
-    self.hintPanelLabel.stringValue = text;
-
-    // Size the panel to the text at a fixed wrap width, and place
-    // it beside the menu window at the hovered entry's height,
-    // flipping to the menu's other side when it would leave the
-    // screen.
-    CGFloat wrapWidth = 280.0 - 20.0;
-    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont menuFontOfSize:0.0] };
-    NSRect measured = [text boundingRectWithSize:NSMakeSize(wrapWidth, CGFLOAT_MAX)
-                                         options:NSStringDrawingUsesLineFragmentOrigin
-                                      attributes:attrs
-                                         context:nil];
-    CGFloat height = MAX(30.0, ceil(measured.size.height) + 16.0);
-
-    NSWindow *menuWindow = view.window;
-    NSRect viewOnScreen = [menuWindow convertRectToScreen:[view convertRect:view.bounds toView:nil]];
-    NSRect menuFrame = menuWindow.frame;
-    NSScreen *screen = menuWindow.screen ?: [NSScreen mainScreen];
-    NSRect visible = screen.visibleFrame;
-
-    CGFloat x = NSMaxX(menuFrame) + 4.0;
-    if (x + 280.0 > NSMaxX(visible)) x = NSMinX(menuFrame) - 280.0 - 4.0;
-    CGFloat y = NSMaxY(viewOnScreen) - height;
-    if (y < NSMinY(visible)) y = NSMinY(visible);
-    if (y + height > NSMaxY(visible)) y = NSMaxY(visible) - height;
-
-    [panel setFrame:NSMakeRect(x, y, 280.0, height) display:NO];
-    [panel.parentWindow removeChildWindow:panel];
-    [menuWindow addChildWindow:panel ordered:NSWindowAbove];
-
-    self.hintPanelShown = YES;
-    [panel orderFrontRegardless];
-    [self installHintClickMonitor];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.15;
-        panel.animator.alphaValue = 1.0;
-    } completionHandler:nil];
-}
-
-// While the menu is tracking, a mouse down outside the menu
-// window's frame is the menu's own dismissal: the hint panel
-// sits beside the menu, outside that frame, so a click aimed at
-// the panel closes the menu and the panel never sees the click
-// at all (Peter's rig, at a45c1f4c: three genuine attempts, each
-// closed the menu and opened nothing). The panel's clicks are
-// therefore taken at the one point that runs before the menu's
-// dismissal - a local event monitor, installed only while the
-// panel is shown. A click inside the panel's frame is consumed
-// and handed to the panel synchronously, so the modal session
-// runs inside this event's dispatch, with the menu's tracking
-// suspended below it on the stack and still standing when the
-// session ends; every other click passes through untouched, so
-// the menu's own dismissal and item clicks behave as always.
-// The panel view's own mouseDown remains as the delivery path
-// on any system that does deliver the click to the panel - the
-// monitor consumes the event first, so the two never both fire.
-- (void)installHintClickMonitor
-{
-    if (self.hintClickMonitor) return;
-    __weak typeof(self) weakSelf = self;
-    self.hintClickMonitor = [NSEvent
-        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
-        handler:^NSEvent *(NSEvent *event) {
-            DDSystemMenuController *controller = weakSelf;
-            if (!controller) return event;
-            NSPanel *panel = controller.hintPanel;
-            if (panel.isVisible
-                && NSPointInRect([NSEvent mouseLocation], panel.frame)) {
-                [controller hintPanelClicked];
-                return nil;
-            }
-            return event;
-        }];
-}
-
-- (void)removeHintClickMonitor
-{
-    if (!self.hintClickMonitor) return;
-    [NSEvent removeMonitor:self.hintClickMonitor];
-    self.hintClickMonitor = nil;
-}
-
-- (void)hoverExitedForView:(DDStayMenuItemView *)view
-{
-    if (![self.hintItemName isEqualToString:view.itemName]) return;
-    [self fadeOutHintPanel];
-}
-
-- (void)fadeOutHintPanel
-{
-    if (!self.hintPanel) return;
-    // The item name and detail text are kept while the panel
-    // fades: the pointer may be crossing from the entry into the
-    // panel to click it, and the click must still find them.
-    // They are cleared when the panel is hidden outright, and
-    // replaced by the next hover.
-    self.hintPanelShown = NO;
-    NSPanel *panel = self.hintPanel;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.2;
-        panel.animator.alphaValue = 0.0;
-    } completionHandler:^{
-        // A hover that re-showed the panel during the fade leaves
-        // it shown; only a still-hidden panel is ordered out.
-        if (!self.hintPanelShown) {
-            [panel orderOut:nil];
-            [panel.parentWindow removeChildWindow:panel];
-            [self removeHintClickMonitor];
-        }
-    }];
-}
-
-- (void)hideHintPanelImmediately
-{
-    [self removeHintClickMonitor];
-    if (!self.hintPanel) return;
-    self.hintPanelShown = NO;
-    self.hintItemName = nil;
-    self.hintDetailText = nil;
-    [self.hintPanel orderOut:nil];
-    [self.hintPanel.parentWindow removeChildWindow:self.hintPanel];
-    self.hintPanel.alphaValue = 0.0;
-}
-
-- (void)hintPanelHovered
-{
-    if (!self.hintItemName.length) return;
-    self.hintPanelShown = YES;
-    NSPanel *panel = self.hintPanel;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.15;
-        panel.animator.alphaValue = 1.0;
-    } completionHandler:nil];
-}
-
-- (void)hintPanelUnhovered
-{
-    [self fadeOutHintPanel];
-}
-
-- (void)hintPanelClicked
-{
-    NSString *detail = self.hintDetailText ?: @"";
-    NSString *name = self.hintItemName ?: @"";
     if (!detail.length) return;
-    [self hideHintPanelImmediately];
-    [self presentDetailForName:name text:detail];
+    [self presentDetailForName:(name ?: @"") text:detail];
 }
 
 // The detail window: the entry's full captured text in a
@@ -526,7 +363,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)removeAllStatusItems
 {
-    [self hideHintPanelImmediately];
     for (NSString *name in [self.topLevelNames allObjects]) {
         id object = self.objectsByName[name];
         if ([object isKindOfClass:[NSStatusItem class]]) {
@@ -566,20 +402,38 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
             if (clickStay || hint.length || detail.length) {
                 // The entry carries a view when it must stay open
                 // on a click, or when it carries hover payloads:
-                // the view is what receives the hover, shows the
-                // hint panel and forwards the click. Entries with
-                // neither keep the standard item below, unchanged.
+                // the view forwards the entry's own click, and the
+                // payloads ride the submenu built below. Entries
+                // with neither keep the standard item, unchanged.
                 DDStayMenuItemView *view = [[DDStayMenuItemView alloc]
                     initWithName:name title:icon controller:self];
                 view.clickStay = clickStay;
                 view.hasClick = [spec[@"click"] isKindOfClass:[NSString class]];
-                [view setHint:hint detail:detail];
                 item.view = view;
             }
             else {
                 item.target = self;
                 item.action = @selector(menuItemClicked:);
                 item.representedObject = name;
+            }
+            if (hint.length || detail.length) {
+                // The hint surface: a one-item submenu whose
+                // item's view carries the hint text and the
+                // detail. Hovering the entry opens it beside the
+                // menu at the entry's height, as a submenu does;
+                // clicking its view opens the detail window (see
+                // openDetailForName:). An entry that already has
+                // a real submenu never reaches this branch.
+                NSMenu *submenu = [[NSMenu alloc] initWithTitle:@""];
+                submenu.autoenablesItems = NO;
+                DDHintItemView *hintView = [[DDHintItemView alloc]
+                    initWithName:name hint:hint detail:detail controller:self];
+                NSMenuItem *hintItem = [[NSMenuItem alloc]
+                    initWithTitle:(hint.length ? hint : @"") action:nil keyEquivalent:@""];
+                hintItem.view = hintView;
+                hintItem.enabled = YES;
+                [submenu addItem:hintItem];
+                item.submenu = submenu;
             }
         }
         else {
@@ -647,19 +501,16 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)setPayloadsHint:(NSString *)hint detail:(NSString *)detail forName:(NSString *)name
 {
     id object = self.objectsByName[name];
-    if ([object isKindOfClass:[NSMenuItem class]]) {
-        NSMenuItem *item = (NSMenuItem *)object;
-        if ([item.view isKindOfClass:[DDStayMenuItemView class]]) {
-            [(DDStayMenuItemView *)item.view setHint:hint detail:detail];
-        }
-    }
-    // If this entry's hint is on screen now, the panel and the
-    // detail it would open take the fresh pair too, so what the
-    // user is reading never lags the store the poll just read.
-    if ([self.hintItemName isEqualToString:name] && self.hintPanel.isVisible) {
-        self.hintDetailText = detail ?: @"";
-        NSString *text = hint.length ? hint : detail;
-        self.hintPanelLabel.stringValue = text ?: @"";
+    if (![object isKindOfClass:[NSMenuItem class]]) return;
+    NSMenuItem *item = (NSMenuItem *)object;
+    // The payloads live on the hint submenu's item view; a real
+    // submenu's first item never carries that view class, so
+    // only the hint surface is ever updated here. If the submenu
+    // is open at the time, the view the user is looking at takes
+    // the fresh pair in place.
+    NSMenuItem *hintItem = item.submenu.itemArray.firstObject;
+    if ([hintItem.view isKindOfClass:[DDHintItemView class]]) {
+        [(DDHintItemView *)hintItem.view setHint:hint detail:detail];
     }
 }
 
