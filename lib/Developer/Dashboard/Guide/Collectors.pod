@@ -353,6 +353,12 @@ nowhere: not in the menu, not on the dashboard and not in
 the prompt. If no collector opts in, there is no D2 item in
 the menu bar at all.
 
+A disabled collector is not a menu member at all. Whatever
+its indicator says, a collector whose configuration disables
+it does not appear in the click list and is not counted in
+any bucket, so it contributes nothing to the title; enabling
+it again restores it under the live membership rule below.
+
 Membership is live, not settled when the service starts.
 The menu follows the collectors while the service runs:
 stopping a collector removes it from the menu, and starting
