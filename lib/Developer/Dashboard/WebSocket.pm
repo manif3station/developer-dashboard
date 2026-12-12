@@ -414,6 +414,12 @@ sub _handle_send {
         my @candidates = ( _subscription_form($producer) );
         push @candidates, $producer->{identity}
           if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
+        # Issue 317: a colon-form id's held subscription resolves to
+        # the id's current run, so the bare id spelling - the form a
+        # subscriber taken over by a replacement still holds -
+        # names this run as well.
+        push @candidates, _cmd_identity( $producer->{name}, $producer->{command}, undef )
+          if ( $producer->{form} // '' ) eq 'colon';
         for my $candidate (@candidates) {
             my $rest_payload;
             if ( $rest eq $candidate ) {
@@ -560,6 +566,7 @@ sub _parse_subscription {
         return (
             {
                 kind     => 'cmd',
+                form     => 'at',
                 name     => $command,
                 command  => $command,
                 args     => $args,
@@ -576,6 +583,7 @@ sub _parse_subscription {
         return (
             {
                 kind     => 'cmd',
+                form     => 'colon',
                 name     => $name,
                 command  => $command,
                 args     => $args,
@@ -605,6 +613,64 @@ sub _cmd_identity {
     my $identity = "ws:cmd:$name:$command";
     $identity .= "?$args" if defined $args;
     return $identity;
+}
+
+# _id_run_for($state, $parsed)
+# The standing run of a colon-form command id (issue 317): the name
+# segment is the subscription's unique id, and at most one run
+# stands under an id for a given command. The match keys on the
+# form as subscribed - a producer created by the @ form is never an
+# id's run, even where its name equals its command, so a colon-form
+# replacement can never reach an @ run, including through the
+# longhand spelling (which parses as the colon form with the name
+# equal to the command, a different id from any @ run). A run that
+# is already terminating is not the id's run: it is on its way out
+# under its own path.
+# Input: serving state and a parsed colon-form cmd subscription.
+# Output: the standing producer record, or undef.
+sub _id_run_for {
+    my ( $state, $parsed ) = @_;
+    for my $candidate ( values %{ $state->{producers} } ) {
+        next if $candidate->{kind} ne 'cmd' || $candidate->{internal_status};
+        next if ( $candidate->{form} // '' ) ne 'colon';
+        next if $candidate->{terminating_at};
+        next if $candidate->{name} ne $parsed->{name};
+        next if $candidate->{command} ne $parsed->{command};
+        return $candidate;
+    }
+    return undef;
+}
+
+# _replace_id_run($state, $old, $new)
+# The replacement itself (issue 317): every subscriber of the id is
+# moved to the new run - their held subscription is rewritten to
+# the new run's identity, so it resolves to the id's current run
+# for input and unsubscribe alike, and their connections are never
+# closed, errored or detached - and the old run is terminated at
+# once through the standard termination path (TERM to the process
+# group now, the reaper's KILL escalation and record freeing as
+# they fall due), never at the idle grace. The new run is already
+# created and registered when this runs, so a creation failure
+# leaves the old run standing untouched.
+# Input: serving state, the old and new producer records.
+# Output: nothing.
+sub _replace_id_run {
+    my ( $state, $old, $new ) = @_;
+    for my $client ( values %{ $old->{subscribers} } ) {
+        delete $client->{subs}{ $old->{identity} };
+        $client->{subs}{ $new->{identity} } = 1;
+        delete $client->{ended_subs}{ $new->{identity} };
+        $new->{subscribers}{ $client->{fd} } = $client;
+    }
+    $old->{subscribers} = {};
+    _terminate_command($old);
+    $old->{terminating_at} = time();
+    if ( !$old->{pid} && !$old->{escape_warned} ) {
+        _close_producer_files($old);
+        delete $state->{producers}{ $old->{identity} };
+        $state->{dirty} = 1;
+    }
+    return;
 }
 
 # ---------------------------------------------------------------------
@@ -1462,6 +1528,25 @@ sub _route_subscription {
             # ever started for it while the connection stayed open.
             my ($parsed) = _parse_subscription($target);
             $identity = $parsed->{identity} if $parsed;
+            if ( !$client->{subs}{$identity}
+                && $parsed
+                && $parsed->{kind} eq 'cmd'
+                && ( $parsed->{form} // '' ) eq 'colon' )
+            {
+                # Issue 317: the verb may name the id in an earlier
+                # spelling (the arguments a replacement moved this
+                # connection away from); the held subscription is
+                # the id, so resolve to the id's current run this
+                # connection holds.
+                for my $held ( keys %{ $client->{subs} } ) {
+                    my $held_producer = $state->{producers}{$held} or next;
+                    next if ( $held_producer->{form} // '' ) ne 'colon';
+                    next if $held_producer->{name} ne $parsed->{name};
+                    next if $held_producer->{command} ne $parsed->{command};
+                    $identity = $held;
+                    last;
+                }
+            }
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -1531,6 +1616,29 @@ sub _route_subscription {
     }
     my $identity = $parsed->{identity};
     my $producer = $state->{producers}{$identity};
+    my $replaced;
+    if ( !$producer
+        && $parsed->{kind} eq 'cmd'
+        && ( $parsed->{form} // '' ) eq 'colon'
+        && $parsed->{command} ne 'd2.ws.status' )
+    {
+        # Issue 317: the name segment is the id, so a colon-form
+        # subscription addresses the id's standing run, not only the
+        # exact identity it spells. A run whose arguments match
+        # joins under its own identity; a run whose arguments
+        # differ is replaced once the new run exists (below), so a
+        # failed creation leaves it standing.
+        my $standing = _id_run_for( $state, $parsed );
+        if ($standing) {
+            if ( ( $standing->{args} // '' ) eq ( $parsed->{args} // '' ) ) {
+                $producer = $standing;
+                $identity = $standing->{identity};
+            }
+            else {
+                $replaced = $standing;
+            }
+        }
+    }
     if ( !$producer ) {
         if ( $parsed->{kind} eq 'collector' ) {
             my $job = eval { $collectors->read_job( $parsed->{name} ) };
@@ -1560,6 +1668,10 @@ sub _route_subscription {
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
+        if ($replaced) {
+            _replace_id_run( $state, $replaced, $producer );
+            $replaced = undef;
+        }
         # Publish the new producer at once, not only at the end of
         # the pass: a subscription whose routing does real work
         # (the all-collectors snapshot build) would otherwise keep
@@ -2105,6 +2217,7 @@ sub _new_command_producer {
     return (
         {
             kind          => 'cmd',
+            form          => $parsed->{form},
             name          => $parsed->{name},
             command       => $parsed->{command},
             args          => $parsed->{args},
