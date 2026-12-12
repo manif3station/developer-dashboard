@@ -144,34 +144,40 @@ my $prompt = Developer::Dashboard::Prompt->new(
 );
 my $cwd = File::Spec->catdir( $home, 'work' );
 
+# The matchers below assert the composed fragment - the ok status
+# glyph plus the collector's icon - never a single letter: the
+# rendered line carries the fixture home's random path, and a lone
+# capital could collide with it and let a cell pass or fail on the
+# path instead of the prompt.
+
 # The Perl renderer under every platform value the surfaces and
 # callers use. Only 'macos' may hide the opted-in collector.
 for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
     my $label = defined $platform ? $platform : 'no platform';
     my $out = $prompt->render( cwd => $cwd, platform => $platform );
-    like( $out, qr/M/, "perl prompt ($label): the macmenu collector renders" );
-    like( $out, qr/P/, "perl prompt ($label): the plain collector renders" );
-    unlike( $out, qr/S/, "perl prompt ($label): the stopped collector stays off the line" );
+    like( $out, qr/✅M/, "perl prompt ($label): the macmenu collector renders" );
+    like( $out, qr/✅P/, "perl prompt ($label): the plain collector renders" );
+    unlike( $out, qr/✅S/, "perl prompt ($label): the stopped collector stays off the line" );
 }
 {
     my $out = $prompt->render( cwd => $cwd, platform => 'macos' );
-    unlike( $out, qr/M/, 'perl prompt (macos): the macmenu collector leaves the line' );
-    like( $out, qr/P/, 'perl prompt (macos): the plain collector still renders' );
-    unlike( $out, qr/S/, 'perl prompt (macos): the stopped collector stays off the line' );
+    unlike( $out, qr/✅M/, 'perl prompt (macos): the macmenu collector leaves the line' );
+    like( $out, qr/✅P/, 'perl prompt (macos): the plain collector still renders' );
+    unlike( $out, qr/✅S/, 'perl prompt (macos): the stopped collector stays off the line' );
 }
 
 # The C engine through the staged helper, the production supply on
 # this leg: its own platform answer, no caller-supplied value.
 {
     my $out = _run_ps1( $home, '--mode', 'compact' );
-    like( $out, qr/M/, 'C ps1 (compact): the macmenu collector renders' );
-    like( $out, qr/P/, 'C ps1 (compact): the plain collector renders' );
-    unlike( $out, qr/S/, 'C ps1 (compact): the stopped collector stays off the line' );
+    like( $out, qr/✅M/, 'C ps1 (compact): the macmenu collector renders' );
+    like( $out, qr/✅P/, 'C ps1 (compact): the plain collector renders' );
+    unlike( $out, qr/✅S/, 'C ps1 (compact): the stopped collector stays off the line' );
 }
 {
     my $out = _run_ps1( $home, '--mode', 'tmux-status-top', '--width', '200' );
-    like( $out, qr/M/, 'C ps1 (tmux status): the macmenu collector renders' );
-    like( $out, qr/P/, 'C ps1 (tmux status): the plain collector renders' );
+    like( $out, qr/✅M/, 'C ps1 (tmux status): the macmenu collector renders' );
+    like( $out, qr/✅P/, 'C ps1 (tmux status): the plain collector renders' );
 }
 
 # The macOS shape at the menu seam: on macOS the moved collector is
