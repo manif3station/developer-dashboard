@@ -419,37 +419,60 @@ t/1107-editor-workspace-restyle.t - the Editor Workspace restyled to the chosen 
 
 =head1 PURPOSE
 
-Pins the visual design of issue 309: the built Editor Workspace
-page restyled to the chosen Proposal 1 mock. The palette pairings,
-the layout widths and fold breakpoint, the selected-state
-highlight, the state chips, the introduction card and the header
-bar, asserted at the level of the design's own values on the real
-served page.
+Pins issue 309: the Editor Workspace page built by issue 303 is
+restyled to the chosen Proposal 1 mock - the dark rail and header
+bar, the state chips, the introduction card, the compact block
+cards and the guidance panel's presentation - as a presentation
+change only, with the workspace's behaviour untouched.
 
-=head1 DESCRIPTION
+=head1 WHY IT EXISTS
 
-Drives the real editor through the web surface on fixture homes -
-a fresh home for the blank editor and a saved page for the same
-editor in use - and asserts on the served document's inline
-styling and markup. The behaviour of the workspace is pinned by
-t/1106, which must pass unchanged beside this file.
+Issue 303 delivered the workspace's structure in the editor's
+plain styling, and Michael's comparison of the built page against
+the mock ruled it totally different: the mock's visual design had
+never been a requirement of the build. This file pins that design
+in a checkable shape - the mock's palette standing in the page's
+styling in the pairings the design gives them, its layout widths
+and fold breakpoint, and the design's structural pieces standing
+in the markup - so the restyle is held to the design of record
+while the screenshot comparison with Michael gates the look
+itself.
+
+=head1 WHEN TO USE
+
+Run this file when changing the editor page's styling or markup
+presentation in Web/App.pm (the edit view, the blank editor
+response, the workspace rail, centre and guidance panel), or when
+the Proposal 1 design of record changes.
+
+=head1 HOW TO USE
+
+Run it under prove from the repository root:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1107-editor-workspace-restyle.t
+
+The file builds its own fixture home, serves the blank editor at
+the root route, reads the served document's inline stylesheet as
+rules and checks the design's palette pairings and layout values
+against them, checks the header bar, the entries' chip elements
+and the introduction card in the markup and text, then opens a
+saved page in the editor and checks the styling stands there too.
+
+=head1 WHAT USES IT
+
+The release metadata suite (t/15) requires the full POD heads this
+file carries. The workspace's behaviour is pinned by t/1106,
+which must pass unchanged beside this file; the neighbouring
+editor and web suites (t/137, t/101, t/1090) cover the adjacent
+surfaces.
 
 =head1 EXAMPLES
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1107-editor-workspace-restyle.t
-
-=head1 FUNCTIONS
-
-The helpers are private to this file: _rules and _rule_pairs read
-the stylesheet's pairings, and _rail and _chain locate the rail
-and the guidance in the page text.
-
-=head1 AUTHOR
-
-Faye
-
-=head1 LICENSE
-
-Internal test file for the Developer Dashboard project.
+Example: on the blank page the rail stands on the mock's dark
+ground with each entry's state word inside its chip element, the
+missing sections' cards are dashed in the accent on the pale
+ground, the selected entry is highlighted in the accent, and the
+introduction card at the head of the centre states that the page
+holds TITLE and an empty STASH and nothing else yet.
 
 =cut
