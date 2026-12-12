@@ -1,0 +1,530 @@
+{
+  "ticket": 349,
+  "design": "Proposal 1 - Editor Workspace",
+  "design_source": {
+    "file": "proposal-1-editor-workspace.html",
+    "published_branch": "design/issue303-editor-workspace",
+    "published_commit": "7326657d6e9beaab56c82eeee0cc2bd76c4f9afa",
+    "published_path": "design/issue303/proposal-1-editor-workspace.html"
+  },
+  "page": {
+    "body": {
+      "margin": "0",
+      "font_family": "Arial, Helvetica, sans-serif",
+      "background": "#eef1f4",
+      "color": "#1c2733"
+    },
+    "region_order": [
+      "top_bar",
+      "left_rail",
+      "centre_column",
+      "right_guidance_panel",
+      "note_strip"
+    ],
+    "layout_note": "top_bar sits above the three-column layout; left_rail, centre_column and right_guidance_panel are its columns 1, 2 and 3; note_strip sits below the layout."
+  },
+  "regions": {
+    "top_bar": {
+      "name": "top_bar",
+      "role": "Page header bar - product name, page state, and the save and preview actions",
+      "mock_selector": ".topbar",
+      "identification": "The full-width bar above the three-column layout, identified by role (page header with actions), not by class name",
+      "placement": {
+        "position": "Above the layout, full width",
+        "order_on_page": 1,
+        "display": "flex",
+        "justify_content": "space-between",
+        "align_items": "center"
+      },
+      "box": {
+        "background": "#16212e",
+        "color": "#fff",
+        "padding": "14px 20px"
+      },
+      "elements": [
+        {
+          "order": 1,
+          "element": "strong",
+          "text": "Developer Dashboard",
+          "font_size": "17px"
+        },
+        {
+          "order": 2,
+          "element": "span",
+          "text": "- New page",
+          "font_size": "13px",
+          "color": "#b9c7d6"
+        },
+        {
+          "order": 3,
+          "element": "button.secondary",
+          "text": "Preview",
+          "background": "#31465c"
+        },
+        {
+          "order": 4,
+          "element": "button",
+          "text": "Save page",
+          "background": "#2273c2"
+        }
+      ],
+      "button_style": {
+        "color": "#fff",
+        "border": "0",
+        "padding": "8px 14px",
+        "margin_left": "8px",
+        "border_radius": "4px",
+        "font_size": "13px"
+      },
+      "counts": {
+        "buttons": 2,
+        "button_texts_in_order": [
+          "Preview",
+          "Save page"
+        ]
+      }
+    },
+    "left_rail": {
+      "name": "left_rail",
+      "role": "Section navigation rail - lists every section of the page in emit order",
+      "mock_selector": "nav.rail",
+      "identification": "The leftmost region of the three-column layout, identified by role (section list), not by class name",
+      "placement": {
+        "column": 1,
+        "order_among_siblings": 1,
+        "parent": {
+          "display": "grid",
+          "grid_template_columns": [
+            "240px",
+            "1fr",
+            "270px"
+          ],
+          "min_height": "640px",
+          "mock_selector": ".layout"
+        },
+        "position": "leftmost",
+        "responsive": {
+          "effect": "layout grid_template_columns becomes 1fr (single column, rail stacks)",
+          "media_query": "max-width: 900px"
+        }
+      },
+      "box": {
+        "background": "#1f2f42",
+        "box_sizing": "border-box",
+        "color": "#d7e1ec",
+        "padding": "16px 12px"
+      },
+      "heading": {
+        "color": "#8fa6bd",
+        "element": "h2",
+        "font_size": "12px",
+        "letter_spacing": "1px",
+        "margin": "4px 8px 10px",
+        "text": "Page sections - in page order",
+        "text_transform": "uppercase"
+      },
+      "intro_paragraph": {
+        "color": "#a9bccd",
+        "element": "p",
+        "font_size": "12px",
+        "line_height": "1.5",
+        "margin": "0 8px 12px",
+        "text": "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked."
+      },
+      "entry_style": {
+        "border_radius": "4px",
+        "color": "#d7e1ec",
+        "display": "block",
+        "element": "a",
+        "font_family": "Consolas, monospace",
+        "font_size": "14px",
+        "margin_bottom": "3px",
+        "padding": "8px 10px",
+        "text_decoration": "none"
+      },
+      "entry_description_style": {
+        "color": "#a9bccd",
+        "display": "block",
+        "element": "small",
+        "font_family": "Arial, Helvetica, sans-serif",
+        "font_size": "12px",
+        "margin_top": "2px"
+      },
+      "entry_tag_style": {
+        "background": "#31465c",
+        "border_radius": "3px",
+        "element": "span.tag",
+        "float": "right",
+        "font_family": "Arial, Helvetica, sans-serif",
+        "font_size": "11px",
+        "padding": "2px 6px"
+      },
+      "active_entry_style": {
+        "applies_to": "TITLE",
+        "background": "#2273c2",
+        "color": "#fff",
+        "description_color": "#dbeafe"
+      },
+      "hidden_section_entry": {
+        "applies_to": "HEAD",
+        "mock_class": "hidden-section",
+        "tag_background": "#c0392b",
+        "tag_color": "#fff"
+      },
+      "entries": [
+        {
+          "description": "Already on this page: Developer Dashboard",
+          "name": "TITLE",
+          "order": 1,
+          "state": "active",
+          "tag": "Present"
+        },
+        {
+          "description": "Not on this page yet",
+          "name": "ICON",
+          "order": 2,
+          "state": "normal",
+          "tag": "Optional"
+        },
+        {
+          "description": "Browser and search settings - add it here, Tab never creates it",
+          "name": "HEAD",
+          "order": 3,
+          "state": "hidden-section",
+          "tag": "Hidden today"
+        },
+        {
+          "description": "Not on this page yet",
+          "name": "BOOKMARK",
+          "order": 4,
+          "state": "normal",
+          "tag": "Optional"
+        },
+        {
+          "description": "Not on this page yet",
+          "name": "NOTE",
+          "order": 5,
+          "state": "normal",
+          "tag": "Optional"
+        },
+        {
+          "description": "Already on this page, empty",
+          "name": "STASH",
+          "order": 6,
+          "state": "normal",
+          "tag": "Present"
+        },
+        {
+          "description": "Not on this page yet - the visible page content",
+          "name": "HTML",
+          "order": 7,
+          "state": "normal",
+          "tag": "Needed"
+        },
+        {
+          "description": "First code block, then CODE2, CODE3, CODE4 upward",
+          "name": "CODE1",
+          "order": 8,
+          "state": "normal",
+          "tag": "Optional"
+        }
+      ]
+    },
+    "centre_column": {
+      "name": "centre_column",
+      "role": "The page blocks themselves - the introduction card, then the present and addable blocks in order",
+      "mock_selector": ".main",
+      "identification": "The middle region of the three-column layout, identified by role (the block editor column), not by class name",
+      "placement": {
+        "parent": ".layout grid",
+        "column": 2,
+        "width": "1fr (the flexible middle column of 240px, 1fr, 270px)"
+      },
+      "box": {
+        "padding": "20px",
+        "background": "#f7f9fb"
+      },
+      "introduction_card": {
+        "mock_selector": ".welcome",
+        "box": {
+          "background": "#fff",
+          "border": "1px solid #d5dde5",
+          "border_left": "4px solid #2273c2",
+          "padding": "14px 16px",
+          "margin_bottom": "16px"
+        },
+        "heading": {
+          "element": "h1",
+          "text": "Start your first page - here is what you actually have",
+          "font_size": "19px",
+          "margin": "0 0 6px"
+        },
+        "paragraph": {
+          "element": "p",
+          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.",
+          "font_size": "14px",
+          "line_height": "1.55",
+          "color": "#435468",
+          "margin": "0"
+        }
+      },
+      "block_style": {
+        "background": "#fff",
+        "border": "1px solid #d5dde5",
+        "margin_bottom": "12px"
+      },
+      "missing_block_style": {
+        "border": "1px dashed #2273c2",
+        "background": "#f4f9ff",
+        "block_head_background": "#e3eefb"
+      },
+      "block_head_style": {
+        "display": "flex",
+        "justify_content": "space-between",
+        "padding": "10px 14px",
+        "background": "#edf2f7",
+        "border_bottom": "1px solid #d5dde5",
+        "font_size": "13px",
+        "name_font_family": "Consolas, monospace",
+        "state_color": "#5a6d82"
+      },
+      "block_field_style": {
+        "width": "100%",
+        "border": "0",
+        "padding": "12px 14px",
+        "font_family": "Consolas, monospace",
+        "font_size": "13px",
+        "color": "#66788d",
+        "background": "transparent",
+        "line_height": "1.55"
+      },
+      "title_field_style_exception": {
+        "font_family": "Arial, Helvetica, sans-serif",
+        "font_size": "15px",
+        "color": "#1c2733"
+      },
+      "blocks": [
+        {
+          "order": 1,
+          "name": "TITLE",
+          "state": "present",
+          "head_state_text": "Present - first line labels the block",
+          "field": {
+            "element": "input",
+            "value": "Developer Dashboard"
+          }
+        },
+        {
+          "order": 2,
+          "name": "HEAD",
+          "state": "missing",
+          "head_state_text": "Missing - never seeded by Tab, add it from the list",
+          "field": {
+            "element": "placeholder",
+            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
+          }
+        },
+        {
+          "order": 3,
+          "name": "STASH",
+          "state": "present",
+          "head_state_text": "Present - empty",
+          "field": {
+            "element": "textarea",
+            "rows": 2,
+            "placeholder": "This block is already here and empty."
+          }
+        },
+        {
+          "order": 4,
+          "name": "HTML",
+          "state": "missing",
+          "head_state_text": "Missing - needed for a first page",
+          "field": {
+            "element": "placeholder",
+            "text": "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
+          }
+        },
+        {
+          "order": 5,
+          "name": "CODE1",
+          "state": "missing",
+          "head_state_text": "Missing - optional, then CODE2 upward",
+          "field": {
+            "element": "placeholder",
+            "text": "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right."
+          }
+        }
+      ],
+      "counts": {
+        "blocks": 5,
+        "present_blocks": [
+          "TITLE",
+          "STASH"
+        ],
+        "missing_blocks": [
+          "HEAD",
+          "HTML",
+          "CODE1"
+        ]
+      }
+    },
+    "right_guidance_panel": {
+      "name": "right_guidance_panel",
+      "role": "Guidance panel - the starting-point summary, the HEAD warning, the Tab sequence, and the self-contained note",
+      "mock_selector": ".side (aside)",
+      "identification": "The rightmost region of the three-column layout, identified by role (guidance), not by class name",
+      "placement": {
+        "parent": ".layout grid",
+        "column": 3,
+        "width": "270px (the third grid column)"
+      },
+      "box": {
+        "background": "#fff",
+        "border_left": "1px solid #d5dde5",
+        "padding": "18px 16px"
+      },
+      "text_style": {
+        "paragraph_and_list_item": {
+          "font_size": "13px",
+          "line_height": "1.55",
+          "color": "#435468"
+        },
+        "h2": {
+          "font_size": "15px",
+          "margin": "0 0 10px"
+        },
+        "h3": {
+          "font_size": "13px",
+          "margin": "16px 0 6px"
+        },
+        "list": {
+          "padding_left": "18px",
+          "margin": "6px 0"
+        }
+      },
+      "elements": [
+        {
+          "order": 1,
+          "element": "h2",
+          "text": "Getting started"
+        },
+        {
+          "order": 2,
+          "element": "div.check",
+          "style": {
+            "background": "#eef6ee",
+            "border": "1px solid #bcd8bc",
+            "padding": "10px 12px",
+            "font_size": "13px",
+            "line_height": "1.5",
+            "margin_bottom": "12px"
+          },
+          "text": "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
+        },
+        {
+          "order": 3,
+          "element": "div.alert",
+          "style": {
+            "background": "#fdf0ef",
+            "border": "1px solid #e0b4b0",
+            "padding": "10px 12px",
+            "font_size": "13px",
+            "line_height": "1.5"
+          },
+          "text": "HEAD is hidden today. The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it."
+        },
+        {
+          "order": 4,
+          "element": "h3",
+          "text": "How Tab works"
+        },
+        {
+          "order": 5,
+          "element": "p",
+          "text": "Tab seeds the next block in this sequence:"
+        },
+        {
+          "order": 6,
+          "element": "ol",
+          "items": [
+            "TITLE",
+            "BOOKMARK",
+            "NOTE",
+            "STASH",
+            "HTML",
+            "CODE1",
+            "CODE2"
+          ]
+        },
+        {
+          "order": 7,
+          "element": "p",
+          "text": "That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder."
+        },
+        {
+          "order": 8,
+          "element": "h3",
+          "text": "Self-contained"
+        },
+        {
+          "order": 9,
+          "element": "p",
+          "text": "All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on."
+        }
+      ]
+    },
+    "note_strip": {
+      "name": "note_strip",
+      "role": "The design note strip under the layout - what the design changes, what it keeps, and its cost or risk",
+      "mock_selector": "section.note",
+      "identification": "The full-width strip below the three-column layout, identified by role (the design note), not by class name",
+      "placement": {
+        "position": "Below the layout, full width",
+        "order_on_page": "after the layout"
+      },
+      "box": {
+        "background": "#fffbe8",
+        "border_top": "3px solid #c9a227",
+        "padding": "16px 20px",
+        "font_size": "14px",
+        "line_height": "1.6"
+      },
+      "heading": {
+        "element": "h2",
+        "text": "Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)",
+        "font_size": "15px",
+        "margin": "0 0 6px"
+      },
+      "paragraphs": [
+        {
+          "label": "What it changes:",
+          "text": "Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it."
+        },
+        {
+          "label": "What it keeps:",
+          "text": "Block editing, blocks labelled from the first line directive, the full section model, and a single save action."
+        },
+        {
+          "label": "Cost or risk:",
+          "text": "The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail."
+        }
+      ],
+      "counts": {
+        "paragraphs": 3,
+        "paragraph_labels_in_order": [
+          "What it changes:",
+          "What it keeps:",
+          "Cost or risk:"
+        ]
+      }
+    }
+  },
+  "check_notes": {
+    "colours": "Exact hex values as listed; they are the design values, not approximations.",
+    "counts": "Exactly one heading, exactly one intro paragraph, exactly eight entries.",
+    "entry_order": "Exact. The eight entries appear in the order listed, which is the page emit order, with CODE1 standing for the upward code sequence.",
+    "entry_text": "Names and tag texts are exact. Description texts are as written in the mock.",
+    "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins."
+  }
+}
