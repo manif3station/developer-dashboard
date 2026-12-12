@@ -127,6 +127,12 @@ rail stands permanently on the left, the page's blocks stand
 in the centre, and a guidance panel explains how block
 editing works.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-workspace.png" alt="The Editor Workspace on a first run: the section rail on the left lists TITLE present, ICON, HEAD, BOOKMARK and NOTE missing, STASH present and empty, HTML and CODE1 missing, each with its one-line purpose, and an Add HEAD button under HEAD; the centre shows the TITLE block with its value and the empty STASH block, then the HEAD, HTML and CODE1 sections offered as addable in place; the guidance panel on the right states how block editing works, with the Tab seeding sequence and that Tab never creates a HEAD block." /></p>
+
+=end html
+
 The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
 then CODE1 and upward - each with a one-line statement of
