@@ -28,7 +28,11 @@ use Developer::Dashboard::GoRoutine ();
 # measured by allocated blocks, the space a filesystem actually
 # loses, and judged as standing space across a window rather than
 # at a single instant (see pin 4). The normal exit path is pinned as a guard: it already
-# cleans up today, and nothing any test asserts may change.
+# cleans up today, and nothing any test asserts may change. Three
+# further cells pin the steward hardenings from Q's review of the
+# first delivery: a corrupt registry entry must not break
+# registration, a directory at a long path must still register,
+# and a failed steward spawn must be retried.
 
 plan skip_all => 'these pins stage POSIX process deaths'
   if $^O eq 'MSWin32';
@@ -121,6 +125,38 @@ sub _reap {
     _wait_until( 10, sub { !_alive($pid) } );
     eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
     return;
+}
+
+# Spawns a child that drives Local::TempSteward directly, in an
+# isolated TMPDIR of its own, for the hardening cells below. The
+# child writes name=value results to its rendezvous file.
+sub _spawn_steward_child {
+    my ( $name, $stage, $code ) = @_;
+    my $rdv    = File::Spec->catfile( $SCRATCH, "$name.rdv" );
+    my $stdout = File::Spec->catfile( $SCRATCH, "$name.out" );
+    my $stderr = File::Spec->catfile( $SCRATCH, "$name.err" );
+    my $pid    = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+          "-I$Bin/../blib/arch", '-MLocal::TempSteward', '-e', $code ],
+        {   cwd    => $Bin,
+            env    => { %ENV, TMPDIR => $stage, STAGE => $stage, RDV => $rdv },
+            stdout => $stdout,
+            stderr => $stderr,
+        } );
+    push @child_pids, $pid;
+    return ( $pid, $rdv );
+}
+
+sub _child_results {
+    my ( $rdv, $seconds ) = @_;
+    my %results;
+    _wait_until( $seconds, sub {
+        my $text = _slurp($rdv);
+        return 0 if !defined $text || $text !~ /=/;
+        %results = $text =~ /^(\w+)=(.*)$/gm;
+        return 1;
+    } );
+    return \%results;
 }
 
 # Guard: a run that exits normally leaves no directory behind.
@@ -288,7 +324,14 @@ sub _reap {
     $attempted = $1 if defined $final && $final =~ /^(\d+)$/;
     ok( $attempted >= 64,
         'flood: the flooding child attempted at least 64 MB of log' );
-    ok( defined $low && $low < 8 * 1024 * 1024
+    # The judged assertion is gated on the premise (Q claim 6,
+    # PR 336): when the flood never staged - an environment too
+    # slow to raise the counter - the log sits at zero bytes and
+    # the window's low point would satisfy the bounds vacuously,
+    # reporting a pass that means nothing. Gated, the cell can
+    # only pass when the flood staged AND the bound held.
+    ok( $attempted >= 64
+          && defined $low && $low < 8 * 1024 * 1024
           && $low < ( $attempted * 1024 * 1024 ) / 4,
         'flood: across the window the standing allocated space falls near zero - bounded, not one-for-one' );
     kill 'KILL', $pid;
@@ -313,6 +356,101 @@ sub _reap {
     kill 'KILL', $pid2;
     _reap($pid2);
     push @leaked_dirs, $home2 if $home2 && -d $home2;
+}
+
+# The steward hardenings (Q's review of PR 336, adjudicated):
+# a corrupt registry entry, a long-path directory, and a failed
+# steward spawn each get a cell, driven in an isolated registry
+# so the staging never touches the machine's real one.
+
+# Pin 5: a corrupt entry does not break registration, and a dead
+# owner's directory is still swept in the same pass.
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c5-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $root = Local::TempSteward::registry_root();',
+        'make_path($root);',
+        'my $dead = "$ENV{STAGE}/dead-dir"; make_path($dead);',
+        'my $abc  = "$ENV{STAGE}/abc-dir";  make_path($abc);',
+        'open my $f1, ">", "$root/e-hand1" or die $!;',
+        'print {$f1} "path=$dead\npid=999999\nstarttime=12345\n"; close $f1;',
+        'open my $f2, ">", "$root/e-hand2" or die $!;',
+        'print {$f2} "path=$abc\npid=abc\nstarttime=12345\n"; close $f2;',
+        'my $mine = "$ENV{STAGE}/mine"; make_path($mine);',
+        'my $survived = eval { Local::TempSteward::register($mine); 1 } ? 1 : 0;',
+        'my $registered = 0;',
+        'for my $f ( glob("$root/e-*") ) {',
+        '    my $e = Local::TempSteward::_read_entry($f);',
+        '    $registered = 1 if $e && $e->{path} eq $mine;',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "survived=$survived\n";',
+        'print {$rf} "dead_gone=", ( -d $dead ? 0 : 1 ), "\n";',
+        'print {$rf} "registered=$registered\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'corrupt', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{survived}, 'corrupt entry: registration survives a corrupt entry in the registry' );
+    ok( $r->{dead_gone}, 'corrupt entry: a dead owner directory is still swept in the same pass' );
+    ok( $r->{registered}, 'corrupt entry: the registering process own directory is recorded' );
+}
+
+# Pin 6: a directory at a long path registers (its entry filename
+# is a digest of the path, not the path itself).
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c6-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $deep = $ENV{STAGE};',
+        '$deep = File::Spec->catdir( $deep, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ) for 1 .. 9;',
+        'make_path($deep);',
+        'Local::TempSteward::register($deep);',
+        'my $root = Local::TempSteward::registry_root();',
+        'my $found = 0;',
+        'for my $f ( glob("$root/e-*") ) {',
+        '    my $e = Local::TempSteward::_read_entry($f);',
+        '    $found = 1 if $e && $e->{path} eq $deep;',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "pathlen=", length($deep), "\n";',
+        'print {$rf} "found=$found\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'longpath', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{pathlen} && $r->{pathlen} > 240,
+        'long path: the staged path is long enough that a path-derived entry name would exceed the filesystem limit (premise)' );
+    ok( $r->{found}, 'long path: the directory at the long path is registered' );
+}
+
+# Pin 7: a failed steward spawn is retried at the next
+# registration, not marked as started for the process's lifetime.
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c7-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'my $orig = \&Developer::Dashboard::GoRoutine::spawn;',
+        'my $attempts = 0;',
+        'no warnings "redefine";',
+        '*Developer::Dashboard::GoRoutine::spawn = sub { $attempts++; return undef if $attempts == 1; return $orig->(@_); };',
+        'my $d1 = "$ENV{STAGE}/one"; make_path($d1);',
+        'my $d2 = "$ENV{STAGE}/two"; make_path($d2);',
+        'Local::TempSteward::register($d1);',
+        'Local::TempSteward::register($d2);',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "attempts=$attempts\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'retry', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{attempts} && $r->{attempts} == 2,
+        'spawn retry: a failed steward spawn is retried at the next registration' );
 }
 
 done_testing;

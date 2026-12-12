@@ -50,9 +50,13 @@ sub registry_root {
 
 sub _entry_file {
     my ($dir) = @_;
-    my $name = $dir;
-    $name =~ s/[^A-Za-z0-9]+/_/g;
-    return File::Spec->catfile( registry_root(), "e-$name-$$" );
+    # The filename carries a digest of the path, not the path
+    # itself: a sanitised long path can exceed the filesystem's
+    # name limit, and registration then failed silently, leaving
+    # that directory unmonitored (Q claim 3, PR 336).
+    require Digest::MD5;
+    return File::Spec->catfile( registry_root(),
+        'e-' . Digest::MD5::md5_hex($dir) . "-$$" );
 }
 
 sub _read_entry {
@@ -64,6 +68,13 @@ sub _read_entry {
         $entry{$1} = $2 if $line =~ /\A(path|pid|starttime)=(.*)\z/;
     }
     close $fh;
+    # Entry validation (Q claim 1, PR 336): a pid or start time
+    # that is not digits is no entry at all. Without this, a
+    # corrupt pid reached kill() in _owner_alive and killed the
+    # registering process itself, breaking every later
+    # registration on that registry.
+    return undef if $entry{pid} !~ /\A\d+\z/;
+    return undef if defined $entry{starttime} && $entry{starttime} !~ /\A\d+\z/;
     return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
 }
 
@@ -90,7 +101,12 @@ sub _starttime {
     return undef if !defined $stat;
     my $idx = rindex( $stat, ')' );
     return undef if $idx < 0;
-    my @fields = split / /, substr( $stat, $idx + 2 );
+    # split ' ' skips leading whitespace, so the field indices do
+    # not depend on exactly one space following the closing
+    # parenthesis (Q claim 2, PR 336 - insurance; the kernel's
+    # format has the one space, and this keeps the reading right
+    # even if that ever changed).
+    my @fields = split ' ', substr( $stat, $idx + 1 );
     return $fields[19];
 }
 
@@ -105,34 +121,54 @@ sub _owner_alive {
 
 sub _holders {
     my ($dir) = @_;
-    my %pids;
+    my %holders;
     return () if !-d '/proc';
     for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
         my $target = readlink $fd;
         next if !defined $target;
         $target =~ s/ \(deleted\)\z//;
         next if $target ne $dir && $target !~ /^\Q$dir\E\//;
-        $pids{$1} = 1 if $fd =~ m{/proc/(\d+)/fd/};
+        # Each holder is captured with its start time, so the
+        # release can revalidate identity before the kill: a pid
+        # recycled since the scan is not the holder that was
+        # scanned (Q claim 8, PR 336).
+        $holders{$1} = _starttime($1) if $fd =~ m{/proc/(\d+)/fd/};
     }
-    delete $pids{$$};
-    return keys %pids;
+    delete $holders{$$};
+    return %holders;
 }
 
 sub _release {
     my ($dir) = @_;
     return if !defined $dir || $dir eq '';
     if ( -d $dir ) {
-        my @holders = _holders($dir);
-        if (@holders) {
-            kill 'TERM', @holders;
+        my %holders = _holders($dir);
+        if (%holders) {
+            kill 'TERM', keys %holders;
             my $deadline = Time::HiRes::time() + 1;
             while ( Time::HiRes::time() < $deadline ) {
-                @holders = grep { kill( 0, $_ ) } @holders;
-                last if !@holders;
+                %holders = map { $_ => $holders{$_} }
+                  grep { kill( 0, $_ ) } keys %holders;
+                last if !%holders;
                 Time::HiRes::sleep(0.05);
             }
-            kill 'KILL', @holders if @holders;
-            Time::HiRes::sleep(0.1) if @holders;
+            # Revalidate before the kill: a survivor whose start
+            # time no longer matches the scan is a recycled pid,
+            # not the holder, and is left alone. Where no start
+            # time could be read at the scan, existence is the
+            # evidence, as on the owner path.
+            my @kill;
+            for my $pid ( keys %holders ) {
+                my $captured = $holders{$pid};
+                if ( !defined $captured ) {
+                    push @kill, $pid;
+                    next;
+                }
+                my $now = _starttime($pid);
+                push @kill, $pid if !defined $now || $now eq $captured;
+            }
+            kill 'KILL', @kill if @kill;
+            Time::HiRes::sleep(0.1) if @kill;
         }
         remove_tree($dir);
         remove_tree($dir) if -d $dir;
@@ -168,7 +204,12 @@ sub register {
     return if !defined $dir || !-d $dir;
     my $root = registry_root();
     if ( !-d $root ) {
-        mkdir $root or return;
+        # A racing process may create the root between the check
+        # and the mkdir; only a root that is still absent after a
+        # failed mkdir is a reason to give up (Q claim 7, PR 336).
+        if ( !mkdir $root ) {
+            return if !-d $root;
+        }
     }
     _sweep();
     my $file = _entry_file($dir);
@@ -186,7 +227,6 @@ sub register {
 sub _ensure_steward {
     return if $ENV{DD_HARNESS_STEWARD_CHILD};
     return if $STEWARD_STARTED_FOR && $STEWARD_STARTED_FOR == $$;
-    $STEWARD_STARTED_FOR = $$;
     my $module_path = $INC{'Local/TempSteward.pm'} or return;
     my $lib_dir     = $module_path;
     $lib_dir =~ s{/Local/TempSteward\.pm\z}{};
@@ -194,18 +234,27 @@ sub _ensure_steward {
     my $err = File::Spec->catfile( registry_root(), "steward-$$.err" );
     require Developer::Dashboard::GoRoutine;
     my $starttime = _starttime($$) // '';
-    Developer::Dashboard::GoRoutine::spawn(
-        [   $^X, "-I$lib_dir", '-MLocal::TempSteward', '-e',
-            'Local::TempSteward::steward_main()' ],
-        {   env => {
-                %ENV,
-                DD_HARNESS_STEWARD_CHILD => 1,
-                STEWARD_OWNER_PID        => $$,
-                STEWARD_OWNER_STARTTIME  => $starttime,
-            },
-            stdout => $err,
-            stderr => $err,
-        } );
+    # The started flag is set only after a successful spawn (Q
+    # claim 5, PR 336): a spawn that fails or throws leaves the
+    # flag unset, so the next registration retries instead of the
+    # process's directories going unmonitored for its lifetime.
+    # The spawn is eval-guarded for the same reason - a failure
+    # here must never break the caller's own work.
+    my $pid = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [   $^X, "-I$lib_dir", '-MLocal::TempSteward', '-e',
+                'Local::TempSteward::steward_main()' ],
+            {   env => {
+                    %ENV,
+                    DD_HARNESS_STEWARD_CHILD => 1,
+                    STEWARD_OWNER_PID        => $$,
+                    STEWARD_OWNER_STARTTIME  => $starttime,
+                },
+                stdout => $err,
+                stderr => $err,
+            } );
+    };
+    $STEWARD_STARTED_FOR = $$ if $pid;
     return;
 }
 
