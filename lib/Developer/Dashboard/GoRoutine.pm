@@ -3143,6 +3143,8 @@ that was never tracked.
 Takes: a process id. Returns: 1 when the registry holds an entry for
 the id, and 0 otherwise, including for invalid ids. Throws: nothing.
 
+On POSIX the registry stays empty, so the answer is always 0 there.
+
 =head2 release_child
 
 Not exported: call it as
@@ -3162,7 +3164,6 @@ The exit status is not collected and cannot be recovered
 afterwards; a caller that needs it waits with C<wait_process>
 instead. On POSIX the registry stays empty, as described under
 L</reap_child>, and the call returns 0.
-On POSIX the registry stays empty, so the answer is always 0 there.
 
 =head2 terminate_process
 
