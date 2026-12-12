@@ -35,6 +35,10 @@ sub run {
     local $ENV{PERL_INLINE_DIRECTORY} = $inline_dir;
     require Inline;
     my $compile_started = time;
+    # Inline registers the bound XSUBs in this package, the package
+    # that calls bind; every call below therefore stays unqualified in
+    # this same package. Calling them as main:: names a package the
+    # bind never touches (issue 314).
     Inline->bind( C => _inline_source() );
     my $compile_seconds = time - $compile_started;
     printf "Inline-C/XS compile_ms=%.3f (excluded from per-call medians)\n", 1000 * $compile_seconds;
@@ -50,9 +54,9 @@ sub run {
     for my $case_index ( 0 .. $#parity_cases ) {
         my $case = $parity_cases[$case_index];
         my $expected = Developer::Dashboard::HtmlEscape::_escape_html_perl($case);
-        my $actual   = main::dd_problem48_escape_html($case);
-        my $chunked  = main::dd_problem48_escape_html_chunked($case);
-        my $lookup   = main::dd_problem48_escape_html_lookup($case);
+        my $actual   = dd_problem48_escape_html($case);
+        my $chunked  = dd_problem48_escape_html_chunked($case);
+        my $lookup   = dd_problem48_escape_html_lookup($case);
         my $production = Developer::Dashboard::HtmlEscape::_escape_html($case);
         my $adaptive = _escape_adaptive_with_backend($case);
         die 'Inline::C output or UTF-8 flag differed from the Perl helper'
@@ -96,14 +100,14 @@ sub run {
                         my $actual = $kind eq 'perl'
                           ? Developer::Dashboard::HtmlEscape::_escape_html_perl($text)
                           : $kind eq 'inline'
-                          ? main::dd_problem48_escape_html($text)
+                          ? dd_problem48_escape_html($text)
                           : $kind eq 'production'
                           ? Developer::Dashboard::HtmlEscape::_escape_html($text)
                           : $kind eq 'adaptive'
                           ? _escape_adaptive_with_backend($text)
                           : $kind eq 'lookup'
-                          ? main::dd_problem48_escape_html_lookup($text)
-                          : main::dd_problem48_escape_html_chunked($text);
+                          ? dd_problem48_escape_html_lookup($text)
+                          : dd_problem48_escape_html_chunked($text);
                         die "Output mismatch in $kind $workload sample at $size characters"
                           if $actual ne $expected
                           || ( utf8::is_utf8($actual) ? 1 : 0 ) != ( utf8::is_utf8($expected) ? 1 : 0 );
@@ -168,18 +172,18 @@ sub _highlight_with_backend {
         no warnings 'redefine';
         local $Developer::Dashboard::HtmlEscape::XS_LOADED = 1;
         local *Developer::Dashboard::HtmlEscape::_xs_escape_html = sub {
-            return main::dd_problem48_escape_html( $_[0] );
+            return dd_problem48_escape_html( $_[0] );
         };
         local *Developer::Dashboard::HtmlEscape::_xs_escape_html_chunked = sub {
-            return main::dd_problem48_escape_html_chunked( $_[0] );
+            return dd_problem48_escape_html_chunked( $_[0] );
         };
         return $app->_highlight_instruction_html($text);
     }
     my %backend = (
         perl    => sub { return Developer::Dashboard::HtmlEscape::_escape_html_perl( $_[0] ) },
-        inline  => sub { return main::dd_problem48_escape_html( $_[0] ) },
-        chunked => sub { return main::dd_problem48_escape_html_chunked( $_[0] ) },
-        lookup  => sub { return main::dd_problem48_escape_html_lookup( $_[0] ) },
+        inline  => sub { return dd_problem48_escape_html( $_[0] ) },
+        chunked => sub { return dd_problem48_escape_html_chunked( $_[0] ) },
+        lookup  => sub { return dd_problem48_escape_html_lookup( $_[0] ) },
     );
     die "Unknown HTML escape benchmark backend '$kind'\n" if !exists $backend{$kind};
     no warnings 'redefine';
@@ -198,10 +202,10 @@ sub _escape_adaptive_with_backend {
     no warnings 'redefine';
     local $Developer::Dashboard::HtmlEscape::XS_LOADED = 1;
     local *Developer::Dashboard::HtmlEscape::_xs_escape_html = sub {
-        return main::dd_problem48_escape_html( $_[0] );
+        return dd_problem48_escape_html( $_[0] );
     };
     local *Developer::Dashboard::HtmlEscape::_xs_escape_html_chunked = sub {
-        return main::dd_problem48_escape_html_chunked( $_[0] );
+        return dd_problem48_escape_html_chunked( $_[0] );
     };
     return Developer::Dashboard::HtmlEscape::_escape_html($text);
 }
