@@ -206,7 +206,7 @@ __END__
 
 =head1 NAME
 
-t/1103-ps1-macmenu-platform.t - a macmenu-true collector leaves the ps1 prompt only where a system menu renders it
+t/1104-ps1-macmenu-platform.t - a macmenu-true collector leaves the ps1 prompt only where a system menu renders it
 
 =head1 PURPOSE
 
@@ -239,7 +239,7 @@ macmenu key into the indicator record.
 
 Run it under prove from the repository root:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1103-ps1-macmenu-platform.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1104-ps1-macmenu-platform.t
 
 The file builds its own fixture home through the product's init,
 syncs three fixture collectors (macmenu-true, plain, and
