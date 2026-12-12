@@ -33,6 +33,7 @@ use warnings;
 # round-trip test skips, naming node, rather than failing.
 
 use Capture::Tiny qw(capture);
+use Config ();
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -92,6 +93,9 @@ my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'I5 setup: the bridge library is served at /js/websocket.js' );
 
 if ($served) {
+  SKIP: {
+    skip 'this perl is built without interpreter threads', 1
+      if !$Config::Config{useithreads};
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
     my $port = Local::WebSocketProbe::free_port();
@@ -111,6 +115,7 @@ if ($served) {
             'I5: D2WS.send round-trips a payload through the library against the real server' );
     }
     $server->stop;
+  }
 }
 else {
     ok( 0, 'I5: D2WS.send round-trips a payload through the library against the real server' );

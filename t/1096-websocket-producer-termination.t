@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use Config ();
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -149,6 +150,8 @@ sub _alive { my ($pid) = @_; return ( $pid && kill( 0, $pid ) ) ? 1 : 0 }
 
 sub _start_server {
     my ($idle) = @_;
+    plan skip_all => 'this perl is built without interpreter threads'
+      if !$Config::Config{useithreads};
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new(

@@ -7,6 +7,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::PP ();
 use Test::More;
+use Config ();
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -114,7 +115,11 @@ is( $lib_status, 200, 'the bridge library serves for the behaviour run (J1 feed)
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
 my $started = $server && eval { $server->start; 1 };
-ok( $started, 'the WebSocket server starts with a 2 second idle window' );
+SKIP: {
+    skip 'this perl is built without interpreter threads', 1
+      if !$Config::Config{useithreads};
+    ok( $started, 'the WebSocket server starts with a 2 second idle window' );
+}
 
 # A helper session for the driver's status phase: the command
 # gate wants the dashboard_session cookie at the handshake, which
