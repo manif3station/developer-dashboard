@@ -316,6 +316,7 @@ sub _row_for {
     _reap($second);
 
     my $third = $spawn_group_leader->();
+    my @refresh_warnings;
     {
         no warnings qw(redefine once);
         local *Developer::Dashboard::GoRoutine::process_table = sub {
@@ -324,13 +325,23 @@ sub _row_for {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         Developer::Dashboard::WebSocket::_terminate_with_escalation(
             { pid => $third, kind => 'cmd', census => {} } );
+
+        my $refresh_exists = Developer::Dashboard::WebSocket->can('_refresh_census');
+        ok( $refresh_exists,
+            'the census refresh entry point stands under its contract name' );
         my $producer = { kind => 'cmd', pid => $third, census => {} };
         my $state = { producers => { p => $producer } };
-        eval { Developer::Dashboard::WebSocket::_refresh_census($state) };
+        if ($refresh_exists) {
+            local $SIG{__WARN__} = sub { push @refresh_warnings, $_[0] };
+            Developer::Dashboard::WebSocket::_refresh_census($state);
+        }
+        ok( $state->{census_at},
+            'the census refresh demonstrably ran over the absent table' );
+        is( scalar( grep { /process table/i } @refresh_warnings ), 0,
+            'the census refresh over the absent table does not warn' );
     }
     my @all = grep { /process table/i } @warnings;
-    is( scalar(@all), 2,
-        'a second termination warns once more, and a census refresh over the absent table does not warn' );
+    is( scalar(@all), 2, 'a second termination warns once more' );
     _reap($third);
 }
 
@@ -360,13 +371,16 @@ __END__
 
 =head1 NAME
 
-t/1117-native-termination-primitives.t - issue 325 Stage 2: the native
-termination primitives, judged through the exercise seam
+t/1117-native-termination-primitives.t - issue 325 Stage 2 native
+termination primitive pins
 
-=head1 WHAT IT DOES
+=head1 PURPOSE
 
-Drives the native process-table primitives the Stage 2 build adds to
-the existing XS, through the seam contract the pin design names:
+Pins issue 325 Stage 2: the process-table read, parse and
+descendants walk move into the existing XS as data primitives, and
+validate-and-signal gains a pidfd form, while every policy stays in
+Perl. The pins judge the primitives through the exercise seam the
+pin design names as the build's contract:
 
   Developer::Dashboard::GoRoutine::process_table()
       returns { rows => [ { pid, ppid, state, start_token } ],
@@ -380,59 +394,75 @@ the existing XS, through the seam contract the pin design names:
   Developer::Dashboard::GoRoutine::process_table_capabilities()
       returns { pidfd => 0|1, token_source => string }
 
-and the Perl termination path's ruled behaviour when the table read
-reports absence. The Perl layer reaches the primitive by its
-fully-qualified name at the point of use, so a test can stand the
-table down with a local redefinition, the shape t/669 uses for its
-stubbed backends.
+The contract also names the Perl census refresh entry point,
+Developer::Dashboard::WebSocket::_refresh_census, which the build
+keeps under that name. The Perl layer reaches the table primitive
+by its fully-qualified name at the point of use, so a test can
+stand the table down with a local redefinition, the shape t/669
+uses for its stubbed backends.
 
-=head1 WHAT IT PROVES
+=head1 WHY IT EXISTS
 
-From the Stage 1 record's census: the native parse holds the
-last-parenthesis anchor against names carrying parentheses, spaces
-and kernel-limit truncation (cases 2 and 3); the walk returns
-exactly the descendant set, excludes its root, survives unreachable
-cycles and follows links from a root with no row of its own (cases
-18 and 20 at the primitive level); a table read across a process's
-exit never dies and simply omits the pid (cases 5 and 10's contract
-half); validate-and-signal signals a live pid under its correct
-token in the platform's reported form, refuses a wrong token
-without signalling, and fails an exited pid cleanly (case 9's
-residual, in the shapes userspace can pin); the macOS token is
-exact (case 13, judged on that leg); and when the table is absent
-during a termination, the path warns once per termination, naming
-the degradation to the group signal, the group signal still lands,
-and a census refresh over the same absence stays silent (case 11's
-ruled warning surface).
+The Stage 1 investigation (Robin's record, accepted on issue 325)
+found the termination machinery's one shipped defect in the
+process-table parse - the parenthesis case, where the product
+parser and the test helper's parser diverged - and the one
+correctness gap Perl cannot close: the revalidate-then-kill pair
+leaves a microscopic pid-recycling window that only a pidfd closes
+atomically. Its twenty-case census is the checklist these pins
+answer to: the parse anchors (cases 2 and 3), the walk's set
+behaviour (cases 18 and 20 at the primitive level), the read's
+contract across a process's exit (cases 5 and 10), the validation
+residual in its pinnable shapes (case 9), the macOS token's
+exactness (case 13), and the process-table-absent degradation,
+which Michael's ruling gives a warning surface rather than silence
+(case 11).
 
-=head1 WHAT USES IT
+=head1 WHEN TO USE
 
-The issue 325 Stage 2 acceptance: these pins, the unchanged
-termination suites (t/1112, t/1110, t/1096, t/1103) and the
-before-and-after census cost comparison recorded on the ticket.
+Run this test after changing the native table, walk or
+validate-and-signal primitives, the seam that exposes them, or the
+Perl termination path's consumption of the table. The macOS token
+cell is judged on the Mac leg and stands in elsewhere; the rest
+runs wherever the suite runs.
 
-=head1 HOW IT WORKS
+=head1 HOW TO USE
+
+Run it with prove from the repository root:
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1117-native-termination-primitives.t
 
 Live cells spawn real short-lived processes (sleepers, a forked
 tree, named copies of the system sleep binary for the parse
 anchors) and judge the primitive's rows and signals against them.
-The walk's set cells run over synthetic rows, because the walk is a
-data primitive over a supplied table. The absence cells redefine
+The walk's set cells run over synthetic rows, because the walk is
+a data primitive over a supplied table. The absence cells redefine
 the primitive locally and drive the product's own termination
 entry point over fabricated producer records whose pids lead their
-own process groups, capturing warnings.
+own process groups, capturing warnings; the refresh cell proves
+the refresh ran, by the timestamp it stamps, before judging its
+silence.
+
+=head1 WHAT USES IT
+
+Nothing in the product reads this file; it is a test. The release
+metadata suite (t/15) requires the full POD heads this file
+carries. The issue 325 Stage 2 acceptance reads these pins beside
+the termination suites that must pass unchanged (t/1112, t/1110,
+t/1096, t/1103) and the before-and-after census cost comparison
+recorded on the ticket.
 
 =head1 EXAMPLES
 
-Run the file alone from the repository root:
-
-  prove -Ilib -Iblib/lib -Iblib/arch t/1117-native-termination-primitives.t
-
-=head1 SEE ALSO
-
-Issue 325 and design/issue325/stage-1-investigation.md for the
-machinery map, the twenty-case census and the costing these pins
-answer to; t/1112 for the termination suites that must pass
-unchanged beside them.
+Example: a copy of the system sleep binary named with a closing
+parenthesis at the kernel's fifteen-byte limit still appears in
+the table under its true parent with a start token, because the
+native parse anchors after the last closing parenthesis. A sleeper
+signalled through validate-and-signal under its own token dies by
+that signal; the same call under another process's token refuses
+and the sleeper stands. With the table primitive stood down to
+report absence, one termination over two producers warns exactly
+once, naming the absence and the group-signal degradation, and
+both producers still die by the group signal.
 
 =cut
