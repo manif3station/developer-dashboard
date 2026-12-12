@@ -150,6 +150,31 @@ sub _collect_all {
     return ( \@lines, \@other );
 }
 
+sub _collect_frames {
+    my ( $sock, $seconds ) = @_;
+    my ( @lines, @events );
+    my $end = time() + $seconds;
+    while ( time() < $end ) {
+        my ( $opcode, $payload ) =
+          Local::WebSocketProbe::ws_recv_frame( $sock, $end - time() );
+        last if !defined $opcode;
+        if ( $opcode == 8 ) { push @events, 'close'; last; }
+        next if $opcode != 1;
+        my $env = eval { $JSON->decode($payload) };
+        if (    $env
+            && ref $env eq 'HASH'
+            && defined $env->{payload}
+            && !ref $env->{payload} )
+        {
+            push @lines, $env->{payload};
+        }
+        else {
+            push @events, $payload;
+        }
+    }
+    return ( \@lines, \@events );
+}
+
 sub _startup_pid {
     my ( $lines, $banner ) = @_;
     for my $line (@$lines) {
@@ -203,13 +228,16 @@ ok( $pid_b && $pid_b != ( $pid_a || 0 )
       && ( grep { /args=\[something\]/ } @b2_open ),
     'replacement: browser 2 opens the new run with the new arguments' );
 
-my @b1_moved = _collect( $b1, 2.5 );
+my ( $moved_lines, $moved_events ) = _collect_frames( $b1, 2.5 );
+my @b1_moved = @$moved_lines;
 ok( ( grep { /^run pid $pid_b / } @b1_moved ),
     'replacement: browser 1 is moved and receives the new run startup line' );
 ok( ( grep { /^tick .* args=\[something\]/ } @b1_moved ),
     'replacement: browser 1 receives the new run ticks after the move' );
 ok( !( grep { /args=\[\]/ } @b1_moved ),
     'replacement: browser 1 receives nothing more from the old run' );
+ok( !@$moved_events,
+    'replacement: across the switch the moved connection shows no close and no error' );
 ok( defined _wait_dead( $pid_a, 5 ),
     'replacement: the old run is terminated at once, not at the grace' );
 
