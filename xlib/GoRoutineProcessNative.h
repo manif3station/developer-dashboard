@@ -175,18 +175,22 @@ typedef struct dd_job_entry {
 
 static dd_job_entry *dd_job_entries = NULL;
 
-static void dd_job_register(UV pid, HANDLE job) {
+/* Registers a job against its leader's pid. Returns 0 on the
+   allocation failure WITHOUT croaking: the caller is mid-spawn,
+   with a suspended child and open handles standing, and a croak
+   here would longjmp past the spawn function's cleanup and leak
+   the lot - the caller runs its terminate-and-close sequence
+   and propagates the error itself (Q's finding on PR 323). */
+static int dd_job_register(UV pid, HANDLE job) {
     dd_job_entry *entry = (dd_job_entry *)malloc(sizeof(dd_job_entry));
-    if (entry == NULL) {
-        CloseHandle(job);
-        croak("out of memory registering a GoRoutine job object");
-    }
+    if (entry == NULL) return 0;
     entry->pid = pid;
     entry->job = job;
     AcquireSRWLockExclusive(&dd_job_lock);
     entry->next = dd_job_entries;
     dd_job_entries = entry;
     ReleaseSRWLockExclusive(&dd_job_lock);
+    return 1;
 }
 
 static int dd_job_terminate(UV pid, DWORD code) {
@@ -680,7 +684,17 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             free(line); free(argv);
             croak("unable to assign GoRoutine child process to its job object (Windows error %lu)", (unsigned long)error);
         }
-        dd_job_register((UV)process.dwProcessId, job);
+        if (!dd_job_register((UV)process.dwProcessId, job)) {
+            CloseHandle(job);
+            TerminateProcess(process.hProcess, 127);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            dd_close_spawn_redirects(child_in, child_out, child_err,
+                stdin_path, stdout_path, stderr_path);
+            if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+            free(line); free(argv);
+            croak("unable to register GoRoutine child process job object");
+        }
         ResumeThread(process.hThread);
     }
     CloseHandle(process.hThread);
