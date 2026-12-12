@@ -100,7 +100,7 @@ sub _spawn_harness_child {
         [ $^X, "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
           "-I$Bin/../blib/arch", '-MLocal::WebSocketProbe', '-e', $code ],
         {   cwd    => $Bin,
-            env    => { RDV => $rdv, %ENV },
+            env    => { %ENV, RDV => $rdv },
             stdout => $stdout,
             stderr => $stderr,
         } );
@@ -579,6 +579,27 @@ sub _child_results {
     ok( $r->{corrupt_gone}, 'pruning: a corrupt entry for a gone directory, aged past the write window, is pruned by a later sweep' );
     ok( $r->{partial_stands}, 'pruning: a freshly written partial entry survives the sweep - a registration still being written is never taken' );
     ok( defined $r->{warn_uninit} && !$r->{warn_uninit}, 'reader: a pid-less entry produces no uninitialized-value warning' );
+}
+
+# Pin 11: the harness child's rendezvous path wins over an
+# ambient RDV in the calling process's environment (Q round 4):
+# the spawn env lists RDV last, so a file run nested under
+# another run that uses the same variable still reads its own
+# children's rendezvous.
+{
+    my $bogus = File::Spec->catfile( $SCRATCH, 'ambient-bogus.rdv' );
+    my ( $pid, $home );
+    {
+        local $ENV{RDV} = $bogus;
+        my $spawned;
+        ( $spawned, my $rdv ) = _spawn_harness_child( 'ambient', 'sleep 300;' );
+        $pid  = $spawned;
+        $home = _child_home( $rdv, 30 );
+    }
+    ok( $home && -d $home, 'ambient RDV: the harness child rendezvous is read from its own path, not the ambient one' );
+    ok( !-f $bogus, 'ambient RDV: the ambient path is never written' );
+    kill 'TERM', $pid if $pid;
+    _reap($pid);
 }
 
 done_testing;
