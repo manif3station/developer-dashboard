@@ -1139,6 +1139,17 @@ static SV *dd_descendants_sv(pTHX_ AV *rows_av, UV root) {
             }
         }
     }
+    /* The three working structures are this function's own:
+       their ownership never transfers, so they are released
+       here, at the one point where every use of them is
+       complete - left standing, they and everything they hold
+       leaked on every call (Q's finding on PR 338, measured at
+       kilobytes per call against the census refresh's
+       once-a-second use). found alone transfers, into the
+       return value. */
+    SvREFCNT_dec((SV *)children);
+    SvREFCNT_dec((SV *)seen);
+    SvREFCNT_dec((SV *)queue);
     return newRV_noinc((SV *)found);
 }
 
