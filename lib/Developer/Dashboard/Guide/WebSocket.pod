@@ -404,6 +404,19 @@ identity is freed. What termination means depends on the kind:
 
 =back
 
+Termination reaches further than the group. While a command
+runs, the server follows its descendants - every process below
+it in its tree, including any that leave its process group, as
+a daemonised child does. At termination the followed set is
+checked again immediately before it is signalled, and it
+receives the same escalation as the group, so a descendant that
+left the group is stopped with the command rather than left
+running. On Linux an orphaned descendant is adopted inside the
+command's own subtree, so losing its parent does not lose it
+from the set. The mechanism has one named limit: a descendant
+that is born and orphaned inside the final interval before
+termination, its parent already gone, can escape the set.
+
 A page that subscribes again afterwards starts a fresh producer
 for the identity.
 
