@@ -235,6 +235,25 @@ sub is_spawn_child {
     return exists $_SPAWN_CHILDREN{$pid} ? 1 : 0;
 }
 
+# release_child($pid)
+# Releases one registry-tracked spawned child's kept handle without
+# waiting for it, so a caller that has already confirmed the child's
+# exit through the native check can close the child out in a path
+# that must never wait: dropping the registry entry drops the last
+# reference to the kept process object, and its destruction closes
+# the handle, which is what lets a terminated child's process object
+# go away on Windows. The exit status is not collected and cannot be
+# recovered afterwards; a caller that needs it waits with
+# wait_process instead. Input: child process id integer.
+# Output: boolean true when a registry entry was released.
+sub release_child {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    return 0 if !exists $_SPAWN_CHILDREN{$pid};
+    delete $_SPAWN_CHILDREN{$pid};
+    return 1;
+}
+
 # reap_any_exited()
 # Reaps every registry-tracked spawned child that has already exited, so a
 # long-lived supervisor can collect direct children on Windows where
@@ -3123,6 +3142,26 @@ that was never tracked.
 
 Takes: a process id. Returns: 1 when the registry holds an entry for
 the id, and 0 otherwise, including for invalid ids. Throws: nothing.
+
+=head2 release_child
+
+Not exported: call it as
+C<Developer::Dashboard::GoRoutine::release_child>. Releases one
+tracked child's kept handle without waiting for it, for a caller
+that has already confirmed the child's exit through the native
+check and is running in a path that must never wait: dropping the
+registry entry drops the last reference to the kept process
+object, and its destruction closes the handle, which is what lets
+a terminated child's process object go away on Windows.
+
+Takes: a process id. Returns: 1 when a registry entry was
+released, and 0 when the id is invalid or not tracked. Throws:
+nothing.
+
+The exit status is not collected and cannot be recovered
+afterwards; a caller that needs it waits with C<wait_process>
+instead. On POSIX the registry stays empty, as described under
+L</reap_child>, and the call returns 0.
 On POSIX the registry stays empty, so the answer is always 0 there.
 
 =head2 terminate_process
