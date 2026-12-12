@@ -45,6 +45,21 @@ use Local::WebSocketProbe;
 # expiry sweep's return the stubborn child still stands, and it
 # dies on the later sweep.
 #
+# Q's re-review added one more surface, pinned in the final
+# scenario: a process whose comm carries a ") " sequence. The
+# process table's comm field is parenthesised free text, so a
+# parser anchoring the field list on the FIRST closing
+# parenthesis reads a paren-named process's fields wrong - its
+# parent pid comes back as garbage, the walk never links it as
+# anyone's child, and its descendants are invisible to the
+# census however long they stand in the tree. The pin's
+# intermediate execs an interpreter linked under a paren name,
+# so the intermediate and the grandchild it forks both carry
+# the sequence in their comm; the intermediate then exits,
+# standing as the command's zombie while the census refresh
+# runs (the same parser's zombie read is inside this pin's
+# path), and the orphaned grandchild must still be reached.
+#
 # These pins hold that mechanism from the outside, on outcomes and
 # timing. What they deliberately do not cover, per the ruling: the
 # final-interval residual (a descendant born and orphaned entirely
@@ -71,6 +86,13 @@ Developer::Dashboard::GoRoutine->import(qw(spawn));
 
 my $PIDFILE = File::Spec->catfile( $home, 'family-pids.txt' );
 $ENV{FAM_PIDFILE} = $PIDFILE;
+
+# Pin 9's paren-named interpreter: a link to this perl under a
+# name carrying a ") " sequence, so a process exec'ing it shows
+# that sequence in its /proc stat comm.
+my $PAREN_LINK = File::Spec->catfile( $home, 'pa) ren' );
+symlink( $^X, $PAREN_LINK ) or die "cannot link the paren perl: $!";
+$ENV{FAM_LINK} = $PAREN_LINK;
 
 my @fixture_pids;
 my @own_pids;
@@ -135,6 +157,25 @@ END {
             '    exit 0;',
             '}',
             'print "famorphan up\\n";',
+            'sleep 300;',
+            '' ),
+        famparen => join( "\n",
+            'my $mid = fork();',
+            'if ( $mid == 0 ) {',
+            '    my $code = join( " ",',
+            '        \'my $g = fork();\',',
+            '        \'if ( $g == 0 ) { POSIX::setsid(); $SIG{TERM} = "IGNORE"; sleep 300; exit 0; }\',',
+            '        \'open my $pf, ">", $ENV{FAM_PIDFILE} . ".grand" or exit 1;\',',
+            '        \'print {$pf} "grand $g\\n";\',',
+            '        \'close $pf;\',',
+            '        \'sleep 2;\',',
+            '        \'exit 0;\' );',
+            '    exec( $ENV{FAM_LINK}, \'-MPOSIX\', \'-e\', $code ) or exit 1;',
+            '}',
+            'open my $pf, \'>\', $ENV{FAM_PIDFILE} or exit 1;',
+            'print {$pf} "command $$\\nmid $mid\\n";',
+            'close $pf;',
+            'print "famparen up\\n";',
             'sleep 300;',
             '' ),
         famplain => join( "\n",
@@ -525,6 +566,54 @@ SKIP: {
     _wait_until( 5, sub { !_alive($child) } );
     ok( !_alive($child),
         'split: a later sweep, once the interval has passed, completes the KILL' );
+}
+
+# --- Pin 9: a paren-carrying comm must not break the census -----
+{
+    my ( $server, $port ) = _start_server();
+    unlink $PIDFILE, "$PIDFILE.grand";
+    my $sock = _subscribe( $port, 'ws:cmd@wsfixture.famparen' );
+    my ( $command, $mid, $grand );
+    _wait_until( 10, sub {
+        if ( open my $fh, '<', $PIDFILE ) {
+            while ( my $line = <$fh> ) {
+                $command = $1 if $line =~ /\Acommand (\d+)\n?\z/;
+                $mid     = $1 if $line =~ /\Amid (\d+)\n?\z/;
+            }
+            close $fh;
+        }
+        if ( open my $gh, '<', "$PIDFILE.grand" ) {
+            while ( my $line = <$gh> ) {
+                $grand = $1 if $line =~ /\Agrand (\d+)\n?\z/;
+            }
+            close $gh;
+        }
+        return $command && $mid && $grand ? 1 : 0;
+    } );
+    push @fixture_pids, grep { $_ } ( $command, $mid, $grand );
+    ok( $command && $mid && $grand, 'paren: the family tree is reported' );
+
+    my $stat = '';
+    if ( open my $sf, '<', "/proc/$mid/stat" ) {
+        $stat = <$sf> // '';
+        close $sf;
+    }
+    ok( $stat =~ /\(pa\) ren\)/,
+        'paren: the intermediate comm carries the ") " sequence' );
+
+    _wait_until( 10, sub { !_alive($mid) } );
+    my $mid_fields = _proc_fields($mid);
+    ok( $mid_fields && $mid_fields->[0] eq 'Z',
+        'paren: the intermediate stands as the command zombie while the census runs' );
+
+    _unsubscribe( $sock, 'ws:cmd@wsfixture.famparen' );
+    _wait_until( 10, sub { !_alive($command) } );
+    ok( !_alive($command), 'paren: the command is terminated' );
+    _wait_until( 12, sub { !_alive($grand) } );
+    ok( !_alive($grand),
+        'paren: the escaped orphaned grandchild is terminated through the census' );
+    close $sock;
+    $server->stop;
 }
 
 done_testing();
