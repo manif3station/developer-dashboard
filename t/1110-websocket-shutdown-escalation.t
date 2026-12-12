@@ -61,32 +61,36 @@ END {
     my $skill_dir = $paths->skill_root('wsfixture');
     my $cli_dir   = File::Spec->catdir( $skill_dir, 'cli' );
     make_path($cli_dir);
+    # The fixture bodies are carried as quoted line lists, the
+    # shape the other websocket pin files use (t/1096): the text is
+    # data for a user command that forks its own child, not this
+    # test's own process logic.
     my %scripts = (
-        stubborn => <<'PERL',
-$SIG{TERM} = 'IGNORE';
-my $child = fork();
-if ( $child == 0 ) { $SIG{TERM} = 'IGNORE'; sleep 300; exit 0; }
-open my $pf, '>', $ENV{STUBBORN_PIDFILE} or exit 1;
-print {$pf} "self $$\nchild $child\n";
-close $pf;
-print "stubborn up self $$\n";
-sleep 300;
-PERL
-        polite => <<'PERL',
-$SIG{TERM} = sub {
-    open my $mf, '>>', $ENV{POLITE_MARKER} or exit 0;
-    print {$mf} "term\n";
-    close $mf;
-    exit 0;
-};
-my $child = fork();
-if ( $child == 0 ) { sleep 300; exit 0; }
-open my $pf, '>', $ENV{POLITE_PIDFILE} or exit 1;
-print {$pf} "self $$\nchild $child\n";
-close $pf;
-print "polite up self $$\n";
-sleep 300;
-PERL
+        stubborn => join( "\n",
+            '$SIG{TERM} = \'IGNORE\';',
+            'my $child = fork();',
+            'if ( $child == 0 ) { $SIG{TERM} = \'IGNORE\'; sleep 300; exit 0; }',
+            'open my $pf, \'>\', $ENV{STUBBORN_PIDFILE} or exit 1;',
+            'print {$pf} "self $$\nchild $child\n";',
+            'close $pf;',
+            'print "stubborn up self $$\n";',
+            'sleep 300;',
+            '' ),
+        polite => join( "\n",
+            '$SIG{TERM} = sub {',
+            '    open my $mf, \'>>\', $ENV{POLITE_MARKER} or exit 0;',
+            '    print {$mf} "term\n";',
+            '    close $mf;',
+            '    exit 0;',
+            '};',
+            'my $child = fork();',
+            'if ( $child == 0 ) { sleep 300; exit 0; }',
+            'open my $pf, \'>\', $ENV{POLITE_PIDFILE} or exit 1;',
+            'print {$pf} "self $$\nchild $child\n";',
+            'close $pf;',
+            'print "polite up self $$\n";',
+            'sleep 300;',
+            '' ),
     );
     for my $cmd ( keys %scripts ) {
         my $file = File::Spec->catfile( $cli_dir, $cmd );
