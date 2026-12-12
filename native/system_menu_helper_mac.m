@@ -256,6 +256,17 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     [window.contentView addSubview:close];
 
     window.delegate = self;
+    // The window is created once and reused for every opening,
+    // held by the controller's strong property - so it must not
+    // release itself on close. A window created in code defaults
+    // to releasedWhenClosed YES: the first close then deallocates
+    // it under the property, nothing touches it until the next
+    // opening takes the reuse path and messages a dead window,
+    // and the helper dies with no window shown (Peter's
+    // spot-drive at 966f4b1d: first opening clean, the second
+    // opening in the session killed the helper, twice). NO keeps
+    // the window alive across closes, hidden and reused.
+    window.releasedWhenClosed = NO;
     self.detailWindow = window;
     self.detailTextView = textView;
     return window;
