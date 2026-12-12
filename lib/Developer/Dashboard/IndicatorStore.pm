@@ -403,8 +403,12 @@ sub _collector_inventory_is_unchanged {
 # Validates the previously listed indicator directories and chosen status files
 # using names and file signatures only, avoiding JSON decoding when an internal
 # caller already has a validated serialized response to reuse. It reuses path
-# strings only for an exact ordered-root and directory-inventory match. A
-# matching, event-free watcher can skip this portable revalidation.
+# strings only for an exact ordered-root and directory-inventory match. This
+# portable revalidation is always the verdict: the watcher is still polled,
+# which drains its event queue and surfaces backend errors, but an event-free
+# poll never stands as evidence of "unchanged" on its own (issue 315), because
+# a backend that delivers events asynchronously can sit silent inside its
+# latency window while a persisted change is already on disk.
 # Input: indicator roots in lookup order and the normalized collector jobs.
 # Optional named skip_watcher boolean forces portable validation while a new
 # watcher snapshot is being established.
@@ -422,9 +426,8 @@ sub _collector_sync_files_unchanged {
             return 0
               if !defined $self->{_indicator_sync_watcher_roots_signature}
               || $self->{_indicator_sync_watcher_roots_signature} ne $root_signature;
-            return 1
-              if defined $self->{_indicator_sync_watcher_signature}
-              && $watcher->unchanged( $self->{_indicator_sync_watcher_signature} );
+            $watcher->unchanged( $self->{_indicator_sync_watcher_signature} )
+              if defined $self->{_indicator_sync_watcher_signature};
             if ( defined $watcher->last_error ) {
                 $self->_disable_indicator_sync_watcher($watcher);
             }

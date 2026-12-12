@@ -79,9 +79,10 @@ my $stable;
 }
 is( $stable->{unchanged}, 1, 'an event-free watch set validates a stable sync' );
 ok( !exists $stable->{indicators}, 'stable metadata-only result omits duplicate inventory data' );
-is( $signature_calls, 0, 'stable watcher fast path skips per-file metadata stats' );
-is( $P48_WATCH_OPENDIR_CALLS, $opendir_before,
-    'stable watcher fast path skips directory enumeration' );
+is( $signature_calls, 8,
+    'a silent watcher no longer skips revalidation: every cached status file is signature-checked (issue 315)' );
+is( $P48_WATCH_OPENDIR_CALLS, $opendir_before + 1,
+    'a silent watcher no longer skips the directory inventory revalidation (issue 315)' );
 
 my $changed_name = 'watch-sync-3';
 $store->set_indicator( $changed_name, status => 'fresh', icon => 'x', priority => 3 );
@@ -341,10 +342,10 @@ SKIP: {
     }
     is( $native_stable->{unchanged}, 1,
         'native event-free watch validates the stable indicator sync' );
-    is( $native_signature_calls, 0,
-        'native stable sync performs no per-file status metadata stats' );
-    is( $P48_WATCH_OPENDIR_CALLS, $native_opendir_before,
-        'native stable sync performs no directory enumeration' );
+    is( $native_signature_calls, 14,
+        'native stable sync revalidates every cached status file even when the watcher is silent (issue 315)' );
+    is( $P48_WATCH_OPENDIR_CALLS, $native_opendir_before + 1,
+        'native stable sync re-runs the directory inventory revalidation (issue 315)' );
 
     my $native_changed_name = 'native-watch-2';
     $native_store->set_indicator( $native_changed_name, status => 'native-fresh', icon => 'x' );
