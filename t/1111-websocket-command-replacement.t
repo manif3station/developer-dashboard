@@ -30,7 +30,12 @@ use Local::WebSocketProbe;
 # name is outside the ruling and keeps the separate-identity
 # behaviour. Last writer wins: a later subscription carrying the
 # older arguments replaces back, with a fresh startup line shown
-# to every subscriber.
+# to every subscriber. Replacement keys on the form as subscribed,
+# never on a bare command match (the issue 319 catch, recorded on
+# this ticket): the @ form keeps its own semantics - side-by-side
+# runs, identical subscriptions joining one run - and no colon-form
+# replacement may reach an @ run, including through the longhand
+# spelling, which is the @ form itself.
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -289,6 +294,80 @@ ok( !( grep { /^run pid $pid_f / } @b9_more ),
 
 $server2->stop;
 
+# ------------------------------------------------------------------
+# Server three: the @ guarantee. Replacement keys on the form as
+# subscribed, never on a bare command match, so it cannot reach an
+# @-form run - including through the longhand spelling, which is
+# the @ form itself. Green today; a wrongly keyed fix fails here.
+# ------------------------------------------------------------------
+my ( $server3, $port3 ) = do {
+    my $home = Local::WebSocketProbe::make_home();
+    local $ENV{HOME} = $home;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+    _write_command( $paths, 'echoargs',  'run' );
+    _write_command( $paths, 'otherargs', 'other-run' );
+    my $port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config,
+        { websocket_port => $port } );
+    my $server = Developer::Dashboard::WebSocket->new(
+        paths        => $paths,
+        idle_seconds => 60,
+    );
+    $server->start;
+    ( $server, $port );
+};
+
+my $AT = 'ws:cmd@wsfixture.echoargs';
+my $a1 = _browser( $port3, $AT );
+my @a1_open = _collect( $a1, 2.5 );
+my $pid_at_a = _startup_pid( \@a1_open, 'run' );
+push @FIXTURE_PIDS, $pid_at_a;
+ok( $pid_at_a, 'at-guarantee: the first @ run opens' );
+my $a2 = _browser( $port3, "$AT?something" );
+my @a2_open = _collect( $a2, 2.5 );
+my $pid_at_b = _startup_pid( \@a2_open, 'run' );
+push @FIXTURE_PIDS, $pid_at_b;
+ok( $pid_at_b && $pid_at_b != ( $pid_at_a || 0 )
+      && ( grep { /args=\[something\]/ } @a2_open ),
+    'at-guarantee: the second @ subscription opens its own run alongside' );
+my @a1_side = _collect( $a1, 1.5 );
+ok( ( grep { /^tick .* args=\[\]/ } @a1_side )
+      && !_startup_pid( \@a1_side, 'run' ),
+    'at-guarantee: the first @ browser keeps its own run, undisturbed' );
+ok( _alive($pid_at_a) && _alive($pid_at_b),
+    'at-guarantee: both @ runs stand alive side by side' );
+
+# The longhand spelling of the @ form, with different arguments:
+# the same side-by-side behaviour, and no reach into the @ runs.
+my $a3 = _browser( $port3,
+    'ws:cmd:wsfixture.echoargs:wsfixture.echoargs?more' );
+my @a3_open = _collect( $a3, 2.5 );
+my $pid_at_c = _startup_pid( \@a3_open, 'run' );
+push @FIXTURE_PIDS, $pid_at_c;
+ok( $pid_at_c && ( grep { /args=\[more\]/ } @a3_open ),
+    'at-guarantee: the longhand @ spelling opens its own run alongside' );
+
+# A colon-form replacement of the same command beside the @ runs.
+my $c1 = _browser( $port3, $ID_ABC );
+my @c1_open = _collect( $c1, 2.5 );
+my $pid_colon = _startup_pid( \@c1_open, 'run' );
+push @FIXTURE_PIDS, $pid_colon;
+ok( $pid_colon, 'at-guarantee: the colon run opens beside the @ runs' );
+my $c2 = _browser( $port3, "$ID_ABC?other" );
+_collect( $c2, 2.5 );
+my @a1_after = _collect( $a1, 2.0 );
+ok( ( grep { /^tick .* args=\[\]/ } @a1_after )
+      && !_startup_pid( \@a1_after, 'run' ),
+    'at-guarantee: the first @ run is untouched by the colon replacement' );
+ok( _alive($pid_at_a),
+    'at-guarantee: the first @ run pid stands after the colon replacement' );
+my @a2_after = _collect( $a2, 1.5 );
+ok( ( grep { /^tick .* args=\[something\]/ } @a2_after )
+      && _alive($pid_at_b),
+    'at-guarantee: the second @ run is untouched and alive' );
+
+$server3->stop;
+
 done_testing();
 
 __END__
@@ -303,7 +382,7 @@ Pins the issue 317 ruling end to end: the name segment of a command subscription
 
 =head1 WHY IT EXISTS
 
-Before this ruling the arguments were part of the producer key, so a second subscription with different arguments started a separate concurrent run and the first browser never saw the new output - the behaviour issue 317's investigation demonstrated live and the ruling replaced. These pins hold the replacement shape, the two join guards and the command boundary together, so a fix that overreaches (replacing on a match, or across commands) or underreaches (leaving a subscriber behind, or a moved browser's input pointing at a dead run) fails here.
+Before this ruling the arguments were part of the producer key, so a second subscription with different arguments started a separate concurrent run and the first browser never saw the new output - the behaviour issue 317's investigation demonstrated live and the ruling replaced. These pins hold the replacement shape, the two join guards and the command boundary together, so a fix that overreaches (replacing on a match, or across commands) or underreaches (leaving a subscriber behind, or a moved browser's input pointing at a dead run) fails here. The @ guarantee pins ride in the same file on the issue 319 catch: replacement must key on the form as subscribed, so an @-form run - reached directly or through its longhand spelling - is never replaced, moved or terminated by a colon-form replacement of the same command.
 
 =head1 WHEN TO USE
 
