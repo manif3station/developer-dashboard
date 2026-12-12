@@ -116,7 +116,19 @@ write_stdin(pid, bytes)
                     error = ok ? ERROR_SUCCESS : GetLastError();
                     CloseHandle(event);
                     dd_stdin_release(entry);
-                    if (ok) RETVAL = newSViv((IV)count);
+                    if (ok && count == 0 && len > 0) {
+                        /* A completed write that moved nothing
+                           is would-block, exactly as the settled
+                           path above rules: the synchronous
+                           completion on a full pipe settles with
+                           a zero count, and a nonzero write must
+                           never come back as a defined zero, or
+                           the caller reads a full pipe as a
+                           successful write of nothing. */
+                        SETERRNO(EAGAIN, EAGAIN);
+                        RETVAL = &PL_sv_undef;
+                    }
+                    else if (ok) RETVAL = newSViv((IV)count);
                     else if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA) {
                         SETERRNO(EPIPE, EPIPE);
                         RETVAL = &PL_sv_undef;

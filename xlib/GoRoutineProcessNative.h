@@ -336,6 +336,68 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
         CloseHandle(child_err);
 }
 
+/* The unguessable component of the stdin pipe's name: bytes from
+   the platform's cryptographic generator, BCryptGenRandom, loaded
+   on first use the way this project loads its crypto library
+   elsewhere, so the build gains no new link dependency. A pipe
+   name no local process can predict cannot be pre-created to
+   block a spawn. Returns 1 when the buffer was filled, else 0. */
+typedef long (WINAPI *dd_bcrypt_gen_random_fn)(void *, unsigned char *,
+                                               unsigned long, unsigned long);
+/* Both lazy-load statics are published and read through the
+   Interlocked operations, which carry full barriers: volatile
+   alone orders only the compiler, and on a weakly ordered target
+   the tried flag could be observed before the pointer store is
+   visible. The library handle is held in a static alongside the
+   function pointer, so the loaded library stays accounted for;
+   on the path where the symbol lookup fails the library is freed
+   again at once. */
+static volatile dd_bcrypt_gen_random_fn dd_bcrypt_gen_random = NULL;
+static volatile LONG dd_bcrypt_gen_random_tried = 0;
+static HMODULE dd_bcrypt_module = NULL;
+/* The load is guarded by a lock of its own, never the stdin
+   registry lock: it happens once, on the first spawn that needs
+   a pipe name, and holding the registry-wide lock across it
+   would couple that one-time delay into every concurrent write
+   and close on the registry. */
+static SRWLOCK dd_bcrypt_lock = SRWLOCK_INIT;
+
+static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
+    dd_bcrypt_gen_random_fn generate;
+    if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
+        /* The lazy load is guarded by its own lock, double-checked:
+           the flag is published last, through InterlockedExchange,
+           only after the pointer is published the same way, so a
+           concurrent first use on any target observes either the
+           unloaded state or the fully published pair, never a
+           flag set with the pointer not yet visible. */
+        AcquireSRWLockExclusive(&dd_bcrypt_lock);
+        if (InterlockedCompareExchange(&dd_bcrypt_gen_random_tried, 0, 0) == 0) {
+            HMODULE bcrypt = LoadLibraryA("bcrypt.dll");
+            if (bcrypt) {
+                dd_bcrypt_gen_random_fn loaded = (dd_bcrypt_gen_random_fn)
+                    GetProcAddress(bcrypt, "BCryptGenRandom");
+                if (loaded) {
+                    dd_bcrypt_module = bcrypt;
+                    InterlockedExchangePointer(
+                        (PVOID volatile *)&dd_bcrypt_gen_random, (PVOID)loaded);
+                }
+                else {
+                    FreeLibrary(bcrypt);
+                }
+            }
+            InterlockedExchange(&dd_bcrypt_gen_random_tried, 1);
+        }
+        ReleaseSRWLockExclusive(&dd_bcrypt_lock);
+    }
+    generate = (dd_bcrypt_gen_random_fn)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&dd_bcrypt_gen_random, NULL, NULL);
+    if (!generate) return 0;
+    /* 0x02 is BCRYPT_USE_SYSTEM_PREFERRED_RNG, valid with a NULL
+       algorithm handle; the call returns an NTSTATUS, 0 on success. */
+    return generate(NULL, buffer, length, 0x02) == 0;
+}
+
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     I32 argc = 0;
     char **argv = dd_argv_from_av(aTHX_ argv_array, &argc);
@@ -361,35 +423,88 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     HANDLE pipe_read = NULL;
     HANDLE pipe_write = NULL;
     if (stdin_pipe) {
-        if (!CreatePipe(&pipe_read, &pipe_write, &inherit_sa, 0)) {
+        /* The write end must be overlapped from birth: an
+           anonymous pipe's handle cannot be reopened for
+           overlapped use - the endpoint admits one open at a
+           time and answers a reopen busy - so the pipe is a
+           named pipe created in the shape write_stdin needs,
+           under a name unique to this spawn and unguessable: the
+           process id, a process-wide counter and the tick count
+           make it unique, and sixteen bytes from the platform's
+           cryptographic generator, hex encoded, make it
+           unpredictable, so no local process can pre-create the
+           name to block the spawn. The write end is created
+           non-inheritable, so no other child can inherit it; the
+           read end is opened inheritable and goes to the child
+           as its stdin, as the anonymous pipe's read end did. */
+        static volatile LONG dd_pipe_counter = 0;
+        char pipe_name[160];
+        char random_hex[33];
+        unsigned char random_bytes[16];
+        SECURITY_ATTRIBUTES write_sa;
+        LONG sequence = InterlockedIncrement(&dd_pipe_counter);
+        int index;
+        if (!dd_pipe_name_random(random_bytes, sizeof(random_bytes))) {
+            free(line); free(argv);
+            croak("unable to draw randomness for the GoRoutine child stdin pipe name");
+        }
+        for (index = 0; index < 16; index++)
+            snprintf(random_hex + index * 2, 3, "%02x", random_bytes[index]);
+        random_hex[32] = '\0';
+        /* The formatted name is checked, not assumed: on truncation
+           the spawn fails closed rather than continuing with a
+           shortened name whose unguessable component is cut down. */
+        if (snprintf(pipe_name, sizeof(pipe_name),
+                "\\\\.\\pipe\\d2-goroutine-stdin-%lu-%ld-%llu-%s",
+                (unsigned long)GetCurrentProcessId(), (long)sequence,
+                (unsigned long long)GetTickCount64(), random_hex)
+            >= (int)sizeof(pipe_name)) {
+            free(line); free(argv);
+            croak("unable to format the GoRoutine child stdin pipe name");
+        }
+        write_sa.nLength = sizeof(write_sa);
+        write_sa.lpSecurityDescriptor = NULL;
+        write_sa.bInheritHandle = FALSE;
+        /* The buffer is sized to the capacity the POSIX side
+           presents by default (65536 bytes): a write larger than
+           the buffer cannot complete while the child is not
+           reading, so at the anonymous pipe's 4096 default an
+           8192-byte write into an empty pipe came back as
+           would-block with nothing accepted, where POSIX accepts
+           it whole. At this size a write the pipe can hold is
+           accepted whole, and would-block is reported only once
+           the pipe is genuinely full. */
+        pipe_write = CreateNamedPipeA(pipe_name,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1, 65536, 65536, 0, &write_sa);
+        if (pipe_write == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
             free(line); free(argv);
             croak("unable to create GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
         }
-        if (!SetHandleInformation(pipe_write, HANDLE_FLAG_INHERIT, 0)) {
+        pipe_read = CreateFileA(pipe_name, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (pipe_read == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
-            CloseHandle(pipe_read); CloseHandle(pipe_write);
+            CloseHandle(pipe_write);
             free(line); free(argv);
-            croak("unable to clear GoRoutine child stdin pipe inherit flag (Windows error %lu)", (unsigned long)error);
+            croak("unable to open GoRoutine child stdin pipe read end (Windows error %lu)", (unsigned long)error);
         }
-        /* CreatePipe hands back a synchronous handle, and on a
-           synchronous handle WriteFile never returns
-           ERROR_IO_PENDING - it blocks until the write completes,
-           so write_stdin's would-block path could never be taken
-           and a full pipe would stall its caller. Reopen the write
-           end for overlapped use; the read end stays synchronous,
-           which is what the child wants. */
-        {
-            HANDLE overlapped_write = ReOpenFile(pipe_write, GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OVERLAPPED);
-            if (overlapped_write == INVALID_HANDLE_VALUE) {
-                DWORD error = GetLastError();
+        /* The read end is already open, so the connect completes
+           at once; ERROR_PIPE_CONNECTED is the success shape for
+           a client that arrived before the connect call. */
+        if (!ConnectNamedPipe(pipe_write, NULL)) {
+            /* The error is captured once, on the call's return: a
+               second GetLastError read for the croak could report
+               a stale code. ERROR_PIPE_CONNECTED is success here. */
+            DWORD error = GetLastError();
+            if (error != ERROR_PIPE_CONNECTED) {
                 CloseHandle(pipe_read); CloseHandle(pipe_write);
                 free(line); free(argv);
-                croak("unable to reopen GoRoutine child stdin pipe for overlapped use (Windows error %lu)", (unsigned long)error);
+                croak("unable to connect GoRoutine child stdin pipe (Windows error %lu)", (unsigned long)error);
             }
-            CloseHandle(pipe_write);
-            pipe_write = overlapped_write;
         }
     }
     HANDLE child_in = stdin_pipe ? pipe_read
