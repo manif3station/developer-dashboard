@@ -342,8 +342,10 @@ where the configured icon is a template, never the template
 itself - then the label. On macOS the opt-in is a move, not
 a copy: a collector with C<macmenu> true leaves the
 C<d2 ps1> line, to save terminal space, while the menu
-carries it. The dashboard is unchanged by the move - the
-collector still shows in the page's status strip.
+carries it. The page's status strip follows the prompt:
+where a system menu renders the collector, it leaves the
+strip as it leaves the prompt, and on any other platform
+it shows in the strip exactly as it shows on the prompt.
 
 The entries are interactive. Clicking an entry runs that
 entry's collector once, on demand: the run is the collector's
