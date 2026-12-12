@@ -32,7 +32,7 @@ use warnings;
 # evidence settled it the other way. The serving loop
 # processes ready readers before any flush in every slice,
 # so a dead client is reaped before the flush can write to
-# it (the survival guard for that order is t/1106). The
+# it (the survival guard for that order is t/1113). The
 # fixture has no such shelter: a test that keeps sending on
 # a connection the server has legitimately dropped - the
 # overflow latch closing a flooded client is the by-design
@@ -57,7 +57,7 @@ use warnings;
 # plan. A control send before the drop returns success, so
 # the failure returns are meaningful in both directions.
 #
-# HOW TO USE: prove -Ilib t/1107-websocket-probe-send-after-drop.t
+# HOW TO USE: prove -Ilib t/1114-websocket-probe-send-after-drop.t
 #
 # WHAT USES IT: The issue 320 TDD branch
 # (test/issue320-flush-sigpipe-pins).
@@ -193,3 +193,79 @@ close $d;
 close $h;
 $server->stop if $started;
 done_testing();
+
+__END__
+
+=head1 NAME
+
+websocket-probe-send-after-drop - issue 320 defect pin: fixture sends to a dropped connection return failure instead of killing the test process
+
+=head1 PURPOSE
+
+Pin Local::WebSocketProbe's contract for the moment a test
+keeps sending on a connection the server has dropped: every
+send - text, frame and close - returns failure through its
+return value, and the test process lives to assert on it.
+The pin manufactures the drop the honest way, through the
+server's own overflow latch, and observes it on the status
+surface before sending, so the sends are provably aimed at
+a connection the server has already closed.
+
+=head1 WHY IT EXISTS
+
+CPAN Testers report d8c333aa on 6.57 recorded t/1061 dead
+at Wstat 13 (Signal: PIPE) with all 20 subtests passed and
+none failed. The 320 investigation traced the death to the
+fixture itself: WebSocketProbe wrote to server-dropped
+connections with bare prints, SIGPIPE at its default
+disposition, and nothing in the main interpreter reaps a
+dead socket before the next print. The sibling fixture
+BrowserProbe had met this years earlier with an ignore;
+WebSocketProbe never took it. Worse, the scoped form of
+that ignore does not survive a threaded test process - the
+signal still generated inside the local's scope and a
+deferred delivery killed the pin at teardown - so the
+fixture now ignores SIGPIPE process-wide from load, and
+this file is the evidence that had to exist before that
+change could be trusted.
+
+=head1 WHEN TO USE
+
+Run when WebSocketProbe's send functions or its SIGPIPE
+disposition change, when the overflow latch or the drop
+path changes, and in any investigation of a websocket test
+dying by signal.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1114-websocket-probe-send-after-drop.t
+
+=head1 WHAT USES IT
+
+The issue 320 branch (test/issue320-flush-sigpipe-pins) and
+the AMD64 proof over it, as the defect half of the pair;
+t/1113 is the guard half. Faye's double-check re-proved
+this pin in both directions: dead in the field's own shape
+against the pristine probe, whole against the fixed one.
+
+=head1 EXAMPLES
+
+A client subscribes to a throttled flooding command with
+its receive buffer at the minimum and never reads; the
+server's out-buffer for it crosses the 1 MiB latch and the
+server drops it, watched by a witness on the status
+identity as total_receivers falls from two back to one.
+Twenty rapid text sends follow, then a frame send and a
+close send: each returns failure, none raises, and the
+witness is still receiving snapshots at the end.
+
+=head1 EXPECTED STATE
+
+Red against the pristine probe 8 of 8 runs - five SIGPIPE
+deaths at exit 141 and three assertion reds where the old
+unconditional return reported success for a dead
+connection. Green against the fixed probe, exit 0, with a
+control send on the live connection returning success so
+the failure returns are meaningful in both directions.
+
+=cut

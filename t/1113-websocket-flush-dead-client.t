@@ -3,7 +3,7 @@ use warnings;
 
 # NAME: websocket-flush-dead-client - a survival GUARD for the
 # serving loop's read-first order (issue 320's second file;
-# the defect pin itself is t/1107, on the fixture surface).
+# the defect pin itself is t/1114, on the fixture surface).
 #
 # WHAT THIS FILE IS: not the defect pin it was drafted as.
 # The 320 investigation first attributed the t/1061 SIGPIPE
@@ -17,7 +17,7 @@ use warnings;
 # kills the calling process"). A bare engine-thread syswrite
 # to a reset socket does die at exit 141; the capability is
 # real. But the pin evidence settled the field death on the
-# fixture's own writes (t/1107), and this file's strongest
+# fixture's own writes (t/1114), and this file's strongest
 # forcing ran 13 of 13 clean on the unfixed product.
 #
 # WHY IT IS GREEN, stated plainly: the serving loop
@@ -64,7 +64,7 @@ use warnings;
 # 13 clean. Treat a red here as a slice-order change until
 # proven otherwise.
 #
-# HOW TO USE: prove -Ilib t/1106-websocket-flush-dead-client.t
+# HOW TO USE: prove -Ilib t/1113-websocket-flush-dead-client.t
 #
 # WHAT USES IT: The issue 320 TDD branch
 # (test/issue320-flush-sigpipe-pins).
@@ -262,3 +262,72 @@ is( $d_writes, $d_writes_at_close,
 $server->stop if $started;
 $runner->stop_loop('indrun') if $loop_pid;
 done_testing();
+
+__END__
+
+=head1 NAME
+
+websocket-flush-dead-client - survival guard for the serving loop's read-first slice order
+
+=head1 PURPOSE
+
+Hold the serving loop to the outcome its slice order currently
+guarantees: when a subscribed client vanishes mid-stream, the
+process survives, the departed client is dropped, and the
+remaining clients are served without interruption. The guard
+drives a real in-process server with a healthy witness client
+and a doomed client whose receive window is shut so the
+server's out-buffer for it sticks, then kills the doomed
+client with a reset close and reads the result off the
+status surface.
+
+=head1 WHY IT EXISTS
+
+Issue 320's investigation first blamed the serving loop's
+client flush for the SIGPIPE death in CPAN Testers report
+d8c333aa: _flush_client syswrites to a client socket with no
+signal protection, where the stdin-pipe write in
+GoRoutineProcess.xs blocks SIGPIPE by design. The pin
+evidence acquitted the flush in practice - every slice
+handles ready readers before any flush step, so a dead
+client is reaped before the flush can write to it - and
+convicted the test fixture's own writes instead (t/1114).
+The flush's safety therefore rests entirely on that slice
+order. This file exists so the order cannot change silently:
+the day reads stop preceding flushes, this guard is the
+file that goes red.
+
+=head1 WHEN TO USE
+
+Run when the serving loop's slice order, the client read
+path, the flush path or the status producer changes, and in
+any investigation of a websocket test dying by signal.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1113-websocket-flush-dead-client.t
+
+=head1 WHAT USES IT
+
+The issue 320 branch (test/issue320-flush-sigpipe-pins) and
+the AMD64 proof over it, as the guard half of the pair;
+t/1114 is the defect half.
+
+=head1 EXAMPLES
+
+The doomed client subscribes to the once-a-second collector
+stream with a minimum receive buffer and never reads; some
+twenty ticks later its server-side out-buffer is stuck
+non-empty. It closes with SO_LINGER 0. The witness keeps
+receiving ticks throughout, and a status snapshot shows
+total_receivers fallen from three back to two.
+
+=head1 EXPECTED STATE
+
+Green on the product as it stands, by the read-first
+mechanism named above rather than by luck: the forcing ran
+13 of 13 clean against the unfixed product during the 320
+pin programme. A red here means the slice order changed
+until proven otherwise.
+
+=cut
