@@ -117,7 +117,7 @@ SKIP: {
 }
 
 my $SUB_A = 'ws:cmd:demo:wsfixture.lines?alpha beta';
-my $SUB_B = 'ws:cmd:demo:wsfixture.lines?gamma';
+my $SUB_B = 'ws:cmd:demo2:wsfixture.lines?gamma';
 
 sub _subscribe {
     my ($subscription) = @_;
@@ -180,7 +180,26 @@ SKIP: {
     my $b1 = _subscribe($SUB_B);
     my @b_first = payloads_of( $SUB_B, Local::WebSocketProbe::ws_collect_text( $b1, 1.0 ) );
     ok( ( grep { $_ eq 'args: gamma' } @b_first ), 'the second identity runs its own command' );
-    is( $server->producer_count, 2, 'two identities run two producers' );
+    # Issue 332, two restagings in one place. The second identity
+    # now subscribes under its own id (demo2): under the issue
+    # 317 grammar the name segment is the unique id, so the old
+    # staging - a second subscription sharing the demo id with
+    # different arguments - replaced the first run by design and
+    # the count of one was correct. And the count is judged on
+    # convergence: the registry guarantee is that the latest
+    # state is never permanently lost to a dropped publish, so
+    # the read polls for the true count instead of sampling a
+    # single instant.
+    my $count_two;
+    {
+        my $deadline = Time::HiRes::time() + 10;
+        while (1) {
+            $count_two = $server->producer_count;
+            last if $count_two == 2 || Time::HiRes::time() >= $deadline;
+            Time::HiRes::sleep(0.05);
+        }
+    }
+    is( $count_two, 2, 'two identities run two producers' );
 
     # AC7, the command case (Michael's ruling, 8 Dec 2026): when the
     # last listener of a command identity has been gone for longer than

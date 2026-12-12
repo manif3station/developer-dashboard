@@ -245,17 +245,21 @@ subtest 'AC1: many clients opened and closed, sequentially and concurrently' => 
 
 # ----------------------------------------------------------------
 # AC3: concurrent one-shot commands, each its own completion.
+# Each client subscribes under its own id (the name segment):
+# since issue 317 one id names at most one standing run per
+# command, so four clients sharing one id would replace each
+# other instead of running concurrently (issue 332 restaging).
 # ----------------------------------------------------------------
 
 subtest 'AC3: concurrent one-shot commands each complete with their own output' => sub {
     my @tokens = qw(red green blue amber);
     my %sock_for;
     for my $token (@tokens) {
-        $sock_for{$token} = _subscribe( "ws:cmd:demo:wsfixture.echo?$token", cookie => $COOKIE );
+        $sock_for{$token} = _subscribe( "ws:cmd:$token:wsfixture.echo?$token", cookie => $COOKIE );
         ok( $sock_for{$token}, "the $token client subscribes" );
     }
     for my $token (@tokens) {
-        my $identity = "ws:cmd:demo:wsfixture.echo?$token";
+        my $identity = "ws:cmd:$token:wsfixture.echo?$token";
         my $out  = _read_until( $sock_for{$token}, $identity, qr/\Aout: $token\z/, 15 );
         my $done = _read_until( $sock_for{$token}, $identity, qr/\Adone: $token\z/, 15 );
         ok( defined $out,  "the $token client receives its own output" );
