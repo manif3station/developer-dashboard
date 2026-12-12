@@ -64,7 +64,10 @@ SKIP: {
               if $status != 0;
         }
     }
-    if ( defined $linux_helper_skip_reason ) {
+    if ( $^O ne 'linux' && $^O ne 'darwin' && $^O ne 'MSWin32' ) {
+        skip "System Menu native helper is unsupported on $^O; configure proceeds without it", 1;
+    }
+    elsif ( defined $linux_helper_skip_reason ) {
         skip "$linux_helper_skip_reason; native helper build is optional on headless Linux", 1;
     }
     else {
@@ -86,7 +89,10 @@ Verifies that the native System Menu API loads through the existing
 Developer::Dashboard XS extension rather than requiring a second extension
 object with a separately versioned ABI. It also checks that platform helpers
 are built when required; the Linux helper-file assertion is skipped only when
-the optional GTK/Ayatana development modules are unavailable.
+the optional GTK/Ayatana development modules are unavailable, and on an
+operating system where the helper is unsupported the assertion skips with
+that reason named, because configure there proceeds without the helper
+(issue 312).
 
 =head1 WHY IT EXISTS
 
