@@ -32,6 +32,19 @@ use Local::WebSocketProbe;
 # orphaned descendant is adopted by the command instead of escaping
 # to init.
 #
+# The Q adjudication on the first implementation added a shape
+# requirement to the reaper path: the escalation must not run whole
+# inside the expiry sweep, or a TERM-ignoring tree holds the
+# serving loop for the full interval. The ruled split: a TERM step
+# (the signalled set settled and stored, group and census
+# signalled) that the reaper calls at expiry, and a completion step
+# (the stored set revalidated, then the KILL) that a later sweep
+# calls once the interval has passed. The shutdown path keeps the
+# whole blocking sequence - a teardown may wait; a sweep may not.
+# The last scenario pins the split at the reaper seam: at the
+# expiry sweep's return the stubborn child still stands, and it
+# dies on the later sweep.
+#
 # These pins hold that mechanism from the outside, on outcomes and
 # timing. What they deliberately do not cover, per the ruling: the
 # final-interval residual (a descendant born and orphaned entirely
@@ -428,6 +441,78 @@ SKIP: {
     _wait_until( 5, sub { !_alive($sleeper_b) } );
     ok( !_alive($sleeper_b),
         'validation: a census entry with the true start time is signalled' );
+}
+
+# --- Pin 8: the reaper's escalation is split across sweeps -------
+{
+    # A real stubborn tree of the test's own, driven through the
+    # reaper seam with a fabricated serving state, the pattern the
+    # neighbouring files use: the command is a group leader whose
+    # setsid child ignores TERM, and the fabricated producer record
+    # carries the census exactly as the serving loop's refresh
+    # would have settled it by expiry.
+    my $tree_script = File::Spec->catfile( $home, 'seamtree.pl' );
+    open my $tf, '>', $tree_script or die "cannot write seam tree: $!";
+    print {$tf} "#!$^X\nuse strict; use warnings;\nuse POSIX ();\n\$| = 1;\n";
+    print {$tf} join( "\n",
+        'my $child = fork();',
+        'if ( $child == 0 ) {',
+        '    POSIX::setsid();',
+        '    $SIG{TERM} = \'IGNORE\';',
+        '    open my $pf, \'>\', $ENV{FAM_PIDFILE} or exit 1;',
+        '    print {$pf} "command ", getppid(), "\\nchild $$\\n";',
+        '    close $pf;',
+        '    sleep 300;',
+        '    exit 0;',
+        '}',
+        'sleep 300;',
+        '' );
+    close $tf;
+    chmod 0755, $tree_script;
+
+    unlink $PIDFILE;
+    my $command = spawn( [ $^X, $tree_script ], { process_group => 1 } );
+    push @own_pids, $command;
+    my %tree;
+    _wait_until( 10, sub {
+        return 0 if !open my $fh, '<', $PIDFILE;
+        %tree = ();
+        while ( my $line = <$fh> ) {
+            $tree{$1} = $2 if $line =~ /\A(command|child) (\d+)\n?\z/;
+        }
+        close $fh;
+        return $tree{child} ? 1 : 0;
+    } );
+    my $child = $tree{child};
+    push @fixture_pids, $child if $child;
+    my $child_start = _proc_starttime($child);
+
+    my $producer = {
+        kind          => 'cmd',
+        pid           => $command,
+        subscribers   => {},
+        last_empty_at => time() - 10,
+        census        => { $child => $child_start },
+    };
+    my $state = { producers => { 'ws:cmd@seamtree' => $producer }, dirty => 0 };
+    my $cfg   = { idle_seconds => 3 };
+
+    my $sweep_start = Time::HiRes::time();
+    Developer::Dashboard::WebSocket::_reap_idle( $cfg, $state );
+    my $sweep_took = Time::HiRes::time() - $sweep_start;
+
+    ok( $sweep_took < 0.5,
+        'split: the expiry sweep returns promptly, without running the interval' );
+    ok( !_alive($command),
+        'split: at the sweep return the command is dead - the TERM landed' );
+    ok( _alive($child),
+        'split: at the sweep return the stubborn child still stands' );
+
+    select( undef, undef, undef, 1.3 );
+    Developer::Dashboard::WebSocket::_reap_idle( $cfg, $state );
+    _wait_until( 5, sub { !_alive($child) } );
+    ok( !_alive($child),
+        'split: a later sweep, once the interval has passed, completes the KILL' );
 }
 
 done_testing();
