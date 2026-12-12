@@ -427,3 +427,43 @@ terminate_process(pid, signal_name="TERM")
 #endif
   OUTPUT:
     RETVAL
+
+SV *
+process_table()
+  CODE:
+    /* The native termination primitives (issue 325 Stage 2):
+       the process-table read and parse, the descendants walk,
+       the validate-and-signal step and the capability report,
+       as data-returning entry points. The Perl layer reaches
+       this one by its fully-qualified name at the point of
+       use, so a test can stand the table down by redefining
+       it. */
+    RETVAL = dd_proc_table_sv(aTHX);
+  OUTPUT:
+    RETVAL
+
+SV *
+descendants_of(rows, root)
+    AV *rows
+    UV root
+  CODE:
+    RETVAL = dd_descendants_sv(aTHX_ rows, root);
+  OUTPUT:
+    RETVAL
+
+SV *
+validate_and_signal(pid, token, signum)
+    UV pid
+    const char *token
+    IV signum
+  CODE:
+    RETVAL = dd_validate_and_signal_sv(aTHX_ pid, token, signum);
+  OUTPUT:
+    RETVAL
+
+SV *
+process_table_capabilities()
+  CODE:
+    RETVAL = dd_capabilities_sv(aTHX);
+  OUTPUT:
+    RETVAL
