@@ -130,6 +130,10 @@ sub _run_ps1 {
         close $fh;
         $raw;
     };
+    # The helper's output is raw UTF-8 bytes; decode it so the
+    # fragment matchers compare characters, as they do against the
+    # Perl renderer's character string.
+    utf8::decode($out) if defined $out && !utf8::is_utf8($out);
     return defined $out ? $out : '';
 }
 
