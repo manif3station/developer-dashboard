@@ -73,7 +73,7 @@ sub _read_entry {
     # corrupt pid reached kill() in _owner_alive and killed the
     # registering process itself, breaking every later
     # registration on that registry.
-    return undef if $entry{pid} !~ /\A\d+\z/;
+    return undef if !defined $entry{pid} || $entry{pid} !~ /\A\d+\z/;
     return undef if defined $entry{starttime} && $entry{starttime} !~ /\A\d+\z/;
     return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
 }
@@ -191,6 +191,18 @@ sub _release {
 }
 
 sub _sweep {
+    # Prune entry files the reader rejects (Q round 3 claim 1,
+    # PR 336): a torn write leaves them behind, and every other
+    # path iterates only validated entries, so without this pass
+    # they accumulate in the registry root forever. The guard is
+    # the file's age: a registration still being written is
+    # momentarily partial, and its file is never a minute old,
+    # so a live write is never taken.
+    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+        next if _read_entry($file);
+        my $mtime = ( stat $file )[9];
+        unlink $file if defined $mtime && time() - $mtime > 60;
+    }
     for my $pair ( _entries() ) {
         my ( $file, $entry ) = @$pair;
         if ( !-d $entry->{path} ) {

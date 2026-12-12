@@ -547,6 +547,40 @@ sub _child_results {
     ok( $r->{dir_stands}, 'steward inputs: a non-digit owner start time falls back to existence - a live owner directory is not released' );
 }
 
+# Pin 10: the sweep prunes entry files the reader rejects - a
+# corrupt entry for a gone directory, aged past the write window,
+# is removed by a later sweep - while a freshly written partial
+# entry (a registration still being written) survives, and
+# reading a pid-less entry produces no warning (Q round 3).
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c10-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $root = Local::TempSteward::registry_root();',
+        'make_path($root);',
+        'open my $f1, ">", "$root/e-corrupt-old" or die $!;',
+        'print {$f1} "path=$ENV{STAGE}/gone-dir\npid=abc\nstarttime=12345\n"; close $f1;',
+        'my $old = time() - 7200; utime $old, $old, "$root/e-corrupt-old";',
+        'open my $f2, ">", "$root/e-partial-fresh" or die $!;',
+        'print {$f2} "path=$ENV{STAGE}/gone-dir\n"; close $f2;',
+        'my @warns;',
+        'local $SIG{__WARN__} = sub { push @warns, "@_" };',
+        'my $mine = "$ENV{STAGE}/mine"; make_path($mine);',
+        'Local::TempSteward::register($mine);',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "corrupt_gone=", ( -f "$root/e-corrupt-old" ? 0 : 1 ), "\n";',
+        'print {$rf} "partial_stands=", ( -f "$root/e-partial-fresh" ? 1 : 0 ), "\n";',
+        'print {$rf} "warn_uninit=", ( grep { /uninitialized/ } @warns ) ? 1 : 0, "\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'prune', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{corrupt_gone}, 'pruning: a corrupt entry for a gone directory, aged past the write window, is pruned by a later sweep' );
+    ok( $r->{partial_stands}, 'pruning: a freshly written partial entry survives the sweep - a registration still being written is never taken' );
+    ok( defined $r->{warn_uninit} && !$r->{warn_uninit}, 'reader: a pid-less entry produces no uninitialized-value warning' );
+}
+
 done_testing;
 
 __END__
