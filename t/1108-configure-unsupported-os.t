@@ -152,10 +152,10 @@ sub _linux_toolchain_present {
     my ( $output, $exit, $fixture ) =
       _run_configure( simulate_unsupported => 1, require_helper => 1 );
     isnt( $exit, 0, 'unsupported OS, helper required: configure fails' );
-    my $helper_lines =
-      join "\n", grep { /helper/i } split /\n/, $output;
-    like( $helper_lines, qr/helper/i,
-        'unsupported OS, helper required: the message names the helper' );
+    my @helper_lines = grep { /helper/i } split /\n/, $output;
+    ok( @helper_lines,
+        'unsupported OS, helper required: a helper message line is present' );
+    my $helper_lines = join "\n", @helper_lines;
     like( $helper_lines, qr/required/i,
         'unsupported OS, helper required: the message names the requirement' );
     like( $helper_lines, qr/unsupported/i,
