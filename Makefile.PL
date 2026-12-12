@@ -254,6 +254,7 @@ sub postamble {
       ? 'system_menu_helper.exe'
       : 'system_menu_helper';
     my ( $helper_source, $helper_compile, $helper_unavailable_reason );
+    my $helper_unsupported_os;
     if ( $^O eq 'linux' ) {
         $helper_source = 'native/system_menu_helper_linux.c';
         $helper_compile = q{$(CC) $(CCFLAGS) -Werror=deprecated-declarations -o "$@" native/system_menu_helper_linux.c `pkg-config --cflags --libs ayatana-appindicator3-0.1 gtk+-3.0`};
@@ -268,17 +269,33 @@ sub postamble {
         $helper_compile = q{$(CC) $(CCFLAGS) -o "$@" native/system_menu_helper_win.c -lshell32 -luser32 -lgdi32};
     }
     else {
-        die "System Menu native helper is unsupported on $^O\n";
+        # Issue 312: an unsupported OS is not a configure stop. The
+        # helper is the only platform-specific component, so the case
+        # takes the same graceful form as a missing Linux toolchain
+        # below - unavailable, with the reason naming the OS - and the
+        # rest of the distribution installs without the system menu.
+        $helper_unsupported_os     = $^O;
+        $helper_unavailable_reason = "unsupported on $^O";
     }
     my $helper_rules = q{};
     if ( defined $helper_unavailable_reason ) {
-        my $install_hint = 'Install pkg-config, libayatana-appindicator3-dev, and libgtk-3-dev.';
-        if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
-            die "Required Linux System Menu helper cannot be built: "
+        if ( defined $helper_unsupported_os ) {
+            if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
+                die "Required System Menu native helper is unsupported "
+                  . "on $helper_unsupported_os\n";
+            }
+            print "Optional System Menu native helper was not built: "
+              . "the helper is unsupported on $helper_unsupported_os.\n";
+        }
+        else {
+            my $install_hint = 'Install pkg-config, libayatana-appindicator3-dev, and libgtk-3-dev.';
+            if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
+                die "Required Linux System Menu helper cannot be built: "
+                  . "$helper_unavailable_reason. $install_hint\n";
+            }
+            print "Optional Linux System Menu helper was not built: "
               . "$helper_unavailable_reason. $install_hint\n";
         }
-        print "Optional Linux System Menu helper was not built: "
-          . "$helper_unavailable_reason. $install_hint\n";
     }
     else {
         my $helper_target = '$(INST_ARCHAUTODIR)/' . $helper_name;

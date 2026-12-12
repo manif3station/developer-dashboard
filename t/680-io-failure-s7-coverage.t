@@ -125,6 +125,28 @@ sub write_file {
     return $path;
 }
 
+# _nav_render_until($app, $page, $condition)
+# Issue 335: the nav cells below poke the watched directory (a
+# write-and-unlink inventory change) and then judge a render whose
+# path depends on the snapshot watcher having seen the poke. With
+# the snapshot cache live, that judgement must wait for the
+# watcher's delivery: poll the render until the condition holds or
+# the bound expires, and return the last render and error either
+# way. The condition receives the render (or undef) and the error
+# (or an empty string).
+sub _nav_render_until {
+    my ( $app, $page, $condition ) = @_;
+    my ( $html, $error );
+    for ( 1 .. 500 ) {
+        $error = '';
+        $html = eval { $app->_nav_items_html( page => $page, runtime_context => { params => {} } ) };
+        $error = $@ if $@;
+        return ( $html, $error ) if $condition->( $html, $error );
+        select( undef, undef, undef, 0.01 );
+    }
+    return ( $html, $error );
+}
+
 # --- Web::App: bundled jQuery close failure --------------------------------
 {
     my $ok = eval {
@@ -169,7 +191,8 @@ sub write_file {
     unlink $inventory_change or die "Unable to remove nav inventory-change fixture '$inventory_change': $!";
     {
         local $FAIL_OPENDIR{$nav_root} = 1;
-        my $html_with_unopenable_root = $app->_nav_items_html( page => $page, runtime_context => { params => {} } );
+        my ($html_with_unopenable_root) = _nav_render_until( $app, $page,
+            sub { defined $_[0] && $_[0] !~ /nav-x/ } );
         unlike( $html_with_unopenable_root, qr/nav-x/, 'an unopenable nav directory is skipped while other runtime layers may still contribute nav entries' );
     }
 
@@ -178,11 +201,14 @@ sub write_file {
     unlink $nav_inventory_change or die "Unable to remove nav read-failure fixture '$nav_inventory_change': $!";
     {
         local $FAIL_READDIR = 1;
-        my $read_error = eval { $app->_nav_items_html( page => $page, runtime_context => { params => {} } ); 1 } ? '' : $@;
+        my ( undef, $read_error ) = _nav_render_until( $app, $page,
+            sub { $_[1] =~ /Unable to read saved navigation directory/ } );
         like( $read_error, qr/Unable to read saved navigation directory/, 'nav directory read errors are reported' );
     }
+    my ($retry_html) = _nav_render_until( $app, $page,
+        sub { defined $_[0] && $_[0] =~ /nav-x/ } );
     like(
-        $app->_nav_items_html( page => $page, runtime_context => { params => {} } ),
+        $retry_html,
         qr/nav-x/,
         'a failed nav read is not cached and the next request retries the directory',
     );
@@ -192,7 +218,8 @@ sub write_file {
     unlink $nav_close_inventory_change or die "Unable to remove nav close-failure fixture '$nav_close_inventory_change': $!";
     {
         local $FAIL_CLOSEDIR = 1;
-        my $close_error = eval { $app->_nav_items_html( page => $page, runtime_context => { params => {} } ); 1 } ? '' : $@;
+        my ( undef, $close_error ) = _nav_render_until( $app, $page,
+            sub { $_[1] =~ /Unable to close saved navigation directory/ } );
         like( $close_error, qr/Unable to close saved navigation directory/, 'nav directory close errors are reported' );
     }
 }

@@ -67,6 +67,29 @@ sub form_body {
     return join '&', @encoded;
 }
 
+# nav_render_after_delivery($app, $page, $marker)
+# Issue 335: with the saved-nav snapshot cache live, a render taken
+# while the watcher's event delivery is still in flight serves the
+# cached fragment, so a write-then-render flow must wait for
+# delivery before its render is judged. The wait polls the render
+# itself until it carries the marker or the bound expires, and
+# returns the last render either way; it polls the render rather
+# than the watcher's unchanged(), because unchanged() consumes the
+# events the snapshot state machine must see to invalidate.
+sub nav_render_after_delivery {
+    my ( $app, $page, $marker ) = @_;
+    my $html = '';
+    for ( 1 .. 500 ) {
+        $html = $app->_nav_items_html(
+            page            => $page,
+            runtime_context => { params => {} },
+        );
+        return $html if $html =~ $marker;
+        select( undef, undef, undef, 0.01 );
+    }
+    return $html;
+}
+
 my $home = tempdir(CLEANUP => 1);
 local $ENV{HOME} = $home;
 local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
@@ -386,10 +409,7 @@ print {$nav_raw_tt_fh} <<'TT';
 TT
 close $nav_raw_tt_fh;
 
-my $nav_render = $app->_nav_items_html(
-    page            => $page,
-    runtime_context => { params => {} },
-);
+my $nav_render = nav_render_after_delivery( $app, $page, qr/nav-form/ );
 like( $nav_render, qr/dashboard-nav-items/, 'shared nav renderer emits a nav container when valid nav tt files exist' );
 like( $nav_render, qr/nav-form/, 'shared nav renderer includes HTML content from nav tt bookmarks' );
 like( $nav_render, qr/nav-form-body/, 'shared nav renderer includes HTML body fragments from nav tt bookmarks' );
@@ -402,10 +422,7 @@ print {$nav_broken_tt_fh} <<'TT';
 <a href="[% IF index %]">[% index %]</a>
 TT
 close $nav_broken_tt_fh;
-my $nav_broken_render = $app->_nav_items_html(
-    page            => $page,
-    runtime_context => { params => {} },
-);
+my $nav_broken_render = nav_render_after_delivery( $app, $page, qr/runtime-error/ );
 like( $nav_broken_render, qr/runtime-error/, 'shared nav renderer surfaces Template Toolkit syntax failures from raw nav tt fragments' );
 unlike( $nav_broken_render, qr/\[%\s*IF\s+index\s*%\]|\[%\s*index\s*%\]/, 'shared nav renderer does not leak raw nav tt source after Template Toolkit parse failures' );
 
