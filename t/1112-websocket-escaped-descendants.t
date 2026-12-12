@@ -155,28 +155,31 @@ sub _alive {
     return 1;
 }
 
-sub _proc_ppid {
+sub _proc_fields {
     my ($pid) = @_;
     open my $sf, '<', "/proc/$pid/stat" or return undef;
     my $stat = <$sf>;
     close $sf;
     return undef if !$stat;
-    my ($rest) = $stat =~ /\) (.*)\z/;
-    return undef if !defined $rest;
-    my @fields = split / /, $rest;
-    return $fields[1];
+    # The command name in parentheses can itself contain spaces and
+    # parentheses, so the field list starts after the LAST closing
+    # parenthesis on the line.
+    my $close = rindex( $stat, ')' );
+    return undef if $close < 0;
+    my @fields = split / /, substr( $stat, $close + 2 );
+    return \@fields;
+}
+
+sub _proc_ppid {
+    my ($pid) = @_;
+    my $fields = _proc_fields($pid) or return undef;
+    return $fields->[1];
 }
 
 sub _proc_starttime {
     my ($pid) = @_;
-    open my $sf, '<', "/proc/$pid/stat" or return undef;
-    my $stat = <$sf>;
-    close $sf;
-    return undef if !$stat;
-    my ($rest) = $stat =~ /\) (.*)\z/;
-    return undef if !defined $rest;
-    my @fields = split / /, $rest;
-    return $fields[19];
+    my $fields = _proc_fields($pid) or return undef;
+    return $fields->[19];
 }
 
 sub _wait_until {
@@ -255,10 +258,16 @@ push @own_pids, $bystander;
     my $t0 = Time::HiRes::time();
     _unsubscribe( $sock, 'ws:cmd@wsfixture.famreap' );
 
-    # The TERM step lands at the grace expiry (3s in); the child
-    # ignores TERM, so it must still stand a second past that step -
-    # only the escalation's KILL can take it.
-    _wait_until( 4.1, sub { Time::HiRes::time() - $t0 >= 4.0 } );
+    # The measured shape (Robin's implementation run): the TERM
+    # step fires at about t0+3.0 - the idle stamp is integer time(),
+    # so the 3-second grace expires on the second boundary - the
+    # interval runs its full second, and the KILL death lands at
+    # about t0+3.95 to 4.05. The checkpoint is set from that shape:
+    # at t0+3.6 the TERM step has certainly landed and the earliest
+    # KILL death is still a third of a second away, so a child that
+    # ignores TERM must stand there, and only the KILL explains a
+    # death at or after t0+3.8.
+    _wait_until( 3.75, sub { Time::HiRes::time() - $t0 >= 3.6 } );
     ok( _alive( $tree->{child} ),
         'reaper: the escaped child stands past the TERM step' );
 
@@ -275,7 +284,7 @@ push @own_pids, $bystander;
         'reaper: the escaped grandchild is terminated' );
     ok( !_alive( $tree->{child} ),
         'reaper: the escaped child is terminated' );
-    ok( $child_dead_at && $child_dead_at - $t0 >= 3.95,
+    ok( $child_dead_at && $child_dead_at - $t0 >= 3.8,
         'reaper: the escaped child died on the KILL step, after the interval' );
 
     ok( _alive($bystander),
