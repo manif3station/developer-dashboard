@@ -925,7 +925,12 @@ sub _serve_loop {
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
         _guard( 'liveness',      sub { _tick_liveness($state) } );
         if ( $state->{dirty} ) {
-            my $published = _guard( 'registry publish', sub { _publish_registry( $cfg, $state ) } );
+            # The dirty flag clears only on a publish the channel
+            # accepted: a dropped snapshot leaves the registry owed,
+            # and the next pass re-publishes the current state, so
+            # the latest state cannot be lost to a full channel.
+            my $published;
+            _guard( 'registry publish', sub { $published = _publish_registry( $cfg, $state ) } );
             $state->{dirty} = 0 if $published;
         }
     }
@@ -3361,13 +3366,19 @@ sub _close_producer_files {
 # Publishes the current producer identity set to the caller's
 # interpreter over the registry channel (a buffered try-send: the
 # caller's next producer_count drains to the newest snapshot).
+# A try-send the channel cannot accept at that moment is dropped,
+# so delivery is reported back: the serve loop keeps the registry
+# dirty until a publish is accepted and re-publishes the then-
+# current state on the next pass, which is what guarantees the
+# latest registry state is never permanently lost to one dropped
+# publish (issue 332).
 # Input: configuration and serving state.
-# Output: nothing.
+# Output: true when the snapshot was accepted, false when dropped.
 sub _publish_registry {
     my ( $cfg, $state ) = @_;
     my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
-    choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
-    return;
+    my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
+    return $which == 0;
 }
 
 1;
