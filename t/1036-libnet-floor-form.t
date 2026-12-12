@@ -113,10 +113,10 @@ for my $name ( sort keys %FLOORS ) {
             && ( $distini->{$name} // '' ) eq $v,
         "the $name floor stands at $v in cpanfile, Makefile.PL and dist.ini" );
 }
-ok( ( $cpanfile->{perl} // '' ) eq '5.40.5'
-        && ( $makefile->{perl} // '' ) eq '5.40.5'
-        && ( $distini->{perl} // '' ) eq '5.40.5',
-    'the perl floor stands at 5.40.5 in cpanfile, Makefile.PL and dist.ini' );
+ok( ( $cpanfile->{perl} // '' ) eq '5.40.0'
+        && ( $makefile->{perl} // '' ) eq '5.40.0'
+        && ( $distini->{perl} // '' ) eq '5.40.0',
+    'the perl floor stands at 5.40.0 in cpanfile, Makefile.PL and dist.ini' );
 
 # 4. The second unresolvable name in the released 6.37
 # metadata: R483ExtraModule, a test-phase requirement the
