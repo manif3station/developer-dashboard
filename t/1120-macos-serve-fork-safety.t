@@ -9,6 +9,12 @@ use lib 'lib';
 use lib 'blib/lib';
 use lib 'blib/arch';
 
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use POSIX qw(WNOHANG);
+
+use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::Platform ();
 
 # t/1120-macos-serve-fork-safety.t - the issue 330 pins, re-shaped
@@ -173,6 +179,158 @@ sub _entry_drive {
         'the variable stands in the environment the serve body starts under' );
 }
 
+# --- C. The re-exec step itself, driven in children --------------------------
+#
+# The two cells in this section judge the real _serve_reexec, so
+# they cannot run in this process: a successful re-exec replaces
+# the process that calls it. Each cell spawns a child (through
+# the GoRoutine spawn shape, the only spawn the fork guard
+# allows) running a small driver the test writes into its
+# temporary directory as data, in the shape t/1117 uses for its
+# process-tree helper.
+
+# _write_lines($path, @lines)
+sub _write_lines {
+    my ( $path, @lines ) = @_;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} "$_\n" for @lines;
+    close $fh or die "Unable to close $path: $!";
+    return $path;
+}
+
+# _slurp($path)
+sub _slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or return '';
+    my $content = do { local $/; <$fh> };
+    close $fh;
+    return defined $content ? $content : '';
+}
+
+# _run_child(@argv)
+# Spawns the child and waits for it, bounded; returns its raw
+# exit status, or undef when it did not finish inside the bound.
+sub _run_child {
+    my (@argv) = @_;
+    my $pid = Developer::Dashboard::GoRoutine::spawn( \@argv, {} );
+    return undef if !$pid || $pid <= 0;
+    my $deadline = time() + 30;
+    while ( time() < $deadline ) {
+        my $done = waitpid( $pid, WNOHANG );
+        return $? if $done == $pid;
+        select( undef, undef, undef, 0.1 );
+    }
+    kill 9, $pid;
+    waitpid( $pid, 0 );
+    return undef;
+}
+
+my $REPO_ROOT = do {
+    require Cwd;
+    Cwd::abs_path( File::Spec->catdir( $Bin, '..' ) );
+};
+my @CHILD_INC = map { '-I' . File::Spec->catdir( $REPO_ROOT, $_ ) }
+  ( 'lib', 'blib/lib', 'blib/arch' );
+
+{
+    # The hardening cell: the real step, driven in a child with
+    # the running-helper variable deleted - and again with it
+    # empty - dies at once naming the missing variable. Before
+    # the hardening, the step warned and exec'd with the path
+    # dropped, and the process exited in silence.
+    my $dir    = tempdir( CLEANUP => 1 );
+    my $driver = _write_lines(
+        File::Spec->catfile( $dir, 'hardening-driver.pl' ),
+        q{use strict;},
+        q{use warnings;},
+        q{require File::Spec;},
+        q{open STDIN, '<', File::Spec->devnull;},
+        q{my ( $mode, $out_file ) = @ARGV;},
+        q{open my $out, '>', $out_file or exit 97;},
+        q{if ( $mode eq 'deleted' ) { delete $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER}; }},
+        q{else { $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER} = ''; }},
+        q{require Developer::Dashboard::Platform;},
+        q{my $returned = eval { Developer::Dashboard::Platform::_serve_reexec('serve'); 1 };},
+        q{my $error = $@;},
+        q{print {$out} "returned\n" if $returned;},
+        q{print {$out} "error: $error" if $error;},
+        q{close $out;},
+        q{exit( $returned ? 0 : 3 );},
+    );
+    for my $mode ( 'deleted', 'empty' ) {
+        my $out_file = File::Spec->catfile( $dir, "hardening-$mode.out" );
+        my $status   = _run_child( $^X, @CHILD_INC, $driver, $mode, $out_file );
+        my $record   = _slurp($out_file);
+        like( $record, qr/error: .*DEVELOPER_DASHBOARD_RUNNING_HELPER is not set/,
+            "the real re-exec step, driven in a child with the helper variable $mode, dies at once naming the missing variable" );
+        if ( $mode eq 'deleted' ) {
+            ok( defined $status && ( $status >> 8 ) == 3,
+                'the child reports that death: no silent exit on a bare program' );
+        }
+    }
+}
+
+{
+    # The wrapper-shaped-invocation cell: with the helper variable
+    # naming a wrapper-shaped path (a file whose contract is
+    # arguments only, its command word baked in), the entry's
+    # re-exec must address the core beside it - never the wrapper
+    # itself - with the serve command and the arguments exactly as
+    # the first pass received them. Both neighbours are recorders:
+    # whichever the re-exec addresses writes its record, and the
+    # argv it received.
+    my $dir     = tempdir( CLEANUP => 1 );
+    my $wrapper = _write_lines(
+        File::Spec->catfile( $dir, 'serve-wrapper' ),
+        q{use strict;},
+        q{my $file = $ENV{DD_1120_WRAPPER_RECORD} or exit 98;},
+        q{open my $fh, '>', $file or exit 97;},
+        q{print {$fh} "addressed: wrapper\n";},
+        q{print {$fh} 'argv: ', join( ' ', @ARGV ), "\n";},
+        q{close $fh;},
+        q{exit 0;},
+    );
+    my $core = _write_lines(
+        File::Spec->catfile( $dir, '_dashboard-core' ),
+        q{use strict;},
+        q{my $file = $ENV{DD_1120_CORE_RECORD} or exit 98;},
+        q{open my $fh, '>', $file or exit 97;},
+        q{print {$fh} "addressed: core\n";},
+        q{print {$fh} 'argv: ', join( ' ', @ARGV ), "\n";},
+        q{print {$fh} 'guard: ', ( exists $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} ? $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} : '<absent>' ), "\n";},
+        q{close $fh;},
+        q{exit 0;},
+    );
+    my $driver = _write_lines(
+        File::Spec->catfile( $dir, 'entry-driver.pl' ),
+        q{use strict;},
+        q{use warnings;},
+        q{require File::Spec;},
+        q{open STDIN, '<', File::Spec->devnull;},
+        q{my ($helper_path) = @ARGV;},
+        q{$ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER} = $helper_path;},
+        q{delete $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY};},
+        q{require Developer::Dashboard::Platform;},
+        q{no warnings qw(redefine once);},
+        q{local *Developer::Dashboard::Platform::serve_platform = sub { 'darwin' };},
+        q{@ARGV = ( '--workers', '3' );},
+        q{Developer::Dashboard::Platform::guard_serve_entry('web-foreground');},
+        q{exit 4;},
+    );
+    my $wrapper_record = File::Spec->catfile( $dir, 'wrapper.record' );
+    my $core_record    = File::Spec->catfile( $dir, 'core.record' );
+    local $ENV{DD_1120_WRAPPER_RECORD} = $wrapper_record;
+    local $ENV{DD_1120_CORE_RECORD}    = $core_record;
+    _run_child( $^X, @CHILD_INC, $driver, $wrapper );
+    my $core_seen = _slurp($core_record);
+    ok( $core_seen ne '' && !-f $wrapper_record,
+        'with the helper variable naming a wrapper-shaped path, the re-exec addresses the core beside it, never the wrapper itself' );
+    like( $core_seen, qr/^argv: web-foreground --workers 3$/m,
+        'the core receives the serve command and the arguments exactly as the first pass received them, with nothing added and nothing lost' );
+    like( $core_seen, qr/^guard: YES$/m,
+        'the guard variable stands in the environment the re-exec is born under' );
+}
+
 done_testing;
 
 __END__
@@ -212,9 +370,18 @@ contract the pin design names as the build's requirement:
       _serve_reexec(); where an operator value already stood, it
       does not re-exec. It returns the value standing.
   Developer::Dashboard::Platform::_serve_reexec()
-      re-execs the current program with its original arguments;
-      an exec that returns is a failure and dies naming it, so a
-      darwin serve never proceeds unguarded in silence.
+      re-execs the core with the serve command and the arguments
+      exactly as the first pass received them. The core's address
+      is built from the helper variable's directory: the variable
+      names a file in the core's own directory - the staged
+      command wrapper, whose command word is baked into it and
+      whose contract is arguments only, or the core itself where
+      the core set the variable - so the program addressed is the
+      _dashboard-core beside it, never the variable's own path.
+      A helper variable that is undefined or empty dies at once
+      naming DEVELOPER_DASHBOARD_RUNNING_HELPER, before any exec;
+      an exec that returns is likewise a failure and dies naming
+      it, so a darwin serve never proceeds unguarded in silence.
 
 Every step is called by its fully-qualified name at the point of
 use, so a suite can stand the platform and the re-exec down with
@@ -266,7 +433,14 @@ guard_serve_entry with the re-exec stood down to a recorder that
 captures the environment at the moment the re-exec would fire, so
 the born-guarded fact is judged at the exec point itself; the
 second-pass cell then drives the entry as the re-exec'd process
-finds it, with the variable already standing.
+finds it, with the variable already standing. The last two cells
+judge the real re-exec step, so each spawns a child running a
+driver the test writes into its temporary directory: one drives
+the step with the helper variable deleted, and again empty, and
+judges the naming death; the other drives the whole entry with
+the helper variable naming a wrapper-shaped path whose two
+neighbours are recorders, and judges which program the re-exec
+addresses and the exact argv and environment it is born with.
 
 =head1 WHAT USES IT
 
@@ -289,6 +463,12 @@ under. Driven again as that new process finds it, the entry
 records no second re-exec, and the serve body starts under the
 standing YES. With the variable preset to NO by an operator, the
 same entry records no re-exec at all and the serve body starts
-under the operator's NO.
+under the operator's NO. Driven for real in a child, with the
+helper variable naming a wrapper in a scratch directory, the
+re-exec lands on the recorder core beside the wrapper, which
+records argv "web-foreground --workers 3" and the guard standing
+at YES; and driven with the helper variable deleted, the step
+dies in the child naming DEVELOPER_DASHBOARD_RUNNING_HELPER
+before any exec happens.
 
 =cut
