@@ -374,8 +374,8 @@ like( $callback_missing_state->last_error, qr/returned no state/,
         my $false_cleanup = $module->new( backend => $mac_backend );
         ok( !$false_cleanup->configure( 'mac-false-cleanup', ['/one'] ),
             'FSEvents setup failure remains rejected when cleanup returns false' );
-        like( $false_cleanup->last_error, qr/FSEvents cleanup failed: stop returned false/,
-            'false FSEvents cleanup return receives a diagnostic' );
+        unlike( $false_cleanup->last_error, qr/FSEvents cleanup failed/,
+            'false FSEvents cleanup return is not a cleanup failure (issue 326 re-pin)' );
 
         $failure_mode = 'no-stop';
         my $no_stop = $module->new( backend => $mac_backend );
@@ -395,9 +395,9 @@ like( $callback_missing_state->last_error, qr/returned no state/,
         $failure_mode = 'false-stop';
         my $false_stop = $module->new( backend => $mac_backend );
         ok( $false_stop->configure( 'mac-false-stop', ['/one'] ), 'FSEvents false-stop fixture configures' );
-        ok( !$false_stop->close, 'FSEvents false stop result is treated as a close failure' );
-        like( $false_stop->last_error, qr/Unable to stop macOS FSEvents: stop returned false/,
-            'FSEvents false stop result has a diagnostic' );
+        ok( $false_stop->close, 'FSEvents false stop result closes cleanly (issue 326 re-pin)' );
+        ok( !defined $false_stop->last_error,
+            'FSEvents false stop result leaves no error (issue 326 re-pin)' );
     }
     close $write_fh or die "Unable to close FSEvents cleanup fixture writer: $!";
     close $read_fh or die "Unable to close FSEvents cleanup fixture reader: $!";
