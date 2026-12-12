@@ -1,0 +1,401 @@
+package Developer::Dashboard::Platform::TempSteward;
+
+use strict;
+use warnings;
+
+our $VERSION = '6.58';
+
+use File::Path qw(remove_tree);
+use File::Spec;
+use Time::HiRes ();
+
+# Developer::Dashboard::Platform::TempSteward - the product-side
+# steward for the platform layer's own temporary directories.
+#
+# Issue 324's harness steward (Local::TempSteward) releases the
+# test harness's temporary directories when a run ends abnormally,
+# but the harness cannot hook product code, so the platform
+# layer's own temporary directories - the Java build and source
+# roots, the Maven classpath directory and the Windows ACL probe
+# directory - stood outside that arrangement, covered only by the
+# machine-side guard. This module is the product's half of the
+# same arrangement, in the same shape:
+#
+# - Every registered directory is recorded in the same registry
+#   the harness steward established, under the temp root, in the
+#   same entry format (path, owner pid, owner process start time
+#   - the pair a recycled pid cannot fake), under the same entry
+#   filename scheme, so either steward's sweep reads the other's
+#   entries correctly.
+# - Each registering process starts one steward process, spawned
+#   through the GoRoutine engine under the same discipline as the
+#   harness's: an environment flag keeps a steward child from
+#   starting another steward, the started flag is set only after
+#   a successful spawn, and the spawn is eval-guarded so a failure
+#   here never breaks the caller's own work. The steward watches
+#   its owner's life: when the owner dies, by any signal or a
+#   plain exit, the steward releases the owner's registered
+#   directories - ending any process still holding a file inside
+#   one (TERM, a short grace, then KILL, with the holder's
+#   identity revalidated before the kill) before removing the
+#   tree, so no deleted space stays held.
+# - Registration also sweeps: an entry whose directory is gone is
+#   dropped, and an entry whose owner is dead is released on the
+#   spot - the backstop for the case where a whole process group,
+#   steward included, was killed together.
+#
+# One deliberate difference from the harness steward: there is no
+# file cap. The harness caps fixture logs while a run lives;
+# product directories hold build inputs and outputs, and
+# truncating one mid-build would be a behaviour change on the
+# normal path, which issue 333 forbids. Registration itself
+# changes nothing on the normal path either: the File::Temp
+# cleanup still happens first, and the steward's later release of
+# the same path is a no-op.
+
+my $POLL = 0.25;
+
+my $STEWARD_STARTED_FOR;
+
+sub registry_root {
+    return File::Spec->catdir( File::Spec->tmpdir, 'dd-harness-temp-registry' );
+}
+
+sub _entry_file {
+    my ($dir) = @_;
+    # The filename carries a digest of the path, not the path
+    # itself: a sanitised long path can exceed the filesystem's
+    # name limit, and registration then failed silently, leaving
+    # that directory unmonitored (the harness steward's Q claim 3,
+    # PR 336 - the same scheme, so the shared registry stays
+    # uniform).
+    require Digest::MD5;
+    return File::Spec->catfile( registry_root(),
+        'e-' . Digest::MD5::md5_hex($dir) . "-$$" );
+}
+
+sub _read_entry {
+    my ($file) = @_;
+    open my $fh, '<', $file or return undef;
+    my %entry;
+    while ( my $line = <$fh> ) {
+        chomp $line;
+        $entry{$1} = $2 if $line =~ /\A(path|pid|starttime)=(.*)\z/;
+    }
+    close $fh;
+    # Entry validation, as the harness steward's: a pid or start
+    # time that is not digits is no entry at all, so a corrupt pid
+    # can never reach kill() in _owner_alive.
+    return undef if !defined $entry{pid} || $entry{pid} !~ /\A\d+\z/;
+    return undef if defined $entry{starttime} && $entry{starttime} !~ /\A\d+\z/;
+    return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
+}
+
+sub _entries {
+    my $root = registry_root();
+    return () if !-d $root;
+    my @entries;
+    for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+        my $entry = _read_entry($file);
+        push @entries, [ $file, $entry ] if $entry;
+    }
+    return @entries;
+}
+
+# The process start time from /proc, read by splitting the field
+# list after the LAST closing parenthesis: the comm field may
+# itself contain parentheses, and the fields are only true after
+# the real one.
+sub _starttime {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = <$fh>;
+    close $fh;
+    return undef if !defined $stat;
+    my $idx = rindex( $stat, ')' );
+    return undef if $idx < 0;
+    my @fields = split ' ', substr( $stat, $idx + 1 );
+    return $fields[19];
+}
+
+sub _owner_alive {
+    my ( $pid, $starttime ) = @_;
+    return 0 if !$pid || !kill( 0, $pid );
+    return 1 if !defined $starttime;
+    my $now = _starttime($pid);
+    return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
+    return $now eq $starttime ? 1 : 0;
+}
+
+sub _holders {
+    my ($dir) = @_;
+    my %holders;
+    return () if !-d '/proc';
+    for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
+        my $target = readlink $fd;
+        next if !defined $target;
+        $target =~ s/ \(deleted\)\z//;
+        next if $target ne $dir && $target !~ /^\Q$dir\E\//;
+        # Each holder is captured with its start time, so the
+        # release can revalidate identity before the kill: a pid
+        # recycled since the scan is not the holder that was
+        # scanned.
+        $holders{$1} = _starttime($1) if $fd =~ m{/proc/(\d+)/fd/};
+    }
+    delete $holders{$$};
+    return %holders;
+}
+
+sub _release {
+    my ($dir) = @_;
+    return if !defined $dir || $dir eq '';
+    if ( -d $dir ) {
+        my %holders = _holders($dir);
+        if (%holders) {
+            kill 'TERM', keys %holders;
+            my $deadline = Time::HiRes::time() + 1;
+            while ( Time::HiRes::time() < $deadline ) {
+                %holders = map { $_ => $holders{$_} }
+                  grep { kill( 0, $_ ) } keys %holders;
+                last if !%holders;
+                Time::HiRes::sleep(0.05);
+            }
+            # Revalidate before the kill: a survivor whose start
+            # time no longer matches the scan is a recycled pid,
+            # not the holder, and is left alone. Where no start
+            # time could be read at the scan, the pid is
+            # re-checked against a fresh descriptor scan and
+            # killed only if it still holds the directory.
+            my @kill;
+            my %fresh;
+            my $fresh_done;
+            for my $pid ( keys %holders ) {
+                my $captured = $holders{$pid};
+                if ( !defined $captured ) {
+                    if ( !$fresh_done ) {
+                        %fresh      = _holders($dir);
+                        $fresh_done = 1;
+                    }
+                    push @kill, $pid if exists $fresh{$pid};
+                    next;
+                }
+                my $now = _starttime($pid);
+                push @kill, $pid if !defined $now || $now eq $captured;
+            }
+            kill 'KILL', @kill if @kill;
+            Time::HiRes::sleep(0.1) if @kill;
+        }
+        remove_tree($dir);
+        remove_tree($dir) if -d $dir;
+    }
+    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+        my $entry = _read_entry($file);
+        unlink $file if $entry && $entry->{path} eq $dir;
+    }
+    return;
+}
+
+sub _sweep {
+    # Prune entry files the reader rejects, guarded by the file's
+    # age as the harness steward's sweep is: a registration still
+    # being written is momentarily partial, and its file is never
+    # a minute old, so a live write is never taken.
+    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+        next if _read_entry($file);
+        my $mtime = ( stat $file )[9];
+        unlink $file if defined $mtime && time() - $mtime > 60;
+    }
+    for my $pair ( _entries() ) {
+        my ( $file, $entry ) = @$pair;
+        if ( !-d $entry->{path} ) {
+            unlink $file;
+            next;
+        }
+        next if _owner_alive( $entry->{pid}, $entry->{starttime} );
+        _release( $entry->{path} );
+    }
+    # Steward error logs of dead stewards are dropped with them.
+    for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
+        if ( $err =~ /steward-(\d+)\.err\z/ && !kill( 0, $1 ) ) {
+            unlink $err;
+        }
+    }
+    return;
+}
+
+END {
+    # A normal exit drops this process's own entries: the
+    # File::Temp cleanup removes the directories themselves in
+    # the same exit sequence, and an entry left standing would
+    # name a gone directory until some later registration's sweep
+    # pruned it - the normal path must leave nothing behind, the
+    # pins hold it to exactly that. Entries are matched on the
+    # recorded owner pid, so a forked child's exit never drops
+    # its parent's registrations. An abnormal end never reaches
+    # here; the steward covers those.
+    my $root = registry_root();
+    if ( -d $root ) {
+        for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+            my $entry = _read_entry($file);
+            unlink $file if $entry && $entry->{pid} == $$;
+        }
+    }
+}
+
+sub register {
+    my ($dir) = @_;
+    return if !defined $dir || !-d $dir;
+    my $root = registry_root();
+    if ( !-d $root ) {
+        # A racing process may create the root between the check
+        # and the mkdir; only a root that is still absent after a
+        # failed mkdir is a reason to give up.
+        if ( !mkdir $root ) {
+            return if !-d $root;
+        }
+    }
+    _sweep();
+    my $file = _entry_file($dir);
+    if ( open my $fh, '>', $file ) {
+        print {$fh} "path=$dir\n";
+        print {$fh} "pid=$$\n";
+        my $starttime = _starttime($$);
+        print {$fh} "starttime=$starttime\n" if defined $starttime;
+        close $fh;
+    }
+    _ensure_steward();
+    return;
+}
+
+sub _ensure_steward {
+    return if $ENV{DD_PRODUCT_STEWARD_CHILD};
+    return if $STEWARD_STARTED_FOR && $STEWARD_STARTED_FOR == $$;
+    my $module_path = $INC{'Developer/Dashboard/Platform/TempSteward.pm'} or return;
+    my $lib_dir     = $module_path;
+    $lib_dir =~ s{/Developer/Dashboard/Platform/TempSteward\.pm\z}{};
+    $lib_dir = File::Spec->rel2abs($lib_dir);
+    my $err = File::Spec->catfile( registry_root(), "steward-$$.err" );
+    require Developer::Dashboard::GoRoutine;
+    my $starttime = _starttime($$) // '';
+    # The started flag is set only after a successful spawn: a
+    # spawn that fails or throws leaves the flag unset, so the
+    # next registration retries instead of the process's
+    # directories going unmonitored for its lifetime. The spawn is
+    # eval-guarded for the same reason - a failure here must never
+    # break the caller's own work.
+    my $pid = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [   $^X, "-I$lib_dir",
+                '-MDeveloper::Dashboard::Platform::TempSteward', '-e',
+                'Developer::Dashboard::Platform::TempSteward::steward_main()' ],
+            {   env => {
+                    %ENV,
+                    DD_PRODUCT_STEWARD_CHILD        => 1,
+                    DD_PRODUCT_STEWARD_OWNER_PID    => $$,
+                    DD_PRODUCT_STEWARD_OWNER_STARTTIME => $starttime,
+                },
+                stdout => $err,
+                stderr => $err,
+            } );
+    };
+    $STEWARD_STARTED_FOR = $$ if $pid;
+    return;
+}
+
+sub steward_main {
+    # Both environment values are validated where they are read,
+    # as the registry entries are: a non-digit owner pid is
+    # treated as absent, so the steward exits without acting
+    # rather than dying inside the liveness check; a non-digit
+    # start time is treated as absent, so liveness falls back to
+    # existence alone and can never manufacture a death for a
+    # live owner.
+    my $owner_pid = $ENV{DD_PRODUCT_STEWARD_OWNER_PID};
+    $owner_pid = undef if !defined $owner_pid || $owner_pid !~ /\A\d+\z/;
+    return if !$owner_pid;
+    my $owner_starttime = $ENV{DD_PRODUCT_STEWARD_OWNER_STARTTIME};
+    $owner_starttime = undef
+      if !defined $owner_starttime || $owner_starttime !~ /\A\d+\z/;
+    while (1) {
+        if ( !_owner_alive( $owner_pid, $owner_starttime ) ) {
+            for my $pair ( _entries() ) {
+                my ( $file, $entry ) = @$pair;
+                next if $entry->{pid} != $owner_pid;
+                _release( $entry->{path} );
+            }
+            return;
+        }
+        Time::HiRes::sleep($POLL);
+    }
+}
+
+1;
+
+__END__
+
+=pod
+
+=head1 NAME
+
+Developer::Dashboard::Platform::TempSteward - the product-side steward for the platform layer's temporary directories
+
+=head1 PURPOSE
+
+Registers the platform layer's own temporary directories with
+the steward registry the issue 324 harness change established,
+so an abnormally ended product run releases them on the same
+terms as the harness's directories, with no behaviour change on
+the normal path.
+
+=head1 WHY IT EXISTS
+
+The harness steward covers the directories the test harness
+creates, but it cannot hook product code: the platform layer
+builds its Java build and source roots, its Maven classpath
+directory and its Windows ACL probe directory as plain
+File::Temp directories, whose cleanup runs only on a normal
+process exit. A killed or wedged product run leaked them,
+covered only by the machine-side guard. This module is the
+product's half of the arrangement (issue 333).
+
+=head1 WHEN TO USE
+
+Use it at a platform-layer site that creates a temporary
+directory a product run depends on: register the directory at
+creation and the steward covers its release.
+
+=head1 HOW TO USE
+
+  use Developer::Dashboard::Platform::TempSteward ();
+  my $dir = tempdir( CLEANUP => 1 );
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+Registration records the directory in the shared registry with
+the calling process's pid and start time, sweeps any dead run's
+directories still standing, and starts the calling process's
+one steward. Nothing else is required of the caller, and
+normal-exit cleanup is unchanged: the File::Temp removal still
+happens, the exiting process drops its own registry entries in
+the same exit sequence, and the steward's later release of the
+same path is a no-op. Unlike the harness steward there is no file cap:
+product directories hold build inputs and outputs, and
+truncating one mid-build would change normal-path behaviour.
+
+=head1 WHAT USES IT
+
+Developer::Dashboard::Platform registers each of its four
+temporary-directory creation sites: the Java build root, the
+Java source root, the Maven classpath directory and the Windows
+ACL probe directory. The steward process is this same module
+run with steward_main, reading its owner from its environment.
+
+=head1 EXAMPLES
+
+Example: a product process stages a Java source root, is
+killed, and a compiler child is left standing with a file open
+inside the root. The steward sees its owner die, ends the
+holder (TERM, a short grace, then KILL), removes the tree, and
+drops the registry entry - the directory and its space are gone
+within a poll interval of the death.
+
+=cut

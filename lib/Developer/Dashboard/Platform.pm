@@ -11,6 +11,8 @@ use File::Copy qw(copy);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
 
+use Developer::Dashboard::Platform::TempSteward ();
+
 our @EXPORT_OK = qw(
   is_windows
   native_shell_name
@@ -356,6 +358,7 @@ sub windows_acl_can_set_owner_only {
     # and verify it. icacls failing (the tester sandbox shape) dies inside
     # the eval, and an unverifiable DACL is not capable either.
     my $dir = tempdir( CLEANUP => 1 );
+    Developer::Dashboard::Platform::TempSteward::register($dir);
     my $ok = eval {
         windows_acl_set_owner_only($dir);
         windows_acl_is_owner_only($dir) ? 1 : 0;
@@ -951,7 +954,9 @@ sub _exec_java_source {
     return _exec_java_source_via_mvn( $pom, $class, @args ) if defined $pom;
 
     my $build_root = tempdir( CLEANUP => 1 );
+    Developer::Dashboard::Platform::TempSteward::register($build_root);
     my $source_root = tempdir( CLEANUP => 1 );
+    Developer::Dashboard::Platform::TempSteward::register($source_root);
     my $staged_source = File::Spec->catfile( $source_root, $simple_class . '.java' );
     copy( $path, $staged_source ) or die "Unable to stage Java source $path as $staged_source: $!";
 
@@ -982,7 +987,9 @@ sub _exec_java_source_via_mvn {
     my $compile_exit = $? >> 8;
     die "mvn compile failed for $pom with exit code $compile_exit\n" if $compile_exit != 0;
 
-    my $cp_file = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'classpath.txt' );
+    my $cp_dir = tempdir( CLEANUP => 1 );
+    Developer::Dashboard::Platform::TempSteward::register($cp_dir);
+    my $cp_file = File::Spec->catfile( $cp_dir, 'classpath.txt' );
     $SYSTEM_LAUNCHER->( 'mvn', '-f', $pom, '-q', 'dependency:build-classpath', "-Dmdep.outputFile=$cp_file" );
     my $cp_exit = $? >> 8;
     die "mvn dependency:build-classpath failed for $pom with exit code $cp_exit\n" if $cp_exit != 0;
