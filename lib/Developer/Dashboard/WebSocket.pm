@@ -2505,23 +2505,39 @@ sub _tick_collector {
 # an exited child is always waitable, so the diverged case
 # does not arise from the platform itself). The exit status
 # is not read: neither caller used the wait's return.
-# Input: producer record.
-# Output: true when the child was collected by this call.
+# Output: 1 when the child was collected by this call, -1
+# when there is nothing left to collect - the collection
+# already landed elsewhere, the issue 266 wedge, where the
+# recorded pid stands reaped and process_exited still reads
+# true through its no-longer-ours fallback - and 0 when the
+# collection is still pending, the exit confirmed but not
+# yet waitable. The distinction is the callers': the tick
+# completes its finalise on any answer, while the idle
+# reaper frees its record on a landed or a moot collection
+# and stands only on a pending one.
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
-    if ( Developer::Dashboard::GoRoutine::reap_child($pid) ) {
-        $producer->{pid} = undef;
-        return 1;
+    if ( is_windows() ) {
+        if ( Developer::Dashboard::GoRoutine::reap_child($pid) ) {
+            $producer->{pid} = undef;
+            return 1;
+        }
+        # The registry entry is released only by a collection:
+        # a pid it no longer holds has nothing left to collect,
+        # and a pid it still holds is a collection pending.
+        return Developer::Dashboard::GoRoutine::is_spawn_child($pid) ? 0 : -1;
     }
     # The waitpid reads the child's status into $?, which is
     # the caller's own exit-status word: localise it so the
     # collection never decides the serving process's $?.
     local $?;
-    if ( waitpid( $pid, POSIX::WNOHANG() ) == $pid ) {
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( $waited == $pid ) {
         $producer->{pid} = undef;
         return 1;
     }
+    return -1 if $waited == -1 && $!{ECHILD};
     return 0;
 }
 
@@ -2693,10 +2709,12 @@ sub _reap_idle {
             next if $producer->{escape_warned};
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 # The same non-blocking collection as the tick's
-                # finalise (issue 291): the record is freed only
-                # once the child is collected, and stands for the
-                # next sweep while collection would have to wait.
-                if ( _collect_ended_producer($producer) ) {
+                # finalise (issue 291): the record is freed once
+                # the collection lands - or once it is moot, the
+                # pid already reaped elsewhere (issue 266) - and
+                # stands for the next sweep only while a
+                # collection is genuinely pending.
+                if ( _collect_ended_producer($producer) != 0 ) {
                     _close_producer_files($producer);
                     delete $state->{producers}{$identity};
                     $state->{dirty} = 1;
