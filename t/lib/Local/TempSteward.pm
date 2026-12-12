@@ -155,13 +155,23 @@ sub _release {
             # Revalidate before the kill: a survivor whose start
             # time no longer matches the scan is a recycled pid,
             # not the holder, and is left alone. Where no start
-            # time could be read at the scan, existence is the
-            # evidence, as on the owner path.
+            # time could be read at the scan, the pid is
+            # re-checked against a fresh descriptor scan and
+            # killed only if it still holds the directory -
+            # holding it is the holder's defining property, so
+            # that evidence cannot be fooled by a recycle (Q
+            # round 2 claim 1, PR 336).
             my @kill;
+            my %fresh;
+            my $fresh_done;
             for my $pid ( keys %holders ) {
                 my $captured = $holders{$pid};
                 if ( !defined $captured ) {
-                    push @kill, $pid;
+                    if ( !$fresh_done ) {
+                        %fresh      = _holders($dir);
+                        $fresh_done = 1;
+                    }
+                    push @kill, $pid if exists $fresh{$pid};
                     next;
                 }
                 my $now = _starttime($pid);
@@ -259,9 +269,19 @@ sub _ensure_steward {
 }
 
 sub steward_main {
-    my $owner_pid        = $ENV{STEWARD_OWNER_PID} or return;
-    my $owner_starttime  = $ENV{STEWARD_OWNER_STARTTIME};
-    $owner_starttime = undef if defined $owner_starttime && $owner_starttime eq '';
+    # Both environment values are validated where they are read,
+    # as the registry entries are (Q round 2 claim 2, PR 336): a
+    # non-digit owner pid is treated as absent, so the steward
+    # exits without acting rather than dying inside the liveness
+    # check; a non-digit start time is treated as absent, so
+    # liveness falls back to existence alone and can never
+    # manufacture a death for a live owner.
+    my $owner_pid = $ENV{STEWARD_OWNER_PID};
+    $owner_pid = undef if !defined $owner_pid || $owner_pid !~ /\A\d+\z/;
+    return if !$owner_pid;
+    my $owner_starttime = $ENV{STEWARD_OWNER_STARTTIME};
+    $owner_starttime = undef
+      if !defined $owner_starttime || $owner_starttime !~ /\A\d+\z/;
     while (1) {
         if ( !_owner_alive( $owner_pid, $owner_starttime ) ) {
             for my $pair ( _entries() ) {

@@ -453,6 +453,100 @@ sub _child_results {
         'spawn retry: a failed steward spawn is retried at the next registration' );
 }
 
+# Pin 8: at the kill step, a holder whose start time was not
+# captured at the scan is re-checked against a fresh descriptor
+# scan - killed only if it still holds the directory (Q round 2
+# claim 1). The child stages two TERM-resistant victims under an
+# undef capture: one holding the directory, one not.
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c8-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'my $dir = "$ENV{STAGE}/held-dir"; make_path($dir);',
+        'open my $hf, ">", "$dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
+        'my $sleeper = q{',
+        '    $SIG{TERM} = "IGNORE";',
+        '    open my $fh, "<", $ENV{HELD} if $ENV{HELD};',
+        '    my $end = time() + 30;',
+        '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
+        '};',
+        'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
+        'select undef, undef, undef, 0.5;',
+        'my $orig = \&Local::TempSteward::_holders;',
+        'my $calls = 0;',
+        'no warnings "redefine";',
+        '*Local::TempSteward::_holders = sub { $calls++; return ( $v_free => undef, $v_hold => undef ) if $calls == 1; return $orig->(@_); };',
+        'Local::TempSteward::_release($dir);',
+        'my %state;',
+        'for my $pair ( [ free => $v_free ], [ hold => $v_hold ] ) {',
+        '    my ( $name, $pid ) = @$pair;',
+        '    my $alive = 0;',
+        '    if ( kill 0, $pid ) {',
+        '        if ( open my $sf, "<", "/proc/$pid/stat" ) {',
+        '            my $stat = <$sf>; close $sf;',
+        '            my $idx = rindex( $stat, ")" );',
+        '            my @f = split " ", substr( $stat, $idx + 1 );',
+        '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
+        '        }',
+        '    }',
+        '    $state{$name} = $alive;',
+        '    kill "KILL", $pid if $alive;',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "free_alive=$state{free}\n";',
+        'print {$rf} "hold_alive=$state{hold}\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'rescan', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{free_alive}, 'kill-step rescan: a holder with no captured start time that no longer holds the directory is left alone' );
+    ok( defined $r->{hold_alive} && !$r->{hold_alive}, 'kill-step rescan: a holder with no captured start time that still holds the directory is killed' );
+}
+
+# Pin 9: the steward's own environment inputs are validated
+# where they are read (Q round 2 claim 2): a non-digit owner pid
+# means no owner (the steward returns without acting, and
+# without dying), and a non-digit start time falls back to
+# existence alone (a live owner is never read as dead).
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c9-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'make_path($ENV{STAGE});',
+        'my $ts_lib = $INC{"Local/TempSteward.pm"}; $ts_lib =~ s{/Local/TempSteward\\.pm\\z}{};',
+        # Case A: non-digit owner pid.
+        'my $ga = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ my $r = eval { Local::TempSteward::steward_main(); 1 }; open my $fh, ">", $ENV{GRDV} or exit 3; print {$fh} $r ? "returned" : "died"; close $fh; } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, STEWARD_OWNER_PID => "abc", STEWARD_OWNER_STARTTIME => "12345", GRDV => "$ENV{STAGE}/ga.txt" }, stdout => "$ENV{STAGE}/ga.out", stderr => "$ENV{STAGE}/ga.err" } );',
+        'my $ga_result = "";',
+        'for ( 1 .. 60 ) { if ( open my $gf, "<", "$ENV{STAGE}/ga.txt" ) { local $/; $ga_result = <$gf> // ""; close $gf; last; } select undef, undef, undef, 0.1; }',
+        # Case B: live owner, non-digit start time.
+        'my $mine = "$ENV{STAGE}/owned-dir"; make_path($mine);',
+        'Local::TempSteward::register($mine);',
+        'my $gb = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ Local::TempSteward::steward_main(); } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, STEWARD_OWNER_PID => $$, STEWARD_OWNER_STARTTIME => "abc" }, stdout => "$ENV{STAGE}/gb.out", stderr => "$ENV{STAGE}/gb.err" } );',
+        'select undef, undef, undef, 2;',
+        'my $dir_stands = -d $mine ? 1 : 0;',
+        'kill "KILL", $gb;',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "ga=$ga_result\n";',
+        'print {$rf} "dir_stands=$dir_stands\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'envguard', $stage, $code );
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( ( $r->{ga} // '' ) eq 'returned', 'steward inputs: a non-digit owner pid is treated as absent - the steward returns without acting and without dying' );
+    ok( $r->{dir_stands}, 'steward inputs: a non-digit owner start time falls back to existence - a live owner directory is not released' );
+}
+
 done_testing;
 
 __END__
