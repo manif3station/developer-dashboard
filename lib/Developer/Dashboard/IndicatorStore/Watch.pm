@@ -433,9 +433,13 @@ sub _macos_backend {
             if ( !$configured ) {
                 my $error = $@;
                 if ( $stream && $stream->can('stop') ) {
-                    my $stopped = eval { $stream->stop };
-                    $error .= "; FSEvents cleanup failed: " . ( $@ || 'stop returned false' )
-                      if !$stopped;
+
+                    # Stop has no return value in the module's contract -
+                    # it returns undef on a healthy cycle - so the cleanup
+                    # verdict is whether the call died, never what it
+                    # returned (issue 326).
+                    my $stopped = eval { $stream->stop; 1 };
+                    $error .= "; FSEvents cleanup failed: $@" if !$stopped;
                 }
                 return ( undef, "Unable to configure macOS FSEvents: $error" );
             }
@@ -459,9 +463,11 @@ sub _macos_backend {
             my ($watch) = @_;
             return ( 0, 'FSEvents watch handle is malformed during close' )
               if ref($watch) ne 'HASH' || !$watch->{stream};
-            my $stopped = eval { $watch->{stream}->stop };
-            return ( 0, "Unable to stop macOS FSEvents: " . ( $@ || 'stop returned false' ) )
-              if !$stopped;
+            # Stop has no return value in the module's contract - it
+            # returns undef on a healthy cycle - so the close verdict is
+            # whether the call died, never what it returned (issue 326).
+            my $stopped = eval { $watch->{stream}->stop; 1 };
+            return ( 0, "Unable to stop macOS FSEvents: $@" ) if !$stopped;
             return ( 1, undef );
         },
     };
