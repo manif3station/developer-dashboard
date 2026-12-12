@@ -53,6 +53,7 @@ use warnings;
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use Config ();
 use Test::More;
 use Time::HiRes ();
 
@@ -210,8 +211,13 @@ sub _flood_queue_full {
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
-    my $started = eval { $server->start; 1 };
-    ok( $started, 'control: the plain server starts' );
+    my $started;
+  SKIP: {
+        skip 'this perl is built without interpreter threads', 1
+          if !$Config::Config{useithreads};
+        $started = eval { $server->start; 1 };
+        ok( $started, 'control: the plain server starts' );
+    }
     _flood_queue_full( $port, 'control' ) if $started;
     $server->stop if $started;
 }
@@ -229,8 +235,13 @@ sub _flood_queue_full {
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
-    my $started = eval { $server->start; 1 };
-    ok( $started, 'flagged: the dedicated server starts under the localised platform flag' );
+    my $started;
+  SKIP: {
+        skip 'this perl is built without interpreter threads', 1
+          if !$Config::Config{useithreads};
+        $started = eval { $server->start; 1 };
+        ok( $started, 'flagged: the dedicated server starts under the localised platform flag' );
+    }
 
   SKIP: {
         skip 'flagged server did not start', 5 if !$started;
