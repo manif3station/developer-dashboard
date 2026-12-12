@@ -96,6 +96,21 @@ if ( my $mode = $ENV{D2_1103_CHILD} ) {
     my $pid = spawn( [ $^X, $sleeper ], {} );
     exit 2 if !$pid;
     _write_file( File::Spec->catfile( $cdir, "sleeper-$mode.pid" ), "$pid\n" );
+    # The sleeper is this child's own, and every exit path of
+    # the child owes it a death: a tick that returns (the
+    # post-fix diverged shape above all) otherwise leaves the
+    # sleeper orphaned to init for the rest of its sleep,
+    # standing in a fixture home the parent has already
+    # cleaned away. The END below fires on any normal or die
+    # exit; the one exit it cannot cover, a SIGKILL of the
+    # child, is the parent's pid-file cleanup's case.
+    my $sleeper_pid = $pid;
+    END {
+        if ($sleeper_pid) {
+            terminate_process($sleeper_pid);
+            eval { wait_process($sleeper_pid) };
+        }
+    }
     if ( $mode eq 'zombie' ) {
         terminate_process($pid);
         my $gone = _wait_until( 5, sub { process_exited($pid) } );
