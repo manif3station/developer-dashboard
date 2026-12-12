@@ -1,17 +1,19 @@
-Screenshot source for editor-workspace.png (issue 303, the Editor Workspace).
+Screenshot source for editor-workspace.png (issues 303 and 309).
 
 The page is the blank editor of a fresh home, served by the
-implementation itself at branch head feddb5d37 (test/issue303-editor-workspace,
-"Issue 303: build the Editor Workspace in the dashboard editor"):
+implementation itself. First taken at the issue 303 build
+(feddb5d37); replaced at the issue 309 restyle build
+f516433cc (test/issue309-editor-workspace-restyle, "Issue 309:
+restyle the Editor Workspace to the Proposal 1 design"):
 
   Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
   against a fresh, empty home directory (no pages, no configuration)
-  status 200, page body 29,931 bytes - the workspace as a first run
+  status 200, page body 32,666 bytes - the workspace as a first run
   meets it: the section rail, the page's blocks in the centre and
-  the guidance panel.
+  the guidance panel, in the restyled presentation.
 
-The body was rendered in a headless Chromium at a 1280 x 2400
-window and the picture is cropped to the workspace itself - the
-page's main panel, nothing around it - at 1034 x 1629, under the
-rule that a documentation screenshot is focused on the surface it
-documents.
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself -
+the page as it renders, nothing around it - at 1280 x 1839,
+under the rule that a documentation screenshot is focused on
+the surface it documents.
