@@ -2096,17 +2096,113 @@ sub _edit_html {
       font: inherit;
       cursor: pointer;
     }
+    main { display: flex; flex-direction: column; }
+    .editor-workspace {
+      order: 1;
+      display: grid;
+      grid-template-columns: 228px minmax(0, 1fr) 248px;
+      gap: 16px;
+      align-items: start;
+    }
+    .editor-rail {
+      border: 1px solid #ddd3c2;
+      background: #fffef9;
+      padding: 12px;
+    }
+    .editor-rail h2 {
+      font-size: 12px;
+      margin: 0 0 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .editor-rail ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 10px;
+    }
+    .editor-rail-name {
+      font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
+      letter-spacing: 0.04em;
+    }
+    .editor-rail-state {
+      color: #0b7a75;
+      font-size: 12px;
+      margin-left: 6px;
+    }
+    .editor-rail-purpose {
+      display: block;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #435468;
+      margin-top: 2px;
+    }
+    .editor-rail-add,
+    .editor-add-button {
+      margin-top: 6px;
+      border: 1px solid #0b7a75;
+      background: #0b7a75;
+      color: #fff;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .editor-guide {
+      border: 1px solid #ddd3c2;
+      background: #fffef9;
+      padding: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .editor-guide h2 {
+      font-size: 14px;
+      margin: 0 0 8px;
+    }
+    .editor-guide p {
+      margin: 0 0 10px;
+    }
+    .editor-addables {
+      display: grid;
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .editor-addable {
+      border: 1px dashed #0b7a75;
+      background: #f4f9ff;
+      padding: 12px;
+    }
+    .editor-addable-name {
+      font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
+      letter-spacing: 0.04em;
+    }
+    .editor-addable p {
+      margin: 6px 0 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #435468;
+    }
+    @media (max-width: 900px) {
+      .editor-rail { display: none; }
+      .editor-guide { display: none; }
+      .editor-workspace { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>
 <main>
-  __TOP_CHROME__
+  <div class="editor-workspace">
+  __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
     <div class="editor-hint">Each bookmark section is edited as its own block. Press Tab inside a block to start the next section.</div>
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks"></div>
+    __ADDABLES_HTML__
   </form>
+  __GUIDE_HTML__
+  </div>
+  __TOP_CHROME__
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
@@ -2499,6 +2595,31 @@ function ddInsertBlockAfter(currentBlock) {
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
 }
+function ddSectionRank(name) {
+  const order = { TITLE: 0, ICON: 1, HEAD: 2, BOOKMARK: 3, NOTE: 4, STASH: 5, HTML: 6 };
+  if (Object.prototype.hasOwnProperty.call(order, name)) return order[name];
+  const code = String(name).match(/^CODE(\d+)$/);
+  if (code) return 6 + parseInt(code[1], 10);
+  return 50;
+}
+function ddAddSection(name) {
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block'));
+  const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
+  let inserted = false;
+  for (let index = 0; index < blocks.length; index += 1) {
+    const editor = blocks[index].querySelector('.instruction-block-editor');
+    const existing = ddDirectiveName((String(editor.value).split('\n')[0] || ''));
+    if (existing && ddSectionRank(existing) > ddSectionRank(name)) {
+      ddBlocks.insertBefore(newBlock, blocks[index]);
+      inserted = true;
+      break;
+    }
+  }
+  if (!inserted) ddBlocks.appendChild(newBlock);
+  ddRefreshBlockLabels();
+  ddComposeInstruction();
+  ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
+}
 function ddLoadBlocks(text) {
   ddBlocks.innerHTML = '';
   const sections = ddSplitInstruction(text);
@@ -2544,10 +2665,136 @@ HTML
 
     $html =~ s/__TITLE__/$title/g;
     $html =~ s/__TOP_CHROME__/$self->_top_chrome_html( $page, \%$urls )/ge;
+    my $section_states = _editor_section_states($raw_source);
+    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states)/ge;
+    $html =~ s/__GUIDE_HTML__/_editor_guide_html()/ge;
+    $html =~ s/__ADDABLES_HTML__/_editor_addables_html($section_states)/ge;
     $html =~ s/__SOURCE__/$source/g;
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
     $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
     return $html;
+}
+
+# The Editor Workspace section model (issue 303): the sections in
+# emit order, each with the one-line purpose the section rail shows.
+my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
+my %EDITOR_SECTION_PURPOSE = (
+    TITLE    => 'The page title, shown in the browser tab and at the top of the page.',
+    ICON     => 'A small image that stands for the page in lists and menus.',
+    HEAD     => 'Browser and search settings for the page. Tab never seeds it, so it is added from this rail.',
+    BOOKMARK => 'A saved link the page offers to its readers.',
+    NOTE     => 'A short note that travels with the page.',
+    STASH    => 'Data the page keeps for its own features.',
+    HTML     => 'The visible content that visitors read on the page.',
+    CODE1    => 'The first of the code blocks the page runs, in running order.',
+);
+my %EDITOR_ADDABLE_PROSE = (
+    HEAD  => 'Add it here to set the browser and search settings for the page.',
+    HTML  => 'Add it here to write the content visitors will see.',
+    CODE1 => 'Add it here when the page needs code of its own.',
+);
+
+# _editor_section_states($raw_source)
+# Reads a page's true section states from its raw instruction
+# source: each section is present, present and empty, or missing.
+# Input: raw instruction source string.
+# Output: hash reference from section name to state wording.
+sub _editor_section_states {
+    my ($raw_source) = @_;
+    my %state;
+    my $source = defined $raw_source ? $raw_source : '';
+    for my $chunk ( split /^:[-]+:\s*$/m, $source ) {
+        $chunk =~ s/\A\s+//;
+        $chunk =~ s/\s+\z//;
+        next if $chunk eq '';
+        my ( $first, $rest ) = split /\n/, $chunk, 2;
+        my ($name) = $first =~ /^([A-Za-z]+\d*)\s*:/;
+        next if !defined $name;
+        my $body = $first;
+        $body =~ s/^[A-Za-z]+\d*\s*:\s*//;
+        $body = $body . ( defined $rest ? "\n$rest" : '' );
+        $body =~ s/\s+\z//;
+        $state{ uc $name } = $body eq '' ? 'present and empty' : 'present';
+    }
+    return \%state;
+}
+
+# _editor_rail_html($states)
+# Renders the Editor Workspace section rail: the sections in emit
+# order, each with its purpose and true state, HEAD addable from
+# the rail while it is missing.
+# Input: section states hash reference.
+# Output: HTML string.
+sub _editor_rail_html {
+    my ($states) = @_;
+    my @names = @EDITOR_SECTION_ORDER;
+    my $highest = 0;
+    for my $name ( keys %$states ) {
+        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
+    }
+    for my $n ( 2 .. $highest ) {
+        push @names, "CODE$n" if $states->{"CODE$n"};
+    }
+    my @entries;
+    for my $name (@names) {
+        my $state   = $states->{$name} || 'missing';
+        my $purpose = $EDITOR_SECTION_PURPOSE{$name};
+        if ( !defined $purpose && $name =~ /\ACODE\d+\z/ ) {
+            $purpose = 'A further code block the page runs, in running order.';
+        }
+        my $entry =
+            '<li class="editor-rail-entry"><span class="editor-rail-name">'
+          . $name
+          . '</span> <span class="editor-rail-state">'
+          . $state
+          . '</span><span class="editor-rail-purpose">'
+          . $purpose . '</span>';
+        if ( $name eq 'HEAD' && $state eq 'missing' ) {
+            $entry .=
+              '<button type="button" class="editor-rail-add" onclick="ddAddSection(\'HEAD\')">Add HEAD</button>';
+        }
+        $entry .= '</li>';
+        push @entries, $entry;
+    }
+    return
+        '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections</h2><ul>'
+      . join( '', @entries )
+      . '</ul></nav>';
+}
+
+# _editor_guide_html()
+# Renders the Editor Workspace guidance panel: how block editing
+# works, the full Tab seeding sequence, and the HEAD fact.
+# Input: none.
+# Output: HTML string.
+sub _editor_guide_html {
+    return
+        '<aside class="editor-guide"><h2>How block editing works</h2>'
+      . '<p>Every block is labelled from the first line: the first line carries the section directive, and the lines below it are the content.</p>'
+      . '<p>Pressing Tab inside a block seeds the next block in this sequence: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.</p>'
+      . '<p>Tab never creates a HEAD block. HEAD is added from the section rail.</p></aside>';
+}
+
+# _editor_addables_html($states)
+# Renders the centre placeholders for the missing addable
+# sections (HEAD, HTML, CODE1), each carrying its add action.
+# Input: section states hash reference.
+# Output: HTML string, empty when nothing is addable.
+sub _editor_addables_html {
+    my ($states) = @_;
+    my @blocks;
+    for my $name (qw(HEAD HTML CODE1)) {
+        next if ( $states->{$name} || 'missing' ) ne 'missing';
+        push @blocks,
+            '<div class="editor-addable"><div class="editor-addable-name">'
+          . $name
+          . '</div><p>This section is not on the page yet. '
+          . $EDITOR_ADDABLE_PROSE{$name}
+          . '</p><button type="button" class="editor-add-button" onclick="ddAddSection(\''
+          . $name . '\')">Add ' . $name . '</button></div>';
+    }
+    return '' if !@blocks;
+    return '<div class="editor-addables">' . join( '', @blocks ) . '</div>';
 }
 
 # _json_for_inline_script($text)
