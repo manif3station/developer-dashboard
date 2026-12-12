@@ -2488,6 +2488,43 @@ sub _tick_collector {
     return;
 }
 
+# _collect_ended_producer($producer)
+# Collects an ended command producer's child without ever
+# blocking the serving slice, and clears the recorded pid
+# when it collects. The blocking wait_process can stall the
+# slice for seconds wherever exit-confirmation and
+# waitability diverge - the Windows shape issue 291 pins:
+# process_exited has confirmed the exit and the confirm
+# window has passed, yet the native wait would still block,
+# and while it blocks the same slice cannot fan out the
+# surviving subscriptions' ticks. Collection is therefore
+# attempted only where it cannot wait: reap_child collects a
+# registry child the native check reads as exited (the
+# Windows arm, where waitpid cannot see a spawn child), and
+# a WNOHANG waitpid collects a zombie (the POSIX arm, where
+# an exited child is always waitable, so the diverged case
+# does not arise from the platform itself). The exit status
+# is not read: neither caller used the wait's return.
+# Input: producer record.
+# Output: true when the child was collected by this call.
+sub _collect_ended_producer {
+    my ($producer) = @_;
+    my $pid = $producer->{pid} or return 0;
+    if ( Developer::Dashboard::GoRoutine::reap_child($pid) ) {
+        $producer->{pid} = undef;
+        return 1;
+    }
+    # The waitpid reads the child's status into $?, which is
+    # the caller's own exit-status word: localise it so the
+    # collection never decides the serving process's $?.
+    local $?;
+    if ( waitpid( $pid, POSIX::WNOHANG() ) == $pid ) {
+        $producer->{pid} = undef;
+        return 1;
+    }
+    return 0;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -2559,7 +2596,12 @@ sub _tick_command {
         $producer->{read_failed}
           ? "Command '$producer->{command}' finished - output could not be read, stream ended"
           : "Command '$producer->{command}' finished - stream ended" );
-    wait_process( $producer->{pid} ) if $producer->{pid};
+    # The collection is attempted without blocking (issue
+    # 291): whether it lands now or is left outstanding, the
+    # finalise completes - the record goes either way, so an
+    # ending subscription can never stall the slice behind a
+    # wait the platform is not ready to answer.
+    _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
     _close_producer_files($producer);
@@ -2650,11 +2692,15 @@ sub _reap_idle {
             # stands until the surviving output stops.
             next if $producer->{escape_warned};
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
-                wait_process( $producer->{pid} );
-                $producer->{pid} = undef;
-                _close_producer_files($producer);
-                delete $state->{producers}{$identity};
-                $state->{dirty} = 1;
+                # The same non-blocking collection as the tick's
+                # finalise (issue 291): the record is freed only
+                # once the child is collected, and stands for the
+                # next sweep while collection would have to wait.
+                if ( _collect_ended_producer($producer) ) {
+                    _close_producer_files($producer);
+                    delete $state->{producers}{$identity};
+                    $state->{dirty} = 1;
+                }
             }
             elsif ( $producer->{pid} && !$producer->{killed}
                 && $now - $producer->{terminating_at} >= 1 )
