@@ -939,13 +939,13 @@ sub _collector_store {
 # _indicator_is_stopped($indicator)
 # Reports whether an indicator's collector stands user-stopped: its
 # status record carries a stopped_at - written by exactly one
-# writer, the stop path, and never cleared - and no start or
-# completion on the record is strictly later than it; a strictly
-# later start supersedes the stop. A stop stamped in the same
-# second as the last completion stands: the stop is the later
-# write, so write order, not the clock's resolution, settles the
-# tie. An unreadable or absent record is not a stop, and the check
-# never dies.
+# writer, the stop path, and never cleared - and the stop stands
+# under the settled tie rule (issue 294, one rule on every surface):
+# a stop stands unless a start or completion is stamped strictly
+# later than it, and a stop stamped in the same second as the last
+# completion stands, because the stop is the later write. An
+# unreadable or absent record is not a stop, and the check never
+# dies.
 # Input: indicator record hash reference.
 # Output: 1 when the collector stands stopped, otherwise 0.
 sub _indicator_is_stopped {
