@@ -2895,9 +2895,15 @@ sub _proc_stat {
     my $stat = <$fh>;
     close $fh;
     return undef if !$stat;
-    my ($rest) = $stat =~ /\) (.*)\z/s;
-    return undef if !defined $rest;
-    my @fields = split / /, $rest;
+    # The command name in parentheses can itself contain spaces
+    # and parentheses, so the field list starts after the LAST
+    # closing parenthesis on the line - anchoring on the first
+    # one splits inside such a name and reads another field's
+    # value as the state, the parent pid and the start time
+    # (Q's finding on PR 323).
+    my $close = rindex( $stat, ')' );
+    return undef if $close < 0;
+    my @fields = split / /, substr( $stat, $close + 2 );
     return [ $fields[0], $fields[1], $fields[19] ];
 }
 
