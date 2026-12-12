@@ -75,6 +75,7 @@ my $_XS_SPAWN           = \&spawn;
 my $_XS_PROCESS_RUNNING = \&process_running;
 my $_XS_PROCESS_EXITED  = \&process_exited;
 my $_XS_WAIT_PROCESS    = \&wait_process;
+my $_XS_CLOSE_JOB       = \&close_job;
 
 # _keep_spawn_handle($pid)
 # Records one spawned child and, on Windows, opens a process handle for it
@@ -203,6 +204,12 @@ sub _wait_process_wrapper ($) {
     }
     my $code = $_XS_WAIT_PROCESS->($pid);
     delete $_SPAWN_CHILDREN{$pid} if defined $pid;
+    # The child is collected: its Job Object registration (issue
+    # 313 D2) is dropped with the registry entry, so the job
+    # handle closes and any member still standing is ended by
+    # the job's KILL_ON_JOB_CLOSE. Off Windows the native call
+    # is a no-op.
+    $_XS_CLOSE_JOB->($pid) if defined $pid;
     return $code;
 }
 
@@ -218,6 +225,7 @@ sub reap_child {
     return 0 if !$_XS_PROCESS_EXITED->($pid);
     $_XS_WAIT_PROCESS->($pid);
     delete $_SPAWN_CHILDREN{$pid};
+    $_XS_CLOSE_JOB->($pid);
     return 1;
 }
 
@@ -251,6 +259,9 @@ sub release_child {
     return 0 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return 0 if !exists $_SPAWN_CHILDREN{$pid};
     delete $_SPAWN_CHILDREN{$pid};
+    # The child's Job Object registration (issue 313 D2) is
+    # dropped with the registry entry, as in the wait path.
+    $_XS_CLOSE_JOB->($pid);
     return 1;
 }
 
