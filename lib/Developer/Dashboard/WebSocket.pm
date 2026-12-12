@@ -2488,6 +2488,68 @@ sub _tick_collector {
     return;
 }
 
+# _collect_ended_producer($producer)
+# Collects an ended command producer's child without ever
+# blocking the serving slice, and clears the recorded pid
+# when it collects. No call reachable from here may wait:
+# the blocking wait can stall the slice for seconds wherever
+# exit-confirmation and waitability diverge - the Windows
+# shape issue 291 pins - and while the slice stalls it
+# cannot fan out the surviving subscriptions' ticks. The
+# collection is therefore built only from calls that cannot
+# wait. On Windows: the native exited check (a zero-timeout
+# wait on a fresh handle) confirms the exit, and the child
+# is closed out by releasing the spawn registry's kept
+# handle - dropping it lets the terminated child's process
+# object go away, which is the whole of a Windows
+# collection once the exit status is not needed. reap_child
+# is deliberately not used here: its collection step is the
+# native wait itself, so it can block in the slice wherever
+# the native exited check and the native wait diverge,
+# which is the failure this helper exists to remove. On
+# POSIX: a WNOHANG waitpid collects a zombie, and an exited
+# child there is always waitable, so the diverged case does
+# not arise from the platform itself. The exit status is
+# not read on either arm: neither caller used the wait's
+# return.
+# Output: 1 when the child was collected by this call, -1
+# when there is nothing left to collect - the collection
+# already landed elsewhere, the issue 266 wedge, where the
+# recorded pid stands reaped and process_exited still reads
+# true through its no-longer-ours fallback - and 0 when the
+# collection is still pending, the exit confirmed but the
+# child not yet in a state the non-blocking calls can close
+# out. The distinction is the callers': the tick completes
+# its finalise on any answer, while the idle reaper frees
+# its record on a landed or a moot collection and stands
+# only on a pending one.
+sub _collect_ended_producer {
+    my ($producer) = @_;
+    my $pid = $producer->{pid} or return 0;
+    if ( is_windows() ) {
+        # A pid the registry no longer holds has nothing left
+        # to collect: its entry is released only by a
+        # collection or a release, so the collection already
+        # landed elsewhere.
+        return -1 if !Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+        return 0 if !Developer::Dashboard::GoRoutine::process_exited($pid);
+        Developer::Dashboard::GoRoutine::release_child($pid);
+        $producer->{pid} = undef;
+        return 1;
+    }
+    # The waitpid reads the child's status into $?, which is
+    # the caller's own exit-status word: localise it so the
+    # collection never decides the serving process's $?.
+    local $?;
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( $waited == $pid ) {
+        $producer->{pid} = undef;
+        return 1;
+    }
+    return -1 if $waited == -1 && $!{ECHILD};
+    return 0;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -2559,7 +2621,12 @@ sub _tick_command {
         $producer->{read_failed}
           ? "Command '$producer->{command}' finished - output could not be read, stream ended"
           : "Command '$producer->{command}' finished - stream ended" );
-    wait_process( $producer->{pid} ) if $producer->{pid};
+    # The collection is attempted without blocking (issue
+    # 291): whether it lands now or is left outstanding, the
+    # finalise completes - the record goes either way, so an
+    # ending subscription can never stall the slice behind a
+    # wait the platform is not ready to answer.
+    _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
     _close_producer_files($producer);
@@ -2650,11 +2717,17 @@ sub _reap_idle {
             # stands until the surviving output stops.
             next if $producer->{escape_warned};
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
-                wait_process( $producer->{pid} );
-                $producer->{pid} = undef;
-                _close_producer_files($producer);
-                delete $state->{producers}{$identity};
-                $state->{dirty} = 1;
+                # The same non-blocking collection as the tick's
+                # finalise (issue 291): the record is freed once
+                # the collection lands - or once it is moot, the
+                # pid already reaped elsewhere (issue 266) - and
+                # stands for the next sweep only while a
+                # collection is genuinely pending.
+                if ( _collect_ended_producer($producer) != 0 ) {
+                    _close_producer_files($producer);
+                    delete $state->{producers}{$identity};
+                    $state->{dirty} = 1;
+                }
             }
             elsif ( $producer->{pid} && !$producer->{killed}
                 && $now - $producer->{terminating_at} >= 1 )
@@ -2720,13 +2793,17 @@ sub _terminate_command {
     if ( process_exited( $producer->{pid} ) ) {
         # Collecting the pid never frees the record: the record's
         # owner decides when it goes (the tick, under the
-        # quiet-output rule for an escaped producer). The wait
-        # itself must not be skipped for an escape-warned
-        # producer - on the shutdown path this call is the last
-        # chance to collect the pid, and skipping it leaves the
-        # exited pid standing as a zombie until the serving
-        # process itself exits.
-        wait_process( $producer->{pid} );
+        # quiet-output rule for an escaped producer). The
+        # collection itself is the non-blocking one (issue 291),
+        # and it is not a lesser collection for that: on the
+        # shutdown path this call is the last chance to collect
+        # the pid, and the non-blocking collection lands wherever
+        # the platform lets it land without waiting - a zombie is
+        # collected by the WNOHANG wait, and a terminated Windows
+        # child is closed out by releasing its kept handle - so
+        # no exited pid is left standing for want of a wait this
+        # path may not perform.
+        _collect_ended_producer($producer);
         $producer->{pid} = undef;
         return;
     }

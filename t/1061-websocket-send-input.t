@@ -361,6 +361,43 @@ SKIP: {
 {
     my $c = conn( cookie => $COOKIE );
     Local::WebSocketProbe::ws_send_text( $c, 'ws:collector:indrun' );
+
+    # The flow assertion below measures continuity, not
+    # latency, and continuity can only be judged against the
+    # cadence the fixture actually produces on the machine
+    # running the cell. That cadence belongs to the fixture
+    # and the platform, not the product: the same collector
+    # ticks about once a second on the leg and only every
+    # five to seven seconds on the Windows box, so an absolute
+    # window shorter than the local period can hold no tick
+    # even with delivery perfect, and the cell would be
+    # measuring the fixture against the clock. The baseline is
+    # therefore measured here, from the flow itself, before
+    # anything ends - the spacing of the first ticks to
+    # arrive - and the post-ending window is a multiple of
+    # that observed period. The cell's resolution on the
+    # platform it runs on is one production period: a stall
+    # shorter than one period cannot be told apart from the
+    # fixture's own cadence here, and this cell does not
+    # claim to see it.
+    my @tick_at;
+    {
+        my $cap = Time::HiRes::time() + 45;
+        while ( @tick_at < 3 && Time::HiRes::time() < $cap ) {
+            my ( $opcode, $payload ) =
+              Local::WebSocketProbe::ws_recv_frame( $c, 2 );
+            next if !defined $opcode || $opcode != 1;
+            push @tick_at, Time::HiRes::time()
+              if unwrapped($payload) =~ /indrun tick/;
+        }
+    }
+    my $period;
+    if ( @tick_at >= 3 ) {
+        my $first  = $tick_at[1] - $tick_at[0];
+        my $second = $tick_at[2] - $tick_at[1];
+        $period = $first > $second ? $first : $second;
+    }
+
     Local::WebSocketProbe::ws_send_text( $c, $SHORT );
     my @lived = map { unwrapped($_) } Local::WebSocketProbe::ws_collect_text( $c, 8 );
     ok( ( grep { /short lived/ } @lived ), 'I6 setup: the short command streamed its line' );
@@ -372,7 +409,16 @@ SKIP: {
         if (@$r) { $ended = 1; last; }
     }
     ok( $ended, 'I6: send after the command has ended draws the ended refusal, distinct from not-held' );
-    my $ticks = drain_matching( $c, 4, sub { $_[0] =~ /indrun tick/ } );
+    my $window = 4;
+    if ( defined $period && $period * 3 > 4 ) {
+        $window = int( $period * 3 ) + 1;
+    }
+    note( 'I6: the fixture produced a tick every '
+          . ( defined $period ? sprintf( '%.1f', $period ) : 'unmeasured' )
+          . " seconds on this machine; the post-ending window is $window seconds" );
+    diag 'I6: no baseline cadence could be measured in 45 seconds, so continuity cannot be judged on this machine'
+      if !defined $period;
+    my $ticks = drain_matching( $c, $window, sub { $_[0] =~ /indrun tick/ } );
     ok( @$ticks >= 1, 'I6: the other subscription on the connection keeps flowing after the ended refusal' );
     Local::WebSocketProbe::ws_send_close($c);
     close $c;
