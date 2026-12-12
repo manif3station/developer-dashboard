@@ -15,6 +15,27 @@ use Developer::Dashboard::PathRegistry;
 
 use Local::NativeCommand qw(run_shell_command);
 
+# Issue 320: SIGPIPE is ignored for the whole test process.
+# This fixture's writes go to connections the server may
+# have legitimately dropped (the overflow latch closing a
+# flooded client is the by-design case), and a test process
+# must take that as a failed send it can assert on, never as
+# a signal death - the field shape was t/1061 dying at
+# Wstat 13 with every subtest passed (CPAN Testers report
+# d8c333aa on 6.57). The ignore is global, not the scoped
+# local BrowserProbe uses, on pin evidence: in a process
+# whose server runs on an engine thread, a scoped local
+# neither suppresses the signal's generation on an EPIPE
+# write nor prevents its delivery - the write still raised
+# SIGPIPE inside the local's scope, and the deferred
+# default-action delivery killed the process at teardown.
+# Set once here, at fixture load in the main interpreter
+# before any server starts, the disposition is inherited
+# process-wide and every write below simply returns its
+# error. The send functions report that error honestly
+# (0 or undef) for tests to assert on.
+$SIG{PIPE} = 'IGNORE';
+
 # repo_root()
 # Input: none.
 # Output: absolute path of the repository root (the pins live in t/,
@@ -175,8 +196,13 @@ sub ws_send_text {
     }
     my $masked = '';
     $masked .= chr( ord( substr( $payload, $_, 1 ) ) ^ ord( substr( $mask, $_ % 4, 1 ) ) ) for 0 .. $len - 1;
-    print {$sock} $header . $mask . $masked;
-    return 1;
+    # Issue 320: the return is honest - 1 when the frame was
+    # written, 0 when the connection is dead - so a test can
+    # assert on a send to a dropped connection instead of
+    # being killed by it (see the SIGPIPE note at the top of
+    # this file).
+    my $written = print {$sock} $header . $mask . $masked;
+    return $written ? 1 : 0;
 }
 
 # ws_send_frame($sock, %opts)
@@ -263,8 +289,8 @@ sub ws_socket_closed {
 sub ws_send_close {
     my ($sock) = @_;
     my $mask = "\x00\x00\x00\x00";
-    print {$sock} pack( 'CC', 0x88, 0x80 ) . $mask;
-    return 1;
+    my $written = print {$sock} pack( 'CC', 0x88, 0x80 ) . $mask;
+    return $written ? 1 : 0;
 }
 
 # ws_recv_frame($sock, $timeout)
