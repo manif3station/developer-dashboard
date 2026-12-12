@@ -26,7 +26,10 @@ use Local::WebSocketProbe;
 # joined before the replacement - is moved to the new run and
 # receives its output from its startup line onward. A moved
 # subscriber's held subscription is its address: input it sends
-# reaches the id's current run. A different command under the same
+# reaches the id's current run. The moved browser's stream carries
+# over through the id: it must not suddenly die at the replacement
+# - no close, no error, no hang - the new run's output arriving on
+# a stream that never broke. A different command under the same
 # name is outside the ruling and keeps the separate-identity
 # behaviour. Last writer wins: a later subscription carrying the
 # older arguments replaces back, with a fresh startup line shown
@@ -129,6 +132,24 @@ sub _collect {
     return @lines;
 }
 
+sub _collect_all {
+    my ( $sock, $seconds ) = @_;
+    my @texts = Local::WebSocketProbe::ws_collect_text( $sock, $seconds );
+    my ( @lines, @other );
+    for my $text (@texts) {
+        my $env = eval { $JSON->decode($text) };
+        if ( $env && ref $env eq 'HASH' && defined $env->{payload}
+            && !ref $env->{payload} )
+        {
+            push @lines, $env->{payload};
+        }
+        else {
+            push @other, $text;
+        }
+    }
+    return ( \@lines, \@other );
+}
+
 sub _startup_pid {
     my ( $lines, $banner ) = @_;
     for my $line (@$lines) {
@@ -199,6 +220,16 @@ Local::WebSocketProbe::ws_send_text( $b1, "send $ID_ABC moved-input" );
 my @b1_input = _collect( $b1, 2.5 );
 ok( ( grep { /^got \[moved-input\] args=\[something\]/ } @b1_input ),
     'replacement: the moved browser input reaches the new run' );
+
+# The carry-over clarification: the moved browser's stream must
+# not suddenly die at the replacement - no close, no error, and
+# no hang; the new run's output arrives on a stream that never
+# broke.
+my ( $stream_lines, $stream_other ) = _collect_all( $b1, 1.5 );
+ok( !@$stream_other && !( grep { /refused|error/i } @$stream_lines ),
+    'replacement: the moved browser stream carries no close and no error' );
+ok( ( grep { /^tick / } @$stream_lines ),
+    'replacement: the moved browser stream does not hang' );
 
 # Pin 5: last writer wins - a later subscription carrying the older
 # arguments replaces back.
