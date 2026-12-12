@@ -503,8 +503,20 @@ SKIP: {
 
     ok( $sweep_took < 0.5,
         'split: the expiry sweep returns promptly, without running the interval' );
-    ok( !_alive($command),
-        'split: at the sweep return the command is dead - the TERM landed' );
+    # The command's death completes a couple of milliseconds
+    # after the sweep returns (Robin's six trials: the return
+    # lands in about a millisecond with the TERM sent, the death
+    # about two milliseconds behind it) - no signal-based shape
+    # meets the literal instant of the return, and at the blocking
+    # head this assertion passed only because the interval wait
+    # incidentally covered the transit. So the pair is judged at
+    # the moment the death lands, inside a short wait: the TERM
+    # has taken the command, and the child still stands at that
+    # moment - which is the half that carries the pin's meaning,
+    # that the KILL did not land inside the call.
+    my $command_died = _wait_until( 2, sub { !_alive($command) } );
+    ok( $command_died && _alive($child),
+        'split: the command dies on the TERM just after the sweep returns, and the stubborn child still stands at that moment' );
     ok( _alive($child),
         'split: at the sweep return the stubborn child still stands' );
 
