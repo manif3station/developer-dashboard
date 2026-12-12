@@ -14,6 +14,7 @@ use Time::HiRes ();
 use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process);
 
 use Local::BoundedCommand qw(run_bounded);
+use Local::TempSteward ();
 
 our @EXPORT_OK = qw(browser_can_fetch_loopback);
 
@@ -55,6 +56,7 @@ sub browser_can_fetch_loopback {
     close $port_listener or die "Unable to close the temporary probe socket: $!";
 
     my $scratch = tempdir( 'dd-browser-probe-XXXXXX', CLEANUP => 1, TMPDIR => 1 );
+    Local::TempSteward::register($scratch);
     my $server_stdout = File::Spec->catfile( $scratch, 'server.stdout' );
     my $server_stderr = File::Spec->catfile( $scratch, 'server.stderr' );
     my $server_source = q{

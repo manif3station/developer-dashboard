@@ -14,6 +14,7 @@ use Developer::Dashboard::Config;
 use Developer::Dashboard::PathRegistry;
 
 use Local::NativeCommand qw(run_shell_command);
+use Local::TempSteward ();
 
 # Issue 320: SIGPIPE is ignored for the whole test process.
 # This fixture's writes go to connections the server may
@@ -52,6 +53,7 @@ sub repo_root {
 # Output: the home directory path.
 sub make_home {
     my $home = tempdir( CLEANUP => 1 );
+    Local::TempSteward::register($home);
     local $ENV{HOME} = $home;
     my $root      = repo_root();
     my $dashboard = File::Spec->catfile( $root, 'bin', 'd2' );
