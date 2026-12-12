@@ -123,58 +123,78 @@ __END__
 
 =head1 NAME
 
-t/1118-watcher-delivery-wait.t - issue 335: the watcher delivery
-wait, judged on the darwin seam
+t/1118-watcher-delivery-wait.t - issue 335 watcher delivery wait
+pins
 
-=head1 WHAT IT DOES
+=head1 PURPOSE
 
-Drives a real Web::App and PageStore through the saved-nav
-snapshot flow on the darwin seam (a stub Mac::FSEvents whose stop
+Pins issue 335: a watcher-dependent suite must wait for event
+delivery before judging a re-render, now that the saved-nav
+snapshot cache stays live on macOS. The file judges the
+delivery-wait shape the treatment applies, on the darwin seam:
+poll the render itself, in a bounded loop, until it carries the
+expected content or the bound expires - judging that delivery
+happens within the bound, never how fast the platform delivers.
+
+=head1 WHY IT EXISTS
+
+Issue 326 corrected the macOS watcher backend's close verdict, and
+with the verdict fixed the close that runs at every watcher
+reconfigure stopped failing - so the saved-nav watcher and its
+snapshot cache, which the old verdict had been silently disabling
+on macOS all along, went live. The web update coverage suite's
+write-then-render cells then lost the FSEvents delivery race on
+the Mac leg (build 675, tests 100 to 103): they judged a re-render
+that legitimately served the cached fragment because the change
+event had not been delivered yet. The investigation that
+established the mechanism (Maya's report, accepted into issue 335)
+showed the same call sequence at the old head ending with the
+watcher gone and the cache unusable, and at the corrected head
+with the cache live and the render stale until delivery.
+
+=head1 WHEN TO USE
+
+Run this test after changing the saved-nav snapshot state machine,
+the macOS watcher's delivery path, or the delivery-wait shape the
+treated suites use. The pins run on the darwin seam with a stubbed
+stream; the Mac leg's own run of the treated t/08 suite is the
+real-module evidence.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root:
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1118-watcher-delivery-wait.t
+
+The file drives a real Web::App and PageStore through the
+saved-nav snapshot flow against a stub Mac::FSEvents whose stop
 returns undef, the module's healthy behaviour, with event delivery
-under the test's control), and judges the delivery-wait shape the
-issue 335 treatment applies to watcher-dependent suites: poll the
-render itself, in a bounded loop, until it carries the expected
-content or the bound expires.
-
-=head1 WHAT IT PROVES
-
-With the snapshot cache live: a render taken while delivery is in
-flight serves the cached fragment (the exposure build 675 found);
-the wait fabricates nothing - while delivery is withheld it
-returns the stale fragment after its bound; once delivery lands,
-the wait observes it within its bound and returns the fresh
-render; and the invalidation the wait triggers persists, so a
-plain render afterwards is fresh too. The pins judge the wait
-shape, never the platform's timing.
+under the test's control. The stub's stream handle is a pipe:
+delivery is a byte written to it, because the backend's unchanged()
+keys on the handle's readability before it ever calls read_events,
+so the stub models the handle, not only the queue. The wait polls
+_nav_items_html rather than the watcher's unchanged(), because
+unchanged() consumes the very events the App's snapshot state
+machine must see to invalidate; polling the render lets each
+attempt run the real state machine.
 
 =head1 WHAT USES IT
 
-The issue 335 acceptance beside the treated t/08 suite: the web
-update coverage suite passes whole on the Mac leg with the cache
-live, and this file is the off-leg evidence for the shape its
-treatment uses.
-
-=head1 HOW IT WORKS
-
-The stub's stream handle is a pipe: delivery is a byte written to
-it, and the backend's unchanged() keys on the handle's readability
-before it ever calls read_events, so the stub models the handle,
-not only the queue. Delivery latency is therefore the test's own
-variable. The wait polls _nav_items_html rather than the
-watcher's unchanged(), because unchanged() consumes the very
-events the App's snapshot state machine must see to invalidate;
-polling the render lets each attempt run the real state machine.
+Nothing in the product reads this file; it is a test. The release
+metadata suite (t/15) requires the full POD heads this file
+carries. The issue 335 acceptance reads these pins beside the
+treated t/08 suite, which passes whole on the Mac leg with the
+cache live; t/669 holds the bounded-poll shape the watcher suites
+already use, and t/1115 the seam pattern this file's stub follows.
 
 =head1 EXAMPLES
 
-Run the file alone from the repository root:
-
-  prove -Ilib -Iblib/lib -Iblib/arch t/1118-watcher-delivery-wait.t
-
-=head1 SEE ALSO
-
-Issue 335 and the investigation it was ticketed from; t/669 for
-the bounded-poll shape the watcher suites already use;
-t/1115 for the seam pattern this file's stub follows.
+Example: with the snapshot stored and delivery withheld, the
+re-render after a nav write serves the cached fragment - the
+exposure. A short wait over the withheld delivery returns that
+same stale fragment, fabricating nothing. Once the delivery byte
+is written, the wait observes it inside its bound and returns the
+fresh render, and a plain render afterwards is fresh too, because
+the invalidation the wait triggered persists.
 
 =cut
