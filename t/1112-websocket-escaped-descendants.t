@@ -258,21 +258,31 @@ push @own_pids, $bystander;
     my $t0 = Time::HiRes::time();
     _unsubscribe( $sock, 'ws:cmd@wsfixture.famreap' );
 
-    # The measured shape (Robin's implementation run): the TERM
-    # step fires at about t0+3.0 - the idle stamp is integer time(),
-    # so the 3-second grace expires on the second boundary - the
-    # interval runs its full second, and the KILL death lands at
-    # about t0+3.95 to 4.05. The checkpoint is set from that shape:
-    # at t0+3.6 the TERM step has certainly landed and the earliest
-    # KILL death is still a third of a second away, so a child that
-    # ignores TERM must stand there, and only the KILL explains a
-    # death at or after t0+3.8.
-    _wait_until( 3.75, sub { Time::HiRes::time() - $t0 >= 3.6 } );
-    ok( _alive( $tree->{child} ),
-        'reaper: the escaped child stands past the TERM step' );
+    # The timing anchors on the TERM step itself, which the
+    # command's death makes observable (Robin's probe measurement):
+    # the idle stamp is integer time(), so the TERM lands anywhere
+    # from t0+2.0 to t0+3.0 depending on where in its second the
+    # unsubscribe fell, and the child dies exactly one interval
+    # after the command's death - uniform over t0+3.0 to t0+4.0, so
+    # no fixed absolute window can hold at every alignment. The
+    # child ignores TERM, so it must stand in the moment the
+    # command's death is first observed, and its own death must
+    # land at or after about 0.9 seconds after the command's (the
+    # t/1110 allowance against the one-second interval): the pair
+    # then measures died-by-the-KILL at every alignment.
+    my $cmd_dead_at;
+    _wait_until( 10, sub {
+        if ( !_alive( $tree->{command} ) ) {
+            $cmd_dead_at ||= Time::HiRes::time();
+            return 1;
+        }
+        return 0;
+    } );
+    ok( $cmd_dead_at && _alive( $tree->{child} ),
+        'reaper: the escaped child stands in the moment the command dies' );
 
     my $child_dead_at;
-    _wait_until( 9, sub {
+    _wait_until( 12, sub {
         if ( !_alive( $tree->{child} ) ) {
             $child_dead_at ||= Time::HiRes::time();
             return 1;
@@ -284,8 +294,9 @@ push @own_pids, $bystander;
         'reaper: the escaped grandchild is terminated' );
     ok( !_alive( $tree->{child} ),
         'reaper: the escaped child is terminated' );
-    ok( $child_dead_at && $child_dead_at - $t0 >= 3.8,
-        'reaper: the escaped child died on the KILL step, after the interval' );
+    ok( $cmd_dead_at && $child_dead_at
+          && $child_dead_at - $cmd_dead_at >= 0.9,
+        'reaper: the escaped child died on the KILL step, a full interval after the TERM' );
 
     ok( _alive($bystander),
         'guard: the bystander process is untouched by the reaper path' );
