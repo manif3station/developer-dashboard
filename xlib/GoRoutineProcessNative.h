@@ -957,14 +957,27 @@ static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
    calling process itself: pidfd_open exists from Linux 5.1.
    The probe answers "usable here", so a sandbox that refuses
    the syscall reports not offered rather than offered and
-   failing at signal time. */
+   failing at signal time. The probe and its cached answer
+   stand under a dedicated lock (Q's finding on PR 338): the
+   engine calls these seams from more than one thread, and
+   two racing first calls - one meeting a transient failure
+   such as fd exhaustion - could otherwise cache a wrong
+   answer for the process's life. The lock is taken on every
+   call; uncontended, it costs nothing beside the syscalls
+   the callers go on to make. */
+static pthread_mutex_t dd_pidfd_lock = PTHREAD_MUTEX_INITIALIZER;
+static int dd_pidfd_offered_cache = -1;
+
 static int dd_pidfd_offered(void) {
-    static int offered = -1;
-    if (offered < 0) {
+    int offered;
+    pthread_mutex_lock(&dd_pidfd_lock);
+    if (dd_pidfd_offered_cache < 0) {
         long fd = syscall(SYS_pidfd_open, (pid_t)getpid(), 0);
-        if (fd >= 0) { close((int)fd); offered = 1; }
-        else offered = 0;
+        if (fd >= 0) { close((int)fd); dd_pidfd_offered_cache = 1; }
+        else dd_pidfd_offered_cache = 0;
     }
+    offered = dd_pidfd_offered_cache;
+    pthread_mutex_unlock(&dd_pidfd_lock);
     return offered;
 }
 
