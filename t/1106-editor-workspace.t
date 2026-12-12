@@ -157,10 +157,19 @@ sub _reduce {
     return ( $text, \@map, defined $style ? $style : '', $body );
 }
 
-# The shortest in-order chain of the given names in the text, as a
-# list of [name, start, end] triples, or undef when no chain forms.
+# An in-order chain of the given names in the text, as a list of
+# [name, start, end] triples, or undef when no chain forms.
+# Consecutive names in a chain stand at most a page entry apart -
+# a longer gap is prose between regions, not an entry following
+# its neighbour, and disqualifies the pairing. When a scorer is
+# given it rates each complete chain and the highest score wins,
+# with the shortest span breaking ties; without one the shortest
+# chain wins outright.
+my $CHAIN_GAP_MAX = 200;
+
 sub _chain {
-    my ( $text, @names ) = @_;
+    my ( $text, $names, $scorer ) = @_;
+    my @names = @$names;
     my @hits;
     for my $name (@names) {
         my @pos;
@@ -181,34 +190,61 @@ sub _chain {
     $walk = sub {
         my ( $depth, $from ) = @_;
         if ( $depth == @names ) {
-            my $span = $walk[-1][1] - $walk[0][1];
-            $best = [@walk] if !defined $best || $span < $best->[0];
+            my $span  = $walk[-1][1] - $walk[0][1];
+            my $score = defined $scorer ? $scorer->( $text, \@walk ) : 0;
+            $best = [ $score, $span, [@walk] ]
+              if !defined $best
+              || $score > $best->[0]
+              || ( $score == $best->[0] && $span < $best->[1] );
             return;
         }
         for my $p ( @{ $hits[$depth] } ) {
-            next if $depth > 0 && $p <= $from;
+            next if $depth > 0 && ( $p < $from || $p - $from > $CHAIN_GAP_MAX );
             push @walk, [ $names[$depth], $p, $p + length $names[$depth] ];
-            $walk->( $depth + 1, $p );
+            $walk->( $depth + 1, $p + length $names[$depth] );
             pop @walk;
         }
     };
-    $walk->( 0, -1 );
+    $walk->( 0, 0 );
     return undef if !defined $best;
-    return $best->[1];
+    return $best->[2];
 }
 
-# The rail: the emit-order chain, extended by a CODE2 entry when the
-# page carries one, with the text segment each entry owns (its own
-# text up to the next entry, or the chain's end plus a margin).
+# The rail: the emit-order chain whose entries carry the sections'
+# states - the chain scorer counts the state words in the text each
+# entry owns, so a bare list of the names (an intro sentence naming
+# the order, say) never outranks the entries themselves. The
+# chain is extended by a CODE2 entry when the page carries one,
+# with the text segment each entry owns (its own text up to the
+# next entry, or the chain's end plus a margin).
 sub _rail {
     my ($text) = @_;
-    my $chain = _chain( $text, qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1) );
+    my $chain = _chain(
+        $text,
+        [qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1)],
+        sub {
+            my ( $t, $walk ) = @_;
+            my $score = 0;
+            for my $i ( 0 .. $#$walk ) {
+                my $from = $walk->[$i][2];
+                my $to = $i < $#$walk ? $walk->[ $i + 1 ][1] : $from + 40;
+                $score += scalar( () = substr( $t, $from, $to - $from ) =~ /\b(?:present|missing|empty)\b/gi );
+            }
+            return $score;
+        },
+    );
     return undef if !defined $chain;
     my @entries = @$chain;
     my $tail = substr( $text, $entries[-1][2], 160 );
     if ( $tail =~ /\A(.{0,160}?)(\bCODE2\b)/s ) {
         my $at = $entries[-1][2] + length $1;
-        push @entries, [ 'CODE2', $at, $at + 5 ];
+        # A CODE2 named in an entry's own prose ('then CODE2
+        # upward') is a mention, not an entry: the extension
+        # stands only when a state word follows the name closely,
+        # as it does for every real entry.
+        my $after = substr( $text, $at + 5, 80 );
+        push @entries, [ 'CODE2', $at, $at + 5 ]
+          if $after =~ /\b(?:present|missing|empty)\b/i;
     }
     my %segment;
     for my $i ( 0 .. $#entries ) {
@@ -350,7 +386,7 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
 }
 
 {
-    my $tab = _chain( $text, qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2) );
+    my $tab = _chain( $text, [qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2)] );
     ok( defined $tab, 'guidance: the panel states the full Tab seeding sequence in order' );
     my $disjoint = defined $tab && defined $rail
       && ( $tab->[-1][2] < $rail->{start} || $tab->[0][1] > $rail->{end} );
@@ -376,7 +412,7 @@ like( $html, qr/id="instruction-blocks"/, 'the editor block stack stands inside 
     my $rail_token = defined $rail ? _container_token( $body, $rail_markup_from ) : undef;
     ok( defined $rail_token && defined $media && index( $media, $rail_token ) >= 0,
         'narrow screens: the media rule folds the rail container' );
-    my $tab = _chain( $text, qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2) );
+    my $tab = _chain( $text, [qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2)] );
     my $panel_token = defined $tab ? _container_token( $body, $map->[ $tab->[0][1] ] ) : undef;
     ok( defined $panel_token && defined $media && index( $media, $panel_token ) >= 0 && $media =~ /display\s*:\s*none/,
         'narrow screens: the media rule folds the guidance container away' );
