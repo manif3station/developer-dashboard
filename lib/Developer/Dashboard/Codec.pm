@@ -3,7 +3,7 @@ package Developer::Dashboard::Codec;
 use strict;
 use warnings;
 
-our $VERSION = '6.55';
+our $VERSION = '6.56';
 
 use Exporter 'import';
 use IO::Compress::Gzip qw(gzip $GzipError);

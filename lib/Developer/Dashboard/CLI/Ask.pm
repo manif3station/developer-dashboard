@@ -3,7 +3,7 @@ package Developer::Dashboard::CLI::Ask;
 use strict;
 use warnings;
 
-our $VERSION = '6.55';
+our $VERSION = '6.56';
 
 use Capture::Tiny qw(capture tee);
 use File::Find qw(find);

@@ -1,5 +1,25 @@
 # Fixed Bugs
 
+## 6.56
+
+- On Windows, sending input to a running command
+  failed at the pipe: the send could not be made.
+  It now goes through, and repeated sends and
+  the refusal cases behave as specified.
+- A producer's output could be dropped at two
+  points when the producer finished. The output
+  now arrives whole.
+- An ended command's cleanup could stall the
+  other subscription flow on the same
+  connection. It no longer does.
+- A runtime import in the routine engine could
+  tear down state the engine still needed. It
+  no longer does.
+- A WebSocket command ran without the
+  environment of the skill it belongs to. It
+  now sees it.
+
+
 ## 6.55
 
 - A disabled collector could still join the macOS

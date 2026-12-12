@@ -3,7 +3,7 @@ package Developer::Dashboard::SkillDispatcher;
 use strict;
 use warnings;
 
-our $VERSION = '6.55';
+our $VERSION = '6.56';
 
 use Config ();
 use Developer::Dashboard::DirEntries qw(sorted_dir_entries);

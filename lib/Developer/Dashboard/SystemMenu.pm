@@ -10,7 +10,7 @@ use Developer::Dashboard::FileRegistry    ();
 use Developer::Dashboard::IndicatorStore  ();
 use Developer::Dashboard::PathRegistry    ();
 
-our $VERSION = '6.55';
+our $VERSION = '6.56';
 
 my %BUCKET_FOR_STATUS = (
     ok      => 'good',
