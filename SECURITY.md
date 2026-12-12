@@ -4,7 +4,7 @@
 
 Report security issues privately to:
 
-- security@daveloper-dashboard.com
+- security@developer-dashboard.com
 - https://github.com/manif3station/developer-dashboard/security/advisories
 
 Include the affected version, a short reproduction, the expected impact, and any suggested mitigation. Do not open a public issue for an unpatched security problem.
