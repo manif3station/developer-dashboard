@@ -350,6 +350,59 @@ sub _row_for {
     }
 }
 
+# --- H. The walk does not leak (the accepted leak claim) -------------------
+
+# _rss_kb()
+# This process's resident set size in kB, read from /proc, or undef
+# where /proc does not offer it.
+sub _rss_kb {
+    open my $fh, '<', '/proc/self/status' or return undef;
+    while ( my $line = <$fh> ) {
+        if ( $line =~ /^VmRSS:\s+(\d+)\s+kB/ ) { close $fh; return $1; }
+    }
+    close $fh;
+    return undef;
+}
+
+{
+    # A fixed twenty-row table: a root and a nineteen-deep chain
+    # under it, so every walk traverses the whole table and returns
+    # the same nineteen descendants. The table never changes across
+    # the calls, so a correct walk's per-call cost is pure
+    # temporaries - freed and reused, the resident set stays flat.
+    my @rows = map {
+        +{  pid         => 5000 + $_,
+            ppid        => $_ == 0 ? 1 : 5000 + $_ - 1,
+            state       => 'S',
+            start_token => 'token-' . $_,
+        }
+    } 0 .. 19;
+    my $walk = eval { Developer::Dashboard::GoRoutine::descendants_of( \@rows, 5000 ) };
+    is( $walk ? scalar @$walk : -1, 19,
+        'the leak cell walks its fixed table whole: nineteen descendants under the root' );
+
+    my $before = _rss_kb();
+    if ( defined $before ) {
+        # Warm-up first, so one-time allocator and first-call
+        # effects land outside the measurement.
+        for ( 1 .. 500 ) { Developer::Dashboard::GoRoutine::descendants_of( \@rows, 5000 ); }
+        my $settled = _rss_kb();
+        for ( 1 .. 2000 ) { Developer::Dashboard::GoRoutine::descendants_of( \@rows, 5000 ); }
+        my $after   = _rss_kb();
+        my $growth  = $after - $settled;
+        # The leaking build grows about 4.21 kB per call over this
+        # table - about 8.4 MB across these 2,000 calls. The
+        # ceiling stands far below that and far above allocator
+        # noise after warm-up: a walk that frees its temporaries
+        # grows by nothing the allocator keeps.
+        ok( $growth <= 1024,
+            "the walk's resident growth over 2,000 calls stays bounded (grew $growth kB, ceiling 1024 kB)" );
+    }
+    else {
+        pass('the leak cell is judged where /proc reports the resident set');
+    }
+}
+
 done_testing;
 
 __END__
@@ -385,6 +438,14 @@ keeps under that name. The Perl layer reaches the table primitive
 by its fully-qualified name at the point of use, so a test can
 stand the table down with a local redefinition, the shape t/669
 uses for its stubbed backends.
+
+The last cell pins the accepted leak claim: the native walk must
+not retain memory per call. Over a fixed twenty-row table, after a
+warm-up, 2,000 walks may grow this process's resident set by at
+most 1,024 kB - the leaking build grows about 4.21 kB per call on
+that table, about 8.4 MB across the same run, so the ceiling is
+decisive at the leaking head and far above allocator noise for a
+walk that frees its temporaries.
 
 =head1 WHY IT EXISTS
 
