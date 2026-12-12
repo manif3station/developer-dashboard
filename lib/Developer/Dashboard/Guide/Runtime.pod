@@ -38,6 +38,22 @@ log paths.
 
 =item *
 
+On macOS, the serve start sets the Objective-C fork-safety guard
+(C<OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES>, unless a value already stands)
+before the app is built and before anything that can acquire a watcher
+starts. The guard answers a latent exposure: a process holding a live
+FSEvents stream carries Foundation state initialised on that module's own
+thread, and a plain fork in such a process can kill the child at fork with
+the Objective-C fork-safety abort. The product's own subprocess paths use
+C<posix_spawn>, and the one plain fork in the serve tree runs in a master
+that holds no stream, because watchers are acquired lazily on request
+paths - so the exposure is latent, not live. It would go live the day any
+plain fork lands in a stream-holding process, and nothing would warn of
+it; the guard stands where the serve starts so the protection is in place
+before any watcher can be acquired.
+
+=item *
+
 C<d2 serve> starts the configured collector loops alongside the web
 service, so a plain serve keeps collectors and the web runtime under the same
 lifecycle action
