@@ -19,15 +19,18 @@ use utf8;
 # t/137 drives it: a fresh home serves the blank editor at the root
 # route, and a saved page opens at its edit route. Assertions sit at
 # the level of the criteria - section names in order, the criteria's
-# own state words, add controls as elements, the guidance statements
-# - never at invented class names or markup spellings. The rail is
+# own state words, add controls as elements carrying an add action
+# (a button, a link, or a block with an action attached - mere
+# prose does not count, per the ruling on this ticket), the
+# guidance statements - never at invented class names or markup
+# spellings. The rail is
 # located structurally: the shortest in-order chain of the eight
 # section names in the page's visible text (script, style, the page
 # title element and the source textarea removed), which only the
 # rail can form, because the guidance's Tab sequence carries no ICON
 # and names HEAD outside its order.
 #
-# One stated limit: criterion 8 (the rail and panel fold on narrow
+# One stated limit: requirement 6 (the rail and panel fold on narrow
 # screens) is pinned at the level a server-side test can hold - the
 # page's inline style carries a max-width media rule that folds the
 # very containers the rail and the guidance stand in. What a real
@@ -221,21 +224,34 @@ sub _rail {
     };
 }
 
-# The add controls on the page: button and link elements whose text
-# names a section together with the word add, with the markup offset
-# each stands at.
+# The add controls on the page, under the ruling on this ticket:
+# addable must be functional, so a control is an element carrying
+# an add action - a button, a link, or any element with an action
+# attached (an onclick handler, a data-action or data-add
+# attribute, or a button role) - whose text names a section
+# together with the word add. Mere prose naming an add does not
+# count. Each control is returned with the markup offset it
+# stands at.
 sub _add_controls {
     my ($body) = @_;
     my @controls;
-    while ( $body =~ /<(button|a)\b[^>]*>(.*?)<\/\1>/gs ) {
-        my ( $inner, $at ) = ( $2, $-[0] );
+    my %seen;
+    my $record = sub {
+        my ( $inner, $at ) = @_;
+        return if $seen{$at}++;
         $inner =~ s/<[^>]+>/ /g;
         $inner =~ s/\s+/ /g;
-        next if $inner !~ /\badd\b/i;
+        return if $inner !~ /\badd\b/i;
         for my $name (qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1 CODE2)) {
             push @controls, { name => $name, at => $at, text => $inner }
               if $inner =~ /\b$name\b/;
         }
+    };
+    while ( $body =~ /<(button|a)\b[^>]*>(.*?)<\/\1>/gs ) {
+        $record->( $2, $-[0] );
+    }
+    while ( $body =~ /<([a-z0-9]+)\b[^>]*\b(?:onclick|data-action|data-add|role="button")[^>]*>(.*?)<\/\1>/gs ) {
+        $record->( $2, $-[0] );
     }
     return \@controls;
 }
