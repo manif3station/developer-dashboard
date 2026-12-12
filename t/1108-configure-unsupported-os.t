@@ -237,3 +237,23 @@ shape), runs its Makefile.PL as a child process, and asserts on the exit
 code, the combined configure output, and the generated Makefile. The
 supported-OS control computes its expectation from the same pkg-config
 probe t/242 uses, so it holds with or without the GTK/Ayatana toolchain.
+
+=head1 WHAT USES IT
+
+Nothing in the product reads this file; it is a test. The release
+metadata suite (t/15) requires the full POD heads this file carries.
+The neighbouring configure and bundle suites cover the adjacent ground:
+t/24 pins the generated Makefile's portability shape through the same
+fixture harness, and t/242 pins the helper's presence beside the XS
+bundle, including the unsupported-OS skip this issue adds there.
+
+=head1 EXAMPLES
+
+Example: a fixture configure run under a simulated $^O of netbsd exits 0,
+prints the optional-helper notice, and generates a Makefile with no
+build-system-menu-helper rules. The same run with
+DD_REQUIRE_SYSTEM_MENU_HELPER=1 in the environment exits non-zero, its
+message naming the helper as required but unsupported on netbsd. A run
+with no simulation on this Linux leg prints the existing "Optional Linux
+System Menu helper was not built" notice when the GTK/Ayatana toolchain
+is absent, exactly as configure does today.
