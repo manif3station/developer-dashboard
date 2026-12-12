@@ -16,7 +16,7 @@ use Developer::Dashboard::IndicatorStore::Watch ();
 # provides the stream. Its behaviour is switched per scenario through the
 # stub's package variables: stop returns undef without dying (the healthy
 # 0.22 shape Peter's probe recorded on the Mac node), or stop dies.
-$INC{'Mac/FSEvents.pm'} = 'stubbed by t/1112';
+$INC{'Mac/FSEvents.pm'} = 'stubbed by t/1115';
 
 sub _darwin_watcher {
     local $^O = 'darwin';
@@ -125,7 +125,7 @@ __END__
 
 =head1 NAME
 
-t/1112-macos-watcher-close.t - macOS watcher close verdict pins
+t/1115-macos-watcher-close.t - macOS watcher close verdict pins
 
 =head1 PURPOSE
 
@@ -160,7 +160,7 @@ the Mac leg's own t/669 and t/673 runs are the real-module evidence.
 
 Run it with prove from the repository root:
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1112-macos-watcher-close.t
+    prove -Ilib -Iblib/lib -Iblib/arch t/1115-macos-watcher-close.t
 
 The stub stream's behaviour is switched per scenario through its package
 variables: stop returning undef (the healthy shape), stop dying (the
