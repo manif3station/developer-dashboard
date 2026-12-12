@@ -26,8 +26,8 @@ use Developer::Dashboard::GoRoutine ();
 # behind, a standing fixture child holds no deleted space after its
 # run ends, and a flooding fixture's log consumes bounded space -
 # measured by allocated blocks, the space a filesystem actually
-# loses - rather than growing one-for-one with what the child
-# writes. The normal exit path is pinned as a guard: it already
+# loses, and judged as standing space across a window rather than
+# at a single instant (see pin 4). The normal exit path is pinned as a guard: it already
 # cleans up today, and nothing any test asserts may change.
 
 plan skip_all => 'these pins stage POSIX process deaths'
@@ -225,7 +225,19 @@ sub _reap {
     push @leaked_dirs, $home if $home && -d $home;
 }
 
-# Pin 4: a flooding fixture's log consumes bounded space.
+# Pin 4: a flooding fixture's log consumes bounded space. The
+# bound is judged over a window, not at an instant: the steward's
+# sweep frees the file's space on its own poll, so between sweeps
+# the figure is whatever the writer has re-grown, and a single
+# sample at the flood's fastest phase reads the regrowth, not the
+# guarantee (Faye's finding on the first shape of this cell, red
+# twice on that sampling alone, with the truncate shown freeing
+# the file to zero allocated while the writer still lived). The
+# guarantee the mechanism makes is bounded STANDING space: across
+# a window of several seconds under a running flood, the allocated
+# figure falls to near zero again and again. Without the
+# mechanism it grows to the full written volume and stays there -
+# which is exactly the discrimination this pin exists for.
 {
     my $count = File::Spec->catfile( $SCRATCH, 'flood.count' );
     local $ENV{FLOOD_COUNT} = $count;
@@ -235,7 +247,7 @@ sub _reap {
         '    open my $lf, ">", "$home/flood.log" or exit 1;',
         '    my $chunk = "x" x ( 1024 * 1024 );',
         '    my $done = 0;',
-        '    while ( $done < 64 ) {',
+        '    while ( $done < 256 ) {',
         '        print {$lf} $chunk;',
         '        $done++;',
         '        open my $cf, ">", $ENV{FLOOD_COUNT} or exit 1;',
@@ -254,15 +266,31 @@ sub _reap {
         my $text = _slurp($count);
         return 0 if !defined $text || $text !~ /^(\d+)$/;
         $attempted = $1;
-        return $attempted >= 64;
+        return $attempted >= 32;
     } );
+    # The judged window: the flood is established (the first sweep
+    # has had its chance to land), and the allocated figure is
+    # sampled across several seconds while the flood runs. The
+    # cell judges the window's low point.
+    my $log = $home ? "$home/flood.log" : undef;
+    my $low;
+    my $window_end = Time::HiRes::time() + 6;
+    while ( Time::HiRes::time() < $window_end ) {
+        my @fst = ( $log && -f $log ) ? stat $log : ();
+        if (@fst) {
+            my $alloc = ( $fst[12] || 0 ) * 512;
+            $alloc = $fst[7] if $alloc == 0 && $fst[7] > $alloc;
+            $low = $alloc if !defined $low || $alloc < $low;
+        }
+        Time::HiRes::sleep(0.2);
+    }
+    my $final = _slurp($count);
+    $attempted = $1 if defined $final && $final =~ /^(\d+)$/;
     ok( $attempted >= 64,
         'flood: the flooding child attempted at least 64 MB of log' );
-    my @fst = ( $home && -f "$home/flood.log" ) ? stat "$home/flood.log" : ();
-    my $stored = @fst ? ( ( $fst[12] || 0 ) * 512 ) : 0;
-    $stored = $fst[7] if @fst && $stored == 0 && $fst[7] > ( $attempted * 1024 * 1024 ) / 2;
-    ok( $stored < ( $attempted * 1024 * 1024 ) / 2,
-        'flood: the stored log consumes bounded space well under the attempted volume' );
+    ok( defined $low && $low < 8 * 1024 * 1024
+          && $low < ( $attempted * 1024 * 1024 ) / 4,
+        'flood: across the window the standing allocated space falls near zero - bounded, not one-for-one' );
     kill 'KILL', $pid;
     _reap($pid);
     push @leaked_dirs, $home if $home && -d $home;
