@@ -1,3 +1,15 @@
+6.57  2026-12-12
+
+  - The browser top bar now follows the prompt
+    rule for indicators moved to the system menu,
+    and a tie between indicators reads the same
+    on every surface.
+  - The test suite's threadless-perl guards are
+    complete: the last two unguarded server
+    starts are covered.
+  - Housekeeping in the test suite and the
+    collector guide.
+
 6.56  2026-12-12
 
   - On Windows, a command now takes input sent to

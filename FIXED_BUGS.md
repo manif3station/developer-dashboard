@@ -1,5 +1,15 @@
 # Fixed Bugs
 
+## 6.57
+
+- The browser top bar did not follow the prompt
+  rule for indicators moved to the system menu,
+  and a tie between indicators could read
+  differently on different surfaces. The top bar
+  now follows the rule, and the tie reads the
+  same everywhere.
+
+
 ## 6.56
 
 - On Windows, sending input to a running command
