@@ -73,47 +73,12 @@ sub new {
     }, $class;
 }
 
-# _serve_platform()
-# The platform the serve start path acts on: $^O in the product.
-# A step of its own so a suite can stand the platform down through
-# the seam, the shape t/1117 uses for the process table.
-# Input: none.
-# Output: the platform string.
-sub _serve_platform {
-    return $^O;
-}
-
-# _serve_fork_safety_guard()
-# Sets the Objective-C fork-safety guard where the serve starts
-# on macOS (issue 330): a serve process holding a live FSEvents
-# stream (Foundation initialization runs on that module's C
-# thread) dies at a plain fork with the +[NSString initialize]
-# abort unless OBJC_DISABLE_INITIALIZE_FORK_SAFETY stands. On
-# darwin the variable is set to YES when it is unset; an
-# operator's explicit value is left standing exactly as set. Off
-# darwin the step does nothing.
-# Input: none.
-# Output: the value standing after the step, or undef when none stands.
-sub _serve_fork_safety_guard {
-    if ( _serve_platform() eq 'darwin'
-        && !exists $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} )
-    {
-        $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} = 'YES';
-    }
-    return $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY};
-}
-
 # start_web(%args)
 # Starts the dashboard web service in foreground or background mode.
 # Input: host, port, worker count, ssl flag, and foreground options.
 # Output: server return value in foreground mode or child pid in background mode.
 sub start_web {
     my ( $self, %args ) = @_;
-    # Issue 330: the fork-safety guard stands first, ahead of the
-    # app build, the websocket companion and any serve spawn - the
-    # points that can acquire a watcher - so a macOS serve process
-    # carries the protection before any of them can prime one.
-    _serve_fork_safety_guard();
     my $host = '127.0.0.1';
     if ( defined $args{host} ) {
         $host = $args{host};
