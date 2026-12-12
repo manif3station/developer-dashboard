@@ -24,10 +24,11 @@ use Developer::Dashboard::GoRoutine ();
 # consumed invisibly. These pins hold the release from the outside:
 # a deliberately killed harness run leaves no harness directory
 # behind, a standing fixture child holds no deleted space after its
-# run ends, and a flooding fixture's stored log is bounded rather
-# than growing one-for-one with what the child writes. The normal
-# exit path is pinned as a guard: it already cleans up today, and
-# nothing any test asserts may change.
+# run ends, and a flooding fixture's log consumes bounded space -
+# measured by allocated blocks, the space a filesystem actually
+# loses - rather than growing one-for-one with what the child
+# writes. The normal exit path is pinned as a guard: it already
+# cleans up today, and nothing any test asserts may change.
 
 plan skip_all => 'these pins stage POSIX process deaths'
   if $^O eq 'MSWin32';
@@ -224,7 +225,7 @@ sub _reap {
     push @leaked_dirs, $home if $home && -d $home;
 }
 
-# Pin 4: a flooding fixture's stored log is bounded.
+# Pin 4: a flooding fixture's log consumes bounded space.
 {
     my $count = File::Spec->catfile( $SCRATCH, 'flood.count' );
     local $ENV{FLOOD_COUNT} = $count;
@@ -257,9 +258,11 @@ sub _reap {
     } );
     ok( $attempted >= 64,
         'flood: the flooding child attempted at least 64 MB of log' );
-    my $stored = ( $home && -f "$home/flood.log" ) ? -s "$home/flood.log" : 0;
+    my @fst = ( $home && -f "$home/flood.log" ) ? stat "$home/flood.log" : ();
+    my $stored = @fst ? ( ( $fst[12] || 0 ) * 512 ) : 0;
+    $stored = $fst[7] if @fst && $stored == 0 && $fst[7] > ( $attempted * 1024 * 1024 ) / 2;
     ok( $stored < ( $attempted * 1024 * 1024 ) / 2,
-        'flood: the stored log is bounded well under the attempted volume' );
+        'flood: the stored log consumes bounded space well under the attempted volume' );
     kill 'KILL', $pid;
     _reap($pid);
     push @leaked_dirs, $home if $home && -d $home;
@@ -298,8 +301,8 @@ t/1116-harness-temp-release.t - a killed harness run releases its temporary dire
 
 Pins issue 324: the harness helpers' temporary directories are
 released when a run ends abnormally, a standing fixture child holds
-no deleted space after its run ends, and a flooding fixture's stored
-log is bounded.
+no deleted space after its run ends, and a flooding fixture's log
+consumes bounded space.
 
 =head1 WHY IT EXISTS
 

@@ -1,0 +1,331 @@
+package Local::TempSteward;
+
+use strict;
+use warnings;
+
+use File::Path qw(remove_tree);
+use File::Spec;
+use Time::HiRes ();
+
+# Local::TempSteward - the harness's temp-directory steward.
+#
+# The probe helpers build their homes and scratch directories as
+# File::Temp directories whose CLEANUP runs only on a normal process
+# exit, so a killed or wedged run leaked the whole directory, a
+# child left standing could hold a deleted log open invisibly, and
+# a flooding fixture's log grew without bound (issue 324). This
+# module is the harness's own arrangement against all three:
+#
+# - Every registered directory is recorded in a small registry
+#   under the temp root, with its owner pid and the owner's process
+#   start time (the pair a recycled pid cannot fake).
+# - Each registering process starts one steward process. The
+#   steward watches its owner's life: when the owner dies, by any
+#   signal or a plain exit, the steward releases the owner's
+#   registered directories - ending any process still holding a
+#   file inside one (TERM, a short grace, then KILL, the team's
+#   standing escalation) before removing the tree, so no deleted
+#   space stays held. While the owner lives, the steward also
+#   bounds the space under its directories: any single file whose
+#   allocated blocks pass the cap is truncated, which frees the
+#   space whatever offset its writer holds.
+# - Registration also sweeps: an entry whose directory is gone is
+#   dropped, and an entry whose owner is dead is released on the
+#   spot. That is the backstop for the case where a whole process
+#   group, steward included, was killed together - the next harness
+#   run releases the dead run's directories when it starts.
+#
+# Peter's machine guard remains the backstop for everything the
+# harness cannot attribute; this steward covers the directories the
+# probe helpers create.
+
+my $CAP_BYTES = 4 * 1024 * 1024;
+my $POLL      = 0.25;
+
+my $STEWARD_STARTED_FOR;
+
+sub registry_root {
+    return File::Spec->catdir( File::Spec->tmpdir, 'dd-harness-temp-registry' );
+}
+
+sub _entry_file {
+    my ($dir) = @_;
+    my $name = $dir;
+    $name =~ s/[^A-Za-z0-9]+/_/g;
+    return File::Spec->catfile( registry_root(), "e-$name-$$" );
+}
+
+sub _read_entry {
+    my ($file) = @_;
+    open my $fh, '<', $file or return undef;
+    my %entry;
+    while ( my $line = <$fh> ) {
+        chomp $line;
+        $entry{$1} = $2 if $line =~ /\A(path|pid|starttime)=(.*)\z/;
+    }
+    close $fh;
+    return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
+}
+
+sub _entries {
+    my $root = registry_root();
+    return () if !-d $root;
+    my @entries;
+    for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+        my $entry = _read_entry($file);
+        push @entries, [ $file, $entry ] if $entry;
+    }
+    return @entries;
+}
+
+# The process start time from /proc, read by splitting the field
+# list after the LAST closing parenthesis: the comm field may
+# itself contain parentheses, and the fields are only true after
+# the real one.
+sub _starttime {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = <$fh>;
+    close $fh;
+    return undef if !defined $stat;
+    my $idx = rindex( $stat, ')' );
+    return undef if $idx < 0;
+    my @fields = split / /, substr( $stat, $idx + 2 );
+    return $fields[19];
+}
+
+sub _owner_alive {
+    my ( $pid, $starttime ) = @_;
+    return 0 if !$pid || !kill( 0, $pid );
+    return 1 if !defined $starttime;
+    my $now = _starttime($pid);
+    return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
+    return $now eq $starttime ? 1 : 0;
+}
+
+sub _holders {
+    my ($dir) = @_;
+    my %pids;
+    return () if !-d '/proc';
+    for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
+        my $target = readlink $fd;
+        next if !defined $target;
+        $target =~ s/ \(deleted\)\z//;
+        next if $target ne $dir && $target !~ /^\Q$dir\E\//;
+        $pids{$1} = 1 if $fd =~ m{/proc/(\d+)/fd/};
+    }
+    delete $pids{$$};
+    return keys %pids;
+}
+
+sub _release {
+    my ($dir) = @_;
+    return if !defined $dir || $dir eq '';
+    if ( -d $dir ) {
+        my @holders = _holders($dir);
+        if (@holders) {
+            kill 'TERM', @holders;
+            my $deadline = Time::HiRes::time() + 1;
+            while ( Time::HiRes::time() < $deadline ) {
+                @holders = grep { kill( 0, $_ ) } @holders;
+                last if !@holders;
+                Time::HiRes::sleep(0.05);
+            }
+            kill 'KILL', @holders if @holders;
+            Time::HiRes::sleep(0.1) if @holders;
+        }
+        remove_tree($dir);
+        remove_tree($dir) if -d $dir;
+    }
+    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+        my $entry = _read_entry($file);
+        unlink $file if $entry && $entry->{path} eq $dir;
+    }
+    return;
+}
+
+sub _sweep {
+    for my $pair ( _entries() ) {
+        my ( $file, $entry ) = @$pair;
+        if ( !-d $entry->{path} ) {
+            unlink $file;
+            next;
+        }
+        next if _owner_alive( $entry->{pid}, $entry->{starttime} );
+        _release( $entry->{path} );
+    }
+    # Steward error logs of dead stewards are dropped with them.
+    for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
+        if ( $err =~ /steward-(\d+)\.err\z/ && !kill( 0, $1 ) ) {
+            unlink $err;
+        }
+    }
+    return;
+}
+
+sub register {
+    my ($dir) = @_;
+    return if !defined $dir || !-d $dir;
+    my $root = registry_root();
+    if ( !-d $root ) {
+        mkdir $root or return;
+    }
+    _sweep();
+    my $file = _entry_file($dir);
+    if ( open my $fh, '>', $file ) {
+        print {$fh} "path=$dir\n";
+        print {$fh} "pid=$$\n";
+        my $starttime = _starttime($$);
+        print {$fh} "starttime=$starttime\n" if defined $starttime;
+        close $fh;
+    }
+    _ensure_steward();
+    return;
+}
+
+sub _ensure_steward {
+    return if $ENV{DD_HARNESS_STEWARD_CHILD};
+    return if $STEWARD_STARTED_FOR && $STEWARD_STARTED_FOR == $$;
+    $STEWARD_STARTED_FOR = $$;
+    my $module_path = $INC{'Local/TempSteward.pm'} or return;
+    my $lib_dir     = $module_path;
+    $lib_dir =~ s{/Local/TempSteward\.pm\z}{};
+    $lib_dir = File::Spec->rel2abs($lib_dir);
+    my $err = File::Spec->catfile( registry_root(), "steward-$$.err" );
+    require Developer::Dashboard::GoRoutine;
+    my $starttime = _starttime($$) // '';
+    Developer::Dashboard::GoRoutine::spawn(
+        [   $^X, "-I$lib_dir", '-MLocal::TempSteward', '-e',
+            'Local::TempSteward::steward_main()' ],
+        {   env => {
+                %ENV,
+                DD_HARNESS_STEWARD_CHILD => 1,
+                STEWARD_OWNER_PID        => $$,
+                STEWARD_OWNER_STARTTIME  => $starttime,
+            },
+            stdout => $err,
+            stderr => $err,
+        } );
+    return;
+}
+
+sub steward_main {
+    my $owner_pid        = $ENV{STEWARD_OWNER_PID} or return;
+    my $owner_starttime  = $ENV{STEWARD_OWNER_STARTTIME};
+    $owner_starttime = undef if defined $owner_starttime && $owner_starttime eq '';
+    while (1) {
+        if ( !_owner_alive( $owner_pid, $owner_starttime ) ) {
+            for my $pair ( _entries() ) {
+                my ( $file, $entry ) = @$pair;
+                next if $entry->{pid} != $owner_pid;
+                _release( $entry->{path} );
+            }
+            return;
+        }
+        _cap_owner_files($owner_pid);
+        Time::HiRes::sleep($POLL);
+    }
+}
+
+sub _cap_owner_files {
+    my ($owner_pid) = @_;
+    for my $pair ( _entries() ) {
+        my ( $file, $entry ) = @$pair;
+        next if $entry->{pid} != $owner_pid;
+        _cap_tree( $entry->{path}, 0 );
+    }
+    return;
+}
+
+sub _cap_tree {
+    my ( $dir, $depth ) = @_;
+    return if $depth > 6 || !-d $dir;
+    opendir my $dh, $dir or return;
+    my @names = readdir $dh;
+    closedir $dh;
+    for my $name (@names) {
+        next if $name eq '.' || $name eq '..';
+        my $path = File::Spec->catfile( $dir, $name );
+        next if -l $path;
+        if ( -d $path ) {
+            _cap_tree( $path, $depth + 1 );
+            next;
+        }
+        next if !-f $path;
+        my @st = stat $path;
+        next if !@st;
+        my $allocated = ( $st[12] || 0 ) * 512;
+        next if $allocated <= $CAP_BYTES;
+        if ( open my $fh, '+<', $path ) {
+            truncate( $fh, 0 );
+            close $fh;
+        }
+    }
+    return;
+}
+
+1;
+
+__END__
+
+=pod
+
+=head1 NAME
+
+Local::TempSteward - the test harness's temp-directory steward
+
+=head1 PURPOSE
+
+Registers the temporary directories the probe helpers create,
+releases them when their owning run ends by any path, and bounds
+the space any one file under them can consume.
+
+=head1 WHY IT EXISTS
+
+The probe helpers build their homes and scratch directories as
+File::Temp directories whose cleanup runs only on a normal process
+exit (issue 324). A killed or wedged run leaked the whole
+directory, a child left standing could hold a deleted log open so
+the space stayed consumed invisibly, and a flooding fixture's log
+grew without bound on a small temporary filesystem. The machine
+guard bounds the impact after hours; this steward is the harness's
+own arrangement, so a run's directories are released when the run
+ends and its files are capped while it runs.
+
+=head1 WHEN TO USE
+
+Use it from a harness helper that creates a temporary directory a
+test run depends on: register the directory at creation and the
+steward covers its release. Test files do not call it directly;
+they build homes through the probe helpers as before.
+
+=head1 HOW TO USE
+
+  use Local::TempSteward ();
+  my $home = tempdir( CLEANUP => 1 );
+  Local::TempSteward::register($home);
+
+Registration records the directory with the calling process's pid
+and start time, sweeps any dead run's directories still standing,
+and starts the calling process's one steward. Nothing else is
+required of the caller, and normal-exit cleanup is unchanged: the
+File::Temp removal still happens first, and the steward's later
+release of the same path is a no-op.
+
+=head1 WHAT USES IT
+
+Local::WebSocketProbe registers every home it builds, and
+Local::BrowserProbe registers its scratch directory. The steward
+process is this same module run with steward_main, reading its
+owner from its environment.
+
+=head1 EXAMPLES
+
+Example: a test process builds a home through the probe, is
+killed, and its fixture child is left standing with a log open
+inside the home. The steward sees its owner die, ends the holder
+(TERM, a short grace, then KILL), removes the tree, and drops the
+registry entry - the directory and its space are gone within a
+poll interval of the death, and nothing holds the deleted log.
+
+=cut
