@@ -3191,6 +3191,69 @@ every failure is an exception.
 Throws: unsupported signals, invalid identifiers and operating
 system errors are all reported as exceptions.
 
+=head2 process_table
+
+Not exported. The native process-table read (issue 325 Stage 2):
+one read of the platform's process table through the one parser
+the platform has in the native layer - /proc on Linux, the
+kernel's process list through sysctl on macOS, and no table at
+all on Windows, where command producers terminate over their
+Job Objects instead.
+
+Takes: nothing.
+
+Returns: a hash reference with C<rows>, an array reference of
+row hash references each carrying C<pid>, C<ppid>, C<state> (one
+letter, C<Z> for a zombie) and C<start_token> (the process's
+start time as text, the identity token the descendant census
+validates against), and C<table_absent>, true when the platform
+has a table and it could not be read.
+
+=head2 descendants_of
+
+Not exported. The descendants walk over a supplied table (issue
+325 Stage 2): the set of processes below a root, following the
+rows' parent links.
+
+Takes: a rows array reference as L</process_table> returns, and
+a root process id.
+
+Returns: an array reference of descendant process ids, in no
+promised order. The root itself is never in the set, a root
+with no row of its own still walks, and a parent-link cycle
+the walk cannot reach neither enters the set nor hangs it.
+
+=head2 validate_and_signal
+
+Not exported. Signals one process only when it is the very
+process a captured start token names (issue 325 Stage 2): the
+process's fresh start token is read and compared first, and a
+mismatch is a refusal - the pid has been recycled to an
+unrelated process, which is never signalled. On Linux, where
+the kernel offers pidfd, the signal travels through the
+entry's pidfd, so the validation and the signal are one
+atomic step.
+
+Takes: a process id, a start token and a signal number.
+
+Returns: a hash reference with C<signalled> (true when the
+signal was sent), C<form> (C<pidfd> or C<fallback>, the form
+the platform used) and C<error> (undef, or a string naming why
+an exited process could not be signalled; a token mismatch is
+a refusal, not an error).
+
+=head2 process_table_capabilities
+
+Not exported. What the native termination primitives offer on
+this platform (issue 325 Stage 2).
+
+Takes: nothing.
+
+Returns: a hash reference with C<pidfd> (true when the kernel
+offers pidfd and the validate-and-signal step uses it) and
+C<token_source> (a string naming where the start tokens come
+from on this platform).
+
 =head1 ROUTINE HANDLE METHODS
 
 A C<go> call with triggers returns a handle object of

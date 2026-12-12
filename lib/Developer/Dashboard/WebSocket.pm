@@ -2928,8 +2928,12 @@ sub _reap_idle {
             # interval has passed, so this sweep returns at
             # once. The record is freed here only when the TERM
             # step already collected the pid and no set stands
-            # stored for the completion.
-            _termination_term_step( _process_table(), $producer );
+            # stored for the completion. Over an absent process
+            # table the termination warns once, as the shutdown
+            # path's does (see _warn_table_absent).
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            _warn_table_absent() if $absent;
+            _termination_term_step( $table, $rows, $producer );
             $producer->{terminating_at} = $now;
             if ( !$producer->{pid} && !$producer->{escape_warned}
                 && !$producer->{termination_targets} )
@@ -2992,116 +2996,47 @@ sub _terminate_command {
     return;
 }
 
-# _proc_stat($pid)
-# One process's row from the Linux process table: its state,
-# parent pid and start-time token, read from /proc. The start
-# time (the field counted from the process's birth) is the
-# identity token the descendant census validates against: a
-# recycled pid carries a different start time, so an entry
-# whose token no longer matches names a different process.
-# Input: process id.
-# Output: [state, parent pid, start token], or undef when the
-# process is not there to read.
-sub _proc_stat {
-    my ($pid) = @_;
-    open my $fh, '<', "/proc/$pid/stat" or return undef;
-    my $stat = <$fh>;
-    close $fh;
-    return undef if !$stat;
-    # The command name in parentheses can itself contain spaces
-    # and parentheses, so the field list starts after the LAST
-    # closing parenthesis on the line - anchoring on the first
-    # one splits inside such a name and reads another field's
-    # value as the state, the parent pid and the start time
-    # (Q's finding on PR 323).
-    my $close = rindex( $stat, ')' );
-    return undef if $close < 0;
-    my @fields = split / /, substr( $stat, $close + 2 );
-    return [ $fields[0], $fields[1], $fields[19] ];
-}
-
-# _process_start_time($pid)
-# One process's start-time token, read fresh: the validation
-# read the census is checked against immediately before a
-# signal. Linux reads /proc; macOS asks ps for the one pid;
-# anywhere else there is no token and no census signalling.
-# Input: process id.
-# Output: the token, or undef when it cannot be read.
-sub _process_start_time {
-    my ($pid) = @_;
-    return undef if !$pid || $pid !~ /\A\d+\z/;
-    if ( $^O eq 'linux' ) {
-        my $row = _proc_stat($pid);
-        return $row ? $row->[2] : undef;
-    }
-    if ( $^O eq 'darwin' ) {
-        if ( open my $ps, '-|', 'ps', '-o', 'lstart=', '-p', $pid ) {
-            my $line = <$ps>;
-            close $ps;
-            return undef if !defined $line;
-            $line =~ s/\A\s+//;
-            $line =~ s/\s+\z//;
-            return $line eq '' ? undef : $line;
-        }
-    }
-    return undef;
-}
-
-# _process_table()
-# One scan of the whole process table: every pid with its
-# parent pid and start-time token. Linux reads /proc; macOS
-# falls back to one ps listing (its start-time token is the
-# start date string, only ever compared for equality);
-# Windows returns an empty table - its command producers
-# terminate over their Job Object instead of a census.
+# _table_snapshot()
+# One read of the process table through the native primitive
+# (issue 325 Stage 2): the table read, its parse and the walk
+# live in the native layer now, one parser per platform, and
+# this layer reaches the primitive by its fully-qualified name
+# at the point of use. The snapshot carries the rows as the
+# primitive returned them (for the native walk), the same rows
+# keyed by pid as [parent pid, start token] (for this layer's
+# merge and standing checks), and whether the table was
+# absent - the platform has a table and it could not be read,
+# as distinct from Windows, whose table is empty by design
+# because its producers terminate over their Job Objects.
 # Input: none.
-# Output: hashref, pid => [parent pid, start token].
-sub _process_table {
+# Output: (hashref pid => [parent pid, start token], the rows
+# arrayref, absent flag).
+sub _table_snapshot {
+    my $snapshot = Developer::Dashboard::GoRoutine::process_table();
     my %table;
-    if ( $^O eq 'linux' && opendir my $dh, '/proc' ) {
-        while ( my $entry = readdir $dh ) {
-            next if $entry !~ /\A\d+\z/;
-            my $row = _proc_stat($entry) or next;
-            $table{$entry} = [ $row->[1], $row->[2] ];
-        }
-        closedir $dh;
+    for my $row ( @{ $snapshot->{rows} || [] } ) {
+        $table{ $row->{pid} } = [ $row->{ppid}, $row->{start_token} ];
     }
-    elsif ( $^O eq 'darwin' ) {
-        if ( open my $ps, '-|', 'ps', '-axo', 'pid=,ppid=,lstart=' ) {
-            while ( my $line = <$ps> ) {
-                next if $line !~ /\A\s*(\d+)\s+(\d+)\s+(.+?)\s*\z/;
-                $table{$1} = [ $2, $3 ];
-            }
-            close $ps;
-        }
-    }
-    return \%table;
+    return ( \%table, $snapshot->{rows} || [], $snapshot->{table_absent} ? 1 : 0 );
 }
 
-# _descendants_of($table, $root_pid)
-# Every descendant of one process in a process table, as pid
-# => start token: the walk the census and the termination set
-# are built from, following parent links while the tree is
-# intact.
-# Input: process table and the root process id.
-# Output: hashref of the descendants.
-sub _descendants_of {
-    my ( $table, $root ) = @_;
-    my %children;
-    for my $pid ( keys %{$table} ) {
-        push @{ $children{ $table->{$pid}[0] } }, $pid;
-    }
-    my %found;
-    my @queue = ($root);
-    while (@queue) {
-        my $parent = shift @queue;
-        for my $child ( @{ $children{$parent} || [] } ) {
-            next if $child == $root || exists $found{$child};
-            $found{$child} = $table->{$child}[1];
-            push @queue, $child;
-        }
-    }
-    return \%found;
+# _warn_table_absent()
+# The ruled warning surface for a termination over an absent
+# process table (issue 325 Stage 2): the termination still
+# lands - the group signal reaches the family - but the
+# descendant census is unavailable, so a descendant that left
+# the process group is beyond this termination, and that
+# degradation is said out loud, once per termination, instead
+# of passing in silence. The census refresh never warns: an
+# absent table there only means the census stands as recorded
+# until the next refresh.
+# Input: none.
+# Output: nothing.
+sub _warn_table_absent {
+    warn "websocket termination: the process table is absent, "
+      . "so the descendant census is unavailable and this "
+      . "termination covers the process group signal only";
+    return;
 }
 
 # _refresh_census($state)
@@ -3117,7 +3052,9 @@ sub _descendants_of {
 # out of the tree, which is exactly the escape the census
 # exists to keep hold of. The Linux subreaper adoption keeps
 # most orphans inside the walk besides; the census is the
-# net for the rest.
+# net for the rest. The table read and the walk are the
+# native primitives (issue 325 Stage 2); the merge rule
+# stays here, as policy.
 # Input: serving state.
 # Output: nothing.
 sub _refresh_census {
@@ -3128,10 +3065,16 @@ sub _refresh_census {
     my $now = time();
     return if $state->{census_at} && $now - $state->{census_at} < 1;
     $state->{census_at} = $now;
-    my $table = _process_table();
+    my ( $table, $rows ) = _table_snapshot();
     return if !%{$table};
     for my $producer (@live) {
-        my %census = %{ _descendants_of( $table, $producer->{pid} ) };
+        my %census;
+        for my $pid (
+            @{ Developer::Dashboard::GoRoutine::descendants_of(
+                    $rows, $producer->{pid} ) } )
+        {
+            $census{$pid} = $table->{$pid}[1] if $table->{$pid};
+        }
         for my $pid ( keys %{ $producer->{census} || {} } ) {
             next if exists $census{$pid};
             my $row = $table->{$pid} or next;
@@ -3144,65 +3087,65 @@ sub _refresh_census {
     return;
 }
 
-# _termination_targets($producer, $table)
+# _termination_targets($producer, $table, $rows)
 # The set a termination signals beside the process group:
 # the union of the producer's recorded census and a fresh
 # walk of the table taken at termination time, before any
 # signal lands - the group TERM can kill the intermediate
 # links a later walk would have to follow. Entries are pid
 # => start token, validated again at each signal.
-# Input: producer record and a process table.
+# Input: producer record, a table snapshot and its rows.
 # Output: hashref of the targets.
 sub _termination_targets {
-    my ( $producer, $table ) = @_;
+    my ( $producer, $table, $rows ) = @_;
     my %targets = %{ $producer->{census} || {} };
-    if ( $table && $producer->{pid} ) {
-        my $walk = _descendants_of( $table, $producer->{pid} );
-        $targets{$_} = $walk->{$_} for keys %{$walk};
+    if ( $rows && $producer->{pid} ) {
+        for my $pid (
+            @{ Developer::Dashboard::GoRoutine::descendants_of(
+                    $rows, $producer->{pid} ) } )
+        {
+            $targets{$pid} = $table->{$pid}[1] if $table->{$pid};
+        }
     }
     return \%targets;
 }
 
+# The signal numbers the native validate-and-signal step
+# takes: TERM and KILL are 15 and 9 on every platform this
+# product runs.
+my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
+
 # _signal_targets($targets, $signal)
-# Signals a termination target set, one pid at a time: every
-# entry is revalidated against its start token immediately
-# before its signal - the process now holding the pid must be
-# the very process the census captured - and an entry that
-# fails validation is never signalled, because its pid has
-# been recycled to an unrelated process.
+# Signals a termination target set, one pid at a time,
+# through the native validate-and-signal step (issue 325
+# Stage 2): every entry is revalidated against its start
+# token immediately before its signal - the process now
+# holding the pid must be the very process the census
+# captured - and an entry that fails validation is never
+# signalled, because its pid has been recycled to an
+# unrelated process. On Linux the signal travels through
+# the entry's pidfd where the kernel offers one, so the
+# validation and the signal are one atomic step there.
 # Input: target set and signal name.
 # Output: nothing.
 sub _signal_targets {
     my ( $targets, $signal ) = @_;
+    my $number = $SIGNAL_NUMBER{$signal} or return;
     for my $pid ( sort { $a <=> $b } keys %{$targets} ) {
-        my $start = _process_start_time($pid);
-        next if !defined $start || $start ne $targets->{$pid};
-        kill $signal, $pid;
+        Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $targets->{$pid}, $number );
     }
     return;
-}
-
-# _pid_alive($pid)
-# Whether a process still stands, for the escalation's wait:
-# a zombie counts as gone - it has exited and only its
-# collection is outstanding, which is its own parent's
-# business, not the wait's.
-# Input: process id.
-# Output: true when the process stands.
-sub _pid_alive {
-    my ($pid) = @_;
-    return 0 if !$pid || !kill( 0, $pid );
-    if ( $^O eq 'linux' ) {
-        my $row = _proc_stat($pid);
-        return 0 if $row && $row->[0] eq 'Z';
-    }
-    return 1;
 }
 
 # _termination_standing($producers, $target_sets)
 # Whether anything a termination covers still stands: a
 # producer pid that has not exited, or a census target still
-# alive. The escalation's interval ends when nothing stands.
+# alive. A zombie counts as gone - it has exited and only
+# its collection is outstanding, which is its own parent's
+# business, not the wait's. The target check reads one table
+# snapshot for the whole call: a target the table no longer
+# holds, or holds as a zombie, does not stand.
 # Input: producer records and their target sets.
 # Output: true when something stands.
 sub _termination_standing {
@@ -3210,25 +3153,30 @@ sub _termination_standing {
     for my $producer ( @{$producers} ) {
         return 1 if $producer->{pid} && !process_exited( $producer->{pid} );
     }
-    for my $targets ( @{$target_sets} ) {
-        for my $pid ( keys %{$targets} ) {
-            return 1 if _pid_alive($pid);
-        }
+    my %targets;
+    for my $set ( @{$target_sets} ) {
+        $targets{$_} = 1 for keys %{$set};
+    }
+    return 0 if !%targets;
+    my ( undef, $rows ) = _table_snapshot();
+    my %state = map { $_->{pid} => $_->{state} } @{$rows};
+    for my $pid ( keys %targets ) {
+        return 1 if defined $state{$pid} && $state{$pid} ne 'Z';
     }
     return 0;
 }
 
-# _termination_term_step($table, @producers)
+# _termination_term_step($table, $rows, @producers)
 # The escalation's TERM step: each producer's signalled set is
 # settled from the shared table scan and stored on its record,
 # then the group TERM and the census TERM land. Settling every
 # set before the first signal matters: the group TERM can kill
 # the intermediate links a later walk would follow.
-# Input: a process table and producer records.
+# Input: a process table, its rows and producer records.
 # Output: the settled target sets, in producer order.
 sub _termination_term_step {
-    my ( $table, @producers ) = @_;
-    my @targets = map { _termination_targets( $_, $table ) } @producers;
+    my ( $table, $rows, @producers ) = @_;
+    my @targets = map { _termination_targets( $_, $table, $rows ) } @producers;
     $producers[$_]{termination_targets} = $targets[$_] for 0 .. $#producers;
     _terminate_command($_) for @producers;
     _signal_targets( $targets[$_], 'TERM' ) for 0 .. $#producers;
@@ -3285,14 +3233,18 @@ sub _termination_completion_step {
 # signal (see _signal_targets). On Windows the census is
 # empty by design: the producer's Job Object carries the
 # whole tree instead, and the native terminate reaches the
-# job's membership.
+# job's membership. Over an absent process table the
+# termination warns once (see _warn_table_absent) and the
+# group signal still lands.
 # Input: producer records.
 # Output: nothing.
 sub _terminate_with_escalation {
     my (@producers) = @_;
     # The signalled set is settled before the first signal:
     # one shared table scan serves every producer in the call.
-    my @targets = _termination_term_step( _process_table(), @producers );
+    my ( $table, $rows, $absent ) = _table_snapshot();
+    _warn_table_absent() if $absent;
+    my @targets = _termination_term_step( $table, $rows, @producers );
     my $waited = 0;
     while ( $waited < 1 ) {
         last if !_termination_standing( \@producers, \@targets );

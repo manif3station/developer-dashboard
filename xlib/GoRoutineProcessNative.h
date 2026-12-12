@@ -17,6 +17,7 @@
 #  include <fcntl.h>
 #  include <unistd.h>
 #  include <stdio.h>
+#  include <dirent.h>
 #  ifdef __linux__
 #    include <sys/syscall.h>
 #  endif
@@ -845,7 +846,383 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
 }
 #endif
 
+/* The native termination primitives (issue 325 Stage 2): the
+   process-table read and parse, the descendants walk and the
+   validate-and-signal step, moved from Perl into this layer as
+   data-returning entry points, on the Stage 1 investigation's
+   recommendation. One parser per platform: Linux reads /proc,
+   macOS reads the kernel's process list through sysctl (whose
+   start time is exact, where the ps lstart string the Perl
+   layer used carries one-second granularity), and Windows
+   reads no table at all - its command producers terminate over
+   their Job Object, so the table there is empty and NOT absent:
+   absence means the platform has a table and it could not be
+   read. The escalation sequence and every policy stay in Perl;
+   these primitives hold no policy. */
 
+typedef struct dd_proc_row {
+    UV pid;
+    UV ppid;
+    char state;
+    char token[64];
+} dd_proc_row;
+
+#if defined(__linux__)
+
+/* One process's row from /proc/<pid>/stat: state, parent pid
+   and the start-time token (field 22, counted from the
+   process's birth, in clock ticks since boot). The field list
+   starts after the LAST closing parenthesis on the line: the
+   command name in parentheses can itself contain spaces and
+   parentheses, and no field after it contains a parenthesis,
+   so the last one is always the name's own closing
+   parenthesis. Returns 0 when the process is not there to
+   read. */
+static int dd_proc_read_row(UV pid, dd_proc_row *row) {
+    char path[48];
+    char buf[8192];
+    FILE *fh;
+    char *close_paren;
+    char *cursor;
+    char *fields[24];
+    int nfields = 0;
+    snprintf(path, sizeof(path), "/proc/%" UVuf "/stat", pid);
+    fh = fopen(path, "r");
+    if (fh == NULL) return 0;
+    if (fgets(buf, sizeof(buf), fh) == NULL) { fclose(fh); return 0; }
+    fclose(fh);
+    close_paren = strrchr(buf, ')');
+    if (close_paren == NULL) return 0;
+    cursor = close_paren + 1;
+    while (*cursor != '\0' && nfields < 24) {
+        while (*cursor == ' ') cursor++;
+        if (*cursor == '\0' || *cursor == '\n') break;
+        fields[nfields++] = cursor;
+        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\n') cursor++;
+        if (*cursor != '\0') { *cursor = '\0'; cursor++; }
+    }
+    if (nfields < 20) return 0;
+    row->pid = pid;
+    row->state = fields[0][0];
+    row->ppid = (UV)strtoul(fields[1], NULL, 10);
+    snprintf(row->token, sizeof(row->token), "%s", fields[19]);
+    return 1;
+}
+
+/* The whole table. Returns 0 when /proc cannot be opened -
+   the table is absent - and 1 otherwise, with the rows in a
+   malloc'd array the caller frees. */
+static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
+    DIR *dir = opendir("/proc");
+    size_t cap = 256;
+    size_t count = 0;
+    dd_proc_row *rows;
+    struct dirent *entry;
+    if (dir == NULL) return 0;
+    rows = (dd_proc_row *)malloc(cap * sizeof(dd_proc_row));
+    if (rows == NULL) { closedir(dir); croak("out of memory reading the process table"); }
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        const char *p;
+        UV pid = 0;
+        int numeric = *name != '\0';
+        for (p = name; *p != '\0'; p++) {
+            if (*p < '0' || *p > '9') { numeric = 0; break; }
+            pid = pid * 10 + (UV)(*p - '0');
+        }
+        if (!numeric) continue;
+        if (count == cap) {
+            dd_proc_row *grown;
+            cap *= 2;
+            grown = (dd_proc_row *)realloc(rows, cap * sizeof(dd_proc_row));
+            if (grown == NULL) { free(rows); closedir(dir); croak("out of memory reading the process table"); }
+            rows = grown;
+        }
+        if (dd_proc_read_row(pid, &rows[count])) count++;
+    }
+    closedir(dir);
+    *rows_out = rows;
+    *count_out = count;
+    return 1;
+}
+
+#  ifndef SYS_pidfd_open
+#    define SYS_pidfd_open 434
+#  endif
+#  ifndef SYS_pidfd_send_signal
+#    define SYS_pidfd_send_signal 424
+#  endif
+
+/* Whether this kernel offers pidfd, probed once on the
+   calling process itself: pidfd_open exists from Linux 5.1.
+   The probe answers "usable here", so a sandbox that refuses
+   the syscall reports not offered rather than offered and
+   failing at signal time. */
+static int dd_pidfd_offered(void) {
+    static int offered = -1;
+    if (offered < 0) {
+        long fd = syscall(SYS_pidfd_open, (pid_t)getpid(), 0);
+        if (fd >= 0) { close((int)fd); offered = 1; }
+        else offered = 0;
+    }
+    return offered;
+}
+
+#elif defined(__APPLE__)
+
+#  include <sys/sysctl.h>
+#  include <sys/user.h>
+
+static void dd_proc_row_from_kinfo(const kinfo_proc *kp, dd_proc_row *row) {
+    row->pid = (UV)kp->kp_proc.p_pid;
+    row->ppid = (UV)kp->kp_eproc.e_ppid;
+    switch (kp->kp_proc.p_stat) {
+        case SZOMB: row->state = 'Z'; break;
+        case SRUN:  row->state = 'R'; break;
+        case SSTOP: row->state = 'T'; break;
+        default:    row->state = 'S'; break;
+    }
+    /* The exact start time, seconds and microseconds: two
+       processes born inside one second carry different
+       tokens, which the ps lstart string could not say. */
+    snprintf(row->token, sizeof(row->token), "%ld.%06d",
+             (long)kp->kp_proc.p_starttime.tv_sec,
+             (int)kp->kp_proc.p_starttime.tv_usec);
+}
+
+static int dd_proc_read_row(UV pid, dd_proc_row *row) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+    kinfo_proc kp;
+    size_t len = sizeof(kp);
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0) return 0;
+    if (len == 0 || kp.kp_proc.p_pid != (pid_t)pid) return 0;
+    dd_proc_row_from_kinfo(&kp, row);
+    return 1;
+}
+
+static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+    size_t len = 0;
+    size_t count;
+    size_t i;
+    kinfo_proc *procs;
+    dd_proc_row *rows;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) return 0;
+    procs = (kinfo_proc *)malloc(len ? len : sizeof(kinfo_proc));
+    if (procs == NULL) croak("out of memory reading the process table");
+    if (sysctl(mib, 4, procs, &len, NULL, 0) != 0) { free(procs); return 0; }
+    count = len / sizeof(kinfo_proc);
+    rows = (dd_proc_row *)malloc((count ? count : 1) * sizeof(dd_proc_row));
+    if (rows == NULL) { free(procs); croak("out of memory reading the process table"); }
+    for (i = 0; i < count; i++) dd_proc_row_from_kinfo(&procs[i], &rows[i]);
+    free(procs);
+    *rows_out = rows;
+    *count_out = count;
+    return 1;
+}
+
+#endif
+
+/* process_table(): { rows => [{pid, ppid, state,
+   start_token}], table_absent => 0|1 } */
+static SV *dd_proc_table_sv(pTHX) {
+    HV *table = newHV();
+    AV *rows_av = newAV();
+    int absent = 1;
+#if defined(__linux__) || defined(__APPLE__)
+    dd_proc_row *rows = NULL;
+    size_t count = 0;
+    size_t i;
+    if (dd_proc_collect(&rows, &count)) {
+        absent = 0;
+        for (i = 0; i < count; i++) {
+            HV *row = newHV();
+            char state[2];
+            state[0] = rows[i].state;
+            state[1] = '\0';
+            hv_store(row, "pid", 3, newSVuv(rows[i].pid), 0);
+            hv_store(row, "ppid", 4, newSVuv(rows[i].ppid), 0);
+            hv_store(row, "state", 5, newSVpv(state, 1), 0);
+            hv_store(row, "start_token", 11, newSVpv(rows[i].token, 0), 0);
+            av_push(rows_av, newRV_noinc((SV *)row));
+        }
+        free(rows);
+    }
+#else
+    absent = 0;
+#endif
+    hv_store(table, "rows", 4, newRV_noinc((SV *)rows_av), 0);
+    hv_store(table, "table_absent", 12, newSViv(absent), 0);
+    return newRV_noinc((SV *)table);
+}
+
+/* descendants_of($rows, $root): the descendant pids of the
+   root in a supplied table, as an array reference. The root
+   itself is never in the set, a root with no row of its own
+   still walks, and a parent-link cycle the walk cannot reach
+   neither enters the set nor hangs it - the visited set is
+   what guarantees both. */
+static SV *dd_descendants_sv(pTHX_ AV *rows_av, UV root) {
+    HV *children = newHV();
+    HV *seen = newHV();
+    AV *queue = newAV();
+    AV *found = newAV();
+    I32 i;
+    char key[32];
+    for (i = 0; i <= av_len(rows_av); i++) {
+        SV **row_slot = av_fetch(rows_av, i, 0);
+        SV **pid_slot;
+        SV **ppid_slot;
+        HV *row;
+        UV pid;
+        UV ppid;
+        SV **kids_slot;
+        AV *kids;
+        int keylen;
+        if (row_slot == NULL || !SvROK(*row_slot)) continue;
+        row = (HV *)SvRV(*row_slot);
+        pid_slot = hv_fetch(row, "pid", 3, 0);
+        ppid_slot = hv_fetch(row, "ppid", 4, 0);
+        if (pid_slot == NULL || ppid_slot == NULL) continue;
+        pid = SvUV(*pid_slot);
+        ppid = SvUV(*ppid_slot);
+        keylen = snprintf(key, sizeof(key), "%" UVuf, ppid);
+        kids_slot = hv_fetch(children, key, keylen, 0);
+        if (kids_slot != NULL) kids = (AV *)SvRV(*kids_slot);
+        else {
+            kids = newAV();
+            hv_store(children, key, keylen, newRV_noinc((SV *)kids), 0);
+        }
+        av_push(kids, newSVuv(pid));
+    }
+    {
+        int keylen = snprintf(key, sizeof(key), "%" UVuf, root);
+        hv_store(seen, key, keylen, newSViv(1), 0);
+    }
+    av_push(queue, newSVuv(root));
+    while (av_len(queue) >= 0) {
+        SV *parent_sv = av_shift(queue);
+        UV parent = SvUV(parent_sv);
+        SV **kids_slot;
+        int keylen;
+        SvREFCNT_dec(parent_sv);
+        keylen = snprintf(key, sizeof(key), "%" UVuf, parent);
+        kids_slot = hv_fetch(children, key, keylen, 0);
+        if (kids_slot == NULL) continue;
+        {
+            AV *kids = (AV *)SvRV(*kids_slot);
+            I32 j;
+            for (j = 0; j <= av_len(kids); j++) {
+                SV **kid_slot = av_fetch(kids, j, 0);
+                UV kid;
+                int kidlen;
+                if (kid_slot == NULL) continue;
+                kid = SvUV(*kid_slot);
+                kidlen = snprintf(key, sizeof(key), "%" UVuf, kid);
+                if (hv_fetch(seen, key, kidlen, 0) != NULL) continue;
+                hv_store(seen, key, kidlen, newSViv(1), 0);
+                av_push(found, newSVuv(kid));
+                av_push(queue, newSVuv(kid));
+            }
+        }
+    }
+    return newRV_noinc((SV *)found);
+}
+
+/* process_table_capabilities(): { pidfd => 0|1,
+   token_source => string } */
+static SV *dd_capabilities_sv(pTHX) {
+    HV *caps = newHV();
+    int pidfd = 0;
+    const char *source = "none";
+#if defined(__linux__)
+    pidfd = dd_pidfd_offered();
+    source = "procfs stat starttime";
+#elif defined(__APPLE__)
+    source = "sysctl kinfo_proc start time";
+#endif
+    hv_store(caps, "pidfd", 5, newSViv(pidfd), 0);
+    hv_store(caps, "token_source", 12, newSVpv(source, 0), 0);
+    return newRV_noinc((SV *)caps);
+}
+
+/* validate_and_signal($pid, $token, $signal): { signalled =>
+   0|1, form => 'pidfd'|'fallback', error => undef|string }.
+   The process now holding the pid must be the very process
+   the token was captured for: its fresh start token is read
+   and compared before any signal. On Linux with pidfd the
+   signal goes through the pidfd the kernel pinned at open,
+   so a pid recycled after the comparison cannot receive it;
+   the fallback is the compare-then-kill pair. A token
+   mismatch is a refusal, not an error; an exited process is
+   an error and signals nothing. */
+static SV *dd_validate_and_signal_sv(pTHX_ UV pid, const char *token, IV signum) {
+    HV *result = newHV();
+    const char *form = "fallback";
+    char error_buf[160];
+    const char *error = NULL;
+    int signalled = 0;
+#if defined(__linux__)
+    if (dd_pidfd_offered()) form = "pidfd";
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+    {
+        dd_proc_row row;
+        if (!dd_proc_read_row(pid, &row)) {
+            snprintf(error_buf, sizeof(error_buf),
+                     "process %" UVuf " is not there to validate", pid);
+            error = error_buf;
+        }
+        else if (strcmp(row.token, token) != 0) {
+            /* A different process holds the pid now: refused. */
+        }
+#if defined(__linux__)
+        else if (dd_pidfd_offered()) {
+            long fd = syscall(SYS_pidfd_open, (pid_t)pid, 0);
+            if (fd < 0) {
+                snprintf(error_buf, sizeof(error_buf),
+                         "unable to open a pidfd for process %" UVuf ": %s",
+                         pid, strerror(errno));
+                error = error_buf;
+            }
+            else {
+                if (syscall(SYS_pidfd_send_signal, (int)fd, (int)signum, NULL, 0) == 0) {
+                    signalled = 1;
+                }
+                else {
+                    snprintf(error_buf, sizeof(error_buf),
+                             "unable to signal process %" UVuf " through its pidfd: %s",
+                             pid, strerror(errno));
+                    error = error_buf;
+                }
+                close((int)fd);
+            }
+        }
+#endif
+        else {
+            if (kill((pid_t)pid, (int)signum) == 0) {
+                signalled = 1;
+            }
+            else {
+                snprintf(error_buf, sizeof(error_buf),
+                         "unable to signal process %" UVuf ": %s",
+                         pid, strerror(errno));
+                error = error_buf;
+            }
+        }
+    }
+#else
+    error = "no process table token on this platform";
+    (void)pid;
+    (void)token;
+    (void)signum;
+#endif
+    hv_store(result, "signalled", 9, newSViv(signalled), 0);
+    hv_store(result, "form", 4, newSVpv(form, 0), 0);
+    if (error != NULL) hv_store(result, "error", 5, newSVpv(error, 0), 0);
+    else hv_store(result, "error", 5, newSV(0), 0);
+    return newRV_noinc((SV *)result);
+}
 
 #endif
 
