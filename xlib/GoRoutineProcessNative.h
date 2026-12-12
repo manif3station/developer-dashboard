@@ -190,14 +190,23 @@ static void dd_job_register(UV pid, HANDLE job) {
 }
 
 static int dd_job_terminate(UV pid, DWORD code) {
-    HANDLE job = NULL;
+    int terminated = 0;
     AcquireSRWLockExclusive(&dd_job_lock);
     for (dd_job_entry *entry = dd_job_entries; entry != NULL; entry = entry->next) {
-        if (entry->pid == pid) { job = entry->job; break; }
+        if (entry->pid == pid) {
+            /* The lock is held across the call on purpose: the
+               handle is borrowed from the registry, and releasing
+               first would let dd_job_close unlink and close it -
+               the call would then act on a closed, possibly
+               recycled handle. TerminateJobObject does not block,
+               and the lock is a leaf held elsewhere only for list
+               surgery. */
+            terminated = TerminateJobObject(entry->job, code) ? 1 : 0;
+            break;
+        }
     }
     ReleaseSRWLockExclusive(&dd_job_lock);
-    if (job == NULL) return 0;
-    return TerminateJobObject(job, code) ? 1 : 0;
+    return terminated;
 }
 
 static int dd_job_close(UV pid) {

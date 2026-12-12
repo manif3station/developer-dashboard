@@ -2758,24 +2758,40 @@ sub _reap_idle {
             # its recorded pid is already gone, and the record
             # stands until the surviving output stops.
             next if $producer->{escape_warned};
+            if ( !$producer->{killed}
+                && $now - $producer->{terminating_at} >= 1 )
+            {
+                # The escalation's completion step (issue 313 D2,
+                # split on Q's adjudication): the stored set is
+                # KILLed here, on a later sweep than the TERM
+                # step, so no sweep ever holds the serving loop
+                # for the interval.
+                _termination_completion_step($producer);
+                $producer->{killed} = 1;
+            }
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 # The same non-blocking collection as the tick's
                 # finalise (issue 291): the record is freed once
                 # the collection lands - or once it is moot, the
                 # pid already reaped elsewhere (issue 266) - and
                 # stands for the next sweep only while a
-                # collection is genuinely pending.
-                if ( _collect_ended_producer($producer) != 0 ) {
+                # collection is genuinely pending. A record whose
+                # completion step has not run stands for it: its
+                # stored set is still owed its KILL.
+                if ( _collect_ended_producer($producer) != 0
+                    && !$producer->{termination_targets} )
+                {
                     _close_producer_files($producer);
                     delete $state->{producers}{$identity};
                     $state->{dirty} = 1;
                 }
             }
-            elsif ( $producer->{pid} && !$producer->{killed}
-                && $now - $producer->{terminating_at} >= 1 )
-            {
-                _signal_producer( $producer, 'KILL' );
-                $producer->{killed} = 1;
+            elsif ( !$producer->{pid} && !$producer->{termination_targets} ) {
+                # Collected by an earlier step and the completion
+                # has run: nothing stands to keep the record.
+                _close_producer_files($producer);
+                delete $state->{producers}{$identity};
+                $state->{dirty} = 1;
             }
             next;
         }
@@ -2792,9 +2808,19 @@ sub _reap_idle {
             $state->{dirty} = 1;
         }
         else {
-            _terminate_with_escalation($producer);
+            # The escalation's TERM step only (issue 313 D2,
+            # split on Q's adjudication): the set is settled and
+            # stored and the TERM lands here; the completion
+            # step runs from the terminating branch once the
+            # interval has passed, so this sweep returns at
+            # once. The record is freed here only when the TERM
+            # step already collected the pid and no set stands
+            # stored for the completion.
+            _termination_term_step( _process_table(), $producer );
             $producer->{terminating_at} = $now;
-            if ( !$producer->{pid} && !$producer->{escape_warned} ) {
+            if ( !$producer->{pid} && !$producer->{escape_warned}
+                && !$producer->{termination_targets} )
+            {
                 _close_producer_files($producer);
                 delete $state->{producers}{$identity};
                 $state->{dirty} = 1;
@@ -3073,21 +3099,65 @@ sub _termination_standing {
     return 0;
 }
 
+# _termination_term_step($table, @producers)
+# The escalation's TERM step: each producer's signalled set is
+# settled from the shared table scan and stored on its record,
+# then the group TERM and the census TERM land. Settling every
+# set before the first signal matters: the group TERM can kill
+# the intermediate links a later walk would follow.
+# Input: a process table and producer records.
+# Output: the settled target sets, in producer order.
+sub _termination_term_step {
+    my ( $table, @producers ) = @_;
+    my @targets = map { _termination_targets( $_, $table ) } @producers;
+    $producers[$_]{termination_targets} = $targets[$_] for 0 .. $#producers;
+    _terminate_command($_) for @producers;
+    _signal_targets( $targets[$_], 'TERM' ) for 0 .. $#producers;
+    return @targets;
+}
+
+# _termination_completion_step($producer, $targets)
+# The escalation's completion step, run once the interval has
+# passed: a producer pid that exited is collected where it
+# stands, one that stands is group-KILLed, and the settled set
+# is KILLed entry by entry, every entry revalidated against
+# its start token immediately before its signal (see
+# _signal_targets). The stored set is cleared, so the step
+# runs once per termination.
+# Input: a producer record and its settled target set (default:
+# the set stored on the record by the TERM step).
+# Output: nothing.
+sub _termination_completion_step {
+    my ( $producer, $targets ) = @_;
+    $targets = $producer->{termination_targets} if !defined $targets;
+    if ( $producer->{pid} ) {
+        if ( process_exited( $producer->{pid} ) ) {
+            _collect_ended_producer($producer);
+            $producer->{pid} = undef;
+        }
+        else {
+            _signal_producer( $producer, 'KILL' );
+        }
+    }
+    _signal_targets( $targets, 'KILL' ) if $targets;
+    delete $producer->{termination_targets};
+    return;
+}
+
 # _terminate_with_escalation(@producers)
 # Terminates command producers with the reaper's escalation as
-# one blocking sequence: the TERM step for each producer (which
-# collects a pid that has already exited), a one-second interval
-# while the pids leave, then group KILL for whatever has not
-# exited, with an exited pid collected where it stands. Both
-# termination paths run it whole - the shutdown teardown over
-# every command producer at once, the idle reaper over the one
-# producer whose window expired (its record then stands under
-# the terminating branch only for the collection backstop) -
-# and the tracking change's termination builds on this same
-# helper, so the escalation lives in exactly one place. The
-# interval is polled in slices so a family that dies by its
-# TERM ends the wait at once and a clean shutdown is never
-# delayed by it.
+# one blocking sequence: the TERM step (see
+# _termination_term_step), a one-second interval while the pids
+# and the settled sets leave, then the completion step (see
+# _termination_completion_step). The shutdown teardown runs it
+# whole over every command producer at once - a teardown may
+# wait. The idle reaper never runs it whole: a sweep may not
+# wait, so the reaper calls the two steps itself, the TERM step
+# at the expiry sweep and the completion step from its
+# terminating branch once the interval has passed (Q's
+# adjudication on PR 323). The interval here is polled in
+# slices so a family that dies by its TERM ends the wait at
+# once and a clean shutdown is never delayed by it.
 # The group is not the whole set (issue 313 D2): a descendant
 # that left the process group is beyond the group signal, so
 # each producer's descendant census (see _refresh_census) is
@@ -3103,27 +3173,15 @@ sub _terminate_with_escalation {
     my (@producers) = @_;
     # The signalled set is settled before the first signal:
     # one shared table scan serves every producer in the call.
-    my $table = _process_table();
-    my @targets = map { _termination_targets( $_, $table ) } @producers;
-    _terminate_command($_) for @producers;
-    _signal_targets( $targets[$_], 'TERM' ) for 0 .. $#producers;
+    my @targets = _termination_term_step( _process_table(), @producers );
     my $waited = 0;
     while ( $waited < 1 ) {
         last if !_termination_standing( \@producers, \@targets );
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    for my $producer (@producers) {
-        next if !$producer->{pid};
-        if ( process_exited( $producer->{pid} ) ) {
-            _collect_ended_producer($producer);
-            $producer->{pid} = undef;
-        }
-        else {
-            _signal_producer( $producer, 'KILL' );
-        }
-    }
-    _signal_targets( $_, 'KILL' ) for @targets;
+    _termination_completion_step( $producers[$_], $targets[$_] )
+      for 0 .. $#producers;
     return;
 }
 
