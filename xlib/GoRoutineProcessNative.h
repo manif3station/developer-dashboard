@@ -17,6 +17,9 @@
 #  include <fcntl.h>
 #  include <unistd.h>
 #  include <stdio.h>
+#  ifdef __linux__
+#    include <sys/syscall.h>
+#  endif
 extern char **environ;
 #endif
 
@@ -148,6 +151,75 @@ static int dd_stdin_close(UV pid) {
     if (close_now) dd_stdin_close_end(end);
     return found;
 }
+
+#ifdef _WIN32
+/* The Job Object registry (issue 313 D2): a spawn that takes
+   the job_object option runs inside a Job Object created for
+   it alone, the process assigned before it runs free, so the
+   job's membership is the command's whole process tree,
+   including any member that leaves the process group - the
+   escape the group signal cannot reach. The job is created
+   with KILL_ON_JOB_CLOSE, so closing the last handle ends
+   whatever membership remains; the registry holds the handle
+   against the leader's pid until the leader is reaped or
+   released, and termination goes to the whole membership
+   through TerminateJobObject. The lock is its own SRWLOCK,
+   statically initialised like the stdin registry's. */
+static SRWLOCK dd_job_lock = SRWLOCK_INIT;
+
+typedef struct dd_job_entry {
+    UV pid;
+    HANDLE job;
+    struct dd_job_entry *next;
+} dd_job_entry;
+
+static dd_job_entry *dd_job_entries = NULL;
+
+static void dd_job_register(UV pid, HANDLE job) {
+    dd_job_entry *entry = (dd_job_entry *)malloc(sizeof(dd_job_entry));
+    if (entry == NULL) {
+        CloseHandle(job);
+        croak("out of memory registering a GoRoutine job object");
+    }
+    entry->pid = pid;
+    entry->job = job;
+    AcquireSRWLockExclusive(&dd_job_lock);
+    entry->next = dd_job_entries;
+    dd_job_entries = entry;
+    ReleaseSRWLockExclusive(&dd_job_lock);
+}
+
+static int dd_job_terminate(UV pid, DWORD code) {
+    HANDLE job = NULL;
+    AcquireSRWLockExclusive(&dd_job_lock);
+    for (dd_job_entry *entry = dd_job_entries; entry != NULL; entry = entry->next) {
+        if (entry->pid == pid) { job = entry->job; break; }
+    }
+    ReleaseSRWLockExclusive(&dd_job_lock);
+    if (job == NULL) return 0;
+    return TerminateJobObject(job, code) ? 1 : 0;
+}
+
+static int dd_job_close(UV pid) {
+    HANDLE job = NULL;
+    AcquireSRWLockExclusive(&dd_job_lock);
+    dd_job_entry **link = &dd_job_entries;
+    while (*link != NULL) {
+        if ((*link)->pid == pid) {
+            dd_job_entry *entry = *link;
+            *link = entry->next;
+            job = entry->job;
+            free(entry);
+            break;
+        }
+        link = &(*link)->next;
+    }
+    ReleaseSRWLockExclusive(&dd_job_lock);
+    if (job == NULL) return 0;
+    CloseHandle(job);
+    return 1;
+}
+#endif
 
 static char **dd_argv_from_av(pTHX_ AV *array, I32 *argc_out) {
     I32 last = av_len(array);
@@ -407,6 +479,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     const char *stderr_path = dd_option_text(aTHX_ options, "stderr");
     const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
     int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
+    int job_object = dd_option_flag(aTHX_ options, "job_object");
     STARTUPINFOA startup;
     PROCESS_INFORMATION process;
     /* As with the stdout/stderr redirects below, the stdin file handle
@@ -559,7 +632,8 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     startup.hStdInput = child_in;
     startup.hStdOutput = stdout_path ? child_out : GetStdHandle(STD_OUTPUT_HANDLE);
     startup.hStdError = stderr_path ? child_err : GetStdHandle(STD_ERROR_HANDLE);
-    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE,
+                        CREATE_NO_WINDOW | (job_object ? CREATE_SUSPENDED : 0),
                         NULL, cwd, &startup, &process)) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
@@ -567,6 +641,38 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
         free(line); free(argv);
         croak("unable to create GoRoutine child process (Windows error %lu)", (unsigned long)error);
+    }
+    if (job_object) {
+        /* The Job Object (issue 313 D2): the process was created
+           suspended, and the job is created and assigned before
+           the process runs free, so every process it ever spawns
+           is a member from birth and termination over the job
+           reaches the whole tree, group escapees included.
+           KILL_ON_JOB_CLOSE makes the registry's eventual close
+           of the job handle the final backstop for any member
+           still standing. Any failure here ends the suspended
+           process rather than letting it run unassigned. */
+        HANDLE job = CreateJobObjectA(NULL, NULL);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+        ZeroMemory(&limits, sizeof(limits));
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (job == NULL
+            || !SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                        &limits, sizeof(limits))
+            || !AssignProcessToJobObject(job, process.hProcess)) {
+            DWORD error = GetLastError();
+            if (job != NULL) CloseHandle(job);
+            TerminateProcess(process.hProcess, 127);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            dd_close_spawn_redirects(child_in, child_out, child_err,
+                stdin_path, stdout_path, stderr_path);
+            if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+            free(line); free(argv);
+            croak("unable to assign GoRoutine child process to its job object (Windows error %lu)", (unsigned long)error);
+        }
+        dd_job_register((UV)process.dwProcessId, job);
+        ResumeThread(process.hThread);
     }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);

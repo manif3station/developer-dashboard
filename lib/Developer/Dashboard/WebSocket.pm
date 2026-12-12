@@ -2053,13 +2053,14 @@ sub _new_command_producer {
     # wrapper with $| set makes its lines land as it prints them,
     # and its $$ is the wrapper's pid. Any other command is exec'd,
     # keeping the same pid.
-    my $wrapper = _is_perl_script($path)
+    my $wrapper = _subreaper_prefix()
+      . ( _is_perl_script($path)
       ? 'open(STDERR, q{>&}, STDOUT) or exit 127; $| = 1;'
       . ' my $script = shift @ARGV; $0 = $script; my $ok = do $script;'
       . ' if ($@) { print STDERR $@; exit 255; }'
       . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
       . ' exit 0;'
-      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV';
+      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV' );
     # The send verb's input channel (item 85): on POSIX the
     # command's stdin is a per-producer FIFO. The serving side
     # opens a keeper handle on it read-write BEFORE the spawn -
@@ -2094,6 +2095,10 @@ sub _new_command_producer {
     );
     if ( $cfg->{windows} ) {
         $spawn_options{stdin_pipe} = 1;
+        # The Job Object option (issue 313 D2): on Windows the
+        # native spawn runs the command inside a job created
+        # for it, so termination reaches its whole tree.
+        $spawn_options{job_object} = 1;
     }
     else {
         $spawn_options{stdin} = defined $fifo ? $fifo : File::Spec->devnull();
@@ -2114,6 +2119,7 @@ sub _new_command_producer {
             args          => $parsed->{args},
             identity      => $parsed->{identity},
             pid           => $pid,
+            census        => {},
             file          => $file,
             offset        => 0,
             partial       => '',
@@ -2147,6 +2153,37 @@ sub _is_perl_script {
     my $line = <$fh>;
     close $fh;
     return ( defined $line && $line =~ /^#!.*\bperl\b/ ) ? 1 : 0;
+}
+
+my $_SUBREAPER_PREFIX;
+
+# _subreaper_prefix()
+# The command wrapper's first step on Linux (issue 313 D2):
+# the spawned process sets the child-subreaper flag on itself,
+# so it is the subreaper for its own subtree and a descendant
+# orphaned mid-run is adopted by the command instead of
+# escaping to init, where neither the walk nor the census
+# could see it in time. The flag can only be set by the
+# process that is to hold it, and the native spawn offers no
+# pre-exec hook, so the call is made here, in the one piece of
+# code that runs in the spawned process before the command:
+# a syscall() whose two numbers the native layer vouches for
+# (GoRoutine's subreaper_syscall: the prctl number for the
+# build architecture and the set-child-subreaper constant).
+# The flag is preserved across the exec shape's exec. Off
+# Linux the prefix is empty and the wrapper is unchanged.
+# Input: none.
+# Output: the wrapper prefix text, possibly empty.
+sub _subreaper_prefix {
+    if ( !defined $_SUBREAPER_PREFIX ) {
+        $_SUBREAPER_PREFIX = '';
+        my ( $number, $constant ) =
+          Developer::Dashboard::GoRoutine::subreaper_syscall();
+        if ( defined $number && defined $constant ) {
+            $_SUBREAPER_PREFIX = "syscall($number, $constant, 1); ";
+        }
+    }
+    return $_SUBREAPER_PREFIX;
 }
 
 # _recent_block($producer)
@@ -2411,6 +2448,7 @@ sub _stamp_output {
 # Output: nothing.
 sub _tick_producers {
     my ( $cfg, $state, $collectors ) = @_;
+    _refresh_census($state);
     for my $identity ( sort keys %{ $state->{producers} } ) {
         my $producer = $state->{producers}{$identity} or next;
         if ( $producer->{kind} eq 'collector' ) {
@@ -2754,7 +2792,7 @@ sub _reap_idle {
             $state->{dirty} = 1;
         }
         else {
-            _terminate_command($producer);
+            _terminate_with_escalation($producer);
             $producer->{terminating_at} = $now;
             if ( !$producer->{pid} && !$producer->{escape_warned} ) {
                 _close_producer_files($producer);
@@ -2815,29 +2853,263 @@ sub _terminate_command {
     return;
 }
 
+# _proc_stat($pid)
+# One process's row from the Linux process table: its state,
+# parent pid and start-time token, read from /proc. The start
+# time (the field counted from the process's birth) is the
+# identity token the descendant census validates against: a
+# recycled pid carries a different start time, so an entry
+# whose token no longer matches names a different process.
+# Input: process id.
+# Output: [state, parent pid, start token], or undef when the
+# process is not there to read.
+sub _proc_stat {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = <$fh>;
+    close $fh;
+    return undef if !$stat;
+    my ($rest) = $stat =~ /\) (.*)\z/s;
+    return undef if !defined $rest;
+    my @fields = split / /, $rest;
+    return [ $fields[0], $fields[1], $fields[19] ];
+}
+
+# _process_start_time($pid)
+# One process's start-time token, read fresh: the validation
+# read the census is checked against immediately before a
+# signal. Linux reads /proc; macOS asks ps for the one pid;
+# anywhere else there is no token and no census signalling.
+# Input: process id.
+# Output: the token, or undef when it cannot be read.
+sub _process_start_time {
+    my ($pid) = @_;
+    return undef if !$pid || $pid !~ /\A\d+\z/;
+    if ( $^O eq 'linux' ) {
+        my $row = _proc_stat($pid);
+        return $row ? $row->[2] : undef;
+    }
+    if ( $^O eq 'darwin' ) {
+        if ( open my $ps, '-|', 'ps', '-o', 'lstart=', '-p', $pid ) {
+            my $line = <$ps>;
+            close $ps;
+            return undef if !defined $line;
+            $line =~ s/\A\s+//;
+            $line =~ s/\s+\z//;
+            return $line eq '' ? undef : $line;
+        }
+    }
+    return undef;
+}
+
+# _process_table()
+# One scan of the whole process table: every pid with its
+# parent pid and start-time token. Linux reads /proc; macOS
+# falls back to one ps listing (its start-time token is the
+# start date string, only ever compared for equality);
+# Windows returns an empty table - its command producers
+# terminate over their Job Object instead of a census.
+# Input: none.
+# Output: hashref, pid => [parent pid, start token].
+sub _process_table {
+    my %table;
+    if ( $^O eq 'linux' && opendir my $dh, '/proc' ) {
+        while ( my $entry = readdir $dh ) {
+            next if $entry !~ /\A\d+\z/;
+            my $row = _proc_stat($entry) or next;
+            $table{$entry} = [ $row->[1], $row->[2] ];
+        }
+        closedir $dh;
+    }
+    elsif ( $^O eq 'darwin' ) {
+        if ( open my $ps, '-|', 'ps', '-axo', 'pid=,ppid=,lstart=' ) {
+            while ( my $line = <$ps> ) {
+                next if $line !~ /\A\s*(\d+)\s+(\d+)\s+(.+?)\s*\z/;
+                $table{$1} = [ $2, $3 ];
+            }
+            close $ps;
+        }
+    }
+    return \%table;
+}
+
+# _descendants_of($table, $root_pid)
+# Every descendant of one process in a process table, as pid
+# => start token: the walk the census and the termination set
+# are built from, following parent links while the tree is
+# intact.
+# Input: process table and the root process id.
+# Output: hashref of the descendants.
+sub _descendants_of {
+    my ( $table, $root ) = @_;
+    my %children;
+    for my $pid ( keys %{$table} ) {
+        push @{ $children{ $table->{$pid}[0] } }, $pid;
+    }
+    my %found;
+    my @queue = ($root);
+    while (@queue) {
+        my $parent = shift @queue;
+        for my $child ( @{ $children{$parent} || [] } ) {
+            next if $child == $root || exists $found{$child};
+            $found{$child} = $table->{$child}[1];
+            push @queue, $child;
+        }
+    }
+    return \%found;
+}
+
+# _refresh_census($state)
+# The descendant census (issue 313 D2): while a command
+# producer runs, the process table is scanned once a second -
+# one shared scan for every producer, and only while a
+# command producer is live - and each live producer's census
+# is refreshed from the walk. An entry is pid plus start
+# token, held on the producer record. A recorded entry
+# survives a refresh while the table still holds the same
+# process under the pid, even when the walk can no longer
+# reach it: its intermediate may have exited, orphaning it
+# out of the tree, which is exactly the escape the census
+# exists to keep hold of. The Linux subreaper adoption keeps
+# most orphans inside the walk besides; the census is the
+# net for the rest.
+# Input: serving state.
+# Output: nothing.
+sub _refresh_census {
+    my ($state) = @_;
+    my @live = grep { $_->{kind} eq 'cmd' && $_->{pid} }
+      values %{ $state->{producers} };
+    return if !@live;
+    my $now = time();
+    return if $state->{census_at} && $now - $state->{census_at} < 1;
+    $state->{census_at} = $now;
+    my $table = _process_table();
+    return if !%{$table};
+    for my $producer (@live) {
+        my %census = %{ _descendants_of( $table, $producer->{pid} ) };
+        for my $pid ( keys %{ $producer->{census} || {} } ) {
+            next if exists $census{$pid};
+            my $row = $table->{$pid} or next;
+            $census{$pid} = $row->[1]
+              if defined $row->[1] && defined $producer->{census}{$pid}
+              && $row->[1] eq $producer->{census}{$pid};
+        }
+        $producer->{census} = \%census;
+    }
+    return;
+}
+
+# _termination_targets($producer, $table)
+# The set a termination signals beside the process group:
+# the union of the producer's recorded census and a fresh
+# walk of the table taken at termination time, before any
+# signal lands - the group TERM can kill the intermediate
+# links a later walk would have to follow. Entries are pid
+# => start token, validated again at each signal.
+# Input: producer record and a process table.
+# Output: hashref of the targets.
+sub _termination_targets {
+    my ( $producer, $table ) = @_;
+    my %targets = %{ $producer->{census} || {} };
+    if ( $table && $producer->{pid} ) {
+        my $walk = _descendants_of( $table, $producer->{pid} );
+        $targets{$_} = $walk->{$_} for keys %{$walk};
+    }
+    return \%targets;
+}
+
+# _signal_targets($targets, $signal)
+# Signals a termination target set, one pid at a time: every
+# entry is revalidated against its start token immediately
+# before its signal - the process now holding the pid must be
+# the very process the census captured - and an entry that
+# fails validation is never signalled, because its pid has
+# been recycled to an unrelated process.
+# Input: target set and signal name.
+# Output: nothing.
+sub _signal_targets {
+    my ( $targets, $signal ) = @_;
+    for my $pid ( sort { $a <=> $b } keys %{$targets} ) {
+        my $start = _process_start_time($pid);
+        next if !defined $start || $start ne $targets->{$pid};
+        kill $signal, $pid;
+    }
+    return;
+}
+
+# _pid_alive($pid)
+# Whether a process still stands, for the escalation's wait:
+# a zombie counts as gone - it has exited and only its
+# collection is outstanding, which is its own parent's
+# business, not the wait's.
+# Input: process id.
+# Output: true when the process stands.
+sub _pid_alive {
+    my ($pid) = @_;
+    return 0 if !$pid || !kill( 0, $pid );
+    if ( $^O eq 'linux' ) {
+        my $row = _proc_stat($pid);
+        return 0 if $row && $row->[0] eq 'Z';
+    }
+    return 1;
+}
+
+# _termination_standing($producers, $target_sets)
+# Whether anything a termination covers still stands: a
+# producer pid that has not exited, or a census target still
+# alive. The escalation's interval ends when nothing stands.
+# Input: producer records and their target sets.
+# Output: true when something stands.
+sub _termination_standing {
+    my ( $producers, $target_sets ) = @_;
+    for my $producer ( @{$producers} ) {
+        return 1 if $producer->{pid} && !process_exited( $producer->{pid} );
+    }
+    for my $targets ( @{$target_sets} ) {
+        for my $pid ( keys %{$targets} ) {
+            return 1 if _pid_alive($pid);
+        }
+    }
+    return 0;
+}
+
 # _terminate_with_escalation(@producers)
 # Terminates command producers with the reaper's escalation as
 # one blocking sequence: the TERM step for each producer (which
 # collects a pid that has already exited), a one-second interval
 # while the pids leave, then group KILL for whatever has not
-# exited, with an exited pid collected where it stands. The
-# idle reaper spreads the same escalation over its sweeps
-# because it may not stall the serving loop; the shutdown
-# teardown runs it whole here, and the tracking change's
-# termination builds on this same helper, so the escalation
-# lives in exactly one place. The interval is polled in slices
-# so a family that dies by its TERM ends the wait at once and a
-# clean shutdown is never delayed by it.
+# exited, with an exited pid collected where it stands. Both
+# termination paths run it whole - the shutdown teardown over
+# every command producer at once, the idle reaper over the one
+# producer whose window expired (its record then stands under
+# the terminating branch only for the collection backstop) -
+# and the tracking change's termination builds on this same
+# helper, so the escalation lives in exactly one place. The
+# interval is polled in slices so a family that dies by its
+# TERM ends the wait at once and a clean shutdown is never
+# delayed by it.
+# The group is not the whole set (issue 313 D2): a descendant
+# that left the process group is beyond the group signal, so
+# each producer's descendant census (see _refresh_census) is
+# signalled beside the group at both steps, every entry
+# revalidated against its start token immediately before its
+# signal (see _signal_targets). On Windows the census is
+# empty by design: the producer's Job Object carries the
+# whole tree instead, and the native terminate reaches the
+# job's membership.
 # Input: producer records.
 # Output: nothing.
 sub _terminate_with_escalation {
     my (@producers) = @_;
+    # The signalled set is settled before the first signal:
+    # one shared table scan serves every producer in the call.
+    my $table = _process_table();
+    my @targets = map { _termination_targets( $_, $table ) } @producers;
     _terminate_command($_) for @producers;
+    _signal_targets( $targets[$_], 'TERM' ) for 0 .. $#producers;
     my $waited = 0;
     while ( $waited < 1 ) {
-        my @standing =
-          grep { $_->{pid} && !process_exited( $_->{pid} ) } @producers;
-        last if !@standing;
+        last if !_termination_standing( \@producers, \@targets );
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
@@ -2851,6 +3123,7 @@ sub _terminate_with_escalation {
             _signal_producer( $producer, 'KILL' );
         }
     }
+    _signal_targets( $_, 'KILL' ) for @targets;
     return;
 }
 

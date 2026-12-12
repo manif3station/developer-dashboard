@@ -207,6 +207,37 @@ close_stdin(pid)
     RETVAL
 
 int
+close_job(pid)
+    UV pid
+  CODE:
+#ifdef _WIN32
+    RETVAL = dd_job_close(pid) ? 1 : 0;
+#else
+    RETVAL = 0;
+#endif
+  OUTPUT:
+    RETVAL
+
+void
+subreaper_syscall()
+  PPCODE:
+    /* The Linux child-subreaper call (issue 313 D2), as the two
+       numbers a spawned wrapper process needs to make the call
+       itself through perl's syscall(): the prctl syscall
+       number for the build architecture and the
+       PR_SET_CHILD_SUBREAPER constant (36 on every Linux
+       architecture). The flag can only be set by the process
+       that is to hold it, and posix_spawn offers no pre-exec
+       hook, so the numbers travel to the one place that can
+       make the call - the spawned process's own first step.
+       Off Linux the list is empty and no call is made. */
+#if defined(__linux__) && defined(SYS_prctl)
+    EXTEND(SP, 2);
+    PUSHs(sv_2mortal(newSViv((IV)SYS_prctl)));
+    PUSHs(sv_2mortal(newSViv((IV)36)));
+#endif
+
+int
 process_running(pid)
     UV pid
   CODE:
@@ -318,6 +349,11 @@ wait_process(pid)
                       (unsigned long)error);
             }
             CloseHandle(process);
+            /* The leader is reaped: its Job Object registration
+               (issue 313 D2) goes with it, and closing the job
+               handle ends any member still standing under
+               KILL_ON_JOB_CLOSE. */
+            dd_job_close(pid);
             RETVAL = (int)exit_code;
         }
     }
@@ -355,16 +391,23 @@ terminate_process(pid, signal_name="TERM")
   CODE:
 #ifdef _WIN32
     {
-        HANDLE process;
         DWORD code;
         if (strEQ(signal_name, "KILL")) code = 137;
         else if (strEQ(signal_name, "TERM")) code = 143;
         else croak("unsupported GoRoutine termination signal '%s'", signal_name);
-        process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-        if (process == NULL) RETVAL = 0;
+        /* A process that runs in a Job Object (issue 313 D2) is
+           terminated over the job's whole membership: the tree
+           is the unit, including any member that left the
+           process group. Only a pid with no job registered
+           falls through to the single-process termination. */
+        if (dd_job_terminate(pid, code)) RETVAL = 1;
         else {
-            RETVAL = TerminateProcess(process, code) ? 1 : 0;
-            CloseHandle(process);
+            HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+            if (process == NULL) RETVAL = 0;
+            else {
+                RETVAL = TerminateProcess(process, code) ? 1 : 0;
+                CloseHandle(process);
+            }
         }
     }
 #else
