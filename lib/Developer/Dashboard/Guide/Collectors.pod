@@ -350,6 +350,12 @@ where a system menu renders the collector, it leaves the
 strip as it leaves the prompt, and on any other platform
 it shows in the strip exactly as it shows on the prompt.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-open.png" alt="The macOS menu bar with the D2 item open: its title shows the face and the green bucket count, and the menu lists the three opted-in collectors, each with its green check mark and its icon letter." /></p>
+
+=end html
+
 The entries are interactive. Clicking an entry runs that
 entry's collector once, on demand: the run is the collector's
 own command or code, and it changes neither the collector's
@@ -374,6 +380,12 @@ capture at once, as the entry does, and whenever a newer
 result is captured while the menu stands they refresh to
 it - a hint already on screen updates its text where it
 stands.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The builds entry highlighted in the open D2 menu, its hint showing in full: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
+
+=end html
 
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
