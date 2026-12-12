@@ -29,7 +29,6 @@
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
-use URI::Escape qw(uri_escape);
 
 use FindBin qw($Bin);
 use lib "$Bin/lib";
@@ -81,40 +80,6 @@ sub _get {
         headers     => { host => '127.0.0.1' },
     );
     return ( $r->[0], _drain( $r->[2] ) );
-}
-
-# The page's document source, from the mirrored source textarea,
-# with the HTML entities the editor escapes reversed.
-sub _source_of {
-    my ($html) = @_;
-    return undef
-      if $html !~ /<textarea class="instruction-source"[^>]*>(.*?)<\/textarea>/s;
-    my $src = $1;
-    $src =~ s/&lt;/</g;
-    $src =~ s/&gt;/>/g;
-    $src =~ s/&amp;/&/g;
-    return $src;
-}
-
-# The document's blocks as [name, body] pairs, split on the legacy
-# separator line, each block labelled from its first line.
-sub _blocks_of {
-    my ($src) = @_;
-    my @blocks;
-    for my $chunk ( split /^:[-]+:\s*$/m, $src ) {
-        $chunk =~ s/\A\s+//;
-        $chunk =~ s/\s+\z//;
-        next if $chunk eq '';
-        my ( $first, $rest ) = split /\n/, $chunk, 2;
-        my ($name) = $first =~ /^([A-Za-z]+\d*)\s*:/;
-        next if !defined $name;
-        my $body = $first;
-        $body =~ s/^[A-Za-z]+\d*\s*:\s*//;
-        $body = $body . ( defined $rest ? "\n$rest" : '' );
-        $body =~ s/\s+\z//;
-        push @blocks, [ uc $name, $body ];
-    }
-    return \@blocks;
 }
 
 # The page reduced for the prose assertions: the style block kept
