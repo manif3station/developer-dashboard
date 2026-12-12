@@ -1,0 +1,14 @@
+Screenshot source for mac-system-menu-open.png (issues 304 and 306).
+
+A real screencapture of the live menu on the Mac rig, taken by
+Peter: the shipped product as built at master 275ffe16, with
+three collectors opted in with macmenu true. The 304 capture
+was the full screen; the 306 capture is cropped to the menu
+itself, under the rule that a documentation screenshot is
+focused on the surface it documents.
+
+The fixture for 306 sets explicit labels (Builds, Test suite,
+Backups), so the entries render in full: status glyph, icon
+letter, then label. An entry's label is included only when it
+differs from the collector's name; the 304 fixture set no
+labels, so they defaulted to the names and were suppressed.

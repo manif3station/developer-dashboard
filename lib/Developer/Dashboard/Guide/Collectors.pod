@@ -352,7 +352,7 @@ it shows in the strip exactly as it shows on the prompt.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-open.png" alt="The macOS menu bar with the D2 item open: its title shows the face and the green bucket count, and the menu lists the three opted-in collectors, each with its green check mark and its icon letter." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-open.png" alt="The D2 item in the macOS menu bar, open: its title shows the face and the green bucket count 3, and the menu lists the three opted-in collectors in full, each entry with its green check mark, its icon letter and its label - B Builds, T Test suite, D Backups." /></p>
 
 =end html
 
@@ -383,7 +383,7 @@ stands.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The builds entry highlighted in the open D2 menu, its hint showing in full: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The Builds entry highlighted in the open D2 menu, its hint showing in full beside it: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
 
 =end html
 
@@ -393,6 +393,12 @@ detail window carry the error summary; a failed run never
 takes the menu down. A collector with no captured result yet
 says so in plain words, in the hint and in the detail window
 alike.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-failed.png" alt="The D2 menu with a failed collector: the title shows the green count 2 beside the red count 1, and in the open menu the Backups entry carries the red error mark while Builds and Test suite keep their green check marks." /></p>
+
+=end html
 
 A collector with an indicator but no C<macmenu> is invisible
 to the menu and unchanged everywhere else: it still shows on
