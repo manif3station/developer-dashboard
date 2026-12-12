@@ -31,9 +31,18 @@ use Developer::Dashboard::GoRoutine qw(spawn wait_process process_exited termina
 # module's imported process_exited is localised to report the
 # pid as exited. The tick is driven in a spawned child, which
 # leaves a marker file when the tick returns; the parent
-# allows a deadline for the marker to land. Before the fix
-# the tick blocks in the inline wait and no marker lands -
-# the pin is red without the file hanging. Two controls keep
+# allows a deadline for the marker to land. Issue 328: the
+# deadline judges the tick, not the child's cold start - the
+# child signals readiness once its stack is loaded and the
+# staging is complete, and the parent's clock starts from
+# that signal. Measured on the sandbox (issue 328 report):
+# the cold start alone costs 1.1 to 1.7 seconds unloaded and
+# 3.4 to 9.6 seconds under composed-suite load, while the
+# tick itself measures 0.000 seconds - a deadline counted
+# from the spawn failed intermittently on load alone, with
+# the finalise correct whenever the marker landed. Before
+# the fix the tick blocks in the inline wait and no marker
+# lands - the pin is red without the file hanging. Two controls keep
 # the staging honest: with no localisation the tick returns at
 # once (the producer reads as still running), and with a
 # genuinely exited child the finalise completes at once (the
@@ -144,6 +153,10 @@ if ( my $mode = $ENV{D2_1103_CHILD} ) {
     };
     my $state = { producers => { $producer->{identity} => $producer }, dirty => 0 };
     my $cfg   = { idle_seconds => 30 };
+    # Issue 328: staging is complete and the stack is loaded -
+    # signal readiness; the parent's deadline runs from here,
+    # so it bounds the tick below and nothing else.
+    _write_file( File::Spec->catfile( $cdir, "ready-$mode.txt" ), "ready\n" );
     my $started = Time::HiRes::time();
     if ( $mode eq 'diverged' ) {
         no warnings 'redefine';
@@ -173,7 +186,14 @@ for my $mode (qw(diverged honest zombie)) {
         { env => { D2_1103_CHILD => $mode, D2_1103_DIR => $dir } } );
     ok( $child, "$mode: the staged tick child spawns (premise)" );
     my $marker = File::Spec->catfile( $dir, "marker-$mode.txt" );
-    my $landed = _wait_until( 3, sub { -f $marker } );
+    # Issue 328: the judged window opens at the child's ready
+    # signal, not at the spawn - the wait for readiness itself
+    # is generous and unjudged (a child that never readies has
+    # failed its premise, and the landing assertions below
+    # fail with it).
+    my $ready_file = File::Spec->catfile( $dir, "ready-$mode.txt" );
+    my $ready  = _wait_until( 30, sub { -f $ready_file } );
+    my $landed = $ready && _wait_until( 3, sub { -f $marker } );
     if ( $mode eq 'diverged' ) {
         ok( $landed,
             'diverged: the finalise tick returns within the deadline when exit-confirmation and waitability diverge' );
