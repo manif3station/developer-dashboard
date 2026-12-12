@@ -38,19 +38,25 @@ log paths.
 
 =item *
 
-On macOS, the serve start sets the Objective-C fork-safety guard
+On macOS, the fork-safety guard stands at the core entry: as the command
+is taken, before the stack loads, the entry consults the platform layer,
+which sets the Objective-C fork-safety guard
 (C<OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES>, unless a value already stands)
-before the app is built and before anything that can acquire a watcher
-starts. The guard answers a latent exposure: a process holding a live
-FSEvents stream carries Foundation state initialised on that module's own
-thread, and a plain fork in such a process can kill the child at fork with
-the Objective-C fork-safety abort. The product's own subprocess paths use
-C<posix_spawn>, and the one plain fork in the serve tree runs in a master
-that holds no stream, because watchers are acquired lazily on request
-paths - so the exposure is latent, not live. It would go live the day any
-plain fork lands in a stream-holding process, and nothing would warn of
-it; the guard stands where the serve starts so the protection is in place
-before any watcher can be acquired.
+for the serve entries - C<serve>, C<web-foreground> and the SSL backend
+helper alike. Where the guard had to set the variable, the entry
+re-executes itself once, so the serving process is born with the variable
+standing: the Objective-C runtime reads the variable when it initialises
+in a process, so setting it partway through a running process cannot
+establish the protection. The guard answers a latent exposure: a process
+holding a live FSEvents stream carries Foundation state initialised on
+that module's own thread, and a plain fork in such a process can kill the
+child at fork with the Objective-C fork-safety abort. The product's own
+subprocess paths use C<posix_spawn>, and the one plain fork in the serve
+tree runs in a master that holds no stream, because watchers are acquired
+lazily on request paths - so the exposure is latent, not live. It would go
+live the day any plain fork lands in a stream-holding process, and nothing
+would warn of it; the guard stands at the entry so the protection is in
+place from the process's exec, before any watcher can be acquired.
 
 =item *
 
