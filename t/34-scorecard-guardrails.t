@@ -38,8 +38,8 @@ like( $license, qr/THE SOFTWARE IS PROVIDED "AS IS"/,
 my $security = _slurp( File::Spec->catfile( $ROOT, 'SECURITY.pod' ) );
 like( $security, qr/Reporting A Vulnerability/i,
     'SECURITY.pod documents vulnerability reporting' );
-like( $security, qr/security\@daveloper-dashboard\.com/,
-    'SECURITY.pod names the security contact security@daveloper-dashboard.com' );
+like( $security, qr/security\@developer-dashboard\.com/,
+    'SECURITY.pod names the security contact security@developer-dashboard.com' );
 unlike( $security, qr/manif3station\.local/,
     'SECURITY.pod does not carry the retired .local contact address' );
 
