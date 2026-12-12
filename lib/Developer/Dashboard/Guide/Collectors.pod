@@ -345,8 +345,10 @@ C<d2 ps1> line, to save terminal space, while the menu
 carries it. On any other platform, where no system menu
 renders the collector, the opt-in changes nothing: the
 collector stays on the C<d2 ps1> line exactly as if it
-had not opted in. The dashboard is unchanged by the move - the
-collector still shows in the page's status strip.
+had not opted in. The page's status strip follows the prompt:
+where a system menu renders the collector, it leaves the
+strip as it leaves the prompt, and on any other platform
+it shows in the strip exactly as it shows on the prompt.
 
 The entries are interactive. Clicking an entry runs that
 entry's collector once, on demand: the run is the collector's

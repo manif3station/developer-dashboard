@@ -592,11 +592,13 @@ sub refresh_summary {
 # _source_is_stopped($source)
 # Reports whether a collector stands user-stopped on its status
 # record: stopped_at is written by exactly one writer (the stop
-# path's mark_stopped) and is never cleared, so the stop stands while
-# it is later than every start and completion the record also
-# carries; a start or a completed run after it supersedes it, which
-# is how a restarted collector is a member again. The timestamps are
-# one writer's ISO strings, so they compare as text.
+# path's mark_stopped) and is never cleared, and the stop stands
+# under the settled tie rule (issue 294, one rule on every surface):
+# a stop stands unless a start or completion is stamped strictly
+# later than it - which is how a restarted collector is a member
+# again - and a stop stamped in the same second as the last
+# completion stands, because the stop is the later write. The
+# timestamps are one writer's ISO strings, so they compare as text.
 # Input: source record hash reference, or undef when none exists.
 # Output: 1 when the collector stands stopped, otherwise 0.
 sub _source_is_stopped {
@@ -606,7 +608,7 @@ sub _source_is_stopped {
     return 0 if !defined $stopped || ref($stopped) || $stopped eq '';
     for my $field (qw(last_started_at last_completed_at)) {
         my $later = $source->{$field};
-        return 0 if defined $later && !ref($later) && $later ge $stopped;
+        return 0 if defined $later && !ref($later) && $later gt $stopped;
     }
     return 1;
 }
