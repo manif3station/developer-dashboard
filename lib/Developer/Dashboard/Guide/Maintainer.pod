@@ -126,6 +126,15 @@ native helper, as the Linux coverage workflow does. The Windows builds use
 Perl's configured path separator when assembling the same local library path.
 Workflow regression tests check these setup requirements.
 
+The System Menu native helper is optional. On an operating system
+where the helper is unsupported, configure prints a notice and the
+install proceeds without the system menu feature: no helper rules
+are generated, and the rest of the distribution builds and tests as
+usual. Setting C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> in the environment
+makes configure require the helper, and configure fails where the
+helper cannot be built - on an unsupported operating system, or
+where a supported platform's toolchain is missing.
+
 The Linux coverage gate passes C<blib/arch> and the local dependency library
 through C<PERL5LIB> after compiling the extension. It instruments C<lib/> rather
 than copied C<blib/lib> sources. This ensures child Perl processes load the
