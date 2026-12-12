@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proposal 1 - Editor Workspace - Issue 302 - Final draft</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }
+  .topbar { background: #16212e; color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; }
+  .topbar strong { font-size: 17px; }
+  .topbar span { font-size: 13px; color: #b9c7d6; }
+  .actions button { background: #2273c2; color: #fff; border: 0; padding: 8px 14px; margin-left: 8px; border-radius: 4px; font-size: 13px; }
+  .actions button.secondary { background: #31465c; }
+  .layout { display: grid; grid-template-columns: 240px 1fr 270px; min-height: 640px; }
+  .rail { background: #1f2f42; color: #d7e1ec; padding: 16px 12px; }
+  .rail h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #8fa6bd; margin: 4px 8px 10px; }
+  .rail p { font-size: 12px; line-height: 1.5; color: #a9bccd; margin: 0 8px 12px; }
+  .rail a { display: block; color: #d7e1ec; text-decoration: none; padding: 8px 10px; border-radius: 4px; font-size: 14px; margin-bottom: 3px; font-family: Consolas, monospace; }
+  .rail a.active { background: #2273c2; color: #fff; }
+  .rail a small { display: block; color: #a9bccd; font-size: 12px; margin-top: 2px; font-family: Arial, Helvetica, sans-serif; }
+  .rail a.active small { color: #dbeafe; }
+  .rail a .tag { float: right; font-size: 11px; background: #31465c; padding: 2px 6px; border-radius: 3px; font-family: Arial, Helvetica, sans-serif; }
+  .rail a.hidden-section .tag { background: #c0392b; color: #fff; }
+  .main { padding: 20px; background: #f7f9fb; }
+  .welcome { background: #fff; border: 1px solid #d5dde5; border-left: 4px solid #2273c2; padding: 14px 16px; margin-bottom: 16px; }
+  .welcome h1 { font-size: 19px; margin: 0 0 6px; }
+  .welcome p { margin: 0; font-size: 14px; line-height: 1.55; color: #435468; }
+  .block { background: #fff; border: 1px solid #d5dde5; margin-bottom: 12px; }
+  .block.missing { border: 1px dashed #2273c2; background: #f4f9ff; }
+  .block-head { display: flex; justify-content: space-between; padding: 10px 14px; background: #edf2f7; border-bottom: 1px solid #d5dde5; font-size: 13px; }
+  .block.missing .block-head { background: #e3eefb; }
+  .block-head strong { font-family: Consolas, monospace; }
+  .block-head span { color: #5a6d82; }
+  .block textarea, .block input, .block .placeholder { width: 100%; border: 0; padding: 12px 14px; font-family: Consolas, monospace; font-size: 13px; color: #66788d; background: transparent; resize: vertical; display: block; line-height: 1.55; }
+  .block input { font-family: Arial, Helvetica, sans-serif; font-size: 15px; color: #1c2733; }
+  .side { background: #fff; border-left: 1px solid #d5dde5; padding: 18px 16px; }
+  .side h2 { font-size: 15px; margin: 0 0 10px; }
+  .side h3 { font-size: 13px; margin: 16px 0 6px; }
+  .side p, .side li { font-size: 13px; line-height: 1.55; color: #435468; }
+  .side ul, .side ol { padding-left: 18px; margin: 6px 0; }
+  .alert { background: #fdf0ef; border: 1px solid #e0b4b0; padding: 10px 12px; font-size: 13px; line-height: 1.5; }
+  .check { background: #eef6ee; border: 1px solid #bcd8bc; padding: 10px 12px; font-size: 13px; line-height: 1.5; margin-bottom: 12px; }
+  .note { background: #fffbe8; border-top: 3px solid #c9a227; padding: 16px 20px; font-size: 14px; line-height: 1.6; }
+  .note h2 { font-size: 15px; margin: 0 0 6px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div><strong>Developer Dashboard</strong> <span>- New page</span></div>
+    <div class="actions"><button class="secondary">Preview</button><button>Save page</button></div>
+  </div>
+  <div class="layout">
+    <nav class="rail">
+      <h2>Page sections - in page order</h2>
+      <p>Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p>
+      <a href="#" class="active">TITLE <span class="tag">Present</span><small>Already on this page: Developer Dashboard</small></a>
+      <a href="#">ICON <span class="tag">Optional</span><small>Not on this page yet</small></a>
+      <a href="#" class="hidden-section">HEAD <span class="tag">Hidden today</span><small>Browser and search settings - add it here, Tab never creates it</small></a>
+      <a href="#">BOOKMARK <span class="tag">Optional</span><small>Not on this page yet</small></a>
+      <a href="#">NOTE <span class="tag">Optional</span><small>Not on this page yet</small></a>
+      <a href="#">STASH <span class="tag">Present</span><small>Already on this page, empty</small></a>
+      <a href="#">HTML <span class="tag">Needed</span><small>Not on this page yet - the visible page content</small></a>
+      <a href="#">CODE1 <span class="tag">Optional</span><small>First code block, then CODE2, CODE3, CODE4 upward</small></a>
+    </nav>
+    <main class="main">
+      <section class="welcome">
+        <h1>Start your first page - here is what you actually have</h1>
+        <p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p>
+      </section>
+      <section class="block"><div class="block-head"><strong>TITLE</strong><span>Present - first line labels the block</span></div><input value="Developer Dashboard"></section>
+      <section class="block missing"><div class="block-head"><strong>HEAD</strong><span>Missing - never seeded by Tab, add it from the list</span></div><div class="placeholder">Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.</div></section>
+      <section class="block"><div class="block-head"><strong>STASH</strong><span>Present - empty</span></div><textarea rows="2" placeholder="This block is already here and empty."></textarea></section>
+      <section class="block missing"><div class="block-head"><strong>HTML</strong><span>Missing - needed for a first page</span></div><div class="placeholder">Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.</div></section>
+      <section class="block missing"><div class="block-head"><strong>CODE1</strong><span>Missing - optional, then CODE2 upward</span></div><div class="placeholder">Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.</div></section>
+    </main>
+    <aside class="side">
+      <h2>Getting started</h2>
+      <div class="check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</div>
+      <div class="alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it.</div>
+      <h3>How Tab works</h3>
+      <p>Tab seeds the next block in this sequence:</p>
+      <ol><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>
+      <p>That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder.</p>
+      <h3>Self-contained</h3>
+      <p>All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on.</p>
+    </aside>
+  </div>
+  <section class="note">
+    <h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2>
+    <p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p>
+    <p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p>
+    <p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p>
+  </section>
+</body>
+</html>
