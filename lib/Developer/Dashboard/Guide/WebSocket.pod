@@ -97,20 +97,34 @@ subscription. A collector subscription takes no arguments.
 
 The subscription runs the dotted command once and streams its
 output, with the arguments after the C<?> forwarded to it. The
-name labels the stream; the identity of the stream is name,
-command and arguments together, so the same command with
-different arguments is a different stream.
+name is the stream's identity: the run under a name is the one
+its latest subscription defines. A subscription whose command
+and arguments match the run under the name joins that run. A
+subscription under the same name and the same command but with
+different arguments replaces the run at once: the old run is
+terminated immediately, the new run starts under the same
+name, and every subscriber of the name is moved to the new run
+and receives its output from its startup line onward - a moved
+subscriber's stream does not break at the replacement, and
+input it sends reaches the run now under the name. A different
+command under the same name is a separate stream of its own,
+outside this replacement. Last writer wins: a later
+subscription carrying the earlier arguments replaces back in
+the same way.
 
 The short form puts the command in the name's place:
 
   ws:cmd@<dotted.command>?<args>
 
-The short form with a given command and arguments is the same
-identity and the same stream as the full form with the name
-equal to the command. The page bridge delivers by that
-identity: a page that subscribes under either spelling of the
-same stream receives the stream on the handler it registered,
-with nothing held back for the spelling it chose.
+The short form's identity is the command and its arguments
+together: identical subscriptions join one run, and different
+arguments run side by side. The full form with the name equal
+to the command is this same form spelled long, with the same
+identity and the same stream, and the named form's replacement
+never reaches a run of this form. The page bridge delivers by
+that identity: a page that subscribes under either spelling of
+the same stream receives the stream on the handler it
+registered, with nothing held back for the spelling it chose.
 
 A skill command started through a command subscription runs
 with the same environment as the same command started any
