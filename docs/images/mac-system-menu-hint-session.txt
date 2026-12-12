@@ -1,0 +1,8 @@
+Screenshot source for mac-system-menu-hint.png (issues 304 and 306).
+
+A real screencapture of the live menu on the Mac rig, taken by
+Peter, on the same fixture as mac-system-menu-open.png and
+cropped to the menu and its hint: the Builds entry highlighted,
+its hint in full beside it - the ok state, the capture time
+(2026-12-12T10:48:02+0000 in the 306 capture) and the last
+captured summary line for the builds collector.

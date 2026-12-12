@@ -1,0 +1,11 @@
+Screenshot source for mac-system-menu-failed.png (issue 306).
+
+A real screencapture of the live menu on the Mac rig, taken by
+Peter, cropped to the menu itself: the same three-collector
+fixture with the Backups collector in an error state. The
+title carries the green count 2 beside the red count 1, and
+the Backups entry carries the red error mark while the other
+two entries keep their green check marks. It stands at the
+failure passage of the Collectors guide under the rule that
+where a documented surface has an error presentation, the
+documentation shows it too.
