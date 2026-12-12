@@ -1983,8 +1983,8 @@ sub _edit_html {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>__TITLE__</title>
   <style>
-    body { margin: 0; font-family: Georgia, serif; background: #f5efe2; color: #1f2a2e; }
-    main { max-width: 980px; margin: 32px auto; background: #fffef9; border: 1px solid #ddd3c2; padding: 24px; }
+    body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }
+    main { max-width: 1440px; margin: 0 auto; background: transparent; border: 0; padding: 0; }
     .editor-stack {
       position: relative;
       min-height: 520px;
@@ -2057,10 +2057,18 @@ sub _edit_html {
     }
     .editor-block {
       display: grid;
-      gap: 8px;
+      gap: 0;
+      background: #fff;
+      border: 1px solid #d5dde5;
+    }
+    .editor-block .editor-stack {
+      margin: 12px;
     }
     .editor-block-label {
-      color: #9da7b3;
+      color: #1c2733;
+      background: #edf2f7;
+      border-bottom: 1px solid #d5dde5;
+      padding: 10px 14px;
       font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
       letter-spacing: 0.04em;
       text-transform: uppercase;
@@ -2097,70 +2105,143 @@ sub _edit_html {
       cursor: pointer;
     }
     main { display: flex; flex-direction: column; }
+    .editor-topbar {
+      background: #16212e;
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .editor-topbar strong { font-size: 17px; }
+    .editor-topbar span { font-size: 13px; color: #b9c7d6; margin-left: 8px; }
     .editor-workspace {
       order: 1;
       display: grid;
-      grid-template-columns: 228px minmax(0, 1fr) 248px;
-      gap: 16px;
+      grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
     }
+    .editor-workspace form {
+      background: #f7f9fb;
+      padding: 20px;
+      min-width: 0;
+    }
     .editor-rail {
-      border: 1px solid #ddd3c2;
-      background: #fffef9;
-      padding: 12px;
+      background: #1f2f42;
+      color: #d7e1ec;
+      padding: 16px 12px;
     }
     .editor-rail h2 {
       font-size: 12px;
-      margin: 0 0 10px;
+      margin: 4px 8px 10px;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
+      letter-spacing: 1px;
+      color: #8fa6bd;
     }
     .editor-rail ul {
       list-style: none;
       margin: 0;
       padding: 0;
       display: grid;
-      gap: 10px;
+      gap: 3px;
+    }
+    .editor-rail-entry {
+      padding: 8px 10px;
+      border-radius: 4px;
+    }
+    .editor-rail-entry.active {
+      background: #2273c2;
+      color: #fff;
     }
     .editor-rail-name {
-      font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
-      letter-spacing: 0.04em;
+      font: 14px Consolas, Menlo, "Courier New", monospace;
     }
     .editor-rail-state {
-      color: #0b7a75;
-      font-size: 12px;
-      margin-left: 6px;
+      float: right;
+      font-size: 11px;
+      background: #31465c;
+      color: #d7e1ec;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .editor-rail-entry.active .editor-rail-state {
+      background: #31465c;
+      color: #fff;
+    }
+    .editor-rail-state-alert {
+      background: #c0392b;
+      color: #fff;
     }
     .editor-rail-purpose {
       display: block;
       font-size: 12px;
-      line-height: 1.45;
-      color: #435468;
+      line-height: 1.5;
+      color: #a9bccd;
       margin-top: 2px;
+    }
+    .editor-rail-entry.active .editor-rail-purpose {
+      color: #dbeafe;
     }
     .editor-rail-add,
     .editor-add-button {
       margin-top: 6px;
-      border: 1px solid #0b7a75;
-      background: #0b7a75;
+      border: 0;
+      background: #2273c2;
       color: #fff;
-      padding: 4px 10px;
+      padding: 6px 12px;
+      border-radius: 4px;
       font-size: 12px;
       cursor: pointer;
     }
+    .editor-intro {
+      background: #fff;
+      border: 1px solid #d5dde5;
+      border-left: 4px solid #2273c2;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+    }
+    .editor-intro h1 {
+      font-size: 19px;
+      margin: 0 0 6px;
+    }
+    .editor-intro p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #435468;
+    }
     .editor-guide {
-      border: 1px solid #ddd3c2;
-      background: #fffef9;
-      padding: 12px;
+      background: #fff;
+      border-left: 1px solid #d5dde5;
+      padding: 18px 16px;
       font-size: 13px;
       line-height: 1.55;
+      color: #435468;
     }
     .editor-guide h2 {
-      font-size: 14px;
-      margin: 0 0 8px;
+      font-size: 15px;
+      margin: 0 0 10px;
+      color: #1c2733;
+    }
+    .editor-guide h3 {
+      font-size: 13px;
+      margin: 16px 0 6px;
+      color: #1c2733;
     }
     .editor-guide p {
       margin: 0 0 10px;
+    }
+    .editor-guide-check {
+      background: #eef6ee;
+      border: 1px solid #bcd8bc;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .editor-guide-alert {
+      background: #fdf0ef;
+      border: 1px solid #e0b4b0;
+      padding: 10px 12px;
+      margin-bottom: 12px;
     }
     .editor-addables {
       display: grid;
@@ -2168,13 +2249,12 @@ sub _edit_html {
       margin-top: 16px;
     }
     .editor-addable {
-      border: 1px dashed #0b7a75;
+      border: 1px dashed #2273c2;
       background: #f4f9ff;
-      padding: 12px;
+      padding: 12px 14px;
     }
     .editor-addable-name {
-      font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
-      letter-spacing: 0.04em;
+      font: 600 13px Consolas, Menlo, "Courier New", monospace;
     }
     .editor-addable p {
       margin: 6px 0 0;
@@ -2191,10 +2271,12 @@ sub _edit_html {
 </head>
 <body>
 <main>
+  __BAR_HTML__
   <div class="editor-workspace">
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    __INTRO_HTML__
     <div class="editor-hint">Each bookmark section is edited as its own block. Press Tab inside a block to start the next section.</div>
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks"></div>
@@ -2665,9 +2747,11 @@ HTML
 
     $html =~ s/__TITLE__/$title/g;
     $html =~ s/__TOP_CHROME__/$self->_top_chrome_html( $page, \%$urls )/ge;
-    my $section_states = _editor_section_states($raw_source);
-    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states)/ge;
-    $html =~ s/__GUIDE_HTML__/_editor_guide_html()/ge;
+    my ( $section_states, $first_section ) = _editor_section_states($raw_source);
+    $html =~ s/__BAR_HTML__/_editor_topbar_html($title)/ge;
+    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section)/ge;
+    $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
+    $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
     $html =~ s/__ADDABLES_HTML__/_editor_addables_html($section_states)/ge;
     $html =~ s/__SOURCE__/$source/g;
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
@@ -2698,35 +2782,39 @@ my %EDITOR_ADDABLE_PROSE = (
 # Reads a page's true section states from its raw instruction
 # source: each section is present, present and empty, or missing.
 # Input: raw instruction source string.
-# Output: hash reference from section name to state wording.
+# Output: the states hash reference and the first block's name.
 sub _editor_section_states {
     my ($raw_source) = @_;
     my %state;
+    my $first;
     my $source = defined $raw_source ? $raw_source : '';
     for my $chunk ( split /^:[-]+:\s*$/m, $source ) {
         $chunk =~ s/\A\s+//;
         $chunk =~ s/\s+\z//;
         next if $chunk eq '';
-        my ( $first, $rest ) = split /\n/, $chunk, 2;
-        my ($name) = $first =~ /^([A-Za-z]+\d*)\s*:/;
+        my ( $first_line, $rest ) = split /\n/, $chunk, 2;
+        my ($name) = $first_line =~ /^([A-Za-z]+\d*)\s*:/;
         next if !defined $name;
-        my $body = $first;
+        $name = uc $name;
+        $first = $name if !defined $first;
+        my $body = $first_line;
         $body =~ s/^[A-Za-z]+\d*\s*:\s*//;
         $body = $body . ( defined $rest ? "\n$rest" : '' );
         $body =~ s/\s+\z//;
-        $state{ uc $name } = $body eq '' ? 'present and empty' : 'present';
+        $state{$name} = $body eq '' ? 'present and empty' : 'present';
     }
-    return \%state;
+    return ( \%state, $first );
 }
 
-# _editor_rail_html($states)
+# _editor_rail_html($states, $first)
 # Renders the Editor Workspace section rail: the sections in emit
-# order, each with its purpose and true state, HEAD addable from
+# order, each with its purpose and its state in a chip, the first
+# block's entry highlighted as the current one, HEAD addable from
 # the rail while it is missing.
-# Input: section states hash reference.
+# Input: section states hash reference and the first block's name.
 # Output: HTML string.
 sub _editor_rail_html {
-    my ($states) = @_;
+    my ( $states, $first ) = @_;
     my @names = @EDITOR_SECTION_ORDER;
     my $highest = 0;
     for my $name ( keys %$states ) {
@@ -2742,10 +2830,16 @@ sub _editor_rail_html {
         if ( !defined $purpose && $name =~ /\ACODE\d+\z/ ) {
             $purpose = 'A further code block the page runs, in running order.';
         }
+        my $entry_class = 'editor-rail-entry';
+        $entry_class .= ' active'
+          if defined $first && $name eq $first;
+        my $chip_class = 'editor-rail-state';
+        $chip_class .= ' editor-rail-state-alert'
+          if $name eq 'HEAD' && $state eq 'missing';
         my $entry =
-            '<li class="editor-rail-entry"><span class="editor-rail-name">'
+            '<li class="' . $entry_class . '"><span class="editor-rail-name">'
           . $name
-          . '</span> <span class="editor-rail-state">'
+          . '</span> <span class="' . $chip_class . '">'
           . $state
           . '</span><span class="editor-rail-purpose">'
           . $purpose . '</span>';
@@ -2762,17 +2856,75 @@ sub _editor_rail_html {
       . '</ul></nav>';
 }
 
-# _editor_guide_html()
-# Renders the Editor Workspace guidance panel: how block editing
-# works, the full Tab seeding sequence, and the HEAD fact.
-# Input: none.
+# _editor_topbar_html($title)
+# Renders the editor page's header bar in the design's dark
+# ground, carrying the product name and the page's title.
+# Input: page title, already escaped for HTML text.
+# Output: HTML string.
+sub _editor_topbar_html {
+    my ($title) = @_;
+    my $label = $title eq 'Developer Dashboard' ? 'Page editor' : $title;
+    return
+        '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
+      . $label
+      . '</span></div></header>';
+}
+
+# _editor_intro_html($states)
+# Renders the centre's introduction card. On the blank starting
+# point it states that starting point; on a page that already
+# holds its own blocks it says so in general words.
+# Input: section states hash reference.
+# Output: HTML string.
+sub _editor_intro_html {
+    my ($states) = @_;
+    my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
+    my $blank =
+         ( $states->{TITLE} || '' ) eq 'present'
+      && ( $states->{STASH} || '' ) eq 'present and empty'
+      && !grep { ( $states->{$_} || 'missing' ) ne 'missing' } @others;
+    my $text;
+    if ($blank) {
+        $text =
+            '<h1>Start your first page - here is what you actually have</h1>'
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so they can be added in order.</p>';
+    }
+    else {
+        $text =
+            '<h1>Editing this page</h1>'
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the rail on the left carries the state of every section on the page.</p>';
+    }
+    return '<section class="editor-intro">' . $text . '</section>';
+}
+
+# _editor_guide_html($states)
+# Renders the Editor Workspace guidance panel: the starting
+# point summary, how block editing works, the full Tab seeding
+# sequence, and the HEAD callout.
+# Input: section states hash reference.
 # Output: HTML string.
 sub _editor_guide_html {
+    my ($states) = @_;
+    my @listed = @EDITOR_SECTION_ORDER;
+    my $highest = 0;
+    for my $name ( keys %$states ) {
+        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
+    }
+    for my $n ( 2 .. $highest ) {
+        push @listed, "CODE$n" if $states->{"CODE$n"};
+    }
+    my $carried = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
+    my $total   = scalar @listed;
     return
         '<aside class="editor-guide"><h2>How block editing works</h2>'
+      . '<p class="editor-guide-check"><strong>Your starting point:</strong> this page carries '
+      . $carried . ' of the ' . $total
+      . ' sections; the rail on the left shows the state of each one.</p>'
       . '<p>Every block is labelled from the first line: the first line carries the section directive, and the lines below it are the content.</p>'
+      . '<h3>How Tab works</h3>'
       . '<p>Pressing Tab inside a block seeds the next block in this sequence: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.</p>'
-      . '<p>Tab never creates a HEAD block. HEAD is added from the section rail.</p></aside>';
+      . '<p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block, and without the rail nothing would mention it. Here HEAD is named in the section list, so it can be discovered and added.</p>'
+      . '</aside>';
 }
 
 # _editor_addables_html($states)
