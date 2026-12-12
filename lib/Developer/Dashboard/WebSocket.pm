@@ -864,10 +864,14 @@ sub _serve_loop {
         }
     }
 
-    # Shutdown: close every client, terminate every command producer,
-    # release the listener duplicate, and publish the empty registry.
+    # Shutdown: close every client, terminate every command producer
+    # with the reaper's escalation (TERM, the one-second interval,
+    # then KILL for whatever has not exited), release the listener
+    # duplicate, and publish the empty registry.
+    my @commands =
+      grep { $_->{kind} eq 'cmd' && $_->{pid} } values %{ $state->{producers} };
+    _terminate_with_escalation(@commands);
     for my $producer ( values %{ $state->{producers} } ) {
-        _terminate_command($producer) if $producer->{kind} eq 'cmd' && $producer->{pid};
         _close_producer_files($producer);
     }
     for my $client ( values %{ $state->{clients} } ) {
@@ -2808,6 +2812,45 @@ sub _terminate_command {
         return;
     }
     _signal_producer( $producer, 'TERM' );
+    return;
+}
+
+# _terminate_with_escalation(@producers)
+# Terminates command producers with the reaper's escalation as
+# one blocking sequence: the TERM step for each producer (which
+# collects a pid that has already exited), a one-second interval
+# while the pids leave, then group KILL for whatever has not
+# exited, with an exited pid collected where it stands. The
+# idle reaper spreads the same escalation over its sweeps
+# because it may not stall the serving loop; the shutdown
+# teardown runs it whole here, and the tracking change's
+# termination builds on this same helper, so the escalation
+# lives in exactly one place. The interval is polled in slices
+# so a family that dies by its TERM ends the wait at once and a
+# clean shutdown is never delayed by it.
+# Input: producer records.
+# Output: nothing.
+sub _terminate_with_escalation {
+    my (@producers) = @_;
+    _terminate_command($_) for @producers;
+    my $waited = 0;
+    while ( $waited < 1 ) {
+        my @standing =
+          grep { $_->{pid} && !process_exited( $_->{pid} ) } @producers;
+        last if !@standing;
+        select( undef, undef, undef, 0.05 );
+        $waited += 0.05;
+    }
+    for my $producer (@producers) {
+        next if !$producer->{pid};
+        if ( process_exited( $producer->{pid} ) ) {
+            _collect_ended_producer($producer);
+            $producer->{pid} = undef;
+        }
+        else {
+            _signal_producer( $producer, 'KILL' );
+        }
+    }
     return;
 }
 
