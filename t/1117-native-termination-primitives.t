@@ -13,29 +13,19 @@ use lib 'lib';
 use lib 'blib/lib';
 use lib 'blib/arch';
 
-use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::GoRoutine qw(spawn);
 use Developer::Dashboard::WebSocket ();
 
 # t/1117-native-termination-primitives.t - the issue 325 Stage 2 pins.
-# Full POD at the end of the file.
+# Full POD at the end of the file. Children are started through
+# GoRoutine's spawn, the sanctioned shape (t/246); the one process
+# tree is built by a helper script the test writes and spawns, the
+# shape the other websocket pin files use.
 
 my $TMPDIR = tempdir( CLEANUP => 1 );
 
-sub _detach_child_stdio {
-    open STDOUT, '>', '/dev/null' or POSIX::_exit(127);
-    open STDERR, '>', '/dev/null' or POSIX::_exit(127);
-    return;
-}
-
 sub _spawn_sleeper {
-    my $pid = fork();
-    die "fork failed: $!" if !defined $pid;
-    if ( $pid == 0 ) {
-        _detach_child_stdio();
-        sleep 300;
-        POSIX::_exit(0);
-    }
-    return $pid;
+    return spawn( [ $^X, '-e', 'sleep 300' ], {} );
 }
 
 sub _spawn_named_sleeper {
@@ -43,13 +33,7 @@ sub _spawn_named_sleeper {
     my $path = File::Spec->catfile( $TMPDIR, $name );
     copy( $source_binary, $path ) or die "copy $source_binary to $path: $!";
     chmod 0755, $path or die "chmod $path: $!";
-    my $pid = fork();
-    die "fork failed: $!" if !defined $pid;
-    if ( $pid == 0 ) {
-        _detach_child_stdio();
-        exec( $path, '300' ) or POSIX::_exit(127);
-    }
-    return $pid;
+    return spawn( [ $path, '300' ], {} );
 }
 
 sub _reap {
@@ -114,12 +98,14 @@ sub _row_for {
         'a spawned child appears in the table under its true parent' );
     _reap($sleeper);
 
-    my $zombie = fork();
-    die "fork failed: $!" if !defined $zombie;
-    if ( $zombie == 0 ) { POSIX::_exit(0); }
-    select( undef, undef, undef, 0.2 );
-    my ($table3) = _table();
-    my $zombie_row = _row_for( $table3, $zombie );
+    my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
+    my $zombie_row;
+    for ( 1 .. 40 ) {
+        my ($table3) = _table();
+        $zombie_row = _row_for( $table3, $zombie );
+        last if $zombie_row && $zombie_row->{state} eq 'Z';
+        select( undef, undef, undef, 0.05 );
+    }
     ok( $zombie_row && $zombie_row->{state} eq 'Z',
         'an unreaped exited child is surfaced as a zombie row' );
     waitpid( $zombie, 0 );
@@ -194,16 +180,23 @@ sub _row_for {
 # --- D. The walk over the live table, and read robustness -----------------
 
 {
-    my $tree_pid = fork();
-    die "fork failed: $!" if !defined $tree_pid;
-    if ( $tree_pid == 0 ) {
-        _detach_child_stdio();
-        POSIX::setsid();
-        my $grand = fork();
-        if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }
-        sleep 300;
-        POSIX::_exit(0);
-    }
+    # The tree is built by a helper script the test writes and
+    # spawns, the shape the other websocket pin files use: the
+    # script's own child is the grandchild the walk must find.
+    my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
+    open my $tree_fh, '>', $tree_script
+      or die "Unable to write the tree helper '$tree_script': $!";
+    print {$tree_fh} join( "\n",
+        'use strict;',
+        'use warnings;',
+        'use POSIX ();',
+        'my $grand = fork();',
+        'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
+        'sleep 300;',
+        'POSIX::_exit(0);',
+        '' );
+    close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
+    my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
     select( undef, undef, undef, 0.3 );
     my ($table) = _table();
     my $walk = eval {
@@ -280,15 +273,7 @@ sub _row_for {
 {
     my @warnings;
     my $spawn_group_leader = sub {
-        my $pid = fork();
-        die "fork failed: $!" if !defined $pid;
-        if ( $pid == 0 ) {
-            _detach_child_stdio();
-            POSIX::setsid();
-            sleep 300;
-            POSIX::_exit(0);
-        }
-        return $pid;
+        return spawn( [ $^X, '-e', 'sleep 300' ], { process_group => 1 } );
     };
 
     my ( $first, $second ) = ( $spawn_group_leader->(), $spawn_group_leader->() );
