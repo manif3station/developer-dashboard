@@ -1141,7 +1141,7 @@ sub _record_saved_ajax_spawn {
 sub _sweep_saved_ajax_spawn_records {
     my ( $self, $dir ) = @_;
     opendir my $dh, $dir or return 1;
-    my @names = grep { /^\d+\.record\z/ } readdir $dh;
+    my @names = grep { /\A\d+\.record\z/ } readdir $dh;
     closedir $dh;
     for my $name (@names) {
         my $path = File::Spec->catfile( $dir, $name );

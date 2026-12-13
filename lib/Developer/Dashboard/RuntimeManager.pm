@@ -924,7 +924,7 @@ sub _read_ajax_spawn_records {
     my $dir = $files->ajax_spawn_records_dir;
     return () if !-d $dir;
     opendir my $dh, $dir or return ();
-    my @names = sort grep { /^\d+\.record\z/ } readdir $dh;
+    my @names = sort grep { /\A\d+\.record\z/ } readdir $dh;
     closedir $dh;
     my @records;
     for my $name (@names) {
