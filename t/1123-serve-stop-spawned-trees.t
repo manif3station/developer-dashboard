@@ -681,6 +681,14 @@ my $WSK_TICKS = join( "\n",
     'my $n = 0;',
     'while (1) { $n++; print "tree tick parent=$$ child=$child n=$n\\n"; select undef, undef, undef, 0.4; }',
     '' );
+$WSK_BODY{wsstub} = join( "\n",
+    '$SIG{TERM} = \'IGNORE\';',
+    'my $child = fork();',
+    'die "fork failed" if !defined $child;',
+    'if ($child == 0) { open STDOUT, \'>\', \'/dev/null\' or exit 1; open STDERR, \'>\', \'/dev/null\' or exit 1; while (1) { sleep 1; } exit 0; }',
+    'my $n = 0;',
+    'while (1) { $n++; print "tree tick parent=$$ child=$child n=$n\\n"; select undef, undef, undef, 0.4; }',
+    '' );
 $WSK_BODY{wsk1} = $WSK_TICKS;
 $WSK_BODY{wsk2} = $WSK_TICKS;
 $WSK_BODY{wsk3} = $WSK_TICKS;
@@ -2857,6 +2865,63 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _kill_pairs( [ $p_pair, $q_pair ] );
 }
 
+# The TERM-ignoring producer family under the
+# control-side stop, ahead of the fix for the shape
+# the TERM investigation staged: a producer family
+# whose parent ignores TERM, with a child on the
+# default disposition, subscribed live against a
+# detached serve. The cooperative families in the
+# form sections die on the stop; this cell judges
+# the same outcome for a family no TERM can fell,
+# whose only road down is the companion teardown's
+# escalation running inside the web process's own
+# ending. The child is judged on its own first: a
+# landed TERM fells it at once, so its survival past
+# the form's return shows no step of the escalation
+# reached the family at all. The counterweight cell
+# below it sends the serve master a direct TERM and
+# judges the same family terminated - green on both
+# sides of the fix, so the pair localises the defect
+# to the control-side route.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 2, 'termstop' );
+    ok( $ready, 'term-ignoring family: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport,
+            'ws:cmd@wsstub.parent', 'termstop', 'uterm', 'termstop' );
+        ok( @$pairs >= 2, 'term-ignoring family: the producer family is staged' );
+        _run_form( $home, 'termstop-stop', 'stop' );
+        _judge_dead(
+            'term-ignoring family: the default-TERM child is terminated by the control-side stop',
+            [ $pairs->[1] ], 30 );
+        _judge_dead(
+            'term-ignoring family: the TERM-ignoring parent is terminated by the control-side stop',
+            [ $pairs->[0] ], 30 );
+        _kill_pairs($pairs);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 2, 'termsig' );
+    ok( $ready, 'term-ignoring family, direct signal: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport,
+            'ws:cmd@wsstub.parent', 'termsig', 'uterm2', 'termsig' );
+        ok( @$pairs >= 2,
+            'term-ignoring family, direct signal: the producer family is staged' );
+        my $master_pair = [ $master, _start_token($master) ];
+        kill 'TERM', $master;
+        _judge_dead(
+            'term-ignoring family, direct signal: the family is terminated through the serve ending',
+            $pairs, 30 );
+        _judge_dead(
+            'term-ignoring family, direct signal: the serve master is terminated',
+            [$master_pair], 15 );
+        _kill_pairs($pairs);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
 done_testing();
 
 __END__
@@ -2871,7 +2936,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid. The wait window's own admissions are pinned by their timing: a presented child felled before the validated descendant's KILL-step death was signalled at the window's TERM step, on admission, without revalidation.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid. The wait window's own admissions are pinned by their timing: a presented child felled before the validated descendant's KILL-step death was signalled at the window's TERM step, on admission, without revalidation. A producer family that ignores TERM is pinned against the control-side stop on the same expectation as the cooperative families, with a direct signal to the serve master as its counterweight, so a failure names the route that bypassed the companion teardown.
 
 =head1 WHEN TO USE
 
