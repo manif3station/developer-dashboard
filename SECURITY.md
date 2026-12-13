@@ -21,4 +21,4 @@ Security fixes are applied to the latest active release line in this repository.
 
 ## Additional Context
 
-The runtime-facing security baseline and verification notes also live in the source tree security documentation (SECURITY_CHECKS.md), including the `d2 doctor` command used to audit and repair owner-only runtime permissions.
+The runtime-facing security baseline and verification notes also live in the source tree security documentation, including the `d2 doctor` command used to audit and repair owner-only runtime permissions.
