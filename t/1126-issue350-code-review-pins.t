@@ -178,12 +178,33 @@ my ( $shaped_status, $shaped_page ) = _get('/app/directiveshapedtitle/edit');
 is( $shaped_status, 200, 'the directive-shaped TITLE page opens in the editor' );
 ok( index( $shaped_page, "TITLE: First line of the title\nAppendix: a directive-shaped second line" ) >= 0,
     'the editor page carries the directive-shaped second line intact in its source' );
-my $seed_path = '';
-for my $name (qw(ddNextBlockSeed ddNextDirectiveForContext)) {
-    $seed_path .= $1 if $fresh =~ /(function \Q$name\E\(.*?)\nfunction /s;
+# The seed builder alone, judged sharply (sharpened under the
+# PR 364 review, 13 Dec 2026): the loose form of this pin -
+# a first-line extraction anywhere in the seed path - went
+# green on a partial fix that built fullText from first lines
+# while the before-context still carried block bodies. The
+# sharp form follows the actual variable: the texts the
+# before-context is sliced from must be the first-line-mapped
+# ones, and no full-text block derivation may stand in the
+# builder. Named limitation, recorded on the ticket: this is
+# still a source judgement - the suite has no DOM harness to
+# execute the seed builder, so the behavioural check stands
+# as a known gap beside it.
+my $seed_fn = '';
+$seed_fn = $1 if $fresh =~ /(function ddNextBlockSeed\(.*?)\nfunction /s;
+my ($context_var) = $seed_fn =~ /textBefore\s*=\s*([A-Za-z_\$][A-Za-z0-9_\$]*)\.slice\(/;
+my $context_derivation = '';
+if ( defined $context_var
+    && $seed_fn =~ /\b\Q$context_var\E\s*=\s*blocks\.map\(function\(block\)\s*\{\s*return\s+(.*?);\s*\}\)/s )
+{
+    $context_derivation = $1;
 }
-ok( $seed_path =~ /split\('\\n'\)\[0\]/,
-    'the seed context is built from block first lines, so a directive-shaped body line is never taken as the context' );
+ok( $context_derivation =~ /ddBlockText\(block\)/ && $context_derivation =~ /split\('\\n'\)\[0\]/,
+    'the seed before-context is sliced from the first-line-mapped block texts' );
+my @derivations = $seed_fn =~ /blocks\.map\(function\(block\)\s*\{\s*return\s+(.*?);\s*\}\)/gs;
+my @full_text = grep { $_ !~ /split\('\\n'\)\[0\]/ } @derivations;
+ok( @derivations >= 1 && @full_text == 0,
+    'no full-text block derivation stands in the seed builder to feed the context' );
 
 done_testing();
 
