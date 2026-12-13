@@ -2607,6 +2607,61 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _kill_pairs( [ $u_pair, $c_pair ] );
 }
 
+# The signal step's own revalidation, at unit level,
+# ahead of the fix for the same review finding in its
+# precise form: _signal_ajax_record checks its
+# retained pairs against the listing it is given, but
+# the target pairs passed in from an earlier census
+# are signalled by pid alone, with no token check
+# against that final listing - so a target admitted
+# for a process that has since died, its pid now held
+# by an unrelated process, takes the signal meant for
+# the dead one. The function takes its listing as an
+# argument, so the cell stages exactly that: two live
+# processes admitted as targets under one token, and
+# a final listing in which the first pid stands
+# under a different token (the pid recycled inside
+# the window) and the second still stands under the
+# admitted token. The cell judges the recycled pid's
+# holder never signalled, and the still-validated
+# target signalled in the same call.
+{
+    require Developer::Dashboard::RuntimeManager;
+    my $p_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $q_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $p_pair = [ $p_pid, _start_token($p_pid), 'signal:P' ];
+    my $q_pair = [ $q_pid, _start_token($q_pid), 'signal:Q' ];
+    ok( $p_pair->[1] && $q_pair->[1],
+        'signal revalidation: the two target processes are staged' );
+    my $admitted = $q_pair->[1];
+    my $rows = [
+        { pid => $p_pid, ppid => 1, pgid => $p_pid, state => 'S',
+          started => $p_pair->[1] },
+        { pid => $q_pid, ppid => 1, pgid => $q_pid, state => 'S',
+          started => $admitted },
+    ];
+    my $rec = { pid => 999998, pgid => 999999, starttime => $admitted - 100 };
+    my $targets = [ [ $p_pid, $admitted - 100 ], [ $q_pid, $admitted ] ];
+    my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    $rm->_signal_ajax_record( $rows, $rec, $targets, 'KILL', getpgrp() );
+
+    # A signal in flight needs its window before a
+    # survival judgement means anything: without the
+    # settle, the judgement can read a process the
+    # signal has already claimed but not yet felled,
+    # and pass on a death already delivered.
+    sleep 2;
+    _judge_alive(
+        'signal revalidation: a target pid recycled inside the window is not signalled on its old token',
+        [$p_pair] );
+    _judge_dead(
+        'signal revalidation: a target still standing under its admitted token is signalled',
+        [$q_pair], 5 );
+    _kill_pairs( [ $p_pair, $q_pair ] );
+}
+
 done_testing();
 
 __END__
@@ -2621,7 +2676,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid.
 
 =head1 WHEN TO USE
 
