@@ -103,6 +103,23 @@ if ( _env('DD1123_CHILD') eq 'httpdrive' ) {
     exit 0;
 }
 
+if ( _env('DD1123_CHILD') eq 'fakemaster' ) {
+    my $fm_port = _env('DD1123_PORT') or exit 2;
+    $0 = "d2 web: 127.0.0.1:$fm_port";
+    require IO::Socket::INET;
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => $fm_port, Proto => 'tcp',
+        Listen => 5, ReuseAddr => 0 );
+    exit 3 if !$listener;
+    my $count_file = _env('DD1123_COUNT') or exit 2;
+    $SIG{TERM} = sub {
+        if ( open my $cf, '>>', $count_file ) { print {$cf} "TERM\n"; close $cf; }
+    };
+    if ( open my $rf, '>', _env('DD1123_READY') ) { print {$rf} "ready\n"; close $rf; }
+    while (1) { sleep 5; }
+    exit 0;
+}
+
 if ( _env('DD1123_CHILD') eq 'sleeper' ) {
     $0 = _env('DD1123_TITLE') if _env('DD1123_TITLE');
     my $hold = _env('DD1123_HOLD') || 600;
@@ -1628,6 +1645,59 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         }
         close $ear;
     }
+}
+
+# The duplicate-TERM cell, adjudicated accepted on
+# staged evidence: one stop can reach the same master by
+# three sends in sequence - the saved pid, the listener
+# list for the serve's port, and the title-pattern send
+# - and nothing dedupes them, so the master is delivered
+# the TERM once per route. The cell stages a fixture
+# master that satisfies all three routes at once: it
+# stands under the web process title, listens on the
+# serve's port, and is the pid the fixture home's web
+# state records; its TERM handler counts each delivery
+# in a file and it otherwise stands until the stop's
+# kill ladder ends it. One stop must deliver exactly one
+# TERM.
+{
+    my $fm_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($fm_home);
+    my $fm_port = Local::WebSocketProbe::free_port();
+    my $count_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-count.txt' );
+    my $ready_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-ready.txt' );
+    my $fm_log     = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster.log' );
+    my $fm_pid     = _spawn_self( $fm_home, $fm_log,
+        DD1123_CHILD => 'fakemaster',
+        DD1123_PORT  => $fm_port,
+        DD1123_COUNT => $count_file,
+        DD1123_READY => $ready_file );
+    my $fm_ready = 0;
+    {
+        my $dl = time() + 30;
+        while ( time() < $dl ) {
+            if ( -f $ready_file ) { $fm_ready = 1; last; }
+            Time::HiRes::sleep(0.25);
+        }
+    }
+    ok( $fm_ready, 'duplicate TERM: the fixture master stands listening under the web title' );
+    if ($fm_ready) {
+        require Developer::Dashboard::PathRegistry;
+        require Developer::Dashboard::JSON;
+        my $fm_paths = Developer::Dashboard::PathRegistry->new( home => $fm_home );
+        make_path( $fm_paths->state_root );
+        _write(
+            File::Spec->catfile( $fm_paths->state_root, 'web.json' ),
+            Developer::Dashboard::JSON::json_encode(
+                { pid => $fm_pid + 0, port => $fm_port + 0, host => '127.0.0.1' } ) );
+        _run_form( $fm_home, 'dupterm-stop', 'stop' );
+        my $deliveries = 0;
+        if ( open my $cf, '<', $count_file ) { $deliveries++ while <$cf>; close $cf; }
+        is( $deliveries, 1,
+            'duplicate TERM: one stop delivers exactly one TERM to the master across the saved pid, the listener list and the title-pattern send' )
+          or diag("TERM deliveries recorded: $deliveries");
+    }
+    eval { kill 'KILL', $fm_pid };
 }
 
 done_testing();
