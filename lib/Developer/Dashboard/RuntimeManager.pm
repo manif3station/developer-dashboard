@@ -1132,11 +1132,11 @@ sub _terminate_recorded_ajax_trees {
     }
 
     my $waited = 0;
-    while ( $waited < 50 ) {
+    while ( $waited < 5 ) {
         my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
         last if !$standing;
         sleep $self->_runtime_poll_interval;
-        $waited++;
+        $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
         for my $rec (@active) {
             my $fresh = $self->_ajax_record_targets( $rows, $rec );
@@ -1162,11 +1162,11 @@ sub _terminate_recorded_ajax_trees {
             $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL', $own_group );
         }
         my $settle = 0;
-        while ( $settle < 20 ) {
+        while ( $settle < 2 ) {
             $rows = $self->_proc_tree_rows;
             last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
             sleep $self->_runtime_poll_interval;
-            $settle++;
+            $settle += $self->_runtime_poll_interval;
         }
     }
 
