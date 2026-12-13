@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://metacpan.org/pod/Developer::Dashboard"><img src="https://img.shields.io/cpan/v/Developer-Dashboard.svg" alt="CPAN version"></a>
-  <img src="https://img.shields.io/badge/Perl-5.38%2B-2e6ea6?logo=perl&amp;logoColor=white" alt="Perl 5.38 and later">
+  <img src="https://img.shields.io/badge/Perl-5.40.0%2B-2e6ea6?logo=perl&amp;logoColor=white" alt="Perl 5.40.0 and later">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-1f2933" alt="macOS, Linux and Windows">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-green.svg" alt="MIT licence"></a>
 </p>

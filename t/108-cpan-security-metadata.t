@@ -64,9 +64,18 @@ my %secure_minimum = (
     'YAML::XS'               => '0.903.0',
 );
 
-like( $makefile, qr/MIN_PERL_VERSION\s*=>\s*'5\.40\.5'/, 'Makefile.PL keeps the installable Perl 5.40.5 floor (the first 5.40 release carrying all five fixable interpreter advisories)' );
-like( $cpanfile, qr/requires\s+'perl'\s*,\s*'5\.40\.5'\s*;/, 'cpanfile keeps the installable Perl 5.40.5 floor' );
-like( $dist, qr/^perl = 5\.40\.5$/m, 'dist.ini keeps the installable Perl 5.40.5 floor' );
+# The floor the three assertions below state is a minimum,
+# not a pin: 5.40.0 is the oldest Perl in the 5.40 line the
+# product runs on, and every later Perl runs it too.
+#
+# Note, not a gate: 5.40.5 is the recommended patch level
+# within the 5.40 line - the first 5.40 release carrying all
+# five fixable interpreter advisories. Operators should run
+# the latest 5.40.x patch release; the floor states
+# compatibility only.
+like( $makefile, qr/MIN_PERL_VERSION\s*=>\s*'5\.40\.0'/, 'Makefile.PL keeps the installable Perl 5.40.0 floor' );
+like( $cpanfile, qr/requires\s+'perl'\s*,\s*'5\.40\.0'\s*;/, 'cpanfile keeps the installable Perl 5.40.0 floor' );
+like( $dist, qr/^perl = 5\.40\.0$/m, 'dist.ini keeps the installable Perl 5.40.0 floor' );
 
 for my $module ( sort keys %secure_minimum ) {
     my $version = $secure_minimum{$module};

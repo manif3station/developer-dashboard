@@ -61,6 +61,14 @@ my @POWERSHELL_ENV_KEYS = qw(PATH PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_
 my %POWERSHELL_ENV_LIST_KEYS = map { $_ => 1 } qw(PATH PERL5LIB PERL_LOCAL_LIB_ROOT);
 
 my $cmd = shift @ARGV || die "Missing built-in d2 command\n";
+
+# Issue 330: the macOS fork-safety guard stands at this entry,
+# before the stack loads - the platform layer's guard_serve_entry
+# sets the variable where it must and re-execs the entry under
+# it, so the protection is an exec-time fact in the serving
+# process rather than a setenv partway through its life.
+Developer::Dashboard::Platform::guard_serve_entry($cmd);
+
 $0 = join q{ }, 'developer-dashboard', $cmd, @ARGV;
 
 if ( Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '' ) {

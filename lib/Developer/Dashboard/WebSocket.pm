@@ -405,34 +405,47 @@ sub _handle_send {
         return;
     }
     my ( $identity, $form, $payload );
+    my $resolved;
     for my $held ( keys %{ $client->{subs} } ) {
-        my $producer = $state->{producers}{$held} or next;
-        # The send names the identity in the grammar the client
-        # used: either canonical spelling of the identity - the
-        # short subscription form or the registry string (the
-        # explicit spelling) - names the same subscription.
-        my @candidates = ( _subscription_form($producer) );
-        push @candidates, $producer->{identity}
-          if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
-        # Issue 317: a colon-form id's held subscription resolves to
-        # the id's current run, so the bare id spelling - the form a
-        # subscriber taken over by a replacement still holds -
-        # names this run as well.
-        push @candidates, _cmd_identity( $producer->{name}, $producer->{command}, undef )
-          if ( $producer->{form} // '' ) eq 'colon';
-        for my $candidate (@candidates) {
-            my $rest_payload;
-            if ( $rest eq $candidate ) {
-                $rest_payload = '';
+        # Issue 342: the subscription may stand on a displaced
+        # dying record under this identity rather than the record
+        # in the slot; both are candidates, the slot record first,
+        # so a send resolves to the record that holds this client.
+        my @records;
+        my $slot = $state->{producers}{$held};
+        push @records, $slot if $slot;
+        my $dying = _dying_holding( $state, $held, $client );
+        push @records, $dying if $dying && ( !$slot || $dying != $slot );
+        next if !@records;
+        for my $producer (@records) {
+            # The send names the identity in the grammar the client
+            # used: either canonical spelling of the identity - the
+            # short subscription form or the registry string (the
+            # explicit spelling) - names the same subscription.
+            my @candidates = ( _subscription_form($producer) );
+            push @candidates, $producer->{identity}
+              if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
+            # Issue 317: a colon-form id's held subscription resolves to
+            # the id's current run, so the bare id spelling - the form a
+            # subscriber taken over by a replacement still holds -
+            # names this run as well.
+            push @candidates, _cmd_identity( $producer->{name}, $producer->{command}, undef )
+              if ( $producer->{form} // '' ) eq 'colon';
+            for my $candidate (@candidates) {
+                my $rest_payload;
+                if ( $rest eq $candidate ) {
+                    $rest_payload = '';
+                }
+                elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
+                    $rest_payload = substr( $rest, length($candidate) + 1 );
+                }
+                else {
+                    next;
+                }
+                next if defined $form && length($candidate) <= length($form);
+                ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
+                $resolved = $producer;
             }
-            elsif ( substr( $rest, 0, length($candidate) + 1 ) eq "$candidate " ) {
-                $rest_payload = substr( $rest, length($candidate) + 1 );
-            }
-            else {
-                next;
-            }
-            next if defined $form && length($candidate) <= length($form);
-            ( $identity, $form, $payload ) = ( $held, $candidate, $rest_payload );
         }
     }
     if ( !defined $identity ) {
@@ -447,7 +460,7 @@ sub _handle_send {
             "Send refused: this connection does not hold a subscription to '$token'" );
         return;
     }
-    my $producer = $state->{producers}{$identity};
+    my $producer = $resolved;
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
@@ -673,6 +686,79 @@ sub _replace_id_run {
     return;
 }
 
+# _all_producers($state)
+# Every producer record the serving loop still owes work to:
+# the records standing in the identity slots, and the displaced
+# records (see _displace_terminating) whose teardown is still
+# running beside the fresh record that took their slot.
+# Input: serving state.
+# Output: list of producer records.
+sub _all_producers {
+    my ($state) = @_;
+    return ( values %{ $state->{producers} }, @{ $state->{dying} || [] } );
+}
+
+# _displace_terminating($state, $producer)
+# Moves a record in its terminating window out of its identity
+# slot (issue 342): a subscribe landing in the window starts a
+# fresh producer under the identity instead of joining the
+# dying run, so the slot must be free for the fresh record -
+# while the dying record's teardown (its completion step, its
+# free, its own subscribers' ending) runs exactly as it does
+# today, driven from the displaced list by the reaper and the
+# tick until the record is forgotten.
+# Input: serving state and the terminating producer record.
+# Output: nothing.
+sub _displace_terminating {
+    my ( $state, $producer ) = @_;
+    if ( $state->{producers}{ $producer->{identity} }
+        && $state->{producers}{ $producer->{identity} } == $producer )
+    {
+        delete $state->{producers}{ $producer->{identity} };
+    }
+    push @{ $state->{dying} }, $producer
+      if !grep { $_ == $producer } @{ $state->{dying} || [] };
+    $state->{dirty} = 1;
+    return;
+}
+
+# _forget_producer($state, $producer)
+# Removes a producer record from wherever it stands - its
+# identity slot when the slot still holds this record, and the
+# displaced list - so a record's free can never evict a
+# different record that has taken its slot (issue 342).
+# Input: serving state and the producer record.
+# Output: nothing.
+sub _forget_producer {
+    my ( $state, $producer ) = @_;
+    if ( $state->{producers}{ $producer->{identity} }
+        && $state->{producers}{ $producer->{identity} } == $producer )
+    {
+        delete $state->{producers}{ $producer->{identity} };
+    }
+    if ( $state->{dying} ) {
+        $state->{dying} = [ grep { $_ != $producer } @{ $state->{dying} } ];
+    }
+    return;
+}
+
+# _dying_holding($state, $identity, $client)
+# The displaced record under an identity that still holds one
+# client, or undef: a client subscribed to a dying record keeps
+# addressing that record - for unsubscribe, send and drop -
+# even after a fresh record has taken the identity's slot
+# (issue 342).
+# Input: serving state, identity string, client record.
+# Output: the displaced producer record, or undef.
+sub _dying_holding {
+    my ( $state, $identity, $client ) = @_;
+    for my $producer ( @{ $state->{dying} || [] } ) {
+        next if $producer->{identity} ne $identity;
+        return $producer if $producer->{subscribers}{ $client->{fd} };
+    }
+    return undef;
+}
+
 # ---------------------------------------------------------------------
 # The serving routine. Everything below runs on the GoRoutine engine
 # thread start() launches, in that thread's own interpreter: it builds
@@ -878,6 +964,7 @@ sub _serve_setup {
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
+        dying     => [],    # displaced terminating records (issue 342)
         dirty     => 1,     # registry snapshot owes publishing
         auth      => $auth,
         sans      => $sans,
@@ -953,9 +1040,9 @@ sub _serve_loop {
     # then KILL for whatever has not exited), release the listener
     # duplicate, and publish the empty registry.
     my @commands =
-      grep { $_->{kind} eq 'cmd' && $_->{pid} } values %{ $state->{producers} };
+      grep { $_->{kind} eq 'cmd' && $_->{pid} } _all_producers($state);
     _terminate_with_escalation(@commands);
-    for my $producer ( values %{ $state->{producers} } ) {
+    for my $producer ( _all_producers($state) ) {
         _close_producer_files($producer);
     }
     for my $client ( values %{ $state->{clients} } ) {
@@ -963,6 +1050,7 @@ sub _serve_loop {
     }
     close $listener;
     $state->{producers} = {};
+    $state->{dying}     = [];
     _publish_registry( $cfg, $state );
     return;
 }
@@ -1480,7 +1568,15 @@ sub _drop_client {
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     for my $identity ( keys %{ $client->{subs} } ) {
-        my $producer = $state->{producers}{$identity} or next;
+        my $producer = $state->{producers}{$identity};
+        if ( !$producer || !$producer->{subscribers}{$fd} ) {
+            # Issue 342: the subscription may stand on a displaced
+            # dying record under this identity; leave that record,
+            # not the fresh one that took its slot.
+            my $dying = _dying_holding( $state, $identity, $client );
+            $producer = $dying if $dying;
+        }
+        next if !$producer;
         delete $producer->{subscribers}{$fd};
         if ( !keys %{ $producer->{subscribers} } ) {
             $producer->{last_empty_at} = time();
@@ -1572,6 +1668,15 @@ sub _route_subscription {
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
+            if ( $producer && !$producer->{subscribers}{ $client->{fd} } ) {
+                # Issue 342: the slot may have been taken by a
+                # fresh record while this client's subscription
+                # stands on the displaced dying record under the
+                # same identity; the unsubscribe belongs to the
+                # record that holds the client.
+                my $dying = _dying_holding( $state, $identity, $client );
+                $producer = $dying if $dying;
+            }
             if ($producer) {
                 delete $producer->{subscribers}{ $client->{fd} };
                 if ( !keys %{ $producer->{subscribers} } ) {
@@ -1638,6 +1743,16 @@ sub _route_subscription {
     }
     my $identity = $parsed->{identity};
     my $producer = $state->{producers}{$identity};
+    if ( $producer && $producer->{terminating_at} ) {
+        # Issue 342: a subscribe landing in the record's
+        # terminating window does not join the dying run. The
+        # record is displaced - its teardown proceeds from the
+        # displaced list exactly as it would have from the slot -
+        # and the creation path below starts a fresh producer
+        # under the identity for this client.
+        _displace_terminating( $state, $producer );
+        $producer = undef;
+    }
     my $replaced;
     if ( !$producer
         && $parsed->{kind} eq 'cmd'
@@ -2580,8 +2695,7 @@ sub _stamp_output {
 sub _tick_producers {
     my ( $cfg, $state, $collectors ) = @_;
     _refresh_census($state);
-    for my $identity ( sort keys %{ $state->{producers} } ) {
-        my $producer = $state->{producers}{$identity} or next;
+    for my $producer ( _all_producers($state) ) {
         if ( $producer->{kind} eq 'collector' ) {
             _tick_collector( $cfg, $state, $producer );
         }
@@ -2803,7 +2917,7 @@ sub _tick_command {
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
     _close_producer_files($producer);
-    delete $state->{producers}{ $producer->{identity} };
+    _forget_producer( $state, $producer );
     $state->{dirty} = 1;
     return;
 }
@@ -2881,8 +2995,10 @@ sub _reap_handshakes {
 sub _reap_idle {
     my ( $cfg, $state ) = @_;
     my $now = time();
-    for my $identity ( sort keys %{ $state->{producers} } ) {
-        my $producer = $state->{producers}{$identity} or next;
+    # The sweep covers the displaced list beside the slots
+    # (issue 342): a displaced record's completion step and free
+    # are owed by this same branch, on the same bounds.
+    for my $producer ( _all_producers($state) ) {
         if ( $producer->{kind} eq 'cmd' && $producer->{terminating_at} ) {
             # An escaped producer (issue 266) is freed by its tick
             # under the quiet-output rule, never by this branch:
@@ -2913,7 +3029,7 @@ sub _reap_idle {
                     && !$producer->{termination_targets} )
                 {
                     _close_producer_files($producer);
-                    delete $state->{producers}{$identity};
+                    _forget_producer( $state, $producer );
                     $state->{dirty} = 1;
                 }
             }
@@ -2921,7 +3037,7 @@ sub _reap_idle {
                 # Collected by an earlier step and the completion
                 # has run: nothing stands to keep the record.
                 _close_producer_files($producer);
-                delete $state->{producers}{$identity};
+                _forget_producer( $state, $producer );
                 $state->{dirty} = 1;
             }
             next;
@@ -2931,11 +3047,11 @@ sub _reap_idle {
         next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
         if ( $producer->{kind} eq 'collector' ) {
             _close_producer_files($producer);
-            delete $state->{producers}{$identity};
+            _forget_producer( $state, $producer );
             $state->{dirty} = 1;
         }
         elsif ( $producer->{kind} eq 'collectors' ) {
-            delete $state->{producers}{$identity};
+            _forget_producer( $state, $producer );
             $state->{dirty} = 1;
         }
         else {
@@ -2957,7 +3073,7 @@ sub _reap_idle {
                 && !$producer->{termination_targets} )
             {
                 _close_producer_files($producer);
-                delete $state->{producers}{$identity};
+                _forget_producer( $state, $producer );
                 $state->{dirty} = 1;
             }
         }
@@ -3283,6 +3399,15 @@ sub _terminate_with_escalation {
 sub _detach_all {
     my ( $state, $producer ) = @_;
     for my $client ( values %{ $producer->{subscribers} } ) {
+        # Issue 342: a client who also stands on a fresh record
+        # that took this identity's slot holds a live subscription
+        # under the same identity; this record's ending must not
+        # forget or tombstone that subscription.
+        my $standing = $state->{producers}{ $producer->{identity} };
+        next
+          if $standing
+          && $standing != $producer
+          && $standing->{subscribers}{ $client->{fd} };
         delete $client->{subs}{ $producer->{identity} };
         # The send verb's tombstone (item 85): the identity is
         # remembered as ended on this connection, so a later send

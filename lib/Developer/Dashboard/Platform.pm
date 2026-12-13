@@ -65,6 +65,94 @@ sub is_real_windows {
     return $_REAL_OS_IS_WINDOWS ? 1 : 0;
 }
 
+# serve_platform()
+# The platform the serve fork-safety guard acts on: $^O in the
+# product. A step of its own so a suite can stand the platform
+# down through the seam, the shape t/1117 uses for the process
+# table.
+# Input: none.
+# Output: the platform string.
+sub serve_platform {
+    return $^O;
+}
+
+# serve_fork_safety_guard()
+# The macOS serve fork-safety guard step (issue 330). The
+# Objective-C runtime reads OBJC_DISABLE_INITIALIZE_FORK_SAFETY
+# when it initialises in a process, so the variable establishes
+# the protection only when it stands from the process's exec -
+# a setenv partway through the serving process's life cannot
+# establish it. On darwin the step sets the variable to YES
+# when it is unset; an operator's explicit value is left
+# standing exactly as set. Off darwin the step does nothing.
+# Input: none.
+# Output: a verdict hash reference - value, the value standing
+# after the step (undef when none stands), and set_by_guard,
+# true only when this call set the value.
+sub serve_fork_safety_guard {
+    if ( serve_platform() eq 'darwin'
+        && !exists $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} )
+    {
+        $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY} = 'YES';
+        return { value => 'YES', set_by_guard => 1 };
+    }
+    return { value => $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY}, set_by_guard => 0 };
+}
+
+# guard_serve_entry($command)
+# The guard the core consults immediately after the command is
+# shifted (issue 330): the protection must stand from the
+# serving process's exec, so a serve entry whose guard step had
+# to set the variable re-execs itself through _serve_reexec and
+# is born under it; the re-execed process finds the variable
+# standing and proceeds, so the re-exec happens at most once.
+# A command outside the three serve entries (serve,
+# web-foreground, web-ssl-backend-foreground) is not a serving
+# process and the guard does not belong to it: nothing is set
+# and nothing re-execs.
+# Input: the command word the core shifted.
+# Output: the value standing after the step, or undef when none stands.
+sub guard_serve_entry {
+    my ($command) = @_;
+    return $ENV{OBJC_DISABLE_INITIALIZE_FORK_SAFETY}
+      if $command ne 'serve'
+      && $command ne 'web-foreground'
+      && $command ne 'web-ssl-backend-foreground';
+    my $verdict = Developer::Dashboard::Platform::serve_fork_safety_guard();
+    if ( $verdict->{set_by_guard} ) {
+        Developer::Dashboard::Platform::_serve_reexec($command);
+    }
+    return $verdict->{value};
+}
+
+# _serve_reexec($command)
+# Re-execs the core with the serve command and the arguments
+# exactly as the first pass received them, under the guard
+# variable the step just set. The core's address is built the
+# way every spawn in the product builds it: DEVELOPER_DASHBOARD_
+# RUNNING_HELPER names a file in the core's own directory - the
+# staged command wrapper, whose command word is baked into it
+# and whose contract is arguments only, or the core itself where
+# the core set the variable - so the program is the
+# _dashboard-core beside it, never the variable's own path, and
+# the command word goes to the core, which expects it. A missing
+# or empty variable dies at once naming it: without the check
+# the exec would go through with the path dropped and the
+# process would exit in silence, this ticket's own failure
+# family. An exec that returns is likewise a failure, and dies
+# naming it: a darwin serve never proceeds unguarded in silence.
+# Input: the serve command word.
+# Output: never returns on success.
+sub _serve_reexec {
+    my ($command) = @_;
+    my $running_helper = $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER};
+    die "Could not re-exec the serve entry under the fork-safety guard: DEVELOPER_DASHBOARD_RUNNING_HELPER is not set\n"
+      if !defined $running_helper || $running_helper eq '';
+    my $program = File::Spec->catfile( dirname($running_helper), '_dashboard-core' );
+    exec { $^X } $^X, $program, $command, @ARGV;
+    die "Could not re-exec the serve entry under the fork-safety guard: $!\n";
+}
+
 # _passwd_entry($uid)
 # Reads one passwd database record without ever letting the lookup itself abort
 # the caller. Windows perl leaves the passwd functions unimplemented and dies

@@ -45,7 +45,7 @@ $test_requires{'Devel::Cover'} = 0 if $^O ne 'MSWin32';
 
 WriteMakefile(
     NAME         => 'Developer::Dashboard',
-    MIN_PERL_VERSION => '5.40.5',
+    MIN_PERL_VERSION => '5.40.0',
     VERSION_FROM => 'lib/Developer/Dashboard/Version.pm',
     XS           => { 'xlib/HtmlEscape.xs' => 'xlib/HtmlEscape.c' },
     OBJECT       => 'xlib/HtmlEscape$(OBJ_EXT)',
