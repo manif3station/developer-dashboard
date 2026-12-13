@@ -372,10 +372,23 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
 {
     my ($head_rail) = grep { $_->{name} eq 'HEAD' && $_->{at} >= $rail_markup_from && $_->{at} <= $rail_markup_to } @$controls;
     ok( defined $head_rail, 'first run: HEAD can be added from the rail' );
-    my ($html_add) = grep { $_->{name} eq 'HTML' && $_->{at} > $rail_markup_to } @$controls;
-    ok( defined $html_add, 'first run: HTML is presented as addable in the centre' );
-    my ($code_add) = grep { $_->{name} eq 'CODE1' && $_->{at} > $rail_markup_to } @$controls;
-    ok( defined $code_add, 'first run: CODE1 is presented as addable in the centre' );
+    # In the Proposal 1 design the centre presents a missing
+    # block as a placeholder block standing in place, carrying
+    # its addable text - not as a control. (Re-pinned to the
+    # design's form under issue 350, 13 Dec 2026.)
+    my %addable_text = (
+        HTML  => 'Add an HTML block here',
+        CODE1 => 'Add code blocks only if',
+    );
+    for my $name (qw(HTML CODE1)) {
+        my $found;
+        while ( $body =~ /<section class="editor-block editor-block-missing" data-section="\Q$name\E">(.*?)<\/section>/gs ) {
+            my ( $inner, $at ) = ( $1, $-[0] );
+            $inner =~ s/<[^>]+>/ /g;
+            $found = 1 if $at > $rail_markup_to && $inner =~ /\Q$addable_text{$name}\E/;
+        }
+        ok( $found, "first run: $name is presented as addable in the centre" );
+    }
     my @rail_only = grep { $_->{name} =~ /\A(ICON|BOOKMARK|NOTE)\z/ } @$controls;
     is_deeply( \@rail_only, [], 'first run: ICON, BOOKMARK and NOTE have no add control - rail only' );
 }
@@ -397,8 +410,14 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
         $from = 0 if $from < 0;
         $window = substr( $text, $from, $tab->[-1][2] - $from + 240 );
     }
-    ok( $window =~ /first line/ && $window =~ /directive|label/i,
-        'guidance: the panel states blocks are labelled from the first line' );
+    # The design states the labelling point in the note strip,
+    # under "What it keeps" - not in the panel. (Re-pinned to
+    # the design's region under issue 350, 13 Dec 2026.)
+    my ($note) = $body =~ /<section class="editor-note">(.*?)<\/section>/s;
+    $note = defined $note ? $note : '';
+    $note =~ s/<[^>]+>/ /g;
+    ok( $note =~ /blocks labelled from the first line directive/i,
+        'guidance: the note strip states blocks are labelled from the first line directive' );
     ok( $window =~ /never[^.]{0,80}HEAD|HEAD[^.]{0,80}never/is,
         'guidance: the panel states Tab never creates a HEAD block' );
 }
@@ -468,6 +487,16 @@ for my $name (qw(ICON HEAD)) {
     my $controls_b = _add_controls($body_b);
     my @gone = grep { $_->{name} =~ /\A(HTML|CODE1)\z/ } @$controls_b;
     is_deeply( \@gone, [], 'existing page: sections the page has are no longer offered as addable' );
+    # The centre's addable form is a placeholder section, which
+    # the control finder cannot see - so judge the rendered
+    # sections directly: a section the page has must not stand
+    # rendered as a missing block. (Re-pointed under the PR 364
+    # review, 13 Dec 2026.)
+    my @rendered_missing =
+      grep { $body_b =~ /<section class="editor-block editor-block-missing" data-section="$_">/ }
+      qw(HTML CODE1);
+    is_deeply( \@rendered_missing, [],
+        'existing page: sections the page has are not rendered as missing blocks' );
     my ($head_add) = grep { $_->{name} eq 'HEAD' } @$controls_b;
     ok( defined $head_add, 'existing page: HEAD is still addable from the rail' );
 }

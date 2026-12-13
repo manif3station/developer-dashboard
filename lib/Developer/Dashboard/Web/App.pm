@@ -1987,7 +1987,6 @@ sub _edit_html {
     main { max-width: 1440px; margin: 0 auto; background: transparent; border: 0; padding: 0; }
     .editor-stack {
       position: relative;
-      min-height: 520px;
       border: 1px solid #2a2f36;
       background: #1f2328;
       overflow: hidden;
@@ -1996,7 +1995,7 @@ sub _edit_html {
     .instruction-block-editor {
       display: block;
       width: 100%;
-      min-height: 520px;
+      min-height: 48px;
       box-sizing: border-box;
       margin: 0;
       padding: 12px;
@@ -2031,7 +2030,7 @@ sub _edit_html {
     .instruction-block-editor {
       position: relative;
       z-index: 1;
-      min-height: 220px;
+      min-height: 48px;
       color: transparent;
       border: 0;
       resize: vertical;
@@ -2065,18 +2064,85 @@ sub _edit_html {
       margin: 12px;
     }
     .editor-block-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
       color: #1c2733;
       background: #edf2f7;
       border-bottom: 1px solid #d5dde5;
       padding: 10px 14px;
+      font-size: 13px;
+    }
+    .editor-block-name {
       font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
-    .editor-hint {
-      color: #727b84;
-      font-size: 12px;
-      margin-bottom: 12px;
+    .editor-block-state {
+      color: #5a6d82;
+      font-size: 13px;
+    }
+    .editor-block-missing {
+      border: 1px dashed #2273c2;
+      background: #f4f9ff;
+    }
+    .editor-block-missing .editor-block-label {
+      background: #e3eefb;
+    }
+    .editor-block-placeholder {
+      margin: 0;
+      padding: 12px 14px;
+      font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
+      color: #66788d;
+    }
+    .editor-note {
+      background: #fffbe8;
+      border-top: 3px solid #c9a227;
+      padding: 16px 20px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #435468;
+    }
+    .editor-note h2 {
+      font-size: 15px;
+      margin: 0 0 6px;
+      color: #1c2733;
+    }
+    .editor-note p {
+      margin: 0 0 6px;
+    }
+    .editor-topbar-logout {
+      color: #b9c7d6;
+      font-size: 13px;
+      margin-left: 14px;
+      text-decoration: none;
+    }
+    .editor-title-input {
+      width: 100%;
+      border: 0;
+      padding: 12px 14px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 15px;
+      color: #1c2733;
+      background: transparent;
+      box-sizing: border-box;
+      display: block;
+    }
+    .editor-title-area {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 12px;
+      border: 0;
+      background: transparent;
+      color: #e6edf3;
+      font-family: Menlo, Consolas, "Courier New", monospace;
+      font-size: 14px;
+      line-height: 21px;
+      white-space: pre;
+      resize: vertical;
+      outline: none;
     }
     .tok-directive { color: #ffd866; font-weight: normal; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
     .tok-separator { color: #5c6370; }
@@ -2115,6 +2181,17 @@ sub _edit_html {
     }
     .editor-topbar strong { font-size: 17px; }
     .editor-topbar span { font-size: 13px; color: #b9c7d6; margin-left: 8px; }
+    .editor-topbar-actions button {
+      background: #2273c2;
+      color: #fff;
+      border: 0;
+      padding: 8px 14px;
+      margin-left: 8px;
+      border-radius: 4px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
     .editor-workspace {
       order: 1;
       display: grid;
@@ -2182,16 +2259,16 @@ sub _edit_html {
     .editor-rail-entry.active .editor-rail-purpose {
       color: #dbeafe;
     }
-    .editor-rail-add,
-    .editor-add-button {
-      margin-top: 6px;
-      border: 0;
-      background: #2273c2;
-      color: #fff;
-      padding: 6px 12px;
-      border-radius: 4px;
+    .editor-rail-intro {
       font-size: 12px;
-      cursor: pointer;
+      line-height: 1.5;
+      color: #a9bccd;
+      margin: 0 8px 12px;
+    }
+    .editor-rail-link {
+      display: block;
+      color: #d7e1ec;
+      text-decoration: none;
     }
     .editor-intro {
       background: #fff;
@@ -2243,24 +2320,12 @@ sub _edit_html {
       padding: 10px 12px;
       margin-bottom: 12px;
     }
-    .editor-addables {
-      display: grid;
-      gap: 12px;
-      margin-top: 16px;
+    .editor-guide ol {
+      padding-left: 18px;
+      margin: 6px 0 10px;
     }
-    .editor-addable {
-      border: 1px dashed #2273c2;
-      background: #f4f9ff;
-      padding: 12px 14px;
-    }
-    .editor-addable-name {
-      font: 600 13px Consolas, Menlo, "Courier New", monospace;
-    }
-    .editor-addable p {
-      margin: 6px 0 0;
-      font-size: 13px;
-      line-height: 1.5;
-      color: #435468;
+    .editor-guide li {
+      margin: 0;
     }
     @media (max-width: 900px) {
       .editor-rail { display: none; }
@@ -2277,14 +2342,12 @@ sub _edit_html {
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
     __INTRO_HTML__
-    <div class="editor-hint">Each bookmark section is edited as its own block. Press Tab inside a block to start the next section.</div>
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
-    <div class="editor-blocks" id="instruction-blocks"></div>
-    __ADDABLES_HTML__
+    <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
   </form>
   __GUIDE_HTML__
   </div>
-  __TOP_CHROME__
+  <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
@@ -2490,9 +2553,49 @@ function ddSplitInstruction(text) {
   }
   return sections;
 }
+function ddBlockBody(text) {
+  const lines = String(text || '').split('\n');
+  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)\s*:\s*/, '');
+  return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
+}
+function ddBlockStateText(text) {
+  return ddBlockBody(text) === '' ? 'Present - empty' : 'Present - first line labels the block';
+}
+function ddBlockText(block) {
+  const input = block.querySelector('.editor-title-input');
+  if (input) return 'TITLE: ' + input.value;
+  const area = block.querySelector('.editor-title-area');
+  if (area) return area.value;
+  const editor = block.querySelector('.instruction-block-editor');
+  return editor ? editor.value : '';
+}
+function ddSetBlockHead(block, text, index) {
+  const name = block.querySelector('.editor-block-name');
+  const state = block.querySelector('.editor-block-state');
+  if (name) name.textContent = ddBlockLabel(text, index);
+  if (state) state.textContent = ddBlockStateText(text);
+}
+function ddRemovePlaceholder(name) {
+  const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
+  if (holder) holder.remove();
+}
+function ddInsertBlockInOrder(newBlock, name) {
+  const rank = ddSectionRank(name);
+  const children = Array.prototype.slice.call(ddBlocks.children);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    let childName = child.getAttribute('data-section') || '';
+    if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
+    if (ddSectionRank(childName) > rank) {
+      ddBlocks.insertBefore(newBlock, child);
+      return;
+    }
+  }
+  ddBlocks.appendChild(newBlock);
+}
 function ddComposeInstruction() {
-  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.instruction-block-editor'))
-    .map(function(node) { return ddTrimSectionText(node.value); })
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
+    .map(function(block) { return ddTrimSectionText(ddBlockText(block)); })
     .filter(function(text) { return text !== ''; });
   const source = blocks.length ? blocks.join('\n' + ddLegacySep + '\n') + '\n' : '';
   ddSource.value = source;
@@ -2567,11 +2670,13 @@ function ddApplyDirectiveAssist(editor) {
   return true;
 }
 function ddSyncEditorOverlay(editor, highlight) {
+  if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
+  if (!editor) return;
   editor.style.height = 'auto';
   editor.style.height = Math.max(editor.scrollHeight, 48) + 'px';
 }
@@ -2598,8 +2703,57 @@ function ddCreateEditorBlock(text, index) {
   const label = document.createElement('div');
   label.className = 'editor-block-label';
   label.id = labelId;
-  label.textContent = ddBlockLabel(text, index);
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'editor-block-name';
+  const stateSpan = document.createElement('span');
+  stateSpan.className = 'editor-block-state';
+  label.appendChild(nameSpan);
+  label.appendChild(stateSpan);
   wrapper.appendChild(label);
+
+  const directive = ddDirectiveName(String(text || '').split('\n')[0] || '');
+  if (directive === 'TITLE') {
+    const titleBody = ddBlockBody(text);
+    if (titleBody.indexOf('\n') === -1) {
+      const input = document.createElement('input');
+      input.className = 'editor-title-input';
+      input.setAttribute('aria-labelledby', labelId);
+      input.value = titleBody;
+      wrapper.appendChild(input);
+      input.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, ddBlockText(wrapper), index);
+        ddComposeInstruction();
+      });
+      input.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    } else {
+      const stack = document.createElement('div');
+      stack.className = 'editor-stack';
+      wrapper.appendChild(stack);
+      const area = document.createElement('textarea');
+      area.className = 'editor-title-area';
+      area.setAttribute('aria-labelledby', labelId);
+      area.wrap = 'off';
+      area.spellcheck = false;
+      area.rows = String(text).split('\n').length;
+      area.value = text;
+      stack.appendChild(area);
+      area.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, area.value, index);
+        ddComposeInstruction();
+      });
+      area.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    }
+    ddSetBlockHead(wrapper, text, index);
+    return wrapper;
+  }
 
   const stack = document.createElement('div');
   stack.className = 'editor-stack';
@@ -2626,7 +2780,7 @@ function ddCreateEditorBlock(text, index) {
   stack.appendChild(editor);
 
   function sync() {
-    label.textContent = ddBlockLabel(editor.value, index);
+    ddSetBlockHead(wrapper, editor.value, index);
     ddComposeInstruction();
     ddRenderEditor(editor, highlight);
   }
@@ -2648,27 +2802,29 @@ function ddCreateEditorBlock(text, index) {
   return wrapper;
 }
 function ddNextBlockSeed(afterNode) {
-  const editors = Array.prototype.slice.call(ddBlocks.querySelectorAll('.instruction-block-editor'));
-  const currentEditor = afterNode ? afterNode.querySelector('.instruction-block-editor') : null;
-  const fullText = editors.map(function(node) { return node.value; }).join('\n' + ddLegacySep + '\n');
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
+  const texts = blocks.map(function(block) { return ddBlockText(block).split('\n')[0]; });
+  const fullText = texts.join('\n' + ddLegacySep + '\n');
   let textBefore = '';
-  if (currentEditor) {
-    const index = editors.indexOf(currentEditor);
-    textBefore = editors.slice(0, index + 1).map(function(node) { return node.value; }).join('\n' + ddLegacySep + '\n');
+  if (afterNode) {
+    const index = blocks.indexOf(afterNode);
+    if (index >= 0) textBefore = texts.slice(0, index + 1).join('\n' + ddLegacySep + '\n');
   }
   return ddNextDirectiveForContext(textBefore, fullText);
 }
 function ddRefreshBlockLabels() {
-  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block, index) {
-    const editor = block.querySelector('.instruction-block-editor');
-    const label = block.querySelector('.editor-block-label');
-    label.textContent = ddBlockLabel(editor.value, index);
+  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)')).forEach(function(block, index) {
+    ddSetBlockHead(block, ddBlockText(block), index);
   });
 }
 function ddInsertBlockAfter(currentBlock) {
   const seed = ddNextBlockSeed(currentBlock);
   const newBlock = ddCreateEditorBlock(seed, ddBlocks.querySelectorAll('.editor-block').length);
-  if (currentBlock && currentBlock.nextSibling) {
+  const seeded = ddDirectiveName(String(seed || '').split('\n')[0] || '');
+  if (seeded) {
+    ddInsertBlockInOrder(newBlock, seeded);
+    ddRemovePlaceholder(seeded);
+  } else if (currentBlock && currentBlock.nextSibling) {
     ddBlocks.insertBefore(newBlock, currentBlock.nextSibling);
   } else {
     ddBlocks.appendChild(newBlock);
@@ -2685,29 +2841,20 @@ function ddSectionRank(name) {
   return 50;
 }
 function ddAddSection(name) {
-  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block'));
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
   const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
-  let inserted = false;
-  for (let index = 0; index < blocks.length; index += 1) {
-    const editor = blocks[index].querySelector('.instruction-block-editor');
-    const existing = ddDirectiveName((String(editor.value).split('\n')[0] || ''));
-    if (existing && ddSectionRank(existing) > ddSectionRank(name)) {
-      ddBlocks.insertBefore(newBlock, blocks[index]);
-      inserted = true;
-      break;
-    }
-  }
-  if (!inserted) ddBlocks.appendChild(newBlock);
+  ddInsertBlockInOrder(newBlock, name);
+  ddRemovePlaceholder(name);
   ddRefreshBlockLabels();
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
 }
 function ddLoadBlocks(text) {
-  ddBlocks.innerHTML = '';
+  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)')).forEach(function(block) { block.remove(); });
   const sections = ddSplitInstruction(text);
   if (!sections.length) sections.push('TITLE: Untitled');
   sections.forEach(function(section, index) {
-    ddBlocks.appendChild(ddCreateEditorBlock(section, index));
+    ddInsertBlockInOrder(ddCreateEditorBlock(section, index), ddBlockLabel(section, index));
   });
   ddRefreshBlockLabels();
   ddComposeInstruction();
@@ -2730,6 +2877,22 @@ if (ddPlayButton) {
     ddForm.submit();
   });
 }
+const ddPreviewButton = document.getElementById('editor-preview-button');
+const ddSaveButton = document.getElementById('editor-save-button');
+if (ddPreviewButton) {
+  ddPreviewButton.addEventListener('click', function() {
+    ddMode.value = 'render';
+    ddComposeInstruction();
+    ddForm.submit();
+  });
+}
+if (ddSaveButton) {
+  ddSaveButton.addEventListener('click', function() {
+    ddMode.value = 'edit';
+    ddComposeInstruction();
+    ddForm.submit();
+  });
+}
 window.addEventListener('resize', function() {
   Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block) {
     const editor = block.querySelector('.instruction-block-editor');
@@ -2746,10 +2909,10 @@ ddLoadBlocks(ddSource.value);
 HTML
 
     $html =~ s/__TITLE__/$title/g;
-    $html =~ s/__TOP_CHROME__/$self->_top_chrome_html( $page, \%$urls )/ge;
-    my ( $section_states, $first_section ) = _editor_section_states($raw_source);
-    $html =~ s/__BAR_HTML__/_editor_topbar_html($title)/ge;
-    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section)/ge;
+    my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
+    my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
+    $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
+    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
     $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
     $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
     $html =~ s/__ADDABLES_HTML__/_editor_addables_html($section_states)/ge;
@@ -2759,33 +2922,39 @@ HTML
     return $html;
 }
 
-# The Editor Workspace section model (issue 303): the sections in
-# emit order, each with the one-line purpose the section rail shows.
+# The Editor Workspace section model (issue 303, brought in line
+# with the chosen Proposal 1 mock by issue 350): the sections in
+# emit order. The rail shows each section with its state word as
+# the tag (the 303 ruling, restored on 350 by Ryan's ruling of
+# 13 Dec 2026) and a state line, never a purpose line.
 my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
-my %EDITOR_SECTION_PURPOSE = (
-    TITLE    => 'The page title, shown in the browser tab and at the top of the page.',
-    ICON     => 'A small image that stands for the page in lists and menus.',
-    HEAD     => 'Browser and search settings for the page. Tab never seeds it, so it is added from this rail.',
-    BOOKMARK => 'A saved link the page offers to its readers.',
-    NOTE     => 'A short note that travels with the page.',
-    STASH    => 'Data the page keeps for its own features.',
-    HTML     => 'The visible content that visitors read on the page.',
-    CODE1    => 'The first of the code blocks the page runs, in running order.',
-);
+
+# The centre placeholder text for a missing addable section, in
+# the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add it here to set the browser and search settings for the page.',
-    HTML  => 'Add it here to write the content visitors will see.',
-    CODE1 => 'Add it here when the page needs code of its own.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.',
+    HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
+    CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
+);
+
+# The block-head state span for a missing addable section, in the
+# mock's words (issue 350).
+my %EDITOR_ADDABLE_STATE = (
+    HEAD  => 'Missing - never seeded by Tab, add it from the list',
+    HTML  => 'Missing - needed for a first page',
+    CODE1 => 'Missing - optional, then CODE2 upward',
 );
 
 # _editor_section_states($raw_source)
 # Reads a page's true section states from its raw instruction
 # source: each section is present, present and empty, or missing.
 # Input: raw instruction source string.
-# Output: the states hash reference and the first block's name.
+# Output: the states hash reference, the first block's name, and
+# the bodies hash reference (each present section's body text).
 sub _editor_section_states {
     my ($raw_source) = @_;
     my %state;
+    my %body;
     my $first;
     my $source = defined $raw_source ? $raw_source : '';
     for my $chunk ( split /^:[-]+:\s*$/m, $source ) {
@@ -2802,19 +2971,61 @@ sub _editor_section_states {
         $body = $body . ( defined $rest ? "\n$rest" : '' );
         $body =~ s/\s+\z//;
         $state{$name} = $body eq '' ? 'present and empty' : 'present';
+        $body{$name} = $body;
     }
-    return ( \%state, $first );
+    return ( \%state, $first, \%body );
 }
 
-# _editor_rail_html($states, $first)
-# Renders the Editor Workspace section rail: the sections in emit
-# order, each with its purpose and its state in a chip, the first
-# block's entry highlighted as the current one, HEAD addable from
-# the rail while it is missing.
-# Input: section states hash reference and the first block's name.
+# _editor_rail_tag($name, $state)
+# The rail tag for one section: the state word itself, per the
+# issue 303 ruling and Ada's corrected specification (present,
+# present and empty, missing). Ryan's ruling on issue 350,
+# 13 Dec 2026, restored the state words over the mock's tag
+# vocabulary.
+# Input: section name and its state.
+# Output: tag string.
+sub _editor_rail_tag {
+    my ( $name, $state ) = @_;
+    return $state;
+}
+
+# _editor_rail_state_line($name, $state, $body)
+# The rail description for one section as a state line in the
+# mock's words: where the section stands, never what it is for.
+# Input: section name, its state, and its body text when present.
+# Output: state line string.
+sub _editor_rail_state_line {
+    my ( $name, $state, $body ) = @_;
+    if ( $state eq 'present and empty' ) {
+        return 'Already on this page, empty';
+    }
+    if ( $state eq 'present' ) {
+        if ( $name eq 'TITLE' ) {
+            my ($first_line) = split /\n/, ( defined $body ? $body : '' );
+            return 'Already on this page: ' . _escape_html( defined $first_line ? $first_line : '' );
+        }
+        return 'Already on this page';
+    }
+    return 'Browser and search settings - add it here, Tab never creates it'
+      if $name eq 'HEAD';
+    return 'Not on this page yet - the visible page content'
+      if $name eq 'HTML';
+    return 'First code block, then CODE2, CODE3, CODE4 upward'
+      if $name eq 'CODE1';
+    return 'Not on this page yet';
+}
+
+# _editor_rail_html($states, $first, $bodies)
+# Renders the Editor Workspace section rail as the mock stands:
+# the heading and intro paragraph, then the sections in emit
+# order, each with its tag and its state line, the first block's
+# entry highlighted as the current one. A missing HEAD's entry is
+# itself the link that adds HEAD; there is no separate button.
+# Input: section states hash reference, the first block's name,
+# and the bodies hash reference.
 # Output: HTML string.
 sub _editor_rail_html {
-    my ( $states, $first ) = @_;
+    my ( $states, $first, $bodies ) = @_;
     my @names = @EDITOR_SECTION_ORDER;
     my $highest = 0;
     for my $name ( keys %$states ) {
@@ -2825,49 +3036,88 @@ sub _editor_rail_html {
     }
     my @entries;
     for my $name (@names) {
-        my $state   = $states->{$name} || 'missing';
-        my $purpose = $EDITOR_SECTION_PURPOSE{$name};
-        if ( !defined $purpose && $name =~ /\ACODE\d+\z/ ) {
-            $purpose = 'A further code block the page runs, in running order.';
-        }
+        my $state = $states->{$name} || 'missing';
         my $entry_class = 'editor-rail-entry';
         $entry_class .= ' active'
           if defined $first && $name eq $first;
         my $chip_class = 'editor-rail-state';
         $chip_class .= ' editor-rail-state-alert'
           if $name eq 'HEAD' && $state eq 'missing';
-        my $entry =
-            '<li class="' . $entry_class . '"><span class="editor-rail-name">'
+        my $inner =
+            '<span class="editor-rail-name">'
           . $name
           . '</span> <span class="' . $chip_class . '">'
-          . $state
+          . _editor_rail_tag( $name, $state )
           . '</span><span class="editor-rail-purpose">'
-          . $purpose . '</span>';
+          . _editor_rail_state_line( $name, $state, $bodies->{$name} )
+          . '</span>';
         if ( $name eq 'HEAD' && $state eq 'missing' ) {
-            $entry .=
-              '<button type="button" class="editor-rail-add" onclick="ddAddSection(\'HEAD\')">Add HEAD</button>';
+            $inner =
+                '<a href="#" class="editor-rail-link" onclick="ddAddSection(\'HEAD\'); return false;">'
+              . $inner . '</a>';
         }
-        $entry .= '</li>';
-        push @entries, $entry;
+        push @entries,
+          '<li class="' . $entry_class . '">' . $inner . '</li>';
     }
     return
-        '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections</h2><ul>'
+        '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2>'
+      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p><ul>'
       . join( '', @entries )
       . '</ul></nav>';
 }
 
-# _editor_topbar_html($title)
+# _editor_user_html($page)
+# The user name and icon span for the editor topbar, in the same
+# shape the top chrome carries: the helper session's username on
+# a helper request, otherwise the serving OS user. The username
+# is function, not furniture (Ryan's ruling on issue 350,
+# 13 Dec 2026, with t/03's pins standing untouched); the address
+# and date line that stood beside it in the chrome stays removed.
+# Input: page document object.
+# Output: HTML string.
+sub _editor_user_html {
+    my ($page) = @_;
+    my $ctx = $page->{meta}{request_context} || {};
+    my $user = (
+        ( $ctx->{tier} || '' ) eq 'helper' && ( $ctx->{username} || '' ) ne ''
+    ) ? $ctx->{username} : ( $ENV{USER} || eval { getpwuid($<) } || 'user' );
+    return sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span>},
+      _escape_html($user);
+}
+
+# _editor_topbar_html($title, $play_url, $show_logout, $user_html)
 # Renders the editor page's header bar in the design's dark
-# ground, carrying the product name and the page's title.
-# Input: page title, already escaped for HTML text.
+# ground, carrying the product name and the page's title, with
+# the mock's Preview and Save page actions at the right. Preview
+# submits the form in render mode; Save page submits it in edit
+# mode; the page script wires both buttons. The Play control and
+# the logout link are function, not furniture (Ryan's ruling on
+# issue 350, 13 Dec 2026): Play stands in the bar whenever the
+# page has a render URL, in the chrome button's standing shape,
+# and the logout link stands when the request tier is helper.
+# Input: page title, already escaped for HTML text; the page's
+# render URL (may be empty); whether to show the logout link;
+# the user name span HTML.
 # Output: HTML string.
 sub _editor_topbar_html {
-    my ($title) = @_;
-    my $label = $title eq 'Developer Dashboard' ? 'Page editor' : $title;
+    my ( $title, $play_url, $show_logout, $user_html ) = @_;
+    my $label = $title eq 'Developer Dashboard' ? 'New page' : $title;
+    my $play = '';
+    if ( defined $play_url && $play_url ne '' ) {
+        $play =
+            '<button type="button" class="chrome-button" id="play-button" data-play-url="'
+          . _escape_html_attr($play_url) . '">Play</button>';
+    }
+    my $logout = $show_logout ? '<a href="/logout" id="logout-url" class="editor-topbar-logout">Logout</a>' : '';
     return
         '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
       . $label
-      . '</span></div></header>';
+      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button>'
+      . $play
+      . '<button type="button" id="editor-save-button">Save page</button>'
+      . ( defined $user_html ? $user_html : '' )
+      . $logout
+      . '</div></header>';
 }
 
 # _editor_intro_html($states)
@@ -2887,7 +3137,7 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so they can be added in order.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p>';
     }
     else {
         $text =
@@ -2898,9 +3148,12 @@ sub _editor_intro_html {
 }
 
 # _editor_guide_html($states)
-# Renders the Editor Workspace guidance panel: the starting
-# point summary, how block editing works, the full Tab seeding
-# sequence, and the HEAD callout.
+# Renders the Editor Workspace guidance panel as the mock
+# stands: the Getting started heading, the starting point box in
+# the mock's words, the HEAD alert before How Tab works, the Tab
+# sequence as an ordered list, the closing paragraph, and the
+# Self-contained section. The HEAD alert stands only while HEAD
+# is missing.
 # Input: section states hash reference.
 # Output: HTML string.
 sub _editor_guide_html {
@@ -2913,23 +3166,50 @@ sub _editor_guide_html {
     for my $n ( 2 .. $highest ) {
         push @listed, "CODE$n" if $states->{"CODE$n"};
     }
-    my $carried = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
-    my $total   = scalar @listed;
+    my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
+    my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
+    my $count   = scalar @present;
+    my $list    = '';
+    if ( @present == 1 ) {
+        $list = $present[0];
+    }
+    elsif ( @present == 2 ) {
+        $list = $present[0] . ' and ' . $present[1];
+    }
+    elsif ( @present > 2 ) {
+        $list = join( ', ', @present[ 0 .. $#present - 1 ] ) . ' and ' . $present[-1];
+    }
+    my $starting =
+        '<strong>Your starting point:</strong> '
+      . $count
+      . ( $count == 1 ? ' block present' : ' blocks present' )
+      . ( $count ? " ($list)" : '' )
+      . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
+    my $alert = '';
+    if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
+        $alert =
+            '<p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it.</p>';
+    }
     return
-        '<aside class="editor-guide"><h2>How block editing works</h2>'
-      . '<p class="editor-guide-check"><strong>Your starting point:</strong> this page carries '
-      . $carried . ' of the ' . $total
-      . ' sections; the rail on the left shows the state of each one.</p>'
-      . '<p>Every block is labelled from the first line: the first line carries the section directive, and the lines below it are the content.</p>'
+        '<aside class="editor-guide"><h2>Getting started</h2>'
+      . '<p class="editor-guide-check">' . $starting . '</p>'
+      . $alert
       . '<h3>How Tab works</h3>'
-      . '<p>Pressing Tab inside a block seeds the next block in this sequence: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.</p>'
-      . '<p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block, and without the rail nothing would mention it. Here HEAD is named in the section list, so it can be discovered and added.</p>'
+      . '<p>Tab seeds the next block in this sequence:</p>'
+      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
+      . '<p>That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder.</p>'
+      . '<h3>Self-contained</h3>'
+      . '<p>All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on.</p>'
       . '</aside>';
 }
 
 # _editor_addables_html($states)
 # Renders the centre placeholders for the missing addable
-# sections (HEAD, HTML, CODE1), each carrying its add action.
+# sections (HEAD, HTML, CODE1) in the mock's shape: a block with
+# a head carrying the section name and its missing state span,
+# and the mock's placeholder text. The page script stands them
+# in emit order among the present blocks inside the blocks
+# container, and removes one when its section is added.
 # Input: section states hash reference.
 # Output: HTML string, empty when nothing is addable.
 sub _editor_addables_html {
@@ -2938,15 +3218,17 @@ sub _editor_addables_html {
     for my $name (qw(HEAD HTML CODE1)) {
         next if ( $states->{$name} || 'missing' ) ne 'missing';
         push @blocks,
-            '<div class="editor-addable"><div class="editor-addable-name">'
+            '<section class="editor-block editor-block-missing" data-section="'
           . $name
-          . '</div><p>This section is not on the page yet. '
+          . '"><div class="editor-block-label"><span class="editor-block-name">'
+          . $name
+          . '</span><span class="editor-block-state">'
+          . $EDITOR_ADDABLE_STATE{$name}
+          . '</span></div><p class="editor-block-placeholder">'
           . $EDITOR_ADDABLE_PROSE{$name}
-          . '</p><button type="button" class="editor-add-button" onclick="ddAddSection(\''
-          . $name . '\')">Add ' . $name . '</button></div>';
+          . '</p></section>';
     }
-    return '' if !@blocks;
-    return '<div class="editor-addables">' . join( '', @blocks ) . '</div>';
+    return join( '', @blocks );
 }
 
 # _json_for_inline_script($text)
