@@ -112,6 +112,7 @@ PERL
 _write_cmd( 'sleeper6', $SLEEPER );
 _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
+_write_cmd( 'sleeper9', $SLEEPER );
 _write_cmd( 'guard',    $SLEEPER );
 
 # The unreadable-output staging (the t/1097 shape): print, let
@@ -180,7 +181,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 17 if !$NODE || !$started;
+    skip 'node is not available', 18 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -330,6 +331,19 @@ SKIP: {
         is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
         is( ( $cell->{rejected} || {} )->{output}, '',
             'the rejection carries the output collected before it: none arrived' );
+    };
+
+    subtest 'connection: the socket closing mid-call rejects as connection and cleans up' => sub {
+        my $cell = $obs->{runcmd_socket_close} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
+        my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
+        ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
+            'the rejection carries the output collected before the close' );
+        ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
+              && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
+            'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
     };
 
     subtest 'no timeout of the helper own when timeoutMs is absent' => sub {

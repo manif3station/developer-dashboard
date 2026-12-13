@@ -575,6 +575,38 @@ async function runcmdMain() {
     lib.close();
   }
 
+  // Connection, the settled wording exactly: the socket
+  // closes while the call is pending. The library itself will
+  // reconnect, but the call rejects as connection, and the
+  // helper's cleanup stands - judged, once the abandoned run
+  // has ended, by the fresh start epoch an ordinary
+  // subscription observes, as the other rejection cells judge
+  // it. The socket kill is the driver's own phase 1 pattern.
+  {
+    const lib = freshLib();
+    const built = 'ws:cmd:close1:runfix.sleeper9';
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.sleeper9', { identity: 'close1' })
+    );
+    await sleep(1000);
+    if (currentSocket) currentSocket.close();
+    const settled = await rcAwait(rec, done, 8000);
+    const remaining = 8500 - (Date.now() - t0);
+    if (remaining > 0) await sleep(remaining);
+    const follow = await rcFollowUp(lib, built, 8000);
+    obs({
+      check: 'runcmd_socket_close',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      windowStartEpoch: Math.floor(t0 / 1000),
+      followEpoch: follow.firstStart,
+      followSawTerminal: follow.sawTerminal,
+    });
+    lib.close();
+  }
+
   // No timeout of the helper's own when timeoutMs is absent: a
   // command that runs for three seconds still resolves.
   {
