@@ -255,8 +255,12 @@ async function rcWaitFor(fn, timeoutMs) {
 // same identity in the ordinary streaming way and report the
 // first start-line epoch the fresh subscription observes: a
 // fresh producer carries a new epoch; a record the helper left
-// standing replays the old one.
-async function rcFollowUp(lib, identity, waitMs) {
+// standing replays the old one. With wantTerminal, the sampling
+// also waits for the run's terminal frame before returning:
+// the terminal follows the start line by the server's
+// exit-confirm window, so sampling it at first sight of the
+// start line reads it too early.
+async function rcFollowUp(lib, identity, waitMs, wantTerminal) {
   const frames = [];
   lib.subscribe(identity, recorder(frames));
   const firstStart = await rcWaitFor(() => {
@@ -266,7 +270,13 @@ async function rcFollowUp(lib, identity, waitMs) {
     }
     return null;
   }, waitMs);
-  const sawTerminal = frames.some((f) => f.raw.indexOf('finished -') >= 0);
+  let sawTerminal = frames.some((f) => f.raw.indexOf('finished -') >= 0);
+  if (wantTerminal && !sawTerminal) {
+    const found = await rcWaitFor(() => {
+      return frames.some((f) => f.raw.indexOf('finished -') >= 0) ? true : null;
+    }, 6000);
+    sawTerminal = !!found;
+  }
   lib.unsubscribe(identity);
   return { firstStart, sawTerminal, frameCount: frames.length };
 }
@@ -439,7 +449,7 @@ async function runcmdMain() {
     const { rec, done } = rcSettle(lib.runCommand('runfix.lines', { identity: 'cleanup1' }));
     const settled = await rcAwait(rec, done, 12000);
     const firstEpoch = rcStartEpoch(rcSegments(rec.resolved));
-    const follow = await rcFollowUp(lib, built, 8000);
+    const follow = await rcFollowUp(lib, built, 8000, true);
     obs({
       check: 'runcmd_cleanup_success',
       settled,

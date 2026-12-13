@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::PP ();
 use Test::More;
@@ -45,6 +46,13 @@ sub _find_node {
     }
     return undef;
 }
+
+# The producer spools live in the temp dir, and the unreadable
+# fixture unlinks its own spool by glob: the whole file runs
+# under a private temp dir, so the glob can only ever see this
+# file's own producers, never another run's.
+my $PRIVATE_TMP = tempdir( CLEANUP => 1 );
+$ENV{TMPDIR} = $PRIVATE_TMP;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
