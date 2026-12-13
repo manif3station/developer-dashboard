@@ -1,0 +1,116 @@
+# Issue 349 - design conformance specification - Ada
+
+Designer's half of the design conformance harness: the checkable properties of the agreed design, specified from the mock so Faye can build the harness against them.
+
+Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock, with one corrected exception: the rail tag texts, corrected under the issue 303 state-word ruling as noted in Region 1. The machine-readable form of the rail specification is spec-issue349-rail.json in this folder.
+
+This document now covers the whole page, in page order: top bar, left rail, centre column, and right guidance panel. The machine-readable form of the whole-page specification is spec-issue349-editor-workspace.json in this folder (the earlier rail-only file, spec-issue349-rail.json, is the same rail section on its own). Both forms are published on branch design/issue349-conformance-spec, under design/issue349/, so Faye reads them from origin.
+
+## Region 1: left rail
+
+Role: the section navigation rail. It lists every section of the page in emit order, marks each section's state, and is where a new user discovers HEAD.
+
+Identification for the harness: the leftmost region of the three-column layout, identified by its role (the section list), not by the mock's class name. Mock selector for reference: nav.rail, inside .layout.
+
+### Place in the layout
+
+- Parent layout is a grid with three columns: 240px, 1fr, 270px. The rail is column 1, the leftmost, and the first of the three regions in order.
+- The layout's minimum height is 640px.
+- Responsive rule in the mock: at a viewport of 900px wide or less, the layout becomes a single column (grid-template-columns: 1fr) and the regions stack.
+
+### Box properties
+
+- Background: #1f2f42
+- Text colour: #d7e1ec
+- Padding: 16px top and bottom, 12px left and right (16px 12px)
+- Box sizing: border-box
+
+### Elements it carries, in order
+
+1. One heading (h2): the text "Page sections - in page order", rendered uppercase by text-transform. Font size 12px, letter spacing 1px, colour #8fa6bd, margin 4px 8px 10px.
+2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
+3. Eight section entries, in emit order, listed in the table below. Nothing else is in the rail.
+
+### Entry properties (all entries)
+
+- Element: a link, displayed as a block.
+- Font: Consolas, monospace, 14px. Colour #d7e1ec, no underline.
+- Padding 8px 10px, border radius 4px, margin below 3px.
+- Each entry carries three parts: the section name; a state tag floated right; and a one-line description under the name.
+- Tag: font Arial, Helvetica, sans-serif, 11px, background #31465c, padding 2px 6px, border radius 3px.
+- Description: displayed as a block, font Arial, Helvetica, sans-serif, 12px, colour #a9bccd, margin above 2px.
+
+### The eight entries
+
+| Order | Name | Tag | Description |
+| --- | --- | --- | --- |
+| 1 | TITLE | present | Already on this page: Developer Dashboard |
+| 2 | ICON | missing | Not on this page yet |
+| 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
+| 4 | BOOKMARK | missing | Not on this page yet |
+| 5 | NOTE | missing | Not on this page yet |
+| 6 | STASH | present and empty | Already on this page, empty |
+| 7 | HTML | missing | Not on this page yet - the visible page content |
+| 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
+
+Correction, 13 December 2026 - the tag texts above are corrected, and this is the one place where the specification departs from the mock's literal text. As ruled on issue 303 and recorded in the header of t/1107-editor-workspace-restyle.t, a chip's word is the state word. The mock's rail tags mixed state with requirement - Optional, Needed, Hidden today - which was my specification transcribing the mock without carrying that standing ruling; it was not the design's intent, and the built page's state words are right. The corrected tags are the state words: present (TITLE), present and empty (STASH), and missing for the other six entries. Whether a section is optional or needed stays where the design already carries it, in each entry's description line. Every other value in this specification stands as read from the mock.
+
+### Two entries with different styling
+
+- TITLE is the active entry: background #2273c2, text colour #fff, and its description colour is #dbeafe instead of the standard #a9bccd.
+- HEAD is the hidden-section entry: its tag background is #c0392b and its tag text colour is #fff, instead of the standard tag background #31465c. This is the discoverability fix made visible - HEAD must stand out in the rail, because Tab never creates it.
+
+### What is exact
+
+Colours are exact hex values. Geometry (the 240px rail column, padding, font sizes, letter spacing, radii, margins) is exact pixel values. Entry count, order, names and tag texts are exact. Description texts are as written in the mock.
+
+## Region 2: top bar
+
+Role: the page header bar - product name, page state, and the save and preview actions. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
+
+- Display flex, space-between, centred vertically. Background #16212e, text colour #fff, padding 14px 20px.
+- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and two buttons on the right.
+- Buttons, in order: Preview, then Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2; Preview (the secondary button) background #31465c.
+
+## Region 3: centre column
+
+Role: the page blocks themselves. Mock selector: .main. It is column 2 of the layout grid, the flexible 1fr column between the 240px rail and the 270px panel.
+
+- Box: padding 20px, background #f7f9fb.
+- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order."
+- Then five blocks, in this order, and no others: TITLE (present), HEAD (missing), STASH (present), HTML (missing), CODE1 (missing).
+- Block style: background #fff, border 1px solid #d5dde5, margin below 12px. A missing block instead has a dashed border, 1px dashed #2273c2, background #f4f9ff, and its head background is #e3eefb.
+- Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
+- Block field: full width, no border, padding 12px 14px, Consolas, monospace, 13px, colour #66788d, transparent background, line height 1.55. Exception: the TITLE input is Arial, Helvetica, sans-serif, 15px, colour #1c2733.
+- The blocks in detail:
+  - TITLE, head state text "Present - first line labels the block". Field: an input with the value "Developer Dashboard".
+  - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
+  - STASH, head state text "Present - empty". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
+  - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
+  - CODE1, head state text "Missing - optional, then CODE2 upward". Field: placeholder text "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right."
+
+## Region 4: right guidance panel
+
+Role: guidance - the starting-point summary, the HEAD warning, the Tab sequence, and the self-contained note. Mock selector: .side (an aside element). It is column 3 of the layout grid, 270px wide.
+
+- Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
+- Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
+- Elements in order, nine in all:
+  1. h2: "Getting started".
+  2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
+  3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
+  4. h3: "How Tab works".
+  5. A paragraph: "Tab seeds the next block in this sequence:"
+  6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
+  7. A paragraph: "Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it."
+
+## Page-level properties
+
+- Body: no margin, font Arial, Helvetica, sans-serif, background #eef1f4, text colour #1c2733.
+- Region order on the page: top bar, then the three-column layout (left rail, centre column, right guidance panel).
+
+## Status
+
+Whole-page specification complete: all four regions, in both forms, checked against the mock (see the report to Ryan for the check). Published on branch design/issue349-conformance-spec under design/issue349/, for Faye to read from origin.
+
+Update, issue 368 (13 Dec 2026): updated to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock) and carried on branch test/issue368-proposal-commentary-removal under design/issue349/, where the harness reads it in-tree. The note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.
