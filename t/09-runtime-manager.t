@@ -4687,7 +4687,6 @@ SCRIPT
         \@signals,
         [
             [ 'TERM', $$ ],
-            [ 'TERM', $$ ],
             [ 'KILL', $$ ],
             [ 'KILL', $$ ],
             [ 'KILL', $$ ],
