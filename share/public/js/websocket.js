@@ -389,6 +389,10 @@
         // is the argument text, which the identity grammar
         // carries after the '?'.
         var cmdParts = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command);
+        if (!cmdParts) {
+          reject(outcomeError('invalid', 'D2WS.runCommand: a command string is required', ''));
+          return;
+        }
         var cmdArgs = cmdParts[2] ? cmdParts[2].replace(/^\s+|\s+$/g, '') : '';
         var identity = canonicalIdentity(
           'ws:cmd:' + name + ':' + cmdParts[1] + (cmdArgs ? '?' + cmdArgs : '')
