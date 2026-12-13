@@ -91,11 +91,11 @@ Role: the page blocks themselves. Mock selector: .main. It is column 2 of the la
 
 ## Region 4: right guidance panel
 
-Role: guidance - the starting-point summary, the HEAD warning, the Tab sequence, and the self-contained note. Mock selector: .side (an aside element). It is column 3 of the layout grid, 270px wide.
+Role: guidance - the starting-point summary, the HEAD warning, and the Tab sequence. Mock selector: .side (an aside element). It is column 3 of the layout grid, 270px wide.
 
 - Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
 - Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
-- Elements in order, nine in all:
+- Elements in order, seven in all:
   1. h2: "Getting started".
   2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
