@@ -1271,6 +1271,50 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     }
 }
 
+# The cross-generation singleton shape, ruled in as one
+# more cell on the delivery adjudication: the first serve
+# spawns the singleton, its worker is killed out of band,
+# the first serve stops with the record unnoticed, and a
+# second serve on the same home drives the same name. The
+# spawn record's discipline is judged across the generation
+# boundary. Staged at master the shape respawns, as do the
+# kill-after-boot and adopt-then-kill orderings tried
+# against it, so the cell stands as the guard for that
+# discipline; the census staging's one stall observation
+# did not reproduce under any of them.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'xgen1' );
+    if ($ready) {
+        _await_companion( $home, $wsport );
+        my ( undef, $set1 ) = _drive_ajax( $home, $port, 'single.pl',
+            'singleton=cs-xgen', 'single', 3 );
+        ok( @$set1 >= 3, 'cross-generation: the first serve singleton tree is staged' );
+        my ($root) = grep { $_->[2] eq 'single:A' } @$set1;
+        if ($root) {
+            kill 'KILL', $root->[0] if _alive( $root->[0], $root->[1] );
+            Time::HiRes::sleep(1);
+            _run_form( $home, 'xgen-stop', 'stop' );
+            my $dl = time() + 30;
+            while ( time() < $dl ) {
+                last if !_http_status($port);
+                Time::HiRes::sleep(0.5);
+            }
+            my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port, 4, 'xgen2' );
+            if ($ready2) {
+                _await_companion( $home, $wsport );
+                my ( undef, $set2 ) = _drive_ajax( $home, $port, 'single.pl',
+                    'singleton=cs-xgen', 'single', 3 );
+                ok( @$set2 >= 3,
+                    'cross-generation: a name whose recorded worker died under a previous serve respawns under the next' )
+                  or diag( 'new pids under the second serve: ' . scalar(@$set2) );
+                _kill_pairs($set2);
+            }
+            _stop_quietly($home) if _http_status($port);
+        }
+        _kill_pairs($set1);
+    }
+}
+
 done_testing();
 
 __END__
@@ -1285,7 +1329,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it.
 
 =head1 WHEN TO USE
 
