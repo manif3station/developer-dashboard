@@ -165,9 +165,12 @@ my $started = $server && eval { $server->start; 1 };
 
 sub _run_driver {
     my $url = sprintf 'ws://127.0.0.1:%d', $port;
+    my $slow_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
-      ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd' );
+      ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
+        $slow_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -509,6 +512,19 @@ SKIP: {
         ok( !$cell->{cRejected}, 'the later call does not reject' );
         ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
             'the later call receives its own run output and closing line' );
+    };
+
+    subtest 'refused replacement: the first call keeps its binding and receives its run' => sub {
+        my $cell = $obs->{runcmd_refused_replacement} || {};
+        ok( $cell->{sawStart}, 'the first run stood before the removal' );
+        ok( $cell->{removed}, 'the fixture executable was removed' );
+        ok( $cell->{bSettled}, 'the attempted replacement settles' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'refused', 'the attempted replacement rejects as refused' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the first call receives its own run output and closing line' );
     };
 }
 

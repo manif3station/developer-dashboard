@@ -964,6 +964,52 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // Adjudicated pin round 3: a refused replacement must
+  // leave the first call bound to its own run. The staging
+  // is the dispatcher's live resolution: a producer
+  // creation resolves its command file on the filesystem
+  // at that moment, with no cache, so removing the slow
+  // fixture executable after the first call's producer
+  // stands (its start line seen) makes the second call's
+  // creation resolve to nothing and refuse, while the
+  // server preserves the first run untouched. This
+  // scenario runs last: it removes the fixture the
+  // earlier scenarios used. The wrapper passes the
+  // fixture's path as the eighth argument.
+  {
+    const lib = freshLib();
+    const slowFixture = process.argv[7] || '';
+    const a = rcSettle(lib.runCommand('runfix.slow', { identity: 'refx' }));
+    let sawStart = false;
+    lib.subscribe('ws:cmd:refx:runfix.slow', (frame) => {
+      const raw = frame && typeof frame === 'object' ? frame.raw : '';
+      if (String(raw).indexOf('start ') >= 0) sawStart = true;
+    });
+    const startDeadline = Date.now() + 10000;
+    while (!sawStart && Date.now() < startDeadline) await sleep(100);
+    let removed = false;
+    if (sawStart && slowFixture) {
+      try { fs.unlinkSync(slowFixture); } catch (err) {}
+      removed = !fs.existsSync(slowFixture);
+    }
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'refx' })
+    );
+    const bSettled = await rcAwait(b.rec, b.done, 10000);
+    const aSettled = await rcAwait(a.rec, a.done, 15000);
+    obs({
+      check: 'runcmd_refused_replacement',
+      sawStart,
+      removed,
+      aSettled,
+      aRejected: a.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+      bSettled,
+      bRejected: b.rec.rejected,
+    });
+    lib.close();
+  }
 }
 
 (async () => {
