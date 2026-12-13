@@ -229,6 +229,7 @@ function rcSettle(promise) {
       rec.rejected = {
         kind: e && e.kind != null ? String(e.kind) : null,
         message: e && e.message ? String(e.message) : String(e),
+        output: e && e.output != null ? String(e.output) : null,
       };
     }
   );
@@ -381,6 +382,29 @@ async function runcmdMain() {
     lib.close();
   }
 
+  // The error closing line: where the command's output could
+  // not be read, the helper rejects with kind 'error' and the
+  // error carries the output collected before that line. The
+  // fixture command unlinks its own producer spool mid-run,
+  // after the server has observed content (the t/1097 staging).
+  // Cleanup is judged by the fresh start epoch afterwards.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.unreadable';
+    const { rec, done } = rcSettle(lib.runCommand('runfix.unreadable', { identity }));
+    const settled = await rcAwait(rec, done, 15000);
+    const follow = await rcFollowUp(lib, identity, 8000);
+    obs({
+      check: 'runcmd_error_variant',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      outputSegments: rec.rejected ? rcSegments(rec.rejected.output) : null,
+      followEpoch: follow.firstStart,
+    });
+    lib.close();
+  }
+
   // Cleanup after success: once the helper resolves on a
   // supplied identity, an ordinary subscription to that identity
   // starts a fresh run (a new start epoch), not a replay of the
@@ -398,6 +422,33 @@ async function runcmdMain() {
       firstEpoch,
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+    });
+    lib.close();
+  }
+
+  // A shared identity: the caller's own handler on the same
+  // identity is untouched by the helper's cleanup - it receives
+  // both runs whole, terminal frames included, while the
+  // helper resolves each time.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.lines';
+    const callerFrames = [];
+    lib.subscribe(identity, recorder(callerFrames));
+    const first = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    const settledFirst = await rcAwait(first.rec, first.done, 12000);
+    const second = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    const settledSecond = await rcAwait(second.rec, second.done, 12000);
+    await sleep(600);
+    obs({
+      check: 'runcmd_shared_identity',
+      settledFirst,
+      settledSecond,
+      firstSegments: rcSegments(first.rec.resolved),
+      secondSegments: rcSegments(second.rec.resolved),
+      callerStartLines: callerFrames.filter((f) => /^start \d+$/.test(f.raw)).length,
+      callerAlphaOnes: callerFrames.filter((f) => f.raw === 'alpha one').length,
+      callerTerminals: callerFrames.filter((f) => f.raw.indexOf('finished -') >= 0).length,
     });
     lib.close();
   }

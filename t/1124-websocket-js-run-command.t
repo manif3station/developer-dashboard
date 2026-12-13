@@ -17,7 +17,9 @@ use Local::WebSocketProbe;
 # identity, collects payload frames to the documented terminal
 # frame, and resolves with the complete output as one string,
 # the terminal frame excluded; it rejects with an Error whose
-# kind reads refused, connection, timeout or cancelled;
+# kind reads refused, connection, timeout, cancelled or error
+# (the error closing line, whose error carries the output
+# collected before it on its output field);
 # options.signal cancels, and an already-aborted signal rejects
 # before anything is subscribed; a supplied options.identity is
 # used verbatim after canonicalisation; timeoutMs absent means
@@ -102,6 +104,23 @@ _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
 _write_cmd( 'guard',    $SLEEPER );
 
+# The unreadable-output staging (the t/1097 shape): print, let
+# the server observe the content, then unlink the producer
+# spool - the newest .wslog in the temp dir, this run's own -
+# and exit, so the completion closes with the error line.
+_write_cmd( 'unreadable', <<'PERL' );
+use File::Spec ();
+print 'start ' . time() . "\n";
+print "alpha one\n";
+print "alpha two\n";
+select( undef, undef, undef, 1.5 );
+my @spools = sort { ( stat $a )[9] <=> ( stat $b )[9] }
+  glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
+unlink $spools[-1] if @spools;
+select( undef, undef, undef, 0.3 );
+print "never read\n";
+PERL
+
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 my $server = $LOADED
   ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 60 )
@@ -143,7 +162,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 13 if !$NODE || !$started;
+    skip 'node is not available', 15 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -201,6 +220,17 @@ SKIP: {
             'a later invocation resolves with its output' );
     };
 
+    subtest 'the error closing line rejects as error and keeps the collected output' => sub {
+        my $cell = $obs->{runcmd_error_variant} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'error', 'the rejection kind is error' );
+        ok( _segments_match( $cell->{outputSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the error carries the output collected before the closing line' );
+        ok( defined $cell->{followEpoch},
+            'an ordinary subscription afterwards observes a run' );
+    };
+
     subtest 'cleanup after success: the identity is free for a fresh run' => sub {
         my $cell = $obs->{runcmd_cleanup_success} || {};
         ok( $cell->{settled}, 'the promise settles' );
@@ -209,6 +239,18 @@ SKIP: {
               && $cell->{followEpoch} > $cell->{firstEpoch},
             'an ordinary subscription afterwards starts a fresh run' );
         ok( $cell->{followSawTerminal}, 'the fresh run delivers its terminal frame' );
+    };
+
+    subtest 'a shared identity: the callers own handler is untouched by the cleanup' => sub {
+        my $cell = $obs->{runcmd_shared_identity} || {};
+        ok( $cell->{settledFirst} && $cell->{settledSecond}, 'both invocations settle' );
+        ok( _segments_match( $cell->{firstSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the first invocation resolves with its output' );
+        ok( _segments_match( $cell->{secondSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the second invocation resolves with its output' );
+        is( $cell->{callerStartLines}, 2, 'the caller handler received both runs' );
+        is( $cell->{callerAlphaOnes}, 2, 'the caller handler received both runs output' );
+        is( $cell->{callerTerminals}, 2, 'the caller handler received both terminal frames' );
     };
 
     subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
