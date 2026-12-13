@@ -323,18 +323,19 @@ sub _start_web_background {
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
         my @listener_pids = $self->_listener_pids_for_port($port);
         if (@listener_pids && $self->_port_accepting_connections($port)) {
-            my $listener_pid = $listener_pids[0];
-            $listener_pid = $pid if !$listener_pid;
-            # The spawned helper becomes the Starman master in-process, but
-            # every worker also holds the listen socket, so the ss order may
-            # list a worker first. Recording a worker means stop_web only
-            # ever signals that worker directly: the master survives a stop
-            # whenever listener discovery misses it (for example when the
-            # persisted port is stale) and respawns a replacement worker.
-            # Prefer the spawned pid whenever it is one of the listeners:
-            # it is the master, and also our direct child, so it is the pid
-            # stop_web can terminate and reap.
-            $listener_pid = $pid if grep { $_ == $pid } @listener_pids;
+            # The recorded pid is the one stop_web signals first, so it
+            # must be the serve's master: every worker also holds the
+            # listen socket, and an enumeration may list a worker first.
+            # Recording a worker means stop_web only ever signals that
+            # worker directly: the master survives the stop whenever
+            # listener discovery misses it (for example when the
+            # persisted port is stale) and respawns a replacement
+            # worker. _preferred_listener_pid makes the choice
+            # deterministically - the spawned pid when it is itself a
+            # listener (it is the master, and also our direct child, so
+            # it is the pid stop_web can terminate and reap), otherwise
+            # the listener the other listeners were forked from.
+            my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
             my $state = {
                 host         => $host,
                 pid          => $listener_pid,
@@ -402,10 +403,9 @@ sub _start_web_windows_background {
         # accepts, and nothing when netstat sees the listener.
         my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
         if (@listener_pids) {
-            my $listener_pid = $listener_pids[0];
-            # See _start_web_background: prefer the spawned master pid over
-            # a worker that ss happens to list first.
-            $listener_pid = $pid if grep { $_ == $pid } @listener_pids;
+            # See _start_web_background: record the master pid, never a
+            # worker an enumeration happens to list first.
+            my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
             $running = {
                 host         => $host,
                 pid          => $listener_pid,
@@ -570,10 +570,14 @@ sub running_web {
     if ( ( $state->{status} || '' ) eq 'running' ) {
         my @listener_pids = $self->_listener_pids_from_state($state);
         if (@listener_pids) {
+            # The pid this synthesis hands back is the one a later stop
+            # signals first, so it takes the master among the listeners,
+            # never a worker an enumeration lists first (issue 343).
+            my $listener_pid = $self->_preferred_listener_pid( undef, @listener_pids );
             return {
                 %$state,
-                pid          => $listener_pids[0],
-                process_name => $self->_read_process_title( $listener_pids[0] ) || ( $state->{process_name} || '' ),
+                pid          => $listener_pid,
+                process_name => $self->_read_process_title($listener_pid) || ( $state->{process_name} || '' ),
                 status       => 'running',
             };
         }
@@ -4880,6 +4884,7 @@ sub _listener_pids_for_port {
     if ( $exit_code == 0 && $has_stdout ) {
         my %seen;
         @pids = grep { !$seen{$_}++ } ( $stdout =~ /pid=(\d+)/g );
+        @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
     }
     else {
         my $ss_missing = 0;
@@ -4895,6 +4900,96 @@ sub _listener_pids_for_port {
         }
     }
     return @pids;
+}
+
+# _listener_pids_with_proc_holders($pids, $port)
+# Unions a listener pid list from ss with the full holder set the
+# /proc enumeration finds for the same port. ss names only the
+# holders it happens to associate with a shared listen socket: for a
+# pre-forking server it can name a worker and miss the master that
+# holds the same socket, and a stop that signals only the named
+# subset never reaches the master's own shutdown, so the trees the
+# serve spawned stand (issue 343). The /proc enumeration names every
+# holder, so the union is the set a signal can actually reach the
+# serve through. The union applies to the ss path only: hosts without
+# ss take the lsof path, whose answer is final there (and which are
+# the hosts without a /proc to union with). Called only when ss
+# already found a listener, so the readiness and port-release polls
+# for an unbound port pay no extra scan.
+# Input: array reference of pid integers and a port integer.
+# Output: deduplicated list of pid integers, the first source's order first.
+sub _listener_pids_with_proc_holders {
+    my ( $self, $pids, $port ) = @_;
+    my %seen = map { $_ => 1 } @$pids;
+    my @union = @$pids;
+    for my $pid ( $self->_listener_pids_for_port_via_proc($port) ) {
+        push @union, $pid if !$seen{$pid}++;
+    }
+    return @union;
+}
+
+# _preferred_listener_pid($spawned_pid, @listener_pids)
+# Chooses the listener pid a web state records for a serve: the pid a
+# later stop's first signal must reach, which is the serve's master.
+# The spawned pid wins when it is itself a listener - it is the master
+# the start spawned in-process, and also our direct child, so it is
+# the pid stop_web can terminate and reap. Otherwise the master is
+# the listener the other listeners were forked from: a pre-forking
+# server's workers all hold the listen socket, and a state that
+# records a worker leaves the master to survive the stop and respawn
+# a replacement whenever discovery misses it (issue 343). With no
+# parent among the set - a single-process server - the first
+# listener stands. A false entry in the list is no listener at all:
+# with no true listener named, the spawned pid stands, the start's
+# established fallback for a discovery that reported a false pid.
+# Input: optional spawned pid integer and a list of listener pid integers.
+# Output: the chosen pid integer, or undef for an empty list.
+sub _preferred_listener_pid {
+    my ( $self, $spawned_pid, @listener_pids ) = @_;
+    return undef if !@listener_pids;
+    my @pids = grep { $_ && $_ =~ /^\d+$/ } @listener_pids;
+    if ( !@pids ) {
+        return $spawned_pid + 0 if defined $spawned_pid && $spawned_pid =~ /^\d+$/;
+        return $listener_pids[0];
+    }
+    if ( defined $spawned_pid && $spawned_pid =~ /^\d+$/ ) {
+        return $spawned_pid + 0 if grep { $_ == $spawned_pid } @pids;
+    }
+    my %is_listener = map { $_ => 1 } @pids;
+    my %children;
+    for my $pid (@pids) {
+        my $parent = $self->_pid_parent($pid);
+        $children{$parent}++ if defined $parent && $is_listener{$parent};
+    }
+    my $best;
+    for my $pid (@pids) {
+        next if !$children{$pid};
+        $best = $pid if !defined $best || $children{$pid} > $children{$best};
+    }
+    return $best if defined $best;
+    return $pids[0];
+}
+
+# _pid_parent($pid)
+# Reads a process's parent pid from procfs. The command name in the
+# stat line can contain spaces and parentheses, so the fields are
+# taken after the final closing parenthesis, where the parent pid is
+# the second field.
+# Input: pid integer.
+# Output: parent pid integer, or undef when it cannot be read (a host
+# without procfs, or the process already gone); the caller falls back.
+sub _pid_parent {
+    my ( $self, $pid ) = @_;
+    return undef if !$pid || $pid !~ /^\d+$/;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return undef if !$stat;
+    my $close = rindex( $stat, ')' );
+    return undef if $close < 0;
+    my @fields = split ' ', substr( $stat, $close + 2 );
+    return undef if @fields < 2 || $fields[1] !~ /^\d+$/;
+    return $fields[1] + 0;
 }
 
 # _listener_pids_for_port_via_lsof($port)
@@ -5234,11 +5329,12 @@ sub _web_runtime_ready {
                     $matches_runtime = 1;
                 }
                 if ($matches_runtime) {
+                    my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
                     $self->_adopt_web_listener_pid(
-                        listener_pid => $listener_pids[0],
+                        listener_pid => $listener_pid,
                         state        => $running,
                     );
-                    $running->{pid} = $listener_pids[0];
+                    $running->{pid} = $listener_pid;
                 }
             }
             my $listening = @listener_pids ? 1 : 0;
@@ -5276,7 +5372,7 @@ sub _web_runtime_ready {
             my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
             if (@listener_pids) {
                 $listening = 1;
-                $listener_pid = $listener_pids[0];
+                $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
                 if ( !$matches_runtime && !$self->_same_pid_namespace($pid) ) {
                     $matches_runtime = 0;
                 }
