@@ -965,6 +965,121 @@ async function runcmdMain() {
     lib.close();
   }
 
+  // Adjudicated pin round 4: the early settle. A call
+  // watching its replacement aborts before the
+  // replacement's first frame; its cleanup leaves by the
+  // unsubscribe verb under its own identity, which the
+  // server resolves by id to the id's current run - the
+  // replacement's - and removes this connection from it.
+  // The replacement must remain subscribed and complete
+  // on its own run.
+  {
+    const lib = freshLib();
+    const controller = new AbortController();
+    const a = rcSettle(
+      lib.runCommand('runfix.slow', {
+        identity: 'es1',
+        signal: controller.signal,
+      })
+    );
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'es1' })
+    );
+    controller.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_early_settle',
+      aSettled,
+      aRejected: a.rec.rejected,
+      bSettled,
+      bRejected: b.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 4: the short-form follow. Two
+  // calls whose supplied name equals the command stand on
+  // the server as two independent short-form runs - a
+  // replacement can never reach a short-form run - so the
+  // first call must settle on its own run's output only,
+  // with no promotion onto the second stream.
+  {
+    const lib = freshLib();
+    const a = rcSettle(
+      lib.runCommand('runfix.slow', { identity: 'runfix.slow' })
+    );
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'runfix.slow' })
+    );
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    obs({
+      check: 'runcmd_short_form_no_follow',
+      aSettled,
+      aRejected: a.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+      bSettled,
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 4: the discarded earlier watch.
+  // A watches replacement B, whose first output is
+  // delayed; before B emits, replacement C is declared
+  // under the same name, discarding A's watch on B; C's
+  // creation is then refused (the slow2 fixture executable
+  // removed before C's call, the dispatcher's live
+  // resolution again) while the server preserves B. A
+  // must still receive B's output and closing line and
+  // settle on B; at the current head A pends, and the
+  // bounded wait reads the pend as the failure. The
+  // wrapper passes the slow2 path as the ninth argument.
+  {
+    const lib = freshLib();
+    const slow2Fixture = process.argv[8] || '';
+    const a = rcSettle(lib.runCommand('runfix.slow2', { identity: 'w1' }));
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow2 wait', { identity: 'w1' })
+    );
+    await sleep(1500);
+    let removed = false;
+    if (slow2Fixture) {
+      try { fs.unlinkSync(slow2Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow2Fixture);
+    }
+    const c = rcSettle(
+      lib.runCommand('runfix.slow2 more', { identity: 'w1' })
+    );
+    const cSettled = await rcAwait(c.rec, c.done, 10000);
+    const bSettled = await rcAwait(b.rec, b.done, 15000);
+    const aSettled = await rcAwait(a.rec, a.done, 15000);
+    const aSegments = rcSegments(a.rec.resolved);
+    const bSegments = rcSegments(b.rec.resolved);
+    obs({
+      check: 'runcmd_discarded_watch',
+      removed,
+      aSettled,
+      aRejected: a.rec.rejected,
+      aSegments,
+      aStartEpochs: (aSegments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+      bSettled,
+      bSegments,
+      bStartEpoch: rcStartEpoch(bSegments),
+      cSettled,
+      cRejected: c.rec.rejected,
+    });
+    lib.close();
+  }
+
   // Adjudicated pin round 3: a refused replacement must
   // leave the first call bound to its own run. The staging
   // is the dispatcher's live resolution: a producer

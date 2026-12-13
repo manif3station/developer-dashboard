@@ -134,6 +134,18 @@ select( undef, undef, undef, 0.5 );
 print "after decoy\n";
 PERL
 
+# slow2 is slow with a delayed first line when its first
+# argument is 'wait': the discarded-watch staging needs a
+# replacement whose producer stands but has not emitted.
+_write_cmd( 'slow2', <<'PERL' );
+if ( @ARGV && $ARGV[0] eq 'wait' ) {
+    select( undef, undef, undef, 2.5 );
+}
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
 _write_cmd( 'sleeper6', $SLEEPER );
 _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
@@ -167,10 +179,12 @@ sub _run_driver {
     my $url = sprintf 'ws://127.0.0.1:%d', $port;
     my $slow_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow' );
+    my $slow2_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow2' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
-        $slow_path );
+        $slow_path, $slow2_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -512,6 +526,48 @@ SKIP: {
         ok( !$cell->{cRejected}, 'the later call does not reject' );
         ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
             'the later call receives its own run output and closing line' );
+    };
+
+    subtest 'early settle: a watching call settling early leaves its replacement subscribed' => sub {
+        my $cell = $obs->{runcmd_early_settle} || {};
+        ok( $cell->{aSettled}, 'the first call settles' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the first call rejects as cancelled' );
+        ok( $cell->{bSettled}, 'the replacement still settles' );
+        ok( !$cell->{bRejected}, 'the replacement does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the replacement completes on its own run' );
+    };
+
+    subtest 'short-form pair: no promotion onto the second stream' => sub {
+        my $cell = $obs->{runcmd_short_form_no_follow} || {};
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the first call settles on its own run output only' );
+        ok( $cell->{bSettled}, 'the second call settles' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the second call settles on its own run too' );
+    };
+
+    subtest 'discarded watch: a refused second replacement leaves the first call on the first replacement' => sub {
+        my $cell = $obs->{runcmd_discarded_watch} || {};
+        ok( $cell->{removed}, 'the fixture executable was removed' );
+        ok( $cell->{cSettled}, 'the second replacement settles' );
+        is( $cell->{cRejected} ? $cell->{cRejected}{kind} : undef,
+            'refused', 'the second replacement rejects as refused' );
+        ok( $cell->{bSettled}, 'the first replacement settles' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the first replacement completes on its run' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the first call receives the first replacement output to its end' );
+        my $b_epoch = $cell->{bStartEpoch};
+        ok( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] },
+            'the first call received the first replacement start line' );
     };
 
     subtest 'refused replacement: the first call keeps its binding and receives its run' => sub {
