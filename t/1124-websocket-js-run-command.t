@@ -19,12 +19,16 @@ use Local::WebSocketProbe;
 # the terminal frame excluded; it rejects with an Error whose
 # kind reads refused, connection, timeout, cancelled or error
 # (the error closing line, whose error carries the output
-# collected before it on its output field);
+# collected before it on its output field - as every rejection
+# carries the output collected before its outcome, an empty
+# string when nothing arrived);
 # options.signal cancels, and an already-aborted signal rejects
-# before anything is subscribed; a supplied options.identity is
-# used verbatim after canonicalisation; timeoutMs absent means
-# no timeout of the helper's own. Cleanup is judged from
-# outside: after the helper settles on a supplied identity, an
+# before anything is subscribed; options.identity is the name
+# slot of the long form the helper builds, a generated unique
+# name when none is supplied, and a call under a supplied name
+# may join a run already live under it; timeoutMs absent means
+# no timeout of the helper's own; a stale socket alone never
+# rejects, only a close while the call is pending. Cleanup is
 # ordinary subscription to that identity must observe a fresh
 # run (a new start epoch), never a replay of the consumed run.
 # At master the helper does not exist, so every cell is red on
@@ -99,6 +103,12 @@ select( undef, undef, undef, 3.0 );
 print "slow end\n";
 PERL
 
+_write_cmd( 'slowstale', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 48.0 );
+print "resumed line\n";
+PERL
+
 _write_cmd( 'sleeper6', $SLEEPER );
 _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
@@ -144,6 +154,14 @@ sub _run_driver {
     return \%obs;
 }
 
+sub _out_segments {
+    my ($text) = @_;
+    return undef if !defined $text;
+    my @parts = split /\n/, $text, -1;
+    pop @parts if @parts && $parts[-1] eq '';
+    return \@parts;
+}
+
 sub _segments_match {
     my ( $segments, $first, @rest ) = @_;
     return 0 if !$segments || ref $segments ne 'ARRAY';
@@ -162,7 +180,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 15 if !$NODE || !$started;
+    skip 'node is not available', 17 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -193,12 +211,23 @@ SKIP: {
             'the unterminated tail is delivered as the last line' );
     };
 
-    subtest 'a supplied identity is used verbatim after canonicalisation' => sub {
+    subtest 'a supplied identity is the name slot of the long form' => sub {
         my $cell = $obs->{runcmd_supplied_identity} || {};
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         ok( _segments_match( $cell->{segments}, 'start', 'alpha one', 'alpha two' ),
-            'the long-form identity runs the command' );
+            'the named call runs the command' );
+    };
+
+    subtest 'two invocations under one supplied name join the same run' => sub {
+        my $cell = $obs->{runcmd_joined_run} || {};
+        ok( $cell->{aSettled} && $cell->{bSettled}, 'both promises settle' );
+        ok( !$cell->{aRejected} && !$cell->{bRejected}, 'neither rejects' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the first resolves with the run output' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the second resolves with the run output' );
+        ok( $cell->{sameEpoch}, 'both resolved on the one run, one start epoch' );
     };
 
     subtest 'two invocations in flight keep their outputs apart' => sub {
@@ -215,6 +244,8 @@ SKIP: {
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'refused', 'the rejection kind is refused' );
+        is( ( $cell->{rejected} || {} )->{output}, '',
+            'the rejection carries the output collected before it: none arrived' );
         ok( $cell->{followUpSettled}, 'a later invocation still settles' );
         ok( _segments_match( $cell->{followUpSegments}, 'start', 'alpha one', 'alpha two' ),
             'a later invocation resolves with its output' );
@@ -260,6 +291,9 @@ SKIP: {
         is( ( $cell->{rejected} || {} )->{kind}, 'timeout', 'the rejection kind is timeout' );
         ok( defined $cell->{rejectedMs} && $cell->{rejectedMs} < 4000,
             'the rejection arrives on the caller timeout, not the command end' );
+        my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
+        ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
+            'the rejection carries the output collected before the timeout' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -270,6 +304,9 @@ SKIP: {
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
+        my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
+        ok( $out && @$out <= 1 && ( !@$out || $out->[0] =~ /^start \d+$/ ),
+            'the rejection carries the output collected before the abort' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -279,6 +316,8 @@ SKIP: {
         my $cell = $obs->{runcmd_pre_aborted} || {};
         ok( $cell->{settled}, 'the promise settles' );
         is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
+        is( ( $cell->{rejected} || {} )->{output}, '',
+            'the rejection carries no output: nothing was subscribed' );
         ok( defined $cell->{followEpoch} && defined $cell->{callEpoch}
               && $cell->{followEpoch} >= $cell->{callEpoch} + 2,
             'the run an ordinary subscription observes starts only then' );
@@ -289,6 +328,8 @@ SKIP: {
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
+        is( ( $cell->{rejected} || {} )->{output}, '',
+            'the rejection carries the output collected before it: none arrived' );
     };
 
     subtest 'no timeout of the helper own when timeoutMs is absent' => sub {
@@ -299,6 +340,16 @@ SKIP: {
             'a three-second command resolves with its output' );
         ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 2800,
             'the helper waited for the command to finish' );
+    };
+
+    subtest 'stale alone does not reject: a silent command still resolves' => sub {
+        my $cell = $obs->{runcmd_stale_resolves} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start', 'resumed line' ),
+            'the call resolves with the output after the silence' );
+        ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 46000,
+            'the call was still pending through the stale window' );
     };
 
     subtest 'guard: an ordinary subscription runs undisturbed alongside' => sub {
@@ -328,9 +379,10 @@ t/1124-websocket-js-run-command.t - pins for the one-shot command helper on the 
 Pin D2WS.runCommand, the promise-based one-shot command helper
 on share/public/js/websocket.js, against the settled contract:
 complete output to the documented terminal frame, distinct
-refusal, connection, timeout and cancellation outcomes, and
-cleanup of the temporary subscription and its handlers after
-every outcome.
+refusal, connection, timeout, cancellation and error
+outcomes - every rejection carrying the output collected
+before it - and cleanup of the temporary subscription and
+its handlers after every outcome.
 
 =head1 WHY IT EXISTS
 

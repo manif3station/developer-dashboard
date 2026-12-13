@@ -326,12 +326,12 @@ async function runcmdMain() {
     lib.close();
   }
 
-  // A supplied identity is used verbatim after canonicalisation:
-  // the long form names the same subscription as the short form.
+  // A supplied identity is the name slot of the long form: the
+  // helper builds ws:cmd:<name>:<command> around it.
   {
     const lib = freshLib();
     const { rec, done } = rcSettle(
-      lib.runCommand('runfix.lines', { identity: 'ws:cmd:runfix.lines:runfix.lines' })
+      lib.runCommand('runfix.lines', { identity: 'supplied1' })
     );
     const settled = await rcAwait(rec, done, 12000);
     obs({
@@ -340,6 +340,29 @@ async function runcmdMain() {
       settles: rec.settles,
       rejected: rec.rejected,
       segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Two invocations under one supplied name join the same run:
+  // both resolve with the one run's output, one start epoch.
+  {
+    const lib = freshLib();
+    const a = rcSettle(lib.runCommand('runfix.lines', { identity: 'joined1' }));
+    const b = rcSettle(lib.runCommand('runfix.lines', { identity: 'joined1' }));
+    const sa = await rcAwait(a.rec, a.done, 12000);
+    const sb = await rcAwait(b.rec, b.done, 12000);
+    const aSeg = rcSegments(a.rec.resolved);
+    const bSeg = rcSegments(b.rec.resolved);
+    obs({
+      check: 'runcmd_joined_run',
+      aSettled: sa,
+      bSettled: sb,
+      aSegments: aSeg,
+      bSegments: bSeg,
+      sameEpoch: rcStartEpoch(aSeg) !== null && rcStartEpoch(aSeg) === rcStartEpoch(bSeg),
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
     });
     lib.close();
   }
@@ -367,7 +390,7 @@ async function runcmdMain() {
   // the rejection does not wedge the library.
   {
     const lib = freshLib();
-    const bad = rcSettle(lib.runCommand('runfix.absent', { identity: 'ws:cmd@runfix.absent' }));
+    const bad = rcSettle(lib.runCommand('runfix.absent', { identity: 'refused1' }));
     const settledBad = await rcAwait(bad.rec, bad.done, 12000);
     const good = rcSettle(lib.runCommand('runfix.lines'));
     const settledGood = await rcAwait(good.rec, good.done, 12000);
@@ -390,10 +413,11 @@ async function runcmdMain() {
   // Cleanup is judged by the fresh start epoch afterwards.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.unreadable';
-    const { rec, done } = rcSettle(lib.runCommand('runfix.unreadable', { identity }));
+    const name = 'error1';
+    const built = 'ws:cmd:error1:runfix.unreadable';
+    const { rec, done } = rcSettle(lib.runCommand('runfix.unreadable', { identity: name }));
     const settled = await rcAwait(rec, done, 15000);
-    const follow = await rcFollowUp(lib, identity, 8000);
+    const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_error_variant',
       settled,
@@ -411,11 +435,11 @@ async function runcmdMain() {
   // run the helper consumed.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.lines';
-    const { rec, done } = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    const built = 'ws:cmd:cleanup1:runfix.lines';
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines', { identity: 'cleanup1' }));
     const settled = await rcAwait(rec, done, 12000);
     const firstEpoch = rcStartEpoch(rcSegments(rec.resolved));
-    const follow = await rcFollowUp(lib, identity, 8000);
+    const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_cleanup_success',
       settled,
@@ -432,12 +456,12 @@ async function runcmdMain() {
   // helper resolves each time.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.lines';
+    const built = 'ws:cmd:shared1:runfix.lines';
     const callerFrames = [];
-    lib.subscribe(identity, recorder(callerFrames));
-    const first = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    lib.subscribe(built, recorder(callerFrames));
+    const first = rcSettle(lib.runCommand('runfix.lines', { identity: 'shared1' }));
     const settledFirst = await rcAwait(first.rec, first.done, 12000);
-    const second = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    const second = rcSettle(lib.runCommand('runfix.lines', { identity: 'shared1' }));
     const settledSecond = await rcAwait(second.rec, second.done, 12000);
     await sleep(600);
     obs({
@@ -459,16 +483,16 @@ async function runcmdMain() {
   // once the abandoned run has ended.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.sleeper6';
+    const built = 'ws:cmd:timeout1:runfix.sleeper6';
     const t0 = Date.now();
     const { rec, done } = rcSettle(
-      lib.runCommand('runfix.sleeper6', { identity, timeoutMs: 800 })
+      lib.runCommand('runfix.sleeper6', { identity: 'timeout1', timeoutMs: 1500 })
     );
     const settled = await rcAwait(rec, done, 6000);
     const rejectedMs = Date.now() - t0;
     const remaining = 8500 - (Date.now() - t0);
     if (remaining > 0) await sleep(remaining);
-    const follow = await rcFollowUp(lib, identity, 8000);
+    const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_timeout',
       settled,
@@ -486,18 +510,18 @@ async function runcmdMain() {
   // cancelled and cleans up the same way.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.sleeper7';
+    const built = 'ws:cmd:cancel1:runfix.sleeper7';
     const t0 = Date.now();
     const controller = new AbortController();
     const { rec, done } = rcSettle(
-      lib.runCommand('runfix.sleeper7', { identity, signal: controller.signal })
+      lib.runCommand('runfix.sleeper7', { identity: 'cancel1', signal: controller.signal })
     );
     await sleep(600);
     controller.abort();
     const settled = await rcAwait(rec, done, 6000);
     const remaining = 8500 - (Date.now() - t0);
     if (remaining > 0) await sleep(remaining);
-    const follow = await rcFollowUp(lib, identity, 8000);
+    const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_cancel',
       settled,
@@ -515,16 +539,16 @@ async function runcmdMain() {
   // run that starts only then.
   {
     const lib = freshLib();
-    const identity = 'ws:cmd@runfix.sleeper8';
+    const built = 'ws:cmd:preabort1:runfix.sleeper8';
     const controller = new AbortController();
     controller.abort();
     const callEpoch = Math.floor(Date.now() / 1000);
     const { rec, done } = rcSettle(
-      lib.runCommand('runfix.sleeper8', { identity, signal: controller.signal })
+      lib.runCommand('runfix.sleeper8', { identity: 'preabort1', signal: controller.signal })
     );
     const settled = await rcAwait(rec, done, 6000);
     await sleep(2500);
-    const follow = await rcFollowUp(lib, identity, 8000);
+    const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_pre_aborted',
       settled,
@@ -560,6 +584,27 @@ async function runcmdMain() {
     const settled = await rcAwait(rec, done, 12000);
     obs({
       check: 'runcmd_no_default_timeout',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+      elapsedMs: Date.now() - t0,
+    });
+    lib.close();
+  }
+
+  // Stale alone does not reject: the bridge marks the socket
+  // stale after 45 seconds of silence, and a call whose command
+  // stays silent past that mark and then finishes still
+  // resolves - only a close while pending rejects as
+  // connection. The fixture is silent for 48 seconds.
+  {
+    const lib = freshLib();
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.slowstale'));
+    const settled = await rcAwait(rec, done, 75000);
+    obs({
+      check: 'runcmd_stale_resolves',
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
