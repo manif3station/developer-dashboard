@@ -1,0 +1,5 @@
+# CodeRabbit configuration
+# Issue 358: review draft pull requests automatically.
+reviews:
+  auto_review:
+    drafts: true
