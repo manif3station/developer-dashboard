@@ -157,8 +157,10 @@ it forces anything. A second signal while the ending is under way takes the
 immediate exit instead, so a stop can never trap the operator in a process
 that will not die; on that escape path the spawned trees can be left running.
 At the other end, every worker a saved Ajax handler spawned is on record, and
-a recorded worker is verified before anything is signalled to it, so a
-process that merely inherited a recycled pid is never touched; where the
+a recorded worker is verified before anything is signalled to it - and
+verified again at every later step of the ending, so a process that merely
+inherited a recycled pid is never touched, at the first signal or at any
+that follows, and neither are that process's children or its group; where the
 verification cannot be read, nothing is signalled on a guess and the record
 is left exactly as it stands.
 
