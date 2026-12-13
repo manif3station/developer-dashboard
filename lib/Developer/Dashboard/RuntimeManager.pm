@@ -1286,7 +1286,12 @@ sub _ajax_record_anything_standing {
 # to signal and no group signal is sent - the record's
 # retained pairs are still signalled individually below,
 # each on its own token (issue 343, the review body's
-# additional finding).
+# additional finding). The census targets passed in are
+# revalidated the same way: a target pair is signalled
+# only where this listing still shows its pid standing
+# under the token the pair was admitted with, so a target
+# admitted by an earlier census whose pid has since been
+# recycled takes no signal meant for the dead process.
 # Input: listing rows, record hash reference, census target
 # pairs, signal name, the caller's own process group id.
 # Output: true value.
@@ -1299,10 +1304,16 @@ sub _signal_ajax_record {
     }
     my %group_member = map { $_->{pid} => 1 }
       grep { $_->{pgid} == $pgid && $_->{state} ne 'Z' } @$rows;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
     my %signalled;
-    my $roots         = $self->_ajax_record_roots( $rows, $rec );
-    my $retained      = $self->_ajax_record_retained_standing( $rows, $rec );
-    my @target_pids   = map { $_->[0] } @{ $targets  || [] };
+    my $roots    = $self->_ajax_record_roots( $rows, $rec );
+    my $retained = $self->_ajax_record_retained_standing( $rows, $rec );
+    my @target_pids = map { $_->[0] } grep {
+        my $row = $by_pid{ $_->[0] };
+        $row && $row->{state} ne 'Z'
+          && defined $_->[1] && defined $row->{started}
+          && $row->{started} eq $_->[1];
+    } @{ $targets || [] };
     my @retained_pids = map { $_->[0] } @{ $retained || [] };
     my @individual = ( keys %$roots, @target_pids, @retained_pids );
     for my $pid (@individual) {
