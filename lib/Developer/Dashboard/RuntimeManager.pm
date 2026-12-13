@@ -924,7 +924,14 @@ sub _managed_ajax_processes {
 # time, the primary path of the collector's portable
 # creation-epoch discipline - so a row validates against a
 # spawn record whichever of the portable source's paths
-# wrote it. The read distinguishes failure from emptiness:
+# wrote it. Each stat is read whole, never by its first
+# line: a process name carrying a newline ends the first
+# line before the name's closing parenthesis, and a
+# first-line read drops the row whole - a child reachable
+# only through this census would stand invisible to every
+# walk the cash-out makes (issue 343, CodeRabbit finding
+# 4903789174). The read distinguishes failure from
+# emptiness:
 # where the table is absent, its stat cannot be read, or
 # no boot time can be established, the read fails and
 # returns undef, never an empty listing - the cash-out
@@ -957,7 +964,7 @@ sub _proc_tree_rows {
         my ($pid) = $dir =~ m{/(\d+)\z};
         next if !$pid;
         open my $fh, '<', "$dir/stat" or next;
-        my $stat = <$fh>;
+        my $stat = do { local $/; <$fh> };
         close $fh;
         next if !$stat;
         my $rp = rindex( $stat, ')' );
