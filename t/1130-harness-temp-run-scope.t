@@ -332,7 +332,7 @@ __END__
 
 =head1 NAME
 
-t/1125-harness-temp-run-scope.t - one suite's registrations never reap another suite's directories
+t/1130-harness-temp-run-scope.t - one suite's registrations never reap another suite's directories
 
 =head1 PURPOSE
 
@@ -365,7 +365,7 @@ harness helpers register the directories they create.
 
 Run it under prove from the repository root:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1125-harness-temp-run-scope.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1130-harness-temp-run-scope.t
 
 Each cell spawns real driver processes for two suites sharing
 one registry under one TMPDIR, distinguished by the working
