@@ -1005,15 +1005,18 @@ async function runcmdMain() {
   // the server as two independent short-form runs - a
   // replacement can never reach a short-form run - so the
   // first call must settle on its own run's output only,
-  // with no promotion onto the second stream.
+  // with no promotion onto the second stream. The mark
+  // fixture names its own argument list in its output, so
+  // a joined run (one identity serving both calls) is
+  // told from two runs by the marker each call carries.
   {
     const lib = freshLib();
     const a = rcSettle(
-      lib.runCommand('runfix.slow', { identity: 'runfix.slow' })
+      lib.runCommand('runfix.mark', { identity: 'runfix.mark' })
     );
     await sleep(1000);
     const b = rcSettle(
-      lib.runCommand('runfix.slow again', { identity: 'runfix.slow' })
+      lib.runCommand('runfix.mark again', { identity: 'runfix.mark' })
     );
     const bSettled = await rcAwait(b.rec, b.done, 12000);
     const aSettled = await rcAwait(a.rec, a.done, 12000);
@@ -1029,40 +1032,55 @@ async function runcmdMain() {
   }
 
   // Adjudicated pin round 4: the discarded earlier watch.
-  // A watches replacement B, whose first output is
-  // delayed; before B emits, replacement C is declared
-  // under the same name, discarding A's watch on B; C's
-  // creation is then refused (the slow2 fixture executable
-  // removed before C's call, the dispatcher's live
-  // resolution again) while the server preserves B. A
-  // must still receive B's output and closing line and
-  // settle on B; at the current head A pends, and the
-  // bounded wait reads the pend as the failure. The
-  // wrapper passes the slow2 path as the ninth argument.
+  // A watches replacement B; before B emits, replacement
+  // C is declared under the same name, discarding A's
+  // watch on B; C's creation is then refused while the
+  // server preserves B. A must still receive B's output
+  // and closing line and settle on B; at the pre-fix head
+  // A pends, and the bounded wait reads the pend as the
+  // failure. The frame order is gated, not timed: B's
+  // fixture (slow3, the 'wait' argument) signals that its
+  // producer stands by creating a file in the temp dir
+  // and holds all output until the driver creates the
+  // release file, which it does only after observing C's
+  // refusal - so B cannot emit before C is declared, on
+  // any machine speed, and each prerequisite wait is
+  // bounded and named in the observations. The wrapper
+  // passes the slow3 path as the ninth argument.
   {
     const lib = freshLib();
-    const slow2Fixture = process.argv[8] || '';
-    const a = rcSettle(lib.runCommand('runfix.slow2', { identity: 'w1' }));
+    const slow3Fixture = process.argv[8] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow3-started';
+    const releaseFile = tmp + '/d2-slow3-release';
+    const a = rcSettle(lib.runCommand('runfix.slow3', { identity: 'w1' }));
     await sleep(1000);
     const b = rcSettle(
-      lib.runCommand('runfix.slow2 wait', { identity: 'w1' })
+      lib.runCommand('runfix.slow3 wait', { identity: 'w1' })
     );
-    await sleep(1500);
+    let bStood = false;
+    const stoodDeadline = Date.now() + 10000;
+    while (Date.now() < stoodDeadline) {
+      if (fs.existsSync(startedFile)) { bStood = true; break; }
+      await sleep(100);
+    }
     let removed = false;
-    if (slow2Fixture) {
-      try { fs.unlinkSync(slow2Fixture); } catch (err) {}
-      removed = !fs.existsSync(slow2Fixture);
+    if (slow3Fixture) {
+      try { fs.unlinkSync(slow3Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow3Fixture);
     }
     const c = rcSettle(
-      lib.runCommand('runfix.slow2 more', { identity: 'w1' })
+      lib.runCommand('runfix.slow3 more', { identity: 'w1' })
     );
     const cSettled = await rcAwait(c.rec, c.done, 10000);
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
     const bSettled = await rcAwait(b.rec, b.done, 15000);
     const aSettled = await rcAwait(a.rec, a.done, 15000);
     const aSegments = rcSegments(a.rec.resolved);
     const bSegments = rcSegments(b.rec.resolved);
     obs({
       check: 'runcmd_discarded_watch',
+      bStood,
       removed,
       aSettled,
       aRejected: a.rec.rejected,

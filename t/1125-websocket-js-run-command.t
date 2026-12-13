@@ -134,12 +134,34 @@ select( undef, undef, undef, 0.5 );
 print "after decoy\n";
 PERL
 
-# slow2 is slow with a delayed first line when its first
-# argument is 'wait': the discarded-watch staging needs a
-# replacement whose producer stands but has not emitted.
-_write_cmd( 'slow2', <<'PERL' );
+# mark prints a line naming its own argument list, so a
+# call's output shows which run produced it: the short-form
+# pin tells two independent runs from one joined run by it.
+_write_cmd( 'mark', <<'PERL' );
+print 'start ' . time() . "\n";
+my $marker = @ARGV ? join( ' ', @ARGV ) : 'none';
+print "mark $marker\n";
+select( undef, undef, undef, 2.0 );
+print "slow end\n";
+PERL
+
+# slow3 with the 'wait' argument gates the discarded-watch
+# staging: it signals that its producer stands by creating
+# a file in the temp dir, then holds all output until the
+# release file appears (bounded, so a failed staging can
+# never hang the suite).
+_write_cmd( 'slow3', <<'PERL' );
+use File::Spec ();
 if ( @ARGV && $ARGV[0] eq 'wait' ) {
-    select( undef, undef, undef, 2.5 );
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, 'd2-slow3-started' )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, 'd2-slow3-release' );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
 }
 print 'start ' . time() . "\n";
 select( undef, undef, undef, 3.0 );
@@ -179,12 +201,12 @@ sub _run_driver {
     my $url = sprintf 'ws://127.0.0.1:%d', $port;
     my $slow_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow' );
-    my $slow2_path = File::Spec->catfile(
-        $paths->skill_root('runfix'), 'cli', 'slow2' );
+    my $slow3_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow3' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
-        $slow_path, $slow2_path );
+        $slow_path, $slow3_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -471,8 +493,8 @@ SKIP: {
         is( @$segs ? $segs->[-1] : undef, 'slow end',
             'the first call receives the replacement run output to its end' );
         my $b_epoch = $cell->{bStartEpoch};
-        ok( defined $b_epoch
-              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] },
+        ok( ( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] } ),
             'the first call received the replacement run start line' );
     };
 
@@ -543,15 +565,17 @@ SKIP: {
         my $cell = $obs->{runcmd_short_form_no_follow} || {};
         ok( $cell->{aSettled}, 'the first call settles' );
         ok( !$cell->{aRejected}, 'the first call does not reject' );
-        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+        ok( _segments_match( $cell->{aSegments}, 'start', 'mark none', 'slow end' ),
             'the first call settles on its own run output only' );
         ok( $cell->{bSettled}, 'the second call settles' );
-        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+        ok( _segments_match( $cell->{bSegments}, 'start', 'mark again', 'slow end' ),
             'the second call settles on its own run too' );
     };
 
     subtest 'discarded watch: a refused second replacement leaves the first call on the first replacement' => sub {
         my $cell = $obs->{runcmd_discarded_watch} || {};
+        ok( $cell->{bStood},
+            'the replacement producer stood before the third call was declared' );
         ok( $cell->{removed}, 'the fixture executable was removed' );
         ok( $cell->{cSettled}, 'the second replacement settles' );
         is( $cell->{cRejected} ? $cell->{cRejected}{kind} : undef,
@@ -565,8 +589,8 @@ SKIP: {
         is( @$segs ? $segs->[-1] : undef, 'slow end',
             'the first call receives the first replacement output to its end' );
         my $b_epoch = $cell->{bStartEpoch};
-        ok( defined $b_epoch
-              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] },
+        ok( ( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] } ),
             'the first call received the first replacement start line' );
     };
 
