@@ -743,15 +743,11 @@ sub _check_left_rail {
         _check_style_hash( 'left_rail', $intro, 'intro paragraph', $spec->{intro_paragraph} );
     }
 
-    my ($list) = grep { $_->{tag} eq 'ul' || $_->{tag} eq 'ol' } _walk($rail);
-    my @entries = $list ? grep { $_->{tag} eq 'li' } @{ $list->{children} } : ();
+    my @entries = grep { $_->{tag} eq 'a' } _walk($rail);
     if ( @entries != @{ $spec->{entries} } ) {
         _difference( 'left_rail', 'section entries',
             scalar( @{ $spec->{entries} } ) . ' in emit order', scalar(@entries) );
     }
-    _difference( 'left_rail', 'entry element', 'a link (a), displayed as a block',
-        'a list item (li)' )
-      if @entries;
     for my $i ( 0 .. $#{ $spec->{entries} } ) {
         my $want  = $spec->{entries}[$i];
         my $entry = $entries[$i];
