@@ -643,6 +643,28 @@ my @operator_local_files = qw(
             "MANIFEST.SKIP patterns actually match $spelling/config/auth.json, not merely name it",
         );
     }
+
+    # The browser-automation exclusions must hold on this path too. Every
+    # test-shaped exclude_match in dist.ini names one literal path, and
+    # each such path must also be matched by a MANIFEST.SKIP pattern, so
+    # a dist built through MakeMaker admits none of them either. The
+    # paths are derived from dist.ini itself, so a new exclusion landed
+    # without its skip line FAILS here instead of silently splitting
+    # the two lists.
+    my $dist_ini_text = _slurp( _repo_path('dist.ini') );
+    my @ini_pattern = ( $dist_ini_text =~ /^exclude_match = (.+)$/mg );
+    for my $pat (@ini_pattern) {
+        next unless $pat =~ /^\^t\//;
+        my $path = $pat;
+        $path =~ s/^\^//;
+        $path =~ s/\$$//;
+        $path =~ s/\\\././g;
+        next if $path =~ /[^A-Za-z0-9\/._-]/;
+        ok(
+            ( scalar grep { $path =~ $_ } @skip_pattern ),
+            "MANIFEST.SKIP patterns exclude $path, holding the MakeMaker path in step with dist.ini",
+        );
+    }
 }
 
 my @required_tarball_paths = (
