@@ -117,6 +117,23 @@ select( undef, undef, undef, 48.0 );
 print "resumed line\n";
 PERL
 
+# The decoy fixtures print a closing-shaped line belonging
+# to another command as ordinary output, then carry on: the
+# helper must collect the line, not end the call on it.
+_write_cmd( 'decoy', <<'PERL' );
+print 'start ' . time() . "\n";
+print "Command 'runfix.other' finished - stream ended\n";
+select( undef, undef, undef, 0.5 );
+print "after decoy\n";
+PERL
+
+_write_cmd( 'decoyerr', <<'PERL' );
+print 'start ' . time() . "\n";
+print "Command 'runfix.other' finished - output could not be read, stream ended\n";
+select( undef, undef, undef, 0.5 );
+print "after decoy\n";
+PERL
+
 _write_cmd( 'sleeper6', $SLEEPER );
 _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
@@ -386,6 +403,73 @@ SKIP: {
         is( $cell->{ticksGrewAfterUnsub}, 0,
             'the ordinary unsubscribe still stops its delivery' );
     };
+
+    subtest 'validation: a missing command rejects as invalid, distinct from error' => sub {
+        my $cell = $obs->{runcmd_invalid_kind} || {};
+        ok( $cell->{settled}, 'the call settles' );
+        ok( $cell->{rejected}, 'it rejects' );
+        is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
+            'invalid', 'the kind is invalid' );
+    };
+
+    subtest 'explicit close: D2WS.close settles a pending call as connection' => sub {
+        my $cell = $obs->{runcmd_explicit_close} || {};
+        ok( $cell->{settled}, 'the call settles' );
+        ok( $cell->{rejected}, 'it rejects' );
+        is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
+            'connection', 'the kind is connection' );
+    };
+
+    subtest 'state handler cleanup: a settled call leaves the handler count at its baseline' => sub {
+        my $cell = $obs->{runcmd_state_handler_cleanup} || {};
+        ok( $cell->{settled}, 'the call settles' );
+        is( $cell->{registeredDuringCall}, 1,
+            'the call registered one state handler' );
+        is_deeply( $cell->{callsAfter}, $cell->{callsAtSettle},
+            'no state change after settlement reaches the settled call handler' );
+    };
+
+    subtest 'joined calls: an early settlement removes only its own handler and sends no unsubscribe' => sub {
+        my $cell = $obs->{runcmd_joined_early_settle} || {};
+        ok( $cell->{aSettled}, 'the first call settles' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'timeout', 'the first call rejects as timeout' );
+        ok( $cell->{bSettled}, 'the second call still settles' );
+        ok( !$cell->{bRejected}, 'the second call does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the second call receives the run output and its closing line' );
+    };
+
+    subtest 'replacement: a pending call under a supplied name follows the replacement run' => sub {
+        my $cell = $obs->{runcmd_replacement_follows} || {};
+        ok( $cell->{bSettled}, 'the replacing call settles' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the first call receives the replacement run output to its end' );
+        my $b_epoch = $cell->{bStartEpoch};
+        ok( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] },
+            'the first call received the replacement run start line' );
+    };
+
+    subtest 'closing lines match the subscribed command exactly: a lookalike line does not end the call' => sub {
+        my $cell = $obs->{runcmd_decoy_close} || {};
+        ok( $cell->{settled}, 'the success-lookalike call settles' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start',
+                "Command 'runfix.other' finished - stream ended",
+                'after decoy' ),
+            'the lookalike line is collected as output and the call runs to its own closing line' );
+        my $ecell = $obs->{runcmd_decoy_error} || {};
+        ok( $ecell->{settled}, 'the error-lookalike call settles' );
+        ok( !$ecell->{rejected}, 'it does not reject as error' );
+        ok( _segments_match( $ecell->{segments}, 'start',
+                "Command 'runfix.other' finished - output could not be read, stream ended",
+                'after decoy' ),
+            'the error lookalike is collected as output too' );
+    };
 }
 
 done_testing();
@@ -404,7 +488,15 @@ complete output to the documented terminal frame, distinct
 refusal, connection, timeout, cancellation and error
 outcomes - every rejection carrying the output collected
 before it - and cleanup of the temporary subscription and
-its handlers after every outcome.
+its handlers after every outcome. A second round of pins,
+from the PR 363 review adjudication, holds the finer points:
+the state handler a call registers is spliced by its
+cleanup, a validation refusal carries its own kind, a
+pending call follows a replacement run declared under its
+supplied name, a joined call's early settlement leaves the
+other call standing, the closing lines are matched exactly
+against the subscribed command, and an explicit close
+settles a pending call as a connection outcome.
 
 =head1 WHY IT EXISTS
 

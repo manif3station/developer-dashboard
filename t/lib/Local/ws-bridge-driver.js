@@ -686,6 +686,168 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // Pin round 2 (PR 363 adjudication): a validation refusal
+  // carries kind 'invalid', distinct from 'error'.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(lib.runCommand(''));
+    const settled = await rcAwait(rec, done, 6000);
+    obs({
+      check: 'runcmd_invalid_kind',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+    });
+    lib.close();
+  }
+
+  // Pin round 2: an explicit close() settles a pending call
+  // with kind 'connection'.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.sleeper6', { identity: 'xclose1' })
+    );
+    await sleep(1000);
+    lib.close();
+    const settled = await rcAwait(rec, done, 8000);
+    obs({
+      check: 'runcmd_explicit_close',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+    });
+  }
+
+  // Pin round 2: a settled call's state handler is spliced
+  // by its cleanup, so the handler count returns to its
+  // baseline - a later state change must not reach it. The
+  // driver's patch of the public onstate counts the handlers
+  // registered during the call and every invocation each
+  // receives; the snapshot at settlement is compared with
+  // the count after a forced close-and-reconnect cycle.
+  {
+    const lib = freshLib();
+    const registrations = [];
+    const origOnstate = lib.onstate;
+    lib.onstate = function (fn) {
+      const entry = { calls: 0 };
+      registrations.push(entry);
+      return origOnstate.call(lib, function (state) {
+        entry.calls += 1;
+        fn(state);
+      });
+    };
+    const before = registrations.length;
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines'));
+    const settled = await rcAwait(rec, done, 12000);
+    const during = registrations.slice(before);
+    const callsAtSettle = during.map((e) => e.calls);
+    if (currentSocket) currentSocket.close();
+    await sleep(4000);
+    const callsAfter = during.map((e) => e.calls);
+    obs({
+      check: 'runcmd_state_handler_cleanup',
+      settled,
+      segments: rcSegments(rec.resolved),
+      registeredDuringCall: during.length,
+      callsAtSettle,
+      callsAfter,
+    });
+    lib.close();
+  }
+
+  // Pin round 2: two calls joined on one entry - the first
+  // settling early, on its own timeout, removes only its
+  // own handler and sends no unsubscribe while the second
+  // still pends on the entry; the second still receives
+  // its closing line and settles on the run's output.
+  {
+    const lib = freshLib();
+    const a = rcSettle(
+      lib.runCommand('runfix.slow', { identity: 'join2', timeoutMs: 800 })
+    );
+    const b = rcSettle(lib.runCommand('runfix.slow', { identity: 'join2' }));
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_joined_early_settle',
+      aSettled,
+      aRejected: a.rec.rejected,
+      bSettled,
+      bRejected: b.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Pin round 2: a pending call under a supplied name
+  // follows the replacement run declared when a later
+  // subscription under the same name changes the arguments
+  // - it receives the replacement run's output and its
+  // closing line. The second call's own start epoch is
+  // reported so the wrapper can judge that the first call
+  // received the replacement run's start line, not only
+  // the first run's.
+  {
+    const lib = freshLib();
+    const a = rcSettle(lib.runCommand('runfix.slow', { identity: 'repl1' }));
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'repl1' })
+    );
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const aSegments = rcSegments(a.rec.resolved);
+    const bSegments = rcSegments(b.rec.resolved);
+    obs({
+      check: 'runcmd_replacement_follows',
+      aSettled,
+      aRejected: a.rec.rejected,
+      aSegments,
+      aStartEpochs: (aSegments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+      bSettled,
+      bRejected: b.rec.rejected,
+      bSegments,
+      bStartEpoch: rcStartEpoch(bSegments),
+    });
+    lib.close();
+  }
+
+  // Pin round 2: the closing-line checks match the exact
+  // text for the subscribed command - a closing-shaped
+  // line belonging to another command, printed as output,
+  // does not end the call, in either closing shape.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.decoy'));
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_decoy_close',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.decoyerr'));
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_decoy_error',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
 }
 
 (async () => {
