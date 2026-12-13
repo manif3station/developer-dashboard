@@ -1,6 +1,7 @@
-# Issue 350 pins: the two corrections accepted from the code
+# Issue 350 pins: the corrections accepted from the code
 # review of PR 364 (CodeRabbit findings 4904592810 and
-# 4904592818, adjudicated by Ryan, 13 Dec 2026).
+# 4904592818 and the Tab-seed Minor, adjudicated by Ryan,
+# 13 Dec 2026).
 #
 # The first: the editor stylesheet lowers the block editor's
 # minimum height to 48px in the shared rule Felix's change
@@ -155,6 +156,35 @@ if ( $fresh =~ /(function ddBlockText\(block\).*?)\nfunction /s ) {
 ok( $reader =~ /querySelector\(\s*'\.editor-title-area'\s*\)/ && $reader =~ /return\s+area\.value/,
     'the block text reader reads the multi-line TITLE field back when composing the page' );
 
+# Pin three: Tab seeding after a TITLE block whose body runs
+# over two lines, the second line directive-shaped. The seed
+# scanner builds its context from the composed text before the
+# current block; if it ranges over every line, it takes the
+# TITLE body's second line as the context directive and Tab
+# falls back to the unlabelled seed instead of seeding
+# BOOKMARK:. The context must be built from block first lines
+# only - the first-line directive of each block. (The
+# Tab-seed Minor, accepted on a DOM run, 13 Dec 2026.)
+my $shaped_doc = Developer::Dashboard::PageDocument->new(
+    id          => 'directiveshapedtitle',
+    title       => "First line of the title\nAppendix: a directive-shaped second line",
+    description => 'A page whose TITLE body has a directive-shaped second line',
+    layout      => { body => '<p>body</p>' },
+    state       => { project => 'demo' },
+    meta        => {},
+);
+$store->save_page($shaped_doc);
+my ( $shaped_status, $shaped_page ) = _get('/app/directiveshapedtitle/edit');
+is( $shaped_status, 200, 'the directive-shaped TITLE page opens in the editor' );
+ok( index( $shaped_page, "TITLE: First line of the title\nAppendix: a directive-shaped second line" ) >= 0,
+    'the editor page carries the directive-shaped second line intact in its source' );
+my $seed_path = '';
+for my $name (qw(ddNextBlockSeed ddNextDirectiveForContext)) {
+    $seed_path .= $1 if $fresh =~ /(function \Q$name\E\(.*?)\nfunction /s;
+}
+ok( $seed_path =~ /split\('\\n'\)\[0\]/,
+    'the seed context is built from block first lines, so a directive-shaped body line is never taken as the context' );
+
 done_testing();
 
 __END__
@@ -165,10 +195,11 @@ t/1125-issue350-code-review-pins.t - pins for the two corrections accepted from 
 
 =head1 PURPOSE
 
-Pin the two behaviours the PR 364 code review found wanting and
+Pin the behaviours the PR 364 code review found wanting and
 the team lead accepted: the block editor's effective minimum
-height under the stylesheet cascade, and the editor load path's
-treatment of a TITLE body that runs over two lines.
+height under the stylesheet cascade, the editor load path's
+treatment of a TITLE body that runs over two lines, and the
+Tab seed context's use of block first lines only.
 
 =head1 WHY IT EXISTS
 
