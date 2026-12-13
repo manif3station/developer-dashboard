@@ -1233,8 +1233,46 @@ sub _await_companion {
         DD1123_USER     => 'warmup',
         DD1123_HOLD     => 900,
     );
-    my $frame = _await_frame1( $census, 420 );
+    # The wait is bounded and it speaks while it waits.
+    # The proof harness kills a file after 180 seconds
+    # without output, and the companion's start can lag
+    # minutes behind the serve's staging (the driver's own
+    # handshake retry runs to 280 seconds for exactly that
+    # reason), so a silent wait of any length near the lag
+    # either trips the harness on a healthy run or fails
+    # the premise on a slow one - proof 664 hung the first
+    # way, and this file's first cured run failed the
+    # second way at a flat 120 seconds. The shape that
+    # holds both: the poll runs in slices under a 240
+    # second bound (inside the driver's retry horizon, so
+    # the driver is still trying when the wait gives up),
+    # and each slice prints a heartbeat, so the harness
+    # sees a live file making a live wait, never silence.
+    my $frame;
+    my $waited = 0;
+    while ( $waited < 240 ) {
+        $frame = _await_frame1( $census, 20 );
+        last if defined $frame;
+        $waited += 20;
+        diag("warm-up: the status frame has not arrived after $waited seconds; the driver is still retrying")
+          if $waited < 240;
+    }
     eval { kill 'KILL', $pid };
+    if ( !defined $frame ) {
+        # The driver's log is the evidence for why no
+        # frame arrived: it is named and carried into the
+        # failure output, so the stall reports itself
+        # instead of repeating as a hang.
+        diag("the warm-up driver produced no frame within the bound; its log stands at $log");
+        if ( open my $lfh, '<', $log ) {
+            my @lines = <$lfh>;
+            close $lfh;
+            diag("warm-up driver log line: $_") for @lines;
+        }
+        else {
+            diag("the warm-up driver log could not be read: $!");
+        }
+    }
     return defined $frame ? 1 : 0;
 }
 
@@ -1273,7 +1311,8 @@ sub _form_section {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 14, $tag );
     ok( $ready, "$tag: the serve starts" );
     return if !$ready;
-    _await_companion( $home, $wsport );
+    ok( _await_companion( $home, $wsport ),
+        "$tag: the companion answered the warm-up subscription" );
     my @workers = $master ? _children_of($master) : ();
     my $serve_pairs = [
         ( $master ? _pair( $master, "$tag:master" ) : () ),
@@ -1562,7 +1601,8 @@ if ($by_home) {
         '--host', '127.0.0.1', '--port', $port, '--workers', 14 );
     ok( $done && _await_http( $port, 60 ),
         'a restart with nothing running starts a clean serve' );
-    _await_companion( $home, $wsport );
+    ok( _await_companion( $home, $wsport ),
+        'grace: the companion answered the warm-up subscription' );
     my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent', 'grace', 'gu1', 'grace' );
     ok( @$pairs >= 2, 'grace: the producer family is staged' );
     my $grace_t0 = time();
@@ -1799,7 +1839,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'reengage' );
     ok( $ready, 're-engagement: the serve staged' );
     if ($ready) {
-        _await_companion( $home, $wsport );
+        ok( _await_companion( $home, $wsport ),
+            're-engagement: the companion answered the warm-up subscription' );
         my $prior = _census_pairs( $home, 'single' );
         my %prior = map { $_->[0] => 1 } @$prior;
         my $out1 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage1.out' );
@@ -1903,7 +1944,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'xgen1' );
     ok( $ready, 'cross-generation: the first serve staged' );
     if ($ready) {
-        _await_companion( $home, $wsport );
+        ok( _await_companion( $home, $wsport ),
+            'cross-generation: the companion answered the warm-up subscription' );
         my ( undef, $set1 ) = _drive_ajax( $home, $port, 'single.pl',
             'singleton=cs-xgen', 'single', 3 );
         ok( @$set1 >= 3, 'cross-generation: the first serve singleton tree is staged' );
@@ -2503,7 +2545,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'escord' );
     ok( $ready, 'legacy ordering: the serve staged' );
     if ($ready) {
-        _await_companion( $home, $wsport );
+        ok( _await_companion( $home, $wsport ),
+            'legacy ordering: the companion answered the warm-up subscription' );
         my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'escord.pl',
             'singleton=cs-escord', 'escord', 2 );
         ok( @$pairs >= 2, 'legacy ordering: the singleton worker and its out-of-group child are staged' );
