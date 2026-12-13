@@ -880,17 +880,21 @@ sub _managed_ajax_processes {
 # time, the primary path of the collector's portable
 # creation-epoch discipline - so a row validates against a
 # spawn record whichever of the portable source's paths
-# wrote it. Where there is no procfs, or its boot time
-# cannot be read, the listing is empty rather than in a
-# unit no record carries, and the census reaches nothing,
-# leaving the stop with its other reaches.
+# wrote it. The read distinguishes failure from emptiness:
+# where the table is absent, its stat cannot be read, or
+# no boot time can be established, the read fails and
+# returns undef, never an empty listing - the cash-out
+# validates and signals on what the listing shows, and an
+# untrusted empty listing would read every record as gone
+# and signal its group unvalidated.
 # Input: none.
 # Output: array reference of hash references with pid, ppid,
-# pgid, state and started keys.
+# pgid, state and started keys, or undef when the listing
+# failed.
 sub _proc_tree_rows {
     my ($self) = @_;
     my @rows;
-    return \@rows if !$self->_procfs_available;
+    return if !$self->_procfs_available;
     my $btime;
     if ( open my $boot_fh, '<', "$PROCFS_ROOT/stat" ) {
         while ( my $line = <$boot_fh> ) {
@@ -898,7 +902,7 @@ sub _proc_tree_rows {
         }
         close $boot_fh;
     }
-    return \@rows if !defined $btime;
+    return if !defined $btime;
     my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
     $hz = 100 if !$hz || $hz !~ /^\d+$/;
     for my $dir ( glob("$PROCFS_ROOT/[0-9]*") ) {
@@ -1125,16 +1129,20 @@ sub _signal_ajax_record {
 sub _terminate_recorded_ajax_trees {
     my ($self) = @_;
     return 1 if is_windows();
-    # Without the process table no record can be validated,
-    # so the records are left exactly as they stand - nothing
-    # signalled, nothing consumed - for a stop that can judge
-    # them, the same discipline as a record whose token fails.
-    return 1 if !$self->_procfs_available;
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
 
+    # A listing that fails - no process table, or a table
+    # whose boot time cannot be established - validates
+    # nothing: the records are left exactly as they stand,
+    # nothing signalled, nothing consumed, for a stop that
+    # can judge them, the same discipline as a record whose
+    # token fails. The check repeats at every re-read below:
+    # a listing that fails mid-escalation stops the
+    # escalation where it stands and preserves the records.
     my $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
     my @active;
     for my $rec (@records) {
         if ( $self->_ajax_record_state( $rows, $rec ) eq 'recycled' ) {
@@ -1151,13 +1159,15 @@ sub _terminate_recorded_ajax_trees {
         $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
     }
 
-    my $waited = 0;
+    my $listing_failed = 0;
+    my $waited         = 0;
     while ( $waited < 5 ) {
         my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
         last if !$standing;
         sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
+        if ( !defined $rows ) { $listing_failed = 1; last; }
         for my $rec (@active) {
             my $fresh = $self->_ajax_record_targets( $rows, $rec );
             my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
@@ -1175,7 +1185,10 @@ sub _terminate_recorded_ajax_trees {
         }
     }
 
+    return 1 if $listing_failed;
+
     $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
     if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
         for my $rec (@active) {
             $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
@@ -1184,13 +1197,14 @@ sub _terminate_recorded_ajax_trees {
         my $settle = 0;
         while ( $settle < 2 ) {
             $rows = $self->_proc_tree_rows;
+            last if !defined $rows;
             last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
             sleep $self->_runtime_poll_interval;
             $settle += $self->_runtime_poll_interval;
         }
     }
 
-    $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
     for my $rec (@active) {
         unlink $rec->{file} if !$self->_ajax_record_anything_standing( $rows, $rec );
     }
