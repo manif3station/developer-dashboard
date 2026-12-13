@@ -145,6 +145,33 @@ select( undef, undef, undef, 2.0 );
 print "slow end\n";
 PERL
 
+# slow5 is a plain slow copy owned by the round-6
+# resubscribe staging, and slow6 is its gated sibling,
+# signalling and holding on its own pair of files.
+_write_cmd( 'slow5', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
+_write_cmd( 'slow6', <<'PERL' );
+use File::Spec ();
+if ( @ARGV && $ARGV[0] eq 'wait' ) {
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, 'd2-slow6-started' )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, 'd2-slow6-release' );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
+}
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
 # slow3 with the 'wait' argument gates the discarded-watch
 # staging: it signals that its producer stands by creating
 # a file in the temp dir, then holds all output until the
@@ -213,10 +240,14 @@ sub _run_driver {
         $paths->skill_root('runfix'), 'cli', 'slow3' );
     my $slow4_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow4' );
+    my $slow5_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow5' );
+    my $slow6_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow6' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
-        $slow_path, $slow3_path, $slow4_path );
+        $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -687,6 +718,46 @@ SKIP: {
         ok( !$cell->{a2Rejected}, 'the second call does not reject' );
         ok( _segments_match( $cell->{a2Segments}, 'start', 'slow end' ),
             'the second call keeps its binding and completes on its own run' );
+    };
+
+    subtest 'deferred carries: a later declaration carries the retirement, and the retry runs afresh' => sub {
+        my $cell = $obs->{runcmd_deferred_carries} || {};
+        ok( $cell->{aStood}, 'the first run stood' );
+        ok( $cell->{bStood}, 'the first replacement stood' );
+        ok( $cell->{aSettled}, 'the first call settles on its abort' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the first call rejects as cancelled' );
+        ok( $cell->{cStood}, 'the second replacement stood' );
+        ok( $cell->{bSettled}, 'the first replacement settles' );
+        ok( $cell->{cSettled}, 'the second replacement settles' );
+        ok( $cell->{a2Settled}, 'the retry settles' );
+        ok( !$cell->{a2Rejected}, 'the retry does not reject' );
+        ok( _segments_match( $cell->{a2Segments}, 'start', 'slow end' ),
+            'the retry completes on a fresh run of its own' );
+    };
+
+    subtest 'deferred last detach: the vacated entry stops reporting live when the group empties' => sub {
+        my $cell = $obs->{runcmd_deferred_last_detach} || {};
+        ok( $cell->{aStood}, 'the shared run stood' );
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{a1Settled}, 'the first call settles on the shared abort' );
+        is( $cell->{a1Rejected} ? $cell->{a1Rejected}{kind} : undef,
+            'cancelled', 'the first call rejects as cancelled' );
+        ok( $cell->{a2Settled}, 'the second call settles on the shared abort' );
+        is( $cell->{a2Rejected} ? $cell->{a2Rejected}{kind} : undef,
+            'cancelled', 'the second call rejects as cancelled' );
+        ok( $cell->{probeStart},
+            'an ordinary subscription to the vacated identity starts a fresh run' );
+        ok( $cell->{bSettled}, 'the replacement settles' );
+    };
+
+    subtest 'resubscribe declares: the pending call follows a replacement declared by resubscribe' => sub {
+        my $cell = $obs->{runcmd_resubscribe_declares} || {};
+        ok( $cell->{aSettled}, 'the call settles' );
+        ok( !$cell->{aRejected}, 'the call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the call receives the resubscribed run output to its end' );
     };
 }
 

@@ -1343,6 +1343,140 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // Deferred retirements carry through later declarations:
+  // the first call watches the first replacement and aborts,
+  // so its retirement is registered against that declared
+  // identity; a second replacement is then declared in the
+  // same group and run to completion. The vacated entry is
+  // retired by the carrying, judged by a retry of the first
+  // call subscribing and completing on a fresh run rather
+  // than standing in the live-but-empty entry. The gated
+  // fixture holds each producer until the driver releases
+  // it, so the later declaration is made before the earlier
+  // replacement emits, and the later run completes before
+  // the retry, as the staging requires.
+  {
+    const lib = freshLib();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow6-started';
+    const releaseFile = tmp + '/d2-slow6-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const stood = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(startedFile)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(startedFile);
+    };
+    const controller = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 'g6', signal: controller.signal }));
+    const aStood = await stood();
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 'g6' }));
+    const bStood = await stood();
+    controller.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    const c = rcSettle(lib.runCommand('runfix.slow6 wait y', { identity: 'g6' }));
+    const cStood = await stood();
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    const a2 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 'g6' }));
+    const a2Settled = await rcAwait(a2.rec, a2.done, 12000);
+    obs({
+      check: 'runcmd_deferred_carries',
+      aStood, bStood, cStood, aSettled,
+      aRejected: a.rec.rejected,
+      bSettled, cSettled, a2Settled,
+      a2Rejected: a2.rec.rejected,
+      a2Segments: rcSegments(a2.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // A group's deferred retirements settle when its last
+  // pending helper detaches: two calls share one identity
+  // and one abort signal, a replacement is declared, and
+  // the shared abort settles both, each leaving a deferred
+  // retirement against the declared identity. With no
+  // pending helper left in the group, the vacated entry
+  // stops reporting live, judged by an ordinary subscription
+  // to it starting a fresh run - its start line arriving -
+  // rather than joining a live entry and hearing nothing.
+  {
+    const lib = freshLib();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow6-started';
+    const releaseFile = tmp + '/d2-slow6-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const stood = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(startedFile)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(startedFile);
+    };
+    const shared = new AbortController();
+    const a1 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 's6', signal: shared.signal }));
+    const a2 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 's6', signal: shared.signal }));
+    const aStood = await stood();
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 's6' }));
+    const bStood = await stood();
+    shared.abort();
+    const a1Settled = await rcAwait(a1.rec, a1.done, 6000);
+    const a2Settled = await rcAwait(a2.rec, a2.done, 6000);
+    let probeStart = false;
+    lib.subscribe('ws:cmd:s6:runfix.slow6?wait', (frame) => {
+      if (frame && typeof frame.raw === 'string'
+        && /^start \d+$/.test(frame.raw)) probeStart = true;
+    });
+    await rcWaitFor(() => probeStart, 8000);
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_deferred_last_detach',
+      aStood, bStood, a1Settled, a2Settled,
+      a1Rejected: a1.rec.rejected,
+      a2Rejected: a2.rec.rejected,
+      probeStart, bSettled,
+    });
+    lib.close();
+  }
+
+  // A replacement declared by resubscribe is followed: the
+  // resubscribed identity's entry was created and
+  // unsubscribed before the call, and a later declaration
+  // in the group was interposed and unsubscribed, so the
+  // group's latest at the call's creation names the other
+  // identity and only the resubscribe's own registration
+  // can set the call watching the replacement it declares.
+  {
+    const lib = freshLib();
+    const noop = () => {};
+    lib.subscribe('ws:cmd:z6:runfix.slow5?b', noop);
+    lib.unsubscribe('ws:cmd:z6:runfix.slow5?b');
+    lib.subscribe('ws:cmd:z6:runfix.slow5?c', noop);
+    lib.unsubscribe('ws:cmd:z6:runfix.slow5?c');
+    const { rec, done } = rcSettle(lib.runCommand('runfix.slow5 a', { identity: 'z6' }));
+    await sleep(400);
+    lib.resubscribe('ws:cmd:z6:runfix.slow5?b');
+    const aSettled = await rcAwait(rec, done, 12000);
+    const aSegments = rcSegments(rec.resolved);
+    obs({
+      check: 'runcmd_resubscribe_declares',
+      aSettled,
+      aRejected: rec.rejected,
+      aSegments,
+    });
+    lib.close();
+  }
 }
 
 (async () => {
