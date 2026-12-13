@@ -487,6 +487,16 @@ for my $name (qw(ICON HEAD)) {
     my $controls_b = _add_controls($body_b);
     my @gone = grep { $_->{name} =~ /\A(HTML|CODE1)\z/ } @$controls_b;
     is_deeply( \@gone, [], 'existing page: sections the page has are no longer offered as addable' );
+    # The centre's addable form is a placeholder section, which
+    # the control finder cannot see - so judge the rendered
+    # sections directly: a section the page has must not stand
+    # rendered as a missing block. (Re-pointed under the PR 364
+    # review, 13 Dec 2026.)
+    my @rendered_missing =
+      grep { $body_b =~ /<section class="editor-block editor-block-missing" data-section="$_">/ }
+      qw(HTML CODE1);
+    is_deeply( \@rendered_missing, [],
+        'existing page: sections the page has are not rendered as missing blocks' );
     my ($head_add) = grep { $_->{name} eq 'HEAD' } @$controls_b;
     ok( defined $head_add, 'existing page: HEAD is still addable from the rail' );
 }

@@ -142,6 +142,19 @@ ok( $branch =~ /createElement\(\s*'textarea'\s*\)/ || $branch =~ /instruction-bl
 like( $branch, qr/editor-title-input/,
     'the single-line input stays in the TITLE branch for ordinary titles' );
 
+# The composition side of the round trip: when the page is
+# composed back into source, the block text reader must read
+# the multi-line TITLE field back, or the body the load path
+# preserved is dropped at save. (Added under the PR 364
+# review, 13 Dec 2026: the pin's verdict is the round trip,
+# and the composition half was untested.)
+my $reader = '';
+if ( $fresh =~ /(function ddBlockText\(block\).*?)\nfunction /s ) {
+    $reader = $1;
+}
+ok( $reader =~ /querySelector\(\s*'\.editor-title-area'\s*\)/ && $reader =~ /return\s+area\.value/,
+    'the block text reader reads the multi-line TITLE field back when composing the page' );
+
 done_testing();
 
 __END__
