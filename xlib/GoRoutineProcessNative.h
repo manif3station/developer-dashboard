@@ -986,7 +986,7 @@ static int dd_pidfd_offered(void) {
 #  include <sys/sysctl.h>
 #  include <sys/user.h>
 
-static void dd_proc_row_from_kinfo(const kinfo_proc *kp, dd_proc_row *row) {
+static void dd_proc_row_from_kinfo(const struct kinfo_proc *kp, dd_proc_row *row) {
     row->pid = (UV)kp->kp_proc.p_pid;
     row->ppid = (UV)kp->kp_eproc.e_ppid;
     switch (kp->kp_proc.p_stat) {
@@ -1005,7 +1005,7 @@ static void dd_proc_row_from_kinfo(const kinfo_proc *kp, dd_proc_row *row) {
 
 static int dd_proc_read_row(UV pid, dd_proc_row *row) {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
-    kinfo_proc kp;
+    struct kinfo_proc kp;
     size_t len = sizeof(kp);
     if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0) return 0;
     if (len == 0 || kp.kp_proc.p_pid != (pid_t)pid) return 0;
@@ -1018,13 +1018,13 @@ static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
     size_t len = 0;
     size_t count;
     size_t i;
-    kinfo_proc *procs;
+    struct kinfo_proc *procs;
     dd_proc_row *rows;
     if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) return 0;
-    procs = (kinfo_proc *)malloc(len ? len : sizeof(kinfo_proc));
+    procs = (struct kinfo_proc *)malloc(len ? len : sizeof(struct kinfo_proc));
     if (procs == NULL) croak("out of memory reading the process table");
     if (sysctl(mib, 4, procs, &len, NULL, 0) != 0) { free(procs); return 0; }
-    count = len / sizeof(kinfo_proc);
+    count = len / sizeof(struct kinfo_proc);
     rows = (dd_proc_row *)malloc((count ? count : 1) * sizeof(dd_proc_row));
     if (rows == NULL) { free(procs); croak("out of memory reading the process table"); }
     for (i = 0; i < count; i++) dd_proc_row_from_kinfo(&procs[i], &rows[i]);
