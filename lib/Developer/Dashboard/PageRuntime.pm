@@ -1050,23 +1050,24 @@ sub _own_saved_ajax_process_group {
 }
 
 # _saved_ajax_start_token($pid)
-# Reads one process's start token from procfs: the process
-# start time in /proc/<pid>/stat, the token the stop paths
-# validate a spawn record against, so a recycled pid never
-# validates as the worker the record names.
+# Reads one process's start token: its creation epoch in
+# whole seconds from the collector's portable source
+# (Developer::Dashboard::CollectorRunner's
+# _process_creation_epoch_posix - the process table read
+# through its configurable root where the table exists,
+# the start time ps reports where it does not), the token
+# the stop paths validate a spawn record against, so a
+# recycled pid never validates as the worker the record
+# names, on every platform the product serves.
 # Input: process id integer.
 # Output: start token string, or undef when it cannot be read.
 sub _saved_ajax_start_token {
     my ($pid) = @_;
     return undef if !defined $pid || $pid !~ /^\d+$/;
-    open my $fh, '<', "/proc/$pid/stat" or return undef;
-    my $stat = <$fh>;
-    close $fh;
-    return undef if !$stat;
-    my $rp = rindex( $stat, ')' );
-    return undef if $rp < 0;
-    my @f = split ' ', substr( $stat, $rp + 2 );
-    return $f[19];
+    require Developer::Dashboard::CollectorRunner;
+    my $epoch =
+      Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
+    return defined $epoch ? int($epoch) : undef;
 }
 
 # _record_saved_ajax_spawn(%args)

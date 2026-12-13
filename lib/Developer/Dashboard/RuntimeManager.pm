@@ -873,12 +873,17 @@ sub _managed_ajax_processes {
 # _proc_tree_rows()
 # The POSIX process tree listing the recorded-Ajax census
 # walks: every process with its parent pid, its process
-# group, its state and its start token, read from procfs.
-# The start token is the process start time from
-# /proc/<pid>/stat - the same token the spawn record stores -
-# so a row validates against a record exactly. Where there
-# is no procfs the listing is empty and the census reaches
-# nothing, leaving the stop with its other reaches.
+# group, its state and its start token, read from procfs
+# under this module's procfs root. The start token is the
+# process's creation epoch in whole seconds - the raw
+# start ticks of /proc/<pid>/stat carried onto the boot
+# time, the primary path of the collector's portable
+# creation-epoch discipline - so a row validates against a
+# spawn record whichever of the portable source's paths
+# wrote it. Where there is no procfs, or its boot time
+# cannot be read, the listing is empty rather than in a
+# unit no record carries, and the census reaches nothing,
+# leaving the stop with its other reaches.
 # Input: none.
 # Output: array reference of hash references with pid, ppid,
 # pgid, state and started keys.
@@ -886,7 +891,17 @@ sub _proc_tree_rows {
     my ($self) = @_;
     my @rows;
     return \@rows if !$self->_procfs_available;
-    for my $dir ( glob('/proc/[0-9]*') ) {
+    my $btime;
+    if ( open my $boot_fh, '<', "$PROCFS_ROOT/stat" ) {
+        while ( my $line = <$boot_fh> ) {
+            if ( $line =~ /^btime (\d+)/ ) { $btime = $1; last; }
+        }
+        close $boot_fh;
+    }
+    return \@rows if !defined $btime;
+    my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
+    $hz = 100 if !$hz || $hz !~ /^\d+$/;
+    for my $dir ( glob("$PROCFS_ROOT/[0-9]*") ) {
         my ($pid) = $dir =~ m{/(\d+)\z};
         next if !$pid;
         open my $fh, '<', "$dir/stat" or next;
@@ -896,13 +911,13 @@ sub _proc_tree_rows {
         my $rp = rindex( $stat, ')' );
         next if $rp < 0;
         my @f = split ' ', substr( $stat, $rp + 2 );
-        next if !defined $f[19];
+        next if !defined $f[19] || $f[19] !~ /^\d+$/;
         push @rows, {
             pid     => $pid + 0,
             ppid    => $f[1] + 0,
             pgid    => $f[2] + 0,
             state   => $f[0],
-            started => $f[19],
+            started => int( $btime + $f[19] / $hz ),
         };
     }
     return \@rows;
@@ -1110,6 +1125,11 @@ sub _signal_ajax_record {
 sub _terminate_recorded_ajax_trees {
     my ($self) = @_;
     return 1 if is_windows();
+    # Without the process table no record can be validated,
+    # so the records are left exactly as they stand - nothing
+    # signalled, nothing consumed - for a stop that can judge
+    # them, the same discipline as a record whose token fails.
+    return 1 if !$self->_procfs_available;
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
