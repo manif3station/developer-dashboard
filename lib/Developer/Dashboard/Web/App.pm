@@ -2030,7 +2030,7 @@ sub _edit_html {
     .instruction-block-editor {
       position: relative;
       z-index: 1;
-      min-height: 220px;
+      min-height: 48px;
       color: transparent;
       border: 0;
       resize: vertical;
@@ -2127,6 +2127,22 @@ sub _edit_html {
       background: transparent;
       box-sizing: border-box;
       display: block;
+    }
+    .editor-title-area {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 12px;
+      border: 0;
+      background: transparent;
+      color: #e6edf3;
+      font-family: Menlo, Consolas, "Courier New", monospace;
+      font-size: 14px;
+      line-height: 21px;
+      white-space: pre;
+      resize: vertical;
+      outline: none;
     }
     .tok-directive { color: #ffd866; font-weight: normal; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
     .tok-separator { color: #5c6370; }
@@ -2548,6 +2564,8 @@ function ddBlockStateText(text) {
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
   if (input) return 'TITLE: ' + input.value;
+  const area = block.querySelector('.editor-title-area');
+  if (area) return area.value;
   const editor = block.querySelector('.instruction-block-editor');
   return editor ? editor.value : '';
 }
@@ -2695,20 +2713,44 @@ function ddCreateEditorBlock(text, index) {
 
   const directive = ddDirectiveName(String(text || '').split('\n')[0] || '');
   if (directive === 'TITLE') {
-    const input = document.createElement('input');
-    input.className = 'editor-title-input';
-    input.setAttribute('aria-labelledby', labelId);
-    input.value = ddBlockBody(text);
-    wrapper.appendChild(input);
-    input.addEventListener('input', function() {
-      ddSetBlockHead(wrapper, ddBlockText(wrapper), index);
-      ddComposeInstruction();
-    });
-    input.addEventListener('keydown', function(event) {
-      if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
-      event.preventDefault();
-      ddInsertBlockAfter(wrapper);
-    });
+    const titleBody = ddBlockBody(text);
+    if (titleBody.indexOf('\n') === -1) {
+      const input = document.createElement('input');
+      input.className = 'editor-title-input';
+      input.setAttribute('aria-labelledby', labelId);
+      input.value = titleBody;
+      wrapper.appendChild(input);
+      input.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, ddBlockText(wrapper), index);
+        ddComposeInstruction();
+      });
+      input.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    } else {
+      const stack = document.createElement('div');
+      stack.className = 'editor-stack';
+      wrapper.appendChild(stack);
+      const area = document.createElement('textarea');
+      area.className = 'editor-title-area';
+      area.setAttribute('aria-labelledby', labelId);
+      area.wrap = 'off';
+      area.spellcheck = false;
+      area.rows = String(text).split('\n').length;
+      area.value = text;
+      stack.appendChild(area);
+      area.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, area.value, index);
+        ddComposeInstruction();
+      });
+      area.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    }
     ddSetBlockHead(wrapper, text, index);
     return wrapper;
   }
