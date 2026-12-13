@@ -150,6 +150,27 @@ serve, on C<d2 stop> and C<d2 restart> alike, including the forms that name
 only the web service: a stop or restart leaves none of the serve's spawned
 processes running behind it, and a restart starts from a clean set.
 
+The ending runs from both ends. As the web process goes down it ends its
+spawned trees itself, on its natural endings as well as on a stop, and the
+control side of the stop waits for that ending - up to ten seconds - before
+it forces anything. A second signal while the ending is under way takes the
+immediate exit instead, so a stop can never trap the operator in a process
+that will not die; on that escape path the spawned trees can be left running.
+At the other end, every worker a saved Ajax handler spawned is on record, and
+a recorded worker is verified before anything is signalled to it, so a
+process that merely inherited a recycled pid is never touched; where the
+verification cannot be read, nothing is signalled on a guess and the record
+is left exactly as it stands.
+
+The boundaries of the behaviour are these. A serve that dies with no
+shutdown at all - killed outright, or crashed - never runs the ending, and
+its spawned trees are left running. A descendant of a saved page that breaks
+away from its session and outlives its worker and every ancestor between can
+pass beyond the teardown's reach, and its spawn record may be swept by a
+later spawn while it runs. And a child a worker has adopted can already be
+dead while its process-table entry still stands; the entry ends when the
+worker exits.
+
 Managed collector stop and restart flows also wait for the previous loop to
 really die before accepting a replacement, so a slow shutdown does not leave a
 stale collector process rewriting loop state while the next restart is proving
