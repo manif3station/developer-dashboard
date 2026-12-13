@@ -2479,7 +2479,18 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # a guard on its outcome - the recorded tree's
 # out-of-group child terminated by the control-form
 # stop - and by the finding's own staged evidence
-# for the ordering itself.
+# for the ordering itself. The sharper staging was
+# also attempted, by the route of ending the web
+# first: a serve's master and workers killed hard
+# with the recorded worker, its out-of-group child
+# and the spawn record all standing, then the
+# control stop run against that state - the worker
+# and the child died together inside the stop's
+# first second, felled by the control stop's own
+# cash-out census through the still-standing
+# worker, and the record was consumed; the sweep
+# still did not select the worker. Both routes
+# measure the same wall, so the guard stands.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'escord' );
     ok( $ready, 'legacy ordering: the serve staged' );
