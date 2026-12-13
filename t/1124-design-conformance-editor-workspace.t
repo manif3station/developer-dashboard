@@ -431,9 +431,9 @@ sub _norm_value {
 
 sub _norm_font_family {
     my ($value) = @_;
-    $value = _norm_value($value);
-    $value =~ s/\s+/, /g;
-    return $value;
+    # _norm_value has already normalised the comma spacing; the
+    # family list needs no second pass.
+    return _norm_value($value);
 }
 
 # Expand a margin/padding shorthand into its four longhands.
