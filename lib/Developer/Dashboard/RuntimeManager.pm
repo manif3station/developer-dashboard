@@ -650,8 +650,17 @@ sub stop_web {
     }
 
     if (is_windows()) {
+        # The TERM burst is deduplicated, as in the POSIX
+        # branch below (issue 343, finding 4903465772): the
+        # saved pid ordinarily stands in the listener list
+        # too, and one stop delivers one TERM per process.
         $self->_send_signal( 'TERM', $pid ) if $pid;
-        $self->_send_signal( 'TERM', @listener_pids );
+        my %term_sent;
+        $term_sent{$pid} = 1 if $pid;
+        my @listener_terms =
+          grep { !$term_sent{$_}++ } @listener_pids;
+        $self->_send_signal( 'TERM', @listener_terms )
+          if @listener_terms;
         # The POSIX branch below stops the saved ajax singleton workers
         # with the web service; the Windows branch never did, so stop_all
         # left them running (build #243 failed t/09 test 170 on Windows
@@ -716,9 +725,25 @@ sub stop_web {
         return _numeric_pid($pid);
     }
 
+    # Issue 343, CodeRabbit finding 4903465772, adjudicated
+    # accepted with the widened scope: the TERM burst is
+    # deduplicated across all three of its routes, so one
+    # stop delivers exactly one TERM to any process it
+    # reaches by more than one route. The saved master
+    # ordinarily stands in the listener list too (it bound
+    # the port), and the title-pattern send names it a
+    # third time; a duplicate TERM despatched after the
+    # master has entered its close teardown trips the
+    # teardown's escape hatch and cuts the teardown short.
+    # The escape stays for a separate, later signal.
     $self->_send_signal( 'TERM', $pid ) if $pid;
-    $self->_send_signal( 'TERM', @listener_pids );
-    $self->_pkill_perl('^d2 web:');
+    my %term_sent;
+    $term_sent{$pid} = 1 if $pid;
+    my @listener_terms =
+      grep { !$term_sent{$_}++ } @listener_pids;
+    $self->_send_signal( 'TERM', @listener_terms )
+      if @listener_terms;
+    $self->_pkill_perl( '^d2 web:', \%term_sent );
     my @ajax_workers = $self->_managed_ajax_processes;
     my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
     $self->_send_signal( 'TERM', @ajax_worker_pids );
@@ -4416,24 +4441,38 @@ sub _spawn_windows_background_command {
 }
 
 
-# _pkill_perl($pattern)
+# _pkill_perl($pattern, $exclude)
 # Kills Perl processes whose command lines match a pattern.
-# Input: regular-expression pattern string.
+# Input: regular-expression pattern string, and an optional
+# hash reference of process ids to leave unsignalled - a
+# caller that has already signalled those processes itself
+# passes them so no process is signalled twice by the one
+# caller's burst. When exclusions are given, the sends are
+# enumerated from the process table, as in the no-pkill
+# fallback below: the system pkill cannot exclude a
+# process id.
 # Output: true value.
 sub _pkill_perl {
-    my ( $self, $pattern ) = @_;
+    my ( $self, $pattern, $exclude ) = @_;
 
     # DD-597: system() below (the pkill path) mutates the caller's global $?
     # as a side effect; without this guard that stays set in the caller's
     # process after this sub returns.
     local $?;
-    if (is_windows()) {
+    my $send_enumerated = sub {
         for my $proc ( $self->_ps_processes ) {
             next if !$self->_proc_owned_by_current_user($proc);
+            next if $exclude && $exclude->{ $proc->{pid} };
             next if $proc->{args} !~ /$pattern/;
             $self->_send_signal( 'TERM', $proc->{pid} );
         }
         return 1;
+    };
+    if (is_windows()) {
+        return $send_enumerated->();
+    }
+    if ( $exclude && %$exclude ) {
+        return $send_enumerated->();
     }
     my ( undef, $stderr, $exit_code ) = capture {
         my $ok = system 'pkill', '-15', '-f', $pattern;
@@ -4441,12 +4480,7 @@ sub _pkill_perl {
     };
     return 1 if $exit_code == 0 || $exit_code == 1;
     if ( $exit_code < 0 || $exit_code == 127 || ( defined $stderr && $stderr =~ /not found/i ) ) {
-        for my $proc ( $self->_ps_processes ) {
-            next if !$self->_proc_owned_by_current_user($proc);
-            next if $proc->{args} !~ /$pattern/;
-            $self->_send_signal( 'TERM', $proc->{pid} );
-        }
-        return 1;
+        return $send_enumerated->();
     }
     return;
 }
