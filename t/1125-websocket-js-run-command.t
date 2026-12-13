@@ -372,7 +372,7 @@ __END__
 
 =head1 NAME
 
-t/1124-websocket-js-run-command.t - pins for the one-shot command helper on the browser WebSocket bridge
+t/1125-websocket-js-run-command.t - pins for the one-shot command helper on the browser WebSocket bridge
 
 =head1 PURPOSE
 
@@ -412,6 +412,6 @@ local prove runs execute it.
 
 =head1 EXAMPLES
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1124-websocket-js-run-command.t
+    prove -Ilib -Iblib/lib -Iblib/arch t/1125-websocket-js-run-command.t
 
 =cut

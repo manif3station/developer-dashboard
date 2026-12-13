@@ -205,7 +205,7 @@ const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1',
 // no sixth argument). Each scenario loads a fresh copy of the
 // library, drives D2WS.runCommand against the real server the
 // Perl wrapper started, and reports one OBS line per scenario.
-// The wrapper (t/1124) asserts on the fields.
+// The wrapper (t/1125) asserts on the fields.
 
 function rcSegments(text) {
   if (typeof text !== 'string') return null;
