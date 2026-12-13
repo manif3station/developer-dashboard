@@ -1098,46 +1098,79 @@ __END__
 
 =head1 NAME
 
-t/1123-design-conformance-editor-workspace.t - the issue 349 design
+t/1124-design-conformance-editor-workspace.t - the issue 349 design
 conformance harness for the Editor Workspace
 
-=head1 DESCRIPTION
+=head1 PURPOSE
 
-Serves the fresh editor page on a fixture home and judges it
-against Ada's issue 349 conformance specification
-(design/issue349/spec-issue349-editor-workspace.json, from the
-mock of record, Proposal 1 - Editor Workspace). Regions are
-identified by role and each element's styling is resolved from
-the page's own inline stylesheet through a small cascade, so a
-design value counts only where it is applied to the element the
-design means. Every difference found is printed as a diagnostic
-and fails the conformance test: that output is the harness's
-first-run report. The staged-drift subtest mutates the served
-page and requires the checker to name the planted differences.
+Judge the built Editor Workspace page against the checkable
+properties of its agreed design, so a drift between the design
+and the product fails a test instead of being found by eye.
 
-=head1 WORKFLOW
+=head1 WHY IT EXISTS
 
-=over
+The checks that stood before this harness pinned fragments: the
+restyle test (t/1107) asserts the mock's colour values appear
+somewhere in the page code, and the eyeball verdict was a one-off
+human judgement with no artefact and no repeat. A page could pass
+every fragment pin and still not look like the mock - values
+present but applied to the wrong element, or the layout
+rearranged. Issue 349 commissions the instrument that closes
+that gap: the whole design, judged on the elements themselves.
 
-=item * The specification is the designer's artefact. A value
-that is wrong in the specification is corrected in the
-specification, through Ryan to Ada - never by weakening a check
-here to match the page.
+=head1 WHEN TO USE
 
-=item * A difference that is a product gap goes to Marco
-through Ryan, against these checks as the pins.
+Run it whenever the Editor Workspace page, its inline styling or
+the conformance specification changes. It stands in the suite as
+the conformance gate for the page: a change that drifts the page
+from the agreed design fails here, and a design that is
+re-agreed changes the specification first, never the checks to
+fit the page.
 
-=item * The eyeball step keeps its place beside this harness
-for the judgement a machine cannot make, and leaves its
-comparison as a filed artefact.
+=head1 HOW TO USE
 
-=back
+The file is a self-contained test. It loads the specification
+from design/issue349/spec-issue349-editor-workspace.json (skipping
+cleanly where that file is absent, as in an installed tarball),
+serves the fresh editor page on a fixture home, identifies the
+five regions by role, resolves each element's styling from the
+page's own inline stylesheet through a small cascade, and records
+every difference between the design and the page. The conformance
+test passes only when the difference list is empty; each
+difference is printed as a diagnostic, so a failing run is the
+differences report. A closing subtest stages two drifts on the
+served page - the rail background and the introduction heading -
+and requires the checker to name both.
+
+=head1 WHAT USES IT
+
+Nothing in the product uses it; it is a test-suite instrument.
+The workflow around it: a difference that is a product gap goes
+to the developer through Ryan against these checks as the pins;
+a value that is wrong in the specification is corrected in the
+specification by the designer through Ryan (as the rail tag
+texts were, to the 303 state words, in the specification's
+republication at 4515d344). Faye double-checks the harness as
+the tester's counterpart. The eyeball step keeps its place
+beside it and leaves its comparison as a filed artefact.
+
+=head1 EXAMPLES
+
+A difference line, as the first run printed them:
+
+  top_bar: buttons - design says '2 (Preview, Save page)', page has '0'
+
+Differences are grouped by region - page, layout, top_bar,
+left_rail, centre_column, right_guidance_panel, note_strip - and
+name the property, the design's value and the page's value, or
+state that the page has nothing where the design specifies a
+piece.
 
 =head1 SEE ALSO
 
 t/1106 (the workspace's behaviour), t/1107 (the restyle fragment
-pins this harness supersedes as the conformance instrument, kept
-standing as its own pins), design/issue349 (the specification in
-its markdown and JSON forms).
+pins, kept standing as its own pins), design/issue349 (the
+specification in its markdown and JSON forms, Ada's, published
+on branch design/issue349-conformance-spec).
 
 =cut
