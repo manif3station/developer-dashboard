@@ -177,58 +177,63 @@
           "name": "TITLE",
           "order": 1,
           "state": "active",
-          "tag": "Present"
+          "tag": "present"
         },
         {
           "description": "Not on this page yet",
           "name": "ICON",
           "order": 2,
           "state": "normal",
-          "tag": "Optional"
+          "tag": "missing"
         },
         {
           "description": "Browser and search settings - add it here, Tab never creates it",
           "name": "HEAD",
           "order": 3,
           "state": "hidden-section",
-          "tag": "Hidden today"
+          "tag": "missing"
         },
         {
           "description": "Not on this page yet",
           "name": "BOOKMARK",
           "order": 4,
           "state": "normal",
-          "tag": "Optional"
+          "tag": "missing"
         },
         {
           "description": "Not on this page yet",
           "name": "NOTE",
           "order": 5,
           "state": "normal",
-          "tag": "Optional"
+          "tag": "missing"
         },
         {
           "description": "Already on this page, empty",
           "name": "STASH",
           "order": 6,
           "state": "normal",
-          "tag": "Present"
+          "tag": "present and empty"
         },
         {
           "description": "Not on this page yet - the visible page content",
           "name": "HTML",
           "order": 7,
           "state": "normal",
-          "tag": "Needed"
+          "tag": "missing"
         },
         {
           "description": "First code block, then CODE2, CODE3, CODE4 upward",
           "name": "CODE1",
           "order": 8,
           "state": "normal",
-          "tag": "Optional"
+          "tag": "missing"
         }
-      ]
+      ],
+      "correction": {
+        "date": "2026-12-13",
+        "subject": "Rail entry tag texts",
+        "ruling": "As ruled on issue 303 and recorded in the header of t/1107-editor-workspace-restyle.t, a chip's word is the state word. The mock's rail tags mixed state with requirement (Optional, Needed, Hidden today); those were the specification not carrying the standing ruling, not the design's intent. The corrected tag texts are the state words: present (TITLE), present and empty (STASH), missing (ICON, HEAD, BOOKMARK, NOTE, HTML, CODE1). Every other specified value stands as read from the mock."
+      }
     },
     "centre_column": {
       "name": "centre_column",
@@ -524,7 +529,7 @@
     "colours": "Exact hex values as listed; they are the design values, not approximations.",
     "counts": "Exactly one heading, exactly one intro paragraph, exactly eight entries.",
     "entry_order": "Exact. The eight entries appear in the order listed, which is the page emit order, with CODE1 standing for the upward code sequence.",
-    "entry_text": "Names and tag texts are exact. Description texts are as written in the mock.",
+    "entry_text": "Names are exact. Tag texts are the corrected state words under the 303 ruling (see the correction note in the left_rail region). Description texts are as written in the mock.",
     "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins."
   }
 }
