@@ -1121,12 +1121,27 @@ sub _ajax_record_state {
 # record's set in their own right, not only walk anchors: a
 # root that left the worker's group (a child that setpgid'd
 # itself away) is reached by signalling it directly, never
-# by the group signal.
+# by the group signal. The record is revalidated against
+# this listing before any root is admitted: where the
+# recorded pid stands held by a process whose token fails
+# the record (the pid was recycled inside the escalation),
+# the listing admits no roots for the record at all - the
+# group and parent rules would otherwise take the
+# replacement's own children in as the tree's, on a record
+# the replacement never belonged to (issue 343, the review
+# body's additional finding). A worker that is gone from
+# the listing admits its children by the group and parent
+# rules exactly as before: that shape is the exited
+# worker's ruled reach, not a recycling.
 # Input: listing rows array reference, record hash reference.
 # Output: hash reference of root pid to start token.
 sub _ajax_record_roots {
     my ( $self, $rows, $rec ) = @_;
     my %roots;
+    my ($worker_row) =
+      grep { $_->{pid} == $rec->{pid} && $_->{state} ne 'Z' } @$rows;
+    return \%roots
+      if $worker_row && !$self->_ajax_record_row_validates( $worker_row, $rec );
     for my $row (@$rows) {
         next if $row->{state} eq 'Z';
         if ( $row->{pid} == $rec->{pid} ) {
@@ -1265,14 +1280,21 @@ sub _ajax_record_anything_standing {
 # still reach, signalled on its retained pid only while
 # its token still matches in this listing. The caller's own
 # process group is never signalled as a group, and the
-# caller itself never at all.
+# caller itself never at all. The group signal is itself
+# revalidated against this listing: where the recorded pid
+# stands recycled in it, the group is no longer the tree's
+# to signal and no group signal is sent - the record's
+# retained pairs are still signalled individually below,
+# each on its own token (issue 343, the review body's
+# additional finding).
 # Input: listing rows, record hash reference, census target
 # pairs, signal name, the caller's own process group id.
 # Output: true value.
 sub _signal_ajax_record {
     my ( $self, $rows, $rec, $targets, $sig, $own_group ) = @_;
     my $pgid = $rec->{pgid};
-    if ( $pgid && $pgid > 1 && $pgid != $own_group ) {
+    if ( $pgid && $pgid > 1 && $pgid != $own_group
+        && $self->_ajax_record_state( $rows, $rec ) ne 'recycled' ) {
         kill $sig, -$pgid;
     }
     my %group_member = map { $_->{pid} => 1 }
@@ -1335,7 +1357,14 @@ sub _census_recorded_ajax_trees {
 # validated before anything is signalled - a pid recycled
 # onto an unrelated process fails the token and its record
 # is dropped unsignalled, so a stop acting on a stale record
-# signals no standing process. For a record that validates,
+# signals no standing process. The validation is not the
+# first pass's alone: every later pass revalidates the
+# record against its own listing before that listing admits
+# fresh roots or the record's group is signalled, so a pid
+# recycled inside the signal window admits neither the
+# replacement process nor its children to the later passes,
+# while a pair retained under validation stays eligible on
+# its own token. For a record that validates,
 # and for one whose worker is already gone leaving its group
 # and descendants standing, the reach is the worker's process
 # group plus the validated descendants census: descendants
