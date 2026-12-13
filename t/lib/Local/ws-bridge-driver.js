@@ -915,6 +915,55 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // Adjudicated pin round 3: a call whose supplied name
+  // equals its command canonicalises to the short form,
+  // whose extracted command segment is empty - the expected
+  // closing text then names an empty command and the call
+  // pends indefinitely. The call must resolve on the
+  // server's real closing line for its command.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.lines', { identity: 'runfix.lines' })
+    );
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_identity_is_command',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 3: after a call follows a
+  // replacement, its vacated entry stands live with no
+  // handlers, so a later call on that identity registers
+  // its handler but sends no subscription and receives no
+  // frames. The later call must subscribe and complete.
+  {
+    const lib = freshLib();
+    const a = rcSettle(lib.runCommand('runfix.slow', { identity: 'vac1' }));
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'vac1' })
+    );
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const c = rcSettle(lib.runCommand('runfix.slow', { identity: 'vac1' }));
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    obs({
+      check: 'runcmd_vacated_identity',
+      aSettled,
+      bSettled,
+      cSettled,
+      cRejected: c.rec.rejected,
+      cSegments: rcSegments(c.rec.resolved),
+    });
+    lib.close();
+  }
 }
 
 (async () => {

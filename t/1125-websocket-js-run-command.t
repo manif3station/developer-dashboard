@@ -492,6 +492,24 @@ SKIP: {
                 && defined $cell->{bRejected}{output} ),
             'any rejection of it carries a kind and the output property' );
     };
+
+    subtest 'supplied name equal to the command: the call resolves on the real closing line' => sub {
+        my $cell = $obs->{runcmd_identity_is_command} || {};
+        ok( $cell->{settled}, 'the call settles' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start', 'alpha one', 'alpha two' ),
+            'it resolves with the run output' );
+    };
+
+    subtest 'vacated identity: a later call on the followed-from identity subscribes and completes' => sub {
+        my $cell = $obs->{runcmd_vacated_identity} || {};
+        ok( $cell->{aSettled}, 'the first call settles through the replacement' );
+        ok( $cell->{bSettled}, 'the replacing call settles' );
+        ok( $cell->{cSettled}, 'the later call on the vacated identity settles' );
+        ok( !$cell->{cRejected}, 'the later call does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
+            'the later call receives its own run output and closing line' );
+    };
 }
 
 done_testing();
