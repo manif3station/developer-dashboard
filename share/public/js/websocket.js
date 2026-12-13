@@ -20,7 +20,9 @@
 //
 // D2WS.runCommand(command, options) is the one-shot form of a
 // command subscription: it subscribes to the command under a
-// name (options.identity, or a generated unique name), collects
+// name (options.identity, or a generated unique name) - the
+// command written as a command line, its first word the
+// dotted command and the rest its argument text - collects
 // the output lines as they arrive, and settles a promise when
 // the documented closing line ends the stream - resolving with
 // the complete output as one string, the closing line itself
@@ -32,21 +34,29 @@
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
-// subscribed) or error (the stream closed with the
-// output-could-not-be-read closing line) - and every rejection
-// carries the output collected before the outcome on its
-// output property, an empty string when nothing arrived. On
+// subscribed), error (the stream closed with the
+// output-could-not-be-read closing line) or invalid (the call
+// itself was malformed - no command string - and nothing was
+// subscribed) - and every rejection carries the output
+// collected before the outcome on its output property, an
+// empty string when nothing arrived. A call under a supplied
+// name follows the replacement run a later subscription under
+// that name declares for the same command with different
+// arguments, receiving the replacement's output in full. On
 // every outcome the call cleans up after itself: its handler
-// is removed, the call leaves the identity (by the unsubscribe
-// verb where the server still holds the subscription; the
-// server's own ending of a completed or refused subscription
-// needs no verb and answers one with a refusal), and the
-// subscription entry it created is deleted once nothing
-// remains registered on it, while a handler of the page's own
-// on a shared identity is left registered and untouched. The
-// cleanup detaches the subscription only: it does not stop
-// the run, which continues for any remaining listener and,
-// with none, ends under the server's idle rule.
+// and its state handler are removed, the call leaves the
+// identity (by the unsubscribe verb where the server still
+// holds the subscription and no other one-shot call is still
+// pending on it; the server's own ending of a completed or
+// refused subscription needs no verb and answers one with a
+// refusal), and the subscription entry it created is deleted
+// once nothing remains registered on it, while a handler of
+// the page's own on a shared identity is left registered and
+// untouched. The cleanup detaches the subscription only: it
+// does not stop the run, which continues for any remaining
+// listener and, with none, ends under the server's idle rule.
+// An explicit D2WS.close() settles every pending call as a
+// connection failure.
 //
 // A state handler registered with onstate after the connection
 // already has a state is told the current state immediately, so
@@ -95,6 +105,7 @@
 
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
+  var pendingRunCalls = [];  // D2WS.runCommand calls still pending
   var currentState = null;   // the last state fired, for late onstate replay
 
   // The canonical form of a subscription identity: the long
@@ -249,6 +260,46 @@
     return 'oneshot-' + oneshotSeq + '-' + Math.random().toString(36).slice(2, 8);
   }
 
+  // The command segment of a command identity: the part after
+  // ws:cmd:<name>:, with any arguments suffix removed. It is
+  // the string the server names in that run's closing lines.
+  function identityCommandSegment(identity) {
+    var rest = identity.split(':').slice(3).join(':');
+    var q = rest.indexOf('?');
+    return q >= 0 ? rest.slice(0, q) : rest;
+  }
+
+  // The base command of an identity: its command segment's
+  // first word. Two subscriptions under one name whose base
+  // commands agree are runs of the one command, however their
+  // argument text differs.
+  function identityBaseCommand(identity) {
+    return identityCommandSegment(identity).split(/\s+/)[0];
+  }
+
+  // The two closing lines a run of the identity's command can
+  // end with, spelled exactly as the server writes them.
+  function closingTexts(identity) {
+    var segment = identityCommandSegment(identity);
+    return {
+      end: "Command '" + segment + "' finished - stream ended",
+      error: "Command '" + segment + "' finished - output could not be read, stream ended"
+    };
+  }
+
+  // How many pending one-shot calls besides the given record
+  // still stand on an identity. A joined call's cleanup leaves
+  // the shared subscription standing while the count is
+  // non-zero.
+  function pendingCallsOn(identity, except) {
+    var n = 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec !== except && rec.identities.indexOf(identity) >= 0) n += 1;
+    }
+    return n;
+  }
+
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
@@ -324,7 +375,7 @@
       options = options || {};
       return new Promise(function (resolve, reject) {
         if (typeof command !== 'string' || command === '') {
-          reject(outcomeError('error', 'D2WS.runCommand: a command string is required', ''));
+          reject(outcomeError('invalid', 'D2WS.runCommand: a command string is required', ''));
           return;
         }
         var signal = options.signal || null;
@@ -333,10 +384,27 @@
           return;
         }
         var name = options.identity != null ? String(options.identity) : generatedOneshotName();
-        var identity = canonicalIdentity('ws:cmd:' + name + ':' + command);
+        // The command is written as a command line: its first
+        // word is the dotted command and the rest, when any,
+        // is the argument text, which the identity grammar
+        // carries after the '?'.
+        var cmdParts = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command);
+        var cmdArgs = cmdParts[2] ? cmdParts[2].replace(/^\s+|\s+$/g, '') : '';
+        var identity = canonicalIdentity(
+          'ws:cmd:' + name + ':' + cmdParts[1] + (cmdArgs ? '?' + cmdArgs : '')
+        );
         var lines = [];
         var settled = false;
         var timer = null;
+        var expected = closingTexts(identity);
+        var record = {
+          name: name,
+          base: identityBaseCommand(identity),
+          identity: identity,
+          identities: [identity],
+          settleConnection: null,
+          followTo: null
+        };
 
         function collected() { return lines.join('\n'); }
         function fail(kind, message, serverEnded) {
@@ -345,16 +413,50 @@
         function onAbort() {
           fail('cancelled', 'D2WS.runCommand: the call was cancelled');
         }
-        // The cleanup detaches the call's subscription. Where
-        // the server still holds it (timeout, cancellation,
-        // connection loss) the unsubscribe verb is what leaves;
-        // where the server already ended it - the closing line
-        // detaches every subscriber as the producer is
-        // forgotten, and a refusal never stood - the verb would
-        // draw a not-held refusal under this identity, whose
-        // delivery marks the identity not-live here and would
-        // silently drop the frames of the identity's next
-        // subscription, so the leaving is done locally instead.
+        record.settleConnection = function () {
+          fail('connection', 'D2WS.runCommand: the page closed the connection while the command was pending');
+        };
+        // A later subscription under this call's name for the
+        // same command with different arguments declares the
+        // replacement run (the 317 rule): this call follows
+        // it, standing in the replacement's entry instead of
+        // its own and judging the replacement's closing lines.
+        // The output collected from the first run stays
+        // collected.
+        record.followTo = function (newIdentity) {
+          var oldEntry = subscriptions[record.identity];
+          if (oldEntry) {
+            var oi = oldEntry.handlers.indexOf(handler);
+            if (oi >= 0) oldEntry.handlers.splice(oi, 1);
+          }
+          var staleIdx = record.identities.indexOf(record.identity);
+          if (staleIdx >= 0) record.identities.splice(staleIdx, 1);
+          var newEntry = subscriptions[newIdentity];
+          if (newEntry && newEntry.handlers.indexOf(handler) < 0) {
+            newEntry.handlers.push(handler);
+          }
+          if (record.identities.indexOf(newIdentity) < 0) {
+            record.identities.push(newIdentity);
+          }
+          record.identity = newIdentity;
+          expected = closingTexts(newIdentity);
+        };
+        // The cleanup removes everything the call registered:
+        // its timer, its abort listener, its state handler and
+        // its frame handler, and leaves the identity. Where
+        // the server still holds the subscription (timeout,
+        // cancellation, connection loss) the unsubscribe verb
+        // is what leaves - unless another one-shot call is
+        // still pending on the same entry, in which case only
+        // this call's handler goes and the shared subscription
+        // stands for the call that remains. Where the server
+        // already ended it - the closing line detaches every
+        // subscriber as the producer is forgotten, and a
+        // refusal never stood - the verb would draw a not-held
+        // refusal under this identity, whose delivery marks
+        // the identity not-live here and would silently drop
+        // the frames of the identity's next subscription, so
+        // the leaving is done locally instead.
         function cleanup(serverEnded) {
           if (timer !== null) {
             if (typeof global.clearTimeout === 'function') global.clearTimeout(timer);
@@ -363,19 +465,29 @@
           if (signal && typeof signal.removeEventListener === 'function') {
             signal.removeEventListener('abort', onAbort);
           }
-          var entry = subscriptions[identity];
-          if (entry) {
-            var idx = entry.handlers.indexOf(handler);
-            if (idx >= 0) entry.handlers.splice(idx, 1);
+          var registered = stateRegistration || onState;
+          var sIdx = stateHandlers.indexOf(registered);
+          if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
+          var pIdx = pendingRunCalls.indexOf(record);
+          if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
+          for (var i = 0; i < record.identities.length; i++) {
+            var stood = subscriptions[record.identities[i]];
+            if (stood) {
+              var hIdx = stood.handlers.indexOf(handler);
+              if (hIdx >= 0) stood.handlers.splice(hIdx, 1);
+            }
           }
+          var current = subscriptions[record.identity];
           if (serverEnded) {
-            if (entry) entry.live = false;
-          } else {
-            D2WS.unsubscribe(identity);
+            if (current) current.live = false;
+          } else if (pendingCallsOn(record.identity, record) === 0) {
+            D2WS.unsubscribe(record.identity);
           }
-          var after = subscriptions[identity];
-          if (after && !after.live && after.handlers.length === 0) {
-            delete subscriptions[identity];
+          for (var j = 0; j < record.identities.length; j++) {
+            var after = subscriptions[record.identities[j]];
+            if (after && !after.live && after.handlers.length === 0) {
+              delete subscriptions[record.identities[j]];
+            }
           }
         }
         function settle(fn, value, serverEnded) {
@@ -391,11 +503,11 @@
             fail('refused', 'D2WS.runCommand: ' + line, true);
             return;
           }
-          if (/^Command '.*' finished - stream ended$/.test(line)) {
+          if (line === expected.end) {
             settle(resolve, collected(), true);
             return;
           }
-          if (/^Command '.*' finished - output could not be read, stream ended$/.test(line)) {
+          if (line === expected.error) {
             fail('error', 'D2WS.runCommand: ' + line, true);
             return;
           }
@@ -412,7 +524,7 @@
             fail('connection', 'D2WS.runCommand: the connection closed while the command was pending');
           }
         }
-        D2WS.onstate(onState);
+        var stateRegistration = D2WS.onstate(onState);
         registering = false;
         if (signal && typeof signal.addEventListener === 'function') {
           signal.addEventListener('abort', onAbort);
@@ -426,17 +538,37 @@
           }
         }
         D2WS.subscribe(identity, handler);
+        pendingRunCalls.push(record);
+        // Every other pending call under this call's name for
+        // the same command follows this call's run: this
+        // subscription is the replacement theirs was waiting
+        // for, and the replacement's output is theirs in full.
+        for (var f = 0; f < pendingRunCalls.length; f++) {
+          var other = pendingRunCalls[f];
+          if (other === record) continue;
+          if (other.name !== name) continue;
+          if (other.base !== record.base) continue;
+          if (other.identity === identity) continue;
+          other.followTo(identity);
+        }
       });
     },
     onstate: function (fn) {
       if (!fn) return;
       if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
       if (currentState !== null) deliverState(fn, currentState);
+      return fn;
     },
     unsubscribeAll: function () {
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
+      // An explicit close settles every pending one-shot call
+      // as a connection failure through the call's own
+      // cleanup; the state handlers see nothing of it, so the
+      // replay rules for ordinary subscribers are untouched.
+      var pending = pendingRunCalls.slice();
+      for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       closedByUser = true;
       currentState = null;
       stale = false;
