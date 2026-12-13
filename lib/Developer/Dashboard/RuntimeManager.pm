@@ -105,7 +105,11 @@ sub start_web {
         local $0 = $self->_web_process_title( $host, $port );
         my $server = $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl );
         $self->_start_websocket_companion;
-        return $server->run;
+        my $result    = eval { $server->run };
+        my $run_error = $@;
+        $self->_stop_companion_before_web_end;
+        die $run_error if $run_error;
+        return $result;
     }
 
     my $running = $self->running_web;
@@ -147,6 +151,16 @@ sub _start_websocket_companion {
         my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
         $server->start;
         $self->{websocket_server} = $server;
+        # Issue 343, arm one: register this process's
+        # companion teardown as the web server's close hook,
+        # so a signal-driven close of the serve - whose
+        # handler exits the process from inside the close -
+        # runs the teardown before the exit, the same stop
+        # the process's other endings run through
+        # _stop_companion_before_web_end.
+        require Developer::Dashboard::Web::StarmanServer;
+        Developer::Dashboard::Web::StarmanServer->set_close_hook(
+            sub { $self->_stop_companion_before_web_end } );
         1;
     };
     if ( !$started ) {
@@ -175,6 +189,37 @@ sub _stop_websocket_companion {
         chomp $error;
         warn "Dashboard websocket companion did not stop cleanly: $error\n";
     }
+    return 1;
+}
+
+# _stop_companion_before_web_end()
+# Issue 343, arm one: the web process's own ending runs the
+# websocket companion's stop before the process writes its
+# final state and exits, so the serve loop unwinds through
+# its teardown over every live producer instead of the
+# process ending around them and leaving their trees
+# standing. Every ending of a web process that holds the
+# companion comes through here: the signal-driven endings
+# (the server's own signal handling ends the serve, control
+# returns to the caller, and the companion stop runs here
+# before the process goes on to its final state write and
+# exit) and the natural endings alike. A second signal
+# while the teardown runs takes the immediate exit - the
+# escape hatch for a wedged teardown: the handlers installed
+# for the duration of this call write the final state and
+# exit at once, without waiting for the teardown they
+# interrupt. A process holding no companion (the usual case
+# for a control process) passes through untouched.
+# Input: none.
+# Output: true value.
+sub _stop_companion_before_web_end {
+    my ($self) = @_;
+    return 1 if !$self->{websocket_server};
+    my $escape = sub { $self->_shutdown_web('stopped') };
+    local $SIG{TERM} = $escape;
+    local $SIG{INT}  = $escape;
+    local $SIG{HUP}  = $escape;
+    $self->_stop_websocket_companion;
     return 1;
 }
 
@@ -602,9 +647,17 @@ sub stop_web {
         # #246 failed t/09 test 186 on Windows). Mirror it the same way.
         my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( \@stop_scan );
         $self->_send_signal( 'TERM', @legacy_web_pids ) if @legacy_web_pids;
-        for ( 1 .. 30 ) {
-            last if !$self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids );
-            sleep 0.1;
+        # Issue 343, arm one: the shutdown wait is the web
+        # pid's teardown bound - it polls until the shutdown
+        # completes or ten seconds of polling have passed,
+        # and only then does the KILL below touch the web
+        # pid, so the companion teardown the TERM triggered
+        # inside the web process gets its bound first.
+        my $shutdown_waited = 0;
+        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids ) ) {
+            last if $shutdown_waited >= 10;
+            sleep $self->_runtime_poll_interval;
+            $shutdown_waited += $self->_runtime_poll_interval;
         }
         my @still_listening = grep { kill 0, $_ } @listener_pids;
         $self->_send_signal( 'KILL', $pid ) if $pid && kill 0, $pid;
@@ -662,6 +715,7 @@ sub stop_web {
         sleep $self->_runtime_poll_interval;
     }
 
+    $self->_wait_for_web_teardown_bound($pid);
     if ( $pid && $self->_pid_is_running($pid) ) {
         $self->_send_signal( 'KILL', $pid );
     }
@@ -689,6 +743,33 @@ sub stop_web {
         }
     );
     return _numeric_pid($pid);
+}
+
+# _wait_for_web_teardown_bound($pid)
+# Issue 343, arm one: after the TERM, the control side gives
+# the web process the named ten-second teardown bound to run
+# its companion teardown and exit before any KILL touches
+# the web pid. The TERM is the request; the teardown it
+# triggers inside the web process is what terminates the
+# spawned producer trees, and a KILL landing inside the
+# bound would end the web process around them. A web pid
+# that exits inside the bound is never KILLed; one still
+# standing at the bound takes the KILL ladder as before.
+# The bound is counted in poll intervals, not wall-clock
+# readings, so the wait is the same ten seconds of polling
+# however the clock behaves.
+# Input: web pid (or undef).
+# Output: true value.
+sub _wait_for_web_teardown_bound {
+    my ( $self, $pid ) = @_;
+    return 1 if !$pid;
+    my $waited = 0;
+    while ( $self->_pid_is_running($pid) ) {
+        last if $waited >= 10;
+        sleep $self->_runtime_poll_interval;
+        $waited += $self->_runtime_poll_interval;
+    }
+    return 1;
 }
 
 # _wait_for_unix_web_shutdown(%args)
@@ -3266,7 +3347,10 @@ sub _run_web_child {
     $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
     local $0 = $self->_web_process_title( $host, $port );
     local $SIGNAL_MANAGER = $self;
-    my $shutdown = sub { $self->_shutdown_web('stopped') };
+    my $shutdown = sub {
+        $self->_stop_companion_before_web_end;
+        $self->_shutdown_web('stopped');
+    };
     local $SIG{TERM} = $shutdown;
     local $SIG{INT}  = $shutdown;
     local $SIG{HUP}  = $shutdown;
@@ -3315,6 +3399,7 @@ sub _run_web_child {
 
     eval { $server->serve_daemon($daemon) };
     if ($@) {
+        $self->_stop_companion_before_web_end;
         my $message = sprintf "[%s][web] %s\n", _now_iso8601( tz => "utc" ), $@;
         $self->{files}->append( 'dashboard_log', $message );
         $self->_write_web_state(
@@ -3332,6 +3417,7 @@ sub _run_web_child {
         return 1;
     }
 
+    $self->_stop_companion_before_web_end;
     $self->_write_web_state(
         {
             host       => $host,
