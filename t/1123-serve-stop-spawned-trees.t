@@ -344,6 +344,13 @@ $AJAX_BODY{'slowterm.pl'} = join( "\n",
     'print "slowterm standing\\n";',
     'sleep 600;',
     '' );
+$AJAX_BODY{'escslow.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { setpgrp(0, 0); $SIG{TERM} = sub { sleep 120; exit 0 }; open my $fh, \'>>\', "$ENV{HOME}/census/escslow.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escslow.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escslow standing\\n";',
+    'sleep 600;',
+    '' );
 $AJAX_BODY{'spawn-late.pl'} = join( "\n",
     'sleep 8;',
     'my $c = fork(); die if !defined $c;',
@@ -1530,6 +1537,58 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     ok( defined $record_file && -f $record_file,
         'failed listing: no record is consumed against a listing that failed' );
     _kill_pairs($pairs);
+}
+
+# The escapee-plus-slow-exit cell, from CodeRabbit
+# finding 4903465775, accepted on staged evidence: the
+# cash-out's standing check and KILL gate read only the
+# fresh process walks, never the pid and start-token
+# pairs the initial census retained. A child that moves
+# itself into its own process group at birth and then
+# survives the TERM on a slow exit - its handler sleeps
+# two minutes, far past every window in the cash-out -
+# reparents to init when the root dies at the TERM step,
+# and from that moment no fresh walk rooted at the
+# worker, its group or its children can reach it: the
+# standing check turns false, the KILL step is skipped,
+# and the record is unlinked while the child runs. The
+# cell stages exactly that combination through a real
+# serve and a real stop, and judges the child terminated
+# at the KILL step from the retained pair, and the
+# record consumed only when nothing of its set stands.
+{
+    my $es_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($es_home);
+    my $es_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $es_home, $es_port, 'escslow.pl', q{}, 'escslow', 2 );
+        ok( @$pairs >= 2, 'escapee plus slow exit: the escaped child set is staged' );
+        my ($root_pair)  = grep { $_->[2] eq 'escslow:A' } @$pairs;
+        my ($child_pair) = grep { $_->[2] eq 'escslow:B' } @$pairs;
+        require Developer::Dashboard::PathRegistry;
+        my $es_paths = Developer::Dashboard::PathRegistry->new( home => $es_home );
+        my $record_file = $root_pair
+          ? File::Spec->catfile( $es_paths->state_root, 'ajax-spawns',
+            "$root_pair->[0].record" )
+          : undef;
+        ok( defined $record_file && -f $record_file,
+            'escapee plus slow exit: the spawn record stands before the stop' );
+        _run_form( $es_home, 'escslow-stop', 'stop' );
+        _judge_dead( 'escapee plus slow exit: the root dies at the TERM step',
+            $root_pair ? [$root_pair] : [], 10 );
+        _judge_dead(
+            'escapee plus slow exit: the child that escaped the group and outlasts the TERM window is terminated at the KILL step',
+            $child_pair ? [$child_pair] : [], 30 );
+        my $child_alive = $child_pair && _alive( $child_pair->[0], $child_pair->[1] );
+        ok( $child_alive
+              ? ( defined $record_file && -f $record_file )
+              : ( defined $record_file && !-f $record_file ),
+            'escapee plus slow exit: the record is consumed only when nothing of its set stands'
+        );
+        _kill_pairs($pairs);
+        _stop_quietly($es_home) if _http_status($es_port);
+    }
 }
 
 done_testing();
