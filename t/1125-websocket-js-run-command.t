@@ -475,6 +475,23 @@ SKIP: {
                 'after decoy' ),
             'the error lookalike is collected as output too' );
     };
+
+    subtest 'whitespace command: no non-space word rejects as invalid, never a raw error' => sub {
+        my $cell = $obs->{runcmd_whitespace_invalid} || {};
+        ok( $cell->{aSettled}, 'the whitespace-only call settles' );
+        ok( $cell->{aRejected}, 'it rejects' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'invalid', 'the kind is invalid' );
+        ok( $cell->{aRejected} && defined $cell->{aRejected}{output},
+            'the rejection carries the output property' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{output} : undef,
+            '', 'the output is empty' );
+        ok( $cell->{bSettled}, 'the leading-whitespace call settles' );
+        ok( !$cell->{bRejected}
+              || ( defined $cell->{bRejected}{kind}
+                && defined $cell->{bRejected}{output} ),
+            'any rejection of it carries a kind and the output property' );
+    };
 }
 
 done_testing();

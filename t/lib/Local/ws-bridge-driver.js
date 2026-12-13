@@ -889,6 +889,32 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // Owen's senior-review pin: the command-line parse must
+  // not assume its match - a command string with no
+  // non-space word (whitespace only, or leading whitespace)
+  // is a malformed call and must settle under the contract,
+  // kind 'invalid' with the output property present, never
+  // as a raw error with neither. The leading-whitespace
+  // call is judged on the contract floor only: it settles,
+  // and any rejection carries a kind and the output
+  // property.
+  {
+    const lib = freshLib();
+    const a = rcSettle(lib.runCommand('   '));
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const b = rcSettle(lib.runCommand(' runfix.lines'));
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_whitespace_invalid',
+      aSettled,
+      aRejected: a.rec.rejected,
+      bSettled,
+      bRejected: b.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
 }
 
 (async () => {
