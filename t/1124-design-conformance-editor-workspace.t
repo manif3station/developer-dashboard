@@ -40,6 +40,15 @@
 # The staged-drift section at the end proves the checker catches
 # a planted drift: it mutates the served page and requires the
 # checker to name the planted differences.
+#
+# Ruled exceptions: a difference a ruling has decided stands is
+# encoded in @RULED_EXCEPTIONS below, named with its ruling, and
+# is reported as accounted rather than counted as a failure. One
+# stands today: the Play control in the top bar, ruled on this
+# ticket's record. The harness passes when no difference is
+# unaccounted, and a separate assertion keeps the exception
+# itself observed standing, so it cannot quietly outlive the
+# divergence it accounts.
 
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -1099,6 +1108,33 @@ sub _check_page {
 # ---------------------------------------------------------------------------
 # The conformance run: serve, parse, identify, judge.
 
+# Ruled exceptions: differences a ruling has decided stand. Each
+# entry names the divergence and carries its ruling; a difference
+# it matches is reported as accounted, never counted as a
+# failure. The match is the difference line itself, exactly - if
+# the page or the design moves so the line reads differently,
+# the exception stops accounting and the difference stands
+# unaccounted until the exception is re-ruled or retired.
+my @RULED_EXCEPTIONS = (
+    {
+        name  => 'the Play control in the top bar',
+        match => qr/^top_bar: buttons - design says '2 \(Preview, Save page\)', page has '3 \(Preview, Play, Save page\)'$/,
+        ruling =>
+          'Ruled divergence on issue 349\'s record: the Play control stands in the top bar by ruling, although the design of record carries two buttons there.',
+    },
+);
+
+sub _partition_differences {
+    my ($differences) = @_;
+    my ( @unaccounted, @accounted );
+    for my $line (@$differences) {
+        my ($exception) = grep { $line =~ $_->{match} } @RULED_EXCEPTIONS;
+        if ($exception) { push @accounted, [ $line, $exception ] }
+        else            { push @unaccounted, $line }
+    }
+    return ( \@unaccounted, \@accounted );
+}
+
 # Parse and region identification for a second document (the
 # rendered page), without touching the stylesheet rules or the
 # difference list of the run in progress.
@@ -1175,9 +1211,14 @@ ok( $region->{layout},   'the three-column layout is identified by its role' );
 ok( $region->{left_rail}, 'the left rail is identified by its role' );
 ok( $region->{centre_column}, 'the centre column is identified by its role' );
 ok( $region->{right_guidance_panel}, 'the guidance panel is identified by its role' );
-diag("issue 349 conformance difference: $_") for @$differences;
-is( scalar(@$differences), 0,
-    'the built Editor Workspace conforms to the issue 349 specification' );
+my ( $unaccounted, $accounted ) = _partition_differences($differences);
+diag("issue 349 conformance difference: $_") for @$unaccounted;
+diag("issue 349 ruled exception (accounted): $_->[0] - $_->[1]{ruling}")
+  for @$accounted;
+is( scalar(@$unaccounted), 0,
+    'the built Editor Workspace conforms to the issue 349 specification, with no unaccounted differences' );
+is( scalar( grep { $_->[1]{name} eq 'the Play control in the top bar' } @$accounted ),
+    1, 'the ruled Play exception is observed standing in the top bar' );
 
 subtest 'the checker catches a staged drift' => sub {
     my $drifted = $html;
@@ -1240,9 +1281,12 @@ serves the fresh editor page on a fixture home, identifies the
 five regions by role, resolves each element's styling from the
 page's own inline stylesheet through a small cascade, and records
 every difference between the design and the page. The conformance
-test passes only when the difference list is empty; each
-difference is printed as a diagnostic, so a failing run is the
-differences report. A closing subtest stages two drifts on the
+test passes when no difference is unaccounted: a difference a
+ruling has decided stands is encoded in the file as a named
+ruled exception (today one: the Play control in the top bar,
+ruled on issue 349's record) and is reported as accounted,
+with its ruling. Unaccounted differences are printed as
+diagnostics, so a failing run is the differences report. A closing subtest stages two drifts on the
 served page - the rail background and the introduction heading -
 and requires the checker to name both.
 
