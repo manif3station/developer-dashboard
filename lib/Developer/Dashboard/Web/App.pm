@@ -2090,9 +2090,32 @@ sub _edit_html {
       background: #e3eefb;
     }
     .editor-block-placeholder {
+      margin: 0;
       padding: 12px 14px;
       font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
       color: #66788d;
+    }
+    .editor-note {
+      background: #fffbe8;
+      border-top: 3px solid #c9a227;
+      padding: 16px 20px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #435468;
+    }
+    .editor-note h2 {
+      font-size: 15px;
+      margin: 0 0 6px;
+      color: #1c2733;
+    }
+    .editor-note p {
+      margin: 0 0 6px;
+    }
+    .editor-topbar-logout {
+      color: #b9c7d6;
+      font-size: 13px;
+      margin-left: 14px;
+      text-decoration: none;
     }
     .editor-title-input {
       width: 100%;
@@ -2228,7 +2251,7 @@ sub _edit_html {
     }
     .editor-rail-link {
       display: block;
-      color: inherit;
+      color: #d7e1ec;
       text-decoration: none;
     }
     .editor-intro {
@@ -2308,6 +2331,7 @@ sub _edit_html {
   </form>
   __GUIDE_HTML__
   </div>
+  <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
@@ -2628,11 +2652,13 @@ function ddApplyDirectiveAssist(editor) {
   return true;
 }
 function ddSyncEditorOverlay(editor, highlight) {
+  if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
+  if (!editor) return;
   editor.style.height = 'auto';
   editor.style.height = Math.max(editor.scrollHeight, 48) + 'px';
 }
@@ -2829,7 +2855,6 @@ window.addEventListener('resize', function() {
   Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block) {
     const editor = block.querySelector('.instruction-block-editor');
     const highlight = block.querySelector('.editor-overlay');
-    if (!editor || !highlight) return;
     ddAutoResizeEditor(editor);
     ddSyncEditorOverlay(editor, highlight);
   });
@@ -2843,7 +2868,8 @@ HTML
 
     $html =~ s/__TITLE__/$title/g;
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
-    $html =~ s/__BAR_HTML__/_editor_topbar_html($title)/ge;
+    my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
+    $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
     $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
     $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
     $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
@@ -2856,8 +2882,9 @@ HTML
 
 # The Editor Workspace section model (issue 303, brought in line
 # with the chosen Proposal 1 mock by issue 350): the sections in
-# emit order. The rail shows each section with the mock's tag
-# vocabulary and a state line, never a purpose line.
+# emit order. The rail shows each section with its state word as
+# the tag (the 303 ruling, restored on 350 by Ryan's ruling of
+# 13 Dec 2026) and a state line, never a purpose line.
 my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 
 # The centre placeholder text for a missing addable section, in
@@ -2908,17 +2935,16 @@ sub _editor_section_states {
 }
 
 # _editor_rail_tag($name, $state)
-# The rail tag for one section in the mock's vocabulary: a present
-# section is Present; a missing HEAD is Hidden today; a missing
-# HTML is Needed; any other missing section is Optional.
+# The rail tag for one section: the state word itself, per the
+# issue 303 ruling and Ada's corrected specification (present,
+# present and empty, missing). Ryan's ruling on issue 350,
+# 13 Dec 2026, restored the state words over the mock's tag
+# vocabulary.
 # Input: section name and its state.
 # Output: tag string.
 sub _editor_rail_tag {
     my ( $name, $state ) = @_;
-    return 'Present' if $state ne 'missing';
-    return 'Hidden today' if $name eq 'HEAD';
-    return 'Needed'       if $name eq 'HTML';
-    return 'Optional';
+    return $state;
 }
 
 # _editor_rail_state_line($name, $state, $body)
@@ -2998,21 +3024,58 @@ sub _editor_rail_html {
       . '</ul></nav>';
 }
 
-# _editor_topbar_html($title)
+# _editor_user_html($page)
+# The user name and icon span for the editor topbar, in the same
+# shape the top chrome carries: the helper session's username on
+# a helper request, otherwise the serving OS user. The username
+# is function, not furniture (Ryan's ruling on issue 350,
+# 13 Dec 2026, with t/03's pins standing untouched); the address
+# and date line that stood beside it in the chrome stays removed.
+# Input: page document object.
+# Output: HTML string.
+sub _editor_user_html {
+    my ($page) = @_;
+    my $ctx = $page->{meta}{request_context} || {};
+    my $user = (
+        ( $ctx->{tier} || '' ) eq 'helper' && ( $ctx->{username} || '' ) ne ''
+    ) ? $ctx->{username} : ( $ENV{USER} || eval { getpwuid($<) } || 'user' );
+    return sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span>},
+      _escape_html($user);
+}
+
+# _editor_topbar_html($title, $play_url, $show_logout, $user_html)
 # Renders the editor page's header bar in the design's dark
 # ground, carrying the product name and the page's title, with
 # the mock's Preview and Save page actions at the right. Preview
 # submits the form in render mode; Save page submits it in edit
-# mode; the page script wires both buttons.
-# Input: page title, already escaped for HTML text.
+# mode; the page script wires both buttons. The Play control and
+# the logout link are function, not furniture (Ryan's ruling on
+# issue 350, 13 Dec 2026): Play stands in the bar whenever the
+# page has a render URL, in the chrome button's standing shape,
+# and the logout link stands when the request tier is helper.
+# Input: page title, already escaped for HTML text; the page's
+# render URL (may be empty); whether to show the logout link;
+# the user name span HTML.
 # Output: HTML string.
 sub _editor_topbar_html {
-    my ($title) = @_;
+    my ( $title, $play_url, $show_logout, $user_html ) = @_;
     my $label = $title eq 'Developer Dashboard' ? 'New page' : $title;
+    my $play = '';
+    if ( defined $play_url && $play_url ne '' ) {
+        $play =
+            '<button type="button" class="chrome-button" id="play-button" data-play-url="'
+          . _escape_html_attr($play_url) . '">Play</button>';
+    }
+    my $logout = $show_logout ? '<a href="/logout" id="logout-url" class="editor-topbar-logout">Logout</a>' : '';
     return
         '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
       . $label
-      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button><button type="button" id="editor-save-button">Save page</button></div></header>';
+      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button>'
+      . $play
+      . '<button type="button" id="editor-save-button">Save page</button>'
+      . ( defined $user_html ? $user_html : '' )
+      . $logout
+      . '</div></header>';
 }
 
 # _editor_intro_html($states)
@@ -3119,9 +3182,9 @@ sub _editor_addables_html {
           . $name
           . '</span><span class="editor-block-state">'
           . $EDITOR_ADDABLE_STATE{$name}
-          . '</span></div><div class="editor-block-placeholder">'
+          . '</span></div><p class="editor-block-placeholder">'
           . $EDITOR_ADDABLE_PROSE{$name}
-          . '</div></section>';
+          . '</p></section>';
     }
     return join( '', @blocks );
 }
