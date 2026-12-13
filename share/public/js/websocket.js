@@ -322,6 +322,89 @@
     return n;
   }
 
+  // The latest replacement declared in each group, by group
+  // key (supplied name and base command). A declaration is a
+  // subscription sent for a colon-form command identity -
+  // through runCommand or through an ordinary subscribe
+  // alike, the verb being the same - and it does two things
+  // here: it becomes the group's latest, which a call joining
+  // an already-replaced spelling consults, and it sets every
+  // pending one-shot call in the group watching it.
+  var latestByGroup = {};
+
+  function declareReplacement(identity) {
+    var name = identity.split(':')[2];
+    var base = identityBaseCommand(identity);
+    latestByGroup[name + '\n' + base] = identity;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec.name !== name || rec.base !== base) continue;
+      if (rec.identity === identity) continue;
+      if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+      rec.watchReplacement(identity);
+    }
+  }
+
+  // Retirements owed for an entry a call vacated by settling
+  // while a replacement it watched was still unconfirmed.
+  // The group guard rightly suppressed the call's
+  // unsubscribe, and its promotion - the retirement's usual
+  // home - never ran, so the retirement is registered
+  // against the declared identity itself: the declared run's
+  // first frame retires the vacated entry (a page's own
+  // handlers standing there are preserved), and a refusal
+  // finishes the deferred leave once no one-shot call still
+  // needs the vacated subscription.
+  var deferredRetirements = [];
+
+  function deferRetirement(vacated, declared) {
+    var entry = { vacated: vacated, declared: declared, handler: null };
+    entry.handler = function (frame) {
+      if (!frame || typeof frame.raw !== 'string') return;
+      if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+        removeDeferred(entry);
+        finishDeferred(vacated);
+        return;
+      }
+      confirmDeferred(entry);
+    };
+    deferredRetirements.push(entry);
+    var sub = subscriptions[declared];
+    if (sub && sub.handlers.indexOf(entry.handler) < 0) {
+      sub.handlers.push(entry.handler);
+    }
+  }
+
+  function removeDeferred(entry) {
+    var sub = subscriptions[entry.declared];
+    if (sub) {
+      var i = sub.handlers.indexOf(entry.handler);
+      if (i >= 0) sub.handlers.splice(i, 1);
+    }
+    var j = deferredRetirements.indexOf(entry);
+    if (j >= 0) deferredRetirements.splice(j, 1);
+  }
+
+  function confirmDeferred(entry) {
+    var vacated = entry.vacated;
+    var v = subscriptions[vacated];
+    if (v) {
+      v.live = false;
+      if (v.handlers.length === 0) delete subscriptions[vacated];
+    }
+    var siblings = deferredRetirements.filter(function (e) {
+      return e.vacated === vacated;
+    });
+    for (var i = 0; i < siblings.length; i++) removeDeferred(siblings[i]);
+  }
+
+  function finishDeferred(vacated) {
+    for (var i = 0; i < deferredRetirements.length; i++) {
+      if (deferredRetirements[i].vacated === vacated) return;
+    }
+    if (pendingCallsOn(vacated, null) === 0) D2WS.unsubscribe(vacated);
+  }
+
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
@@ -368,6 +451,7 @@
         sub.live = true;
         if (socket && socket.readyState === 1) socket.send(identity);
         else openSocket();
+        if (identity.indexOf('ws:cmd:') === 0) declareReplacement(identity);
       }
     },
     unsubscribe: function (identity) {
@@ -483,6 +567,21 @@
             dropWatch(record.watches[record.watches.length - 1]);
           }
         }
+        // Settling early with watches outstanding: the
+        // entry this call stands on was vacated in fact when
+        // the replacement was declared, and the retirement
+        // its promotion would have done is owed independently
+        // of this call's promise, so each watch becomes a
+        // deferred retirement registered against the
+        // declared identity.
+        function deferWatches() {
+          var outstanding = record.watches.slice();
+          for (var i = 0; i < outstanding.length; i++) {
+            var declared = outstanding[i].identity;
+            dropWatch(outstanding[i]);
+            deferRetirement(record.identity, declared);
+          }
+        }
         function promote(newIdentity) {
           var oldIdentity = record.identity;
           var oldEntry = subscriptions[oldIdentity];
@@ -500,9 +599,18 @@
           expected = closingTexts(newIdentity);
         }
         record.watchReplacement = function (newIdentity) {
+          // One watch per declared identity, however many
+          // calls join the declaration that carried it.
+          for (var w = 0; w < record.watches.length; w++) {
+            if (record.watches[w].identity === newIdentity) return;
+          }
           var watch = { identity: newIdentity, handler: null };
           watch.handler = function (frame) {
             if (settled || !frame || typeof frame.raw !== 'string') return;
+            // A watch already spent or dropped is inert,
+            // even when a handler snapshot taken before its
+            // removal still reaches it.
+            if (record.watches.indexOf(watch) < 0) return;
             if (/^(Subscription|Send) refused:/.test(frame.raw)) {
               dropWatch(watch);
               return;
@@ -564,7 +672,8 @@
           if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
           var pIdx = pendingRunCalls.indexOf(record);
           if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
-          clearWatches();
+          if (!serverEnded) deferWatches();
+          else clearWatches();
           for (var i = 0; i < record.identities.length; i++) {
             var stood = subscriptions[record.identities[i]];
             if (stood) {
@@ -635,26 +744,17 @@
         }
         D2WS.subscribe(identity, handler);
         pendingRunCalls.push(record);
-        // Every other pending call under this call's name for
-        // the same command watches this call's run: this
-        // subscription declares the replacement theirs is
-        // waiting for, and each promotes onto it when its
-        // first frame lands - or keeps its own run untouched
-        // if this call is refused. Short-form identities
-        // never take part: the server's replacement rule
-        // reaches only colon-form subscriptions, and two
-        // short-form streams under one name are independent
-        // runs, not a run and its replacement.
-        if (identity.indexOf('ws:cmd@') !== 0) {
-          for (var f = 0; f < pendingRunCalls.length; f++) {
-            var other = pendingRunCalls[f];
-            if (other === record) continue;
-            if (other.name !== name) continue;
-            if (other.base !== record.base) continue;
-            if (other.identity === identity) continue;
-            if (other.identity.indexOf('ws:cmd@') === 0) continue;
-            other.watchReplacement(identity);
-          }
+        // The subscription above declared this call's run at
+        // the shared declaration point, which set the calls
+        // pending before it watching. What remains is the
+        // mirror case: this call joined an identity the
+        // group has already replaced - its entry still live
+        // locally, its run gone - so it watches the group's
+        // latest declaration like a call that was pending
+        // when the declaration was made.
+        var latest = latestByGroup[name + '\n' + record.base];
+        if (latest && latest !== identity) {
+          record.watchReplacement(latest);
         }
       });
     },
