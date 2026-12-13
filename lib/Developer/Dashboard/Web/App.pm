@@ -2803,7 +2803,7 @@ function ddCreateEditorBlock(text, index) {
 }
 function ddNextBlockSeed(afterNode) {
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
-  const texts = blocks.map(function(block) { return ddBlockText(block); });
+  const texts = blocks.map(function(block) { return ddBlockText(block).split('\n')[0]; });
   const fullText = texts.join('\n' + ddLegacySep + '\n');
   let textBefore = '';
   if (afterNode) {
