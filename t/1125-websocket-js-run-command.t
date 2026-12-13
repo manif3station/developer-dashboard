@@ -268,7 +268,7 @@ SKIP: {
         ok( _segments_match( $cell->{outputSegments}, 'start', 'alpha one', 'alpha two' ),
             'the error carries the output collected before the closing line' );
         ok( defined $cell->{followEpoch},
-            'an ordinary subscription afterwards observes a run' );
+            'a fresh benign run under the same name is observed afterwards' );
     };
 
     subtest 'cleanup after success: the identity is free for a fresh run' => sub {

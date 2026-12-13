@@ -420,11 +420,15 @@ async function runcmdMain() {
   // error carries the output collected before that line. The
   // fixture command unlinks its own producer spool mid-run,
   // after the server has observed content (the t/1097 staging).
-  // Cleanup is judged by the fresh start epoch afterwards.
+  // The cleanup follow-up does NOT re-run the spool-unlinking
+  // command - its producer would fire the glob again a second
+  // and a half later, inside whatever cell follows - it
+  // observes a fresh run of the benign lines command under the
+  // same name instead.
   {
     const lib = freshLib();
     const name = 'error1';
-    const built = 'ws:cmd:error1:runfix.unreadable';
+    const built = 'ws:cmd:error1:runfix.lines';
     const { rec, done } = rcSettle(lib.runCommand('runfix.unreadable', { identity: name }));
     const settled = await rcAwait(rec, done, 15000);
     const follow = await rcFollowUp(lib, built, 8000);
