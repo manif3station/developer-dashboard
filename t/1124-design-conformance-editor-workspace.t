@@ -22,12 +22,20 @@
 # and whitespace forms are normalised before comparison; nothing
 # else is normalised away.
 #
-# Stated limits: the served document is judged, as the suite's
-# standing shape does - script-rendered content is not executed,
-# so a part of the page the script builds is reported as the
-# served page carries it. Hover states and paint-level rendering
-# are the eyeball step's, which keeps its place beside this
-# harness and leaves its comparison as a filed artefact.
+# Stated limits: the served document is judged as it stands,
+# with one ruled exception - the centre column's present blocks
+# are built by the page's own script, so they are judged on the
+# page after its scripts run, the page the reader actually
+# receives, through the script-executing read below (the Node
+# driver t/lib/Local/conformance-render-driver.js under jsdom).
+# Every other judgement keeps the served document as its
+# evidence. When the script-executing read is not staged (no
+# node, or jsdom not resolvable), the present blocks fall back
+# to the served-document reading and are reported as it carries
+# them - the harness never claims a judgement it did not make.
+# Hover states and paint-level rendering are the eyeball step's,
+# which keeps its place beside this harness and leaves its
+# comparison as a filed artefact.
 #
 # The staged-drift section at the end proves the checker catches
 # a planted drift: it mutates the served page and requires the
@@ -102,6 +110,54 @@ sub _serve_fresh_page {
         $body = $out;
     }
     return $body;
+}
+
+# ---------------------------------------------------------------------------
+# The script-executing read: the page after its scripts run, for
+# the centre column's script-built present blocks (the ruling on
+# this ticket's record). The driver runs the served page in jsdom
+# and prints the rendered document; jsdom is staged outside the
+# repository and resolved through DD_JSDOM_NODE_MODULES (a
+# node_modules directory) or a node_modules beside the repository
+# root. Unavailable staging returns undef and the present blocks
+# keep the served-document reading.
+
+my $RENDER_DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local',
+    'conformance-render-driver.js' );
+
+sub _find_node {
+    for my $dir ( File::Spec->path ) {
+        my $candidate = File::Spec->catfile( $dir, 'node' );
+        return $candidate if -x $candidate;
+    }
+    return undef;
+}
+
+sub _render_page {
+    my ($html) = @_;
+    my $node = _find_node();
+    return undef if !$node;
+    my $dir       = tempdir( CLEANUP => 1 );
+    my $page_file = File::Spec->catfile( $dir, 'page.html' );
+    open my $fh, '>', $page_file or return undef;
+    print {$fh} $html;
+    close $fh;
+    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
+    if ( !$modules ) {
+        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
+        $modules = $repo_modules
+          if -d File::Spec->catfile( $repo_modules, 'jsdom' );
+    }
+    local $ENV{NODE_PATH} = $modules if $modules;
+    my $err_file = File::Spec->catfile( $dir, 'driver.err' );
+    my $out = `"$node" "$RENDER_DRIVER" "$page_file" 2>"$err_file"`;
+    if ( $? != 0 || !length( $out // '' ) ) {
+        my $err = '';
+        if ( open my $efh, '<', $err_file ) { local $/; $err = <$efh> // ''; }
+        diag("the script-executing read did not produce the rendered page: $err");
+        return undef;
+    }
+    return $out;
 }
 
 # ---------------------------------------------------------------------------
@@ -825,8 +881,29 @@ sub _check_left_rail {
     return;
 }
 
+# A block's card is the outermost element whose subtree names
+# exactly that one block: the addables container names three,
+# the name element names one but stands inside the card.
+sub _block_cards {
+    my ($centre) = @_;
+    my @cards = grep { $_->{tag} eq 'div' || $_->{tag} eq 'section' } _walk($centre);
+    my %card_for;
+    for my $candidate (@cards) {
+        my %names;
+        for my $node ( _walk($candidate) ) {
+            my $text = _direct_text_of($node);
+            $names{$text} = 1 if $text =~ /^(TITLE|HEAD|STASH|HTML|CODE1)$/;
+        }
+        next if keys %names != 1;
+        my ($name) = keys %names;
+        $card_for{$name} = $candidate
+          if !$card_for{$name} || _contains( $candidate, $card_for{$name} );
+    }
+    return %card_for;
+}
+
 sub _check_centre_column {
-    my ( $region, $rspec ) = @_;
+    my ( $region, $rspec, $rendered_centre ) = @_;
     my $centre = $region->{centre_column};
     my $spec   = $rspec->{centre_column};
     if ( !$centre ) {
@@ -852,22 +929,19 @@ sub _check_centre_column {
 
     # The blocks. A missing block is carried by an addable card;
     # a present block is carried by a block card with a head and a
-    # field. The served page is judged as it stands.
-    # A block's card is the outermost element whose subtree names
-    # exactly that one block: the addables container names three,
-    # the name element names one but stands inside the card.
-    my @cards = grep { $_->{tag} eq 'div' || $_->{tag} eq 'section' } _walk($centre);
-    my %card_for;
-    for my $candidate (@cards) {
-        my %names;
-        for my $node ( _walk($candidate) ) {
-            my $text = _direct_text_of($node);
-            $names{$text} = 1 if $text =~ /^(TITLE|HEAD|STASH|HTML|CODE1)$/;
+    # field. The missing blocks are judged on the served page as
+    # it stands; the present blocks are built by the page's own
+    # script, so a present block with no card in the served
+    # document is looked for in the rendered centre column, the
+    # page the reader receives, when the script-executing read
+    # is staged.
+    my %card_for = _block_cards($centre);
+    if ($rendered_centre) {
+        my %rendered_for = _block_cards($rendered_centre);
+        for my $block ( @{ $spec->{blocks} } ) {
+            next if $block->{state} ne 'present';
+            $card_for{ $block->{name} } //= $rendered_for{ $block->{name} };
         }
-        next if keys %names != 1;
-        my ($name) = keys %names;
-        $card_for{$name} = $candidate
-          if !$card_for{$name} || _contains( $candidate, $card_for{$name} );
     }
     for my $block ( @{ $spec->{blocks} } ) {
         my $label = "block $block->{name} ($block->{state})";
@@ -876,7 +950,7 @@ sub _check_centre_column {
             _difference( 'centre_column', $label,
                 $block->{state} eq 'missing'
                   ? 'an addable card in the specified missing-block form'
-                  : 'a block card with its head and field in the served page',
+                  : 'a block card with its head and field in the page the reader receives',
                 undef );
             next;
         }
@@ -895,7 +969,7 @@ sub _check_centre_column {
     my @present = grep { $_->{state} eq 'present' } @{ $spec->{blocks} };
     for my $block (@present) {
         next if $card_for{ $block->{name} };
-        # Already reported above as missing from the served page.
+        # Already reported above as missing from the page.
     }
     return;
 }
@@ -1025,8 +1099,28 @@ sub _check_page {
 # ---------------------------------------------------------------------------
 # The conformance run: serve, parse, identify, judge.
 
-sub _conformance_differences {
+# Parse and region identification for a second document (the
+# rendered page), without touching the stylesheet rules or the
+# difference list of the run in progress.
+sub _identify_regions_from_html {
     my ($html) = @_;
+    my ($body_tag) = $html =~ /(<body[^>]*>)/s;
+    my ($body_html) = $html =~ /<body[^>]*>(.*)<\/body>/s;
+    $body_html //= '';
+    $body_html =~ s/<script\b.*?<\/script>//gs;
+    my $root = _parse_dom($body_html);
+    my %body_attrs;
+    if ( $body_tag && $body_tag =~ /class="([^"]*)"/ ) { $body_attrs{class} = $1 }
+    if ( $body_tag && $body_tag =~ /style="([^"]*)"/ ) { $body_attrs{style} = $1 }
+    my $body_node = { tag => 'body', attrs => \%body_attrs, children => [], text => '', parent => $root };
+    $body_node->{children} = $root->{children};
+    $_->{parent} = $body_node for @{ $body_node->{children} };
+    $root->{children} = [$body_node];
+    return _identify_regions( $root, $body_node );
+}
+
+sub _conformance_differences {
+    my ( $html, $rendered_html ) = @_;
     my ($style) = $html =~ /<style[^>]*>(.*?)<\/style>/s;
     @RULES       = grep { !defined $_->{media} } _parse_rules( $style // '' );
     @MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $style // '' );
@@ -1050,7 +1144,13 @@ sub _conformance_differences {
     _check_layout( $region, $spec->{regions} );
     _check_top_bar( $region, $spec->{regions} );
     _check_left_rail( $region, $spec->{regions} );
-    _check_centre_column( $region, $spec->{regions} );
+    my $rendered_centre;
+    if ( defined $rendered_html ) {
+        my $rendered_region = _identify_regions_from_html($rendered_html);
+        $rendered_centre = $rendered_region->{centre_column}
+          if $rendered_region;
+    }
+    _check_centre_column( $region, $spec->{regions}, $rendered_centre );
     _check_panel( $region, $spec->{regions} );
     _check_note_strip( $region, $spec->{regions} );
     return ( \@DIFFERENCES, $region );
@@ -1061,7 +1161,15 @@ sub _conformance_differences {
 my $html = _serve_fresh_page();
 ok( length($html) > 0, 'the fresh editor page serves' );
 
-my ( $differences, $region ) = _conformance_differences($html);
+my $rendered_html = _render_page($html);
+SKIP: {
+    skip 'the script-executing read is not staged (node or jsdom unavailable)', 1
+      if !defined $rendered_html;
+    ok( length($rendered_html) > 0,
+        'the script-executing read produces the rendered page' );
+}
+
+my ( $differences, $region ) = _conformance_differences( $html, $rendered_html );
 ok( $region->{top_bar},  'the top bar is identified by its role' );
 ok( $region->{layout},   'the three-column layout is identified by its role' );
 ok( $region->{left_rail}, 'the left rail is identified by its role' );
