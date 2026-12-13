@@ -1591,6 +1591,45 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     }
 }
 
+# The companion-start-failure cell, adjudicated accepted
+# on staged evidence: the web process registers its
+# companion teardown as the server's close hook only
+# after the companion has started, so when the
+# companion's start throws - here its port is occupied
+# before the serve starts - the hook is never
+# registered, and a signal-driven close of a foreground
+# serve runs no teardown at all: the recorded saved-page
+# trees the web-end sequence exists to terminate are
+# left standing. The cell occupies the companion's port,
+# starts a foreground serve, stages a recorded tree over
+# the web side (which never needed the companion), sends
+# the master a direct TERM, and judges the recorded
+# trees terminated by the close.
+{
+    require IO::Socket::INET;
+    my $ear = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => $wsport, Proto => 'tcp',
+        Listen => 5, ReuseAddr => 0 );
+    ok( $ear, 'companion-start failure: the companion port is occupied before the serve starts' );
+    if ($ear) {
+        my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
+        if ( $ready && $master ) {
+            my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+            ok( @$pairs >= 3, 'companion-start failure: the recorded Ajax tree is staged' );
+            my $master_pair = _pair( $master, 'compfail:master' );
+            kill 'TERM', $master;
+            _judge_dead( 'companion-start failure: a direct TERM ends the foreground serve',
+                [$master_pair], 15 );
+            _judge_dead(
+                'companion-start failure: the recorded saved-page trees are terminated by the close even though the companion never started',
+                $pairs, 30 );
+            _kill_pairs($pairs);
+            _stop_quietly($home) if _http_status($port);
+        }
+        close $ear;
+    }
+}
+
 done_testing();
 
 __END__
