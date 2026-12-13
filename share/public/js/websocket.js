@@ -42,7 +42,9 @@
 // empty string when nothing arrived. A call under a supplied
 // name follows the replacement run a later subscription under
 // that name declares for the same command with different
-// arguments, receiving the replacement's output in full. On
+// arguments, receiving the replacement's output in full once
+// the replacement stands; a refused replacement leaves the
+// call on its own run, untouched. On
 // every outcome the call cleans up after itself: its handler
 // and its state handler are removed, the call leaves the
 // identity (by the unsubscribe verb where the server still
@@ -264,7 +266,12 @@
   // ws:cmd:<name>:, with any arguments suffix removed. It is
   // the string the server names in that run's closing lines.
   function identityCommandSegment(identity) {
-    var rest = identity.split(':').slice(3).join(':');
+    var rest;
+    if (identity.indexOf('ws:cmd@') === 0) {
+      rest = identity.slice('ws:cmd@'.length);
+    } else {
+      rest = identity.split(':').slice(3).join(':');
+    }
     var q = rest.indexOf('?');
     return q >= 0 ? rest.slice(0, q) : rest;
   }
@@ -407,7 +414,8 @@
           identity: identity,
           identities: [identity],
           settleConnection: null,
-          followTo: null
+          watch: null,
+          watchReplacement: null
         };
 
         function collected() { return lines.join('\n'); }
@@ -422,28 +430,76 @@
         };
         // A later subscription under this call's name for the
         // same command with different arguments declares the
-        // replacement run (the 317 rule): this call follows
-        // it, standing in the replacement's entry instead of
-        // its own and judging the replacement's closing lines.
-        // The output collected from the first run stays
-        // collected.
-        record.followTo = function (newIdentity) {
-          var oldEntry = subscriptions[record.identity];
+        // replacement run (the 317 rule), but the declaration
+        // is not the replacement: the server creates the new
+        // producer first and replaces only on success, and on
+        // failure it preserves this call's run and this
+        // connection's subscription to it. So the call keeps
+        // its original binding and only watches the declared
+        // identity: a refusal there withdraws the watch and
+        // settles nothing here, and the replacement's first
+        // frame promotes the call onto the replacement -
+        // standing in its entry, judging its closing lines,
+        // and retiring the vacated entry, which the server
+        // has already moved this connection off. The output
+        // collected from the first run stays collected.
+        function clearWatch() {
+          if (!record.watch) return;
+          var wEntry = subscriptions[record.watch.identity];
+          if (wEntry) {
+            var wi = wEntry.handlers.indexOf(record.watch.handler);
+            if (wi >= 0) wEntry.handlers.splice(wi, 1);
+          }
+          if (record.watch.identity !== record.identity) {
+            var ii = record.identities.indexOf(record.watch.identity);
+            if (ii >= 0) record.identities.splice(ii, 1);
+          }
+          record.watch = null;
+        }
+        function promote(newIdentity) {
+          var oldIdentity = record.identity;
+          var oldEntry = subscriptions[oldIdentity];
           if (oldEntry) {
             var oi = oldEntry.handlers.indexOf(handler);
             if (oi >= 0) oldEntry.handlers.splice(oi, 1);
+            oldEntry.live = false;
+            if (oldEntry.handlers.length === 0) {
+              delete subscriptions[oldIdentity];
+            }
           }
-          var staleIdx = record.identities.indexOf(record.identity);
+          var staleIdx = record.identities.indexOf(oldIdentity);
           if (staleIdx >= 0) record.identities.splice(staleIdx, 1);
-          var newEntry = subscriptions[newIdentity];
-          if (newEntry && newEntry.handlers.indexOf(handler) < 0) {
-            newEntry.handlers.push(handler);
+          record.identity = newIdentity;
+          expected = closingTexts(newIdentity);
+        }
+        record.watchReplacement = function (newIdentity) {
+          clearWatch();
+          var watchHandler = function (frame) {
+            if (settled || !frame || typeof frame.raw !== 'string') return;
+            if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+              clearWatch();
+              return;
+            }
+            var wEntry = subscriptions[newIdentity];
+            if (wEntry) {
+              var wi = wEntry.handlers.indexOf(watchHandler);
+              if (wi >= 0) wEntry.handlers.splice(wi, 1);
+              if (wEntry.handlers.indexOf(handler) < 0) {
+                wEntry.handlers.push(handler);
+              }
+            }
+            record.watch = null;
+            promote(newIdentity);
+            handler(frame);
+          };
+          record.watch = { identity: newIdentity, handler: watchHandler };
+          var entry = subscriptions[newIdentity];
+          if (entry && entry.handlers.indexOf(watchHandler) < 0) {
+            entry.handlers.push(watchHandler);
           }
           if (record.identities.indexOf(newIdentity) < 0) {
             record.identities.push(newIdentity);
           }
-          record.identity = newIdentity;
-          expected = closingTexts(newIdentity);
         };
         // The cleanup removes everything the call registered:
         // its timer, its abort listener, its state handler and
@@ -474,6 +530,7 @@
           if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
           var pIdx = pendingRunCalls.indexOf(record);
           if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
+          clearWatch();
           for (var i = 0; i < record.identities.length; i++) {
             var stood = subscriptions[record.identities[i]];
             if (stood) {
@@ -544,16 +601,18 @@
         D2WS.subscribe(identity, handler);
         pendingRunCalls.push(record);
         // Every other pending call under this call's name for
-        // the same command follows this call's run: this
-        // subscription is the replacement theirs was waiting
-        // for, and the replacement's output is theirs in full.
+        // the same command watches this call's run: this
+        // subscription declares the replacement theirs is
+        // waiting for, and each promotes onto it when its
+        // first frame lands - or keeps its own run untouched
+        // if this call is refused.
         for (var f = 0; f < pendingRunCalls.length; f++) {
           var other = pendingRunCalls[f];
           if (other === record) continue;
           if (other.name !== name) continue;
           if (other.base !== record.base) continue;
           if (other.identity === identity) continue;
-          other.followTo(identity);
+          other.watchReplacement(identity);
         }
       });
     },
