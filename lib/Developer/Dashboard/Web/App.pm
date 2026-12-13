@@ -3127,10 +3127,9 @@ sub _editor_intro_html {
 # _editor_guide_html($states)
 # Renders the Editor Workspace guidance panel as the mock
 # stands: the Getting started heading, the starting point box in
-# the mock's words, the HEAD alert before How Tab works, the Tab
-# sequence as an ordered list, the closing paragraph, and the
-# Self-contained section. The HEAD alert stands only while HEAD
-# is missing.
+# the mock's words, the HEAD alert before How Tab works, and the
+# Tab sequence as an ordered list with its closing paragraph.
+# The HEAD alert stands only while HEAD is missing.
 # Input: section states hash reference.
 # Output: HTML string.
 sub _editor_guide_html {
