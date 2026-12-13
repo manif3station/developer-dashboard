@@ -1,0 +1,1143 @@
+# Issue 349: the design conformance harness for the Editor
+# Workspace. The built page is served on a fixture home and judged
+# against the checkable properties of the agreed design, as
+# specified by the designer from the mock in
+# design/issue349/spec-issue349-editor-workspace.json (Ada's
+# specification, published on branch design/issue349-conformance-spec
+# at fdc5b5ac; the design of record is Proposal 1, Editor Workspace,
+# design/issue303/proposal-1-editor-workspace.html at 7326657d).
+# A drift between the design and the built page fails this test,
+# and the failure output names every difference - that output is
+# the harness's report.
+#
+# Method: regions are identified by role (what the region is in
+# the page - the section list, the block column, the guidance
+# panel), never by the mock's class names. Each element's styling
+# is resolved from the page's own inline stylesheet through a
+# small cascade (specificity, source order, inline styles, and
+# inheritance for the text properties), so a value counts only
+# where it is actually applied to the element the design means -
+# the gap the fragment pins in t/1107 cannot see. Two declared
+# equivalences: a minmax(0, X) grid track reads as X, and colour
+# and whitespace forms are normalised before comparison; nothing
+# else is normalised away.
+#
+# Stated limits: the served document is judged, as the suite's
+# standing shape does - script-rendered content is not executed,
+# so a part of the page the script builds is reported as the
+# served page carries it. Hover states and paint-level rendering
+# are the eyeball step's, which keeps its place beside this
+# harness and leaves its comparison as a filed artefact.
+#
+# The staged-drift section at the end proves the checker catches
+# a planted drift: it mutates the served page and requires the
+# checker to name the planted differences.
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use JSON::XS ();
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $spec_path = File::Spec->catfile( $Bin, '..', 'design', 'issue349',
+    'spec-issue349-editor-workspace.json' );
+plan skip_all =>
+  'the issue 349 conformance specification is not in this tree (installed tarball)'
+  if !-f $spec_path;
+
+my $spec = do {
+    open my $fh, '<', $spec_path or die "Unable to read $spec_path: $!";
+    local $/;
+    JSON::XS->new->decode(<$fh>);
+};
+
+# ---------------------------------------------------------------------------
+# Serving the built page, on the t/1107 fixture shape.
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $store,
+    sessions => $sessions,
+);
+
+sub _serve_fresh_page {
+    my $r = $app->handle(
+        path        => '/',
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1' },
+    );
+    die "the fresh editor page did not serve (status $r->[0])" if $r->[0] != 200;
+    my $body = $r->[2];
+    if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    return $body;
+}
+
+# ---------------------------------------------------------------------------
+# The stylesheet: rules in source order, @media blocks apart.
+
+sub _parse_declarations {
+    my ($text) = @_;
+    my %decl;
+    for my $piece ( split /;/, $text ) {
+        next if $piece !~ /:/;
+        my ( $prop, $value ) = split /:/, $piece, 2;
+        $prop =~ s/^\s+|\s+$//g;
+        $value =~ s/^\s+|\s+$//g;
+        $decl{ lc $prop } = $value;
+    }
+    return \%decl;
+}
+
+sub _parse_rules {
+    my ( $css, $media ) = @_;
+    my @rules;
+    $css =~ s{/\*.*?\*/}{}gs;
+    my $pos = 0;
+    while ( $pos < length $css ) {
+        my $open = index( $css, '{', $pos );
+        last if $open < 0;
+        my $prelude = substr( $css, $pos, $open - $pos );
+        $prelude =~ s/^\s+|\s+$//g;
+        my $depth = 1;
+        my $i     = $open + 1;
+        while ( $i < length $css && $depth > 0 ) {
+            my $ch = substr( $css, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            $i++;
+        }
+        my $inner = substr( $css, $open + 1, $i - $open - 2 );
+        if ( $prelude =~ /^\@media\s+(.*)$/si ) {
+            push @rules, _parse_rules( $inner, $1 );
+        }
+        elsif ( $prelude ne '' && $prelude !~ /^@/ ) {
+            my $decl = _parse_declarations($inner);
+            for my $selector ( split /,/, $prelude ) {
+                $selector =~ s/^\s+|\s+$//g;
+                next if $selector eq '' || $selector =~ /::/;
+                push @rules,
+                  { selector => $selector, decl => $decl, media => $media };
+            }
+        }
+        $pos = $i;
+    }
+    return @rules;
+}
+
+# ---------------------------------------------------------------------------
+# The document: a small stack parser over the served body.
+
+my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
+  param source track wbr);
+
+sub _parse_dom {
+    my ($html) = @_;
+    my $root = { tag => '#root', attrs => {}, children => [], text => '' };
+    my @stack = ($root);
+    my $pos   = 0;
+    while ( $pos < length $html ) {
+        my $lt = index( $html, '<', $pos );
+        if ( $lt < 0 ) {
+            _add_text( $stack[-1], substr( $html, $pos ) );
+            last;
+        }
+        _add_text( $stack[-1], substr( $html, $pos, $lt - $pos ) ) if $lt > $pos;
+        my $gt = index( $html, '>', $lt );
+        last if $gt < 0;
+        my $tag_text = substr( $html, $lt + 1, $gt - $lt - 1 );
+        $pos = $gt + 1;
+        next if $tag_text =~ /^!/;
+        if ( $tag_text =~ m{^/\s*([a-zA-Z0-9]+)} ) {
+            my $closing = lc $1;
+            while ( @stack > 1 ) {
+                my $done = pop @stack;
+                last if $done->{tag} eq $closing;
+            }
+            next;
+        }
+        next if $tag_text !~ /^([a-zA-Z0-9]+)/;
+        my $tag = lc $1;
+        my $attr_text = substr( $tag_text, length $1 );
+        my %attrs;
+        while ( $attr_text =~ /([a-zA-Z-]+)(?:\s*=\s*"([^"]*)")?/g ) {
+            $attrs{ lc $1 } = defined $2 ? $2 : '';
+        }
+        my $node = {
+            tag      => $tag,
+            attrs    => \%attrs,
+            children => [],
+            text     => '',
+            parent   => $stack[-1],
+        };
+        push @{ $stack[-1]{children} }, $node;
+        push @stack, $node if !$VOID{$tag} && $tag_text !~ m{/$};
+    }
+    return $root;
+}
+
+sub _add_text {
+    my ( $parent, $chunk ) = @_;
+    return if !defined $chunk || $chunk eq '';
+    push @{ $parent->{children} },
+      { tag => '#text', attrs => {}, children => [], text => $chunk, parent => $parent };
+    return;
+}
+
+sub _walk {
+    my ($node) = @_;
+    return ( $node, map { _walk($_) } @{ $node->{children} } );
+}
+
+sub _text_of {
+    my ($node) = @_;
+    return $node->{text} if $node->{tag} eq '#text';
+    my $text = join ' ', map { _text_of($_) } @{ $node->{children} };
+    $text =~ s/\s+/ /g;
+    $text =~ s/^\s+|\s+$//g;
+    return $text;
+}
+
+sub _direct_text_of {
+    my ($node) = @_;
+    my $text = join ' ',
+      map { $_->{text} } grep { $_->{tag} eq '#text' } @{ $node->{children} };
+    $text =~ s/\s+/ /g;
+    $text =~ s/^\s+|\s+$//g;
+    return $text;
+}
+
+sub _classes {
+    my ($node) = @_;
+    return split /\s+/, ( $node->{attrs}{class} // '' );
+}
+
+# ---------------------------------------------------------------------------
+# The cascade: which declarations actually apply to an element.
+
+sub _selector_compounds {
+    my ($selector) = @_;
+    $selector =~ s/\s*>\s*/ /g;
+    return grep { $_ ne '' } split /\s+/, $selector;
+}
+
+sub _compound_matches {
+    my ( $node, $compound ) = @_;
+    return 0 if $node->{tag} eq '#root';
+    $compound =~ s/:[a-z-]+(\([^)]*\))?//g;    # pseudo-classes: base state
+    my $rest = $compound;
+    if ( $rest =~ s/^([a-zA-Z][a-zA-Z0-9]*)// ) {
+        return 0 if $node->{tag} ne lc $1;
+    }
+    my %class = map { $_ => 1 } _classes($node);
+    while ( $rest =~ /\.([a-zA-Z0-9_-]+)/g ) {
+        return 0 if !$class{$1};
+    }
+    if ( $rest =~ /#([a-zA-Z0-9_-]+)/ ) {
+        return 0 if ( $node->{attrs}{id} // '' ) ne $1;
+    }
+    return 1;
+}
+
+sub _selector_matches {
+    my ( $node, $selector ) = @_;
+    my @compounds = _selector_compounds($selector);
+    return 0 if !@compounds;
+    return 0 if !_compound_matches( $node, $compounds[-1] );
+    my $ancestor = $node->{parent};
+    for my $compound ( reverse @compounds[ 0 .. $#compounds - 1 ] ) {
+        my $found = 0;
+        while ( $ancestor && $ancestor->{tag} ne '#root' ) {
+            if ( _compound_matches( $ancestor, $compound ) ) {
+                $found   = 1;
+                $ancestor = $ancestor->{parent};
+                last;
+            }
+            $ancestor = $ancestor->{parent};
+        }
+        return 0 if !$found;
+    }
+    return 1;
+}
+
+sub _specificity {
+    my ($selector) = @_;
+    my $ids     = () = $selector =~ /#/g;
+    my $classes = () = $selector =~ /\./g;
+    my $tags    = grep { /^[a-zA-Z]/ } _selector_compounds($selector);
+    return ( $ids, $classes, $tags );
+}
+
+my @RULES;
+my @MEDIA_RULES;
+
+sub _computed {
+    my ( $node, $rules ) = @_;
+    $rules //= \@RULES;
+    my %won;
+    for my $rule (@$rules) {
+        next if !_selector_matches( $node, $rule->{selector} );
+        my @spec = _specificity( $rule->{selector} );
+        for my $prop ( keys %{ $rule->{decl} } ) {
+            my $cur = $won{$prop};
+            if ( !$cur
+                || $spec[0] > $cur->[0]
+                || ( $spec[0] == $cur->[0] && $spec[1] > $cur->[1] )
+                || ( $spec[0] == $cur->[0] && $spec[1] == $cur->[1]
+                    && $spec[2] >= $cur->[2] ) )
+            {
+                $won{$prop} = [ @spec, $rule->{decl}{$prop} ];
+            }
+        }
+    }
+    my %style = map { $_ => $won{$_}[3] } keys %won;
+    if ( $node->{attrs}{style} ) {
+        my $inline = _parse_declarations( $node->{attrs}{style} );
+        $style{$_} = $inline->{$_} for keys %$inline;
+    }
+    return \%style;
+}
+
+my %INHERITED = map { $_ => 1 }
+  qw(color font-family font-size font-weight line-height letter-spacing
+  text-transform);
+
+sub _resolved {
+    my ( $node, $prop ) = @_;
+    my $cur = $node;
+    while ( $cur && $cur->{tag} ne '#root' ) {
+        my $style = _computed($cur);
+        return $style->{$prop} if defined $style->{$prop};
+        return undef if !$INHERITED{$prop};
+        $cur = $cur->{parent};
+    }
+    return undef;
+}
+
+# ---------------------------------------------------------------------------
+# Value normalisation and comparison. Differences are recorded as
+# strings naming the region, the property, the design's value and
+# the page's value.
+
+sub _norm_value {
+    my ($value) = @_;
+    return undef if !defined $value;
+    $value =~ s/^\s+|\s+$//g;
+    $value =~ s/\s+/ /g;
+    $value = lc $value;
+    $value =~ s/#([0-9a-f])([0-9a-f])([0-9a-f])(?![0-9a-f])/#$1$1$2$2$3$3/g;
+    $value =~ s/"/ /g;
+    $value =~ s/\s+/ /g;
+    $value =~ s/\s*,\s*/, /g;
+    $value =~ s/^0(px|em|rem)$/0/;
+    return $value;
+}
+
+sub _norm_font_family {
+    my ($value) = @_;
+    $value = _norm_value($value);
+    $value =~ s/\s+/, /g;
+    return $value;
+}
+
+# Expand a margin/padding shorthand into its four longhands.
+sub _expand_box {
+    my ($value) = @_;
+    my @parts = split /\s+/, _norm_value($value);
+    return () if !@parts;
+    my ( $top, $right, $bottom, $left );
+    if ( @parts == 1 ) { ( $top, $right, $bottom, $left ) = ( $parts[0] ) x 4 }
+    elsif ( @parts == 2 ) { ( $top, $right, $bottom, $left ) = ( $parts[0], $parts[1], $parts[0], $parts[1] ) }
+    elsif ( @parts == 3 ) { ( $top, $right, $bottom, $left ) = ( $parts[0], $parts[1], $parts[2], $parts[1] ) }
+    else { ( $top, $right, $bottom, $left ) = @parts[ 0 .. 3 ] }
+    return ( top => $top, right => $right, bottom => $bottom, left => $left );
+}
+
+sub _border_parts {
+    my ($value) = @_;
+    return () if !defined $value;
+    my $v = _norm_value($value);
+    return ( width => '0', style => 'none', color => undef ) if $v eq '0' || $v eq 'none';
+    my %parts;
+    for my $token ( split /\s+/, $v ) {
+        if ( $token =~ /^(thin|medium|thick|\d+(\.\d+)?(px|em|rem|pt)?)$/ ) { $parts{width} = $token }
+        elsif ( $token =~ /^(none|solid|dashed|dotted|double|groove|ridge|inset|outset|hidden)$/ ) { $parts{style} = $token }
+        else { $parts{color} = $token }
+    }
+    return %parts;
+}
+
+my @DIFFERENCES;
+
+sub _difference {
+    my ( $region, $property, $expected, $actual ) = @_;
+    push @DIFFERENCES,
+      sprintf '%s: %s - design says %s, page has %s',
+      $region, $property,
+      defined $expected ? "'$expected'" : 'nothing',
+      defined $actual   ? "'$actual'"   : 'nothing';
+}
+
+# The node's effective value for a property: its own declarations
+# first (including the font shorthand), then inheritance.
+sub _effective {
+    my ( $node, $prop ) = @_;
+    my $own = _computed($node);
+    return $own->{$prop} if defined $own->{$prop};
+    if ( $prop eq 'font-size' || $prop eq 'font-family' ) {
+        if ( defined $own->{font} ) {
+            my $f = _norm_value( $own->{font} );
+            if ( $f =~ /(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem))(?:\/\S+)?\s+(.*)$/ ) {
+                return $prop eq 'font-size' ? $1 : $2;
+            }
+        }
+    }
+    if ( $prop eq 'background' && defined $own->{'background-color'} ) {
+        return $own->{'background-color'};
+    }
+    return _resolved( $node->{parent}, $prop )
+      if $INHERITED{$prop} && $node->{parent};
+    return undef;
+}
+
+# Check one style property of a node against the design's value.
+sub _check_prop {
+    my ( $region, $node, $label, $prop, $expected ) = @_;
+    return if !defined $expected;
+    my $key = $prop;
+    $key =~ s/_/-/g;
+    if ( $key eq 'margin' || $key eq 'padding' ) {
+        my %want = _expand_box($expected);
+        my $actual_value = _effective( $node, $key );
+        if ( !defined $actual_value ) {
+            _difference( $region, "$label $key", $expected, undef );
+            return;
+        }
+        my %have = _expand_box($actual_value);
+        for my $side (qw(top right bottom left)) {
+            next if _norm_value( $want{$side} ) eq _norm_value( $have{$side} // '' );
+            _difference( $region, "$label $key-$side", $want{$side}, $have{$side} );
+        }
+        return;
+    }
+    if ( $key =~ /^(margin|padding)-(top|right|bottom|left)$/ ) {
+        my ( $box, $side ) = ( $1, $2 );
+        my $actual = _effective( $node, $key );
+        if ( !defined $actual ) {
+            my $box_value = _effective( $node, $box );
+            if ( defined $box_value ) {
+                my %have = _expand_box($box_value);
+                $actual = $have{$side};
+            }
+        }
+        if ( !defined $actual || _norm_value($actual) ne _norm_value($expected) ) {
+            _difference( $region, "$label $key", $expected, $actual );
+        }
+        return;
+    }
+    if ( $key eq 'border' || $key =~ /^border-(top|right|bottom|left)$/ ) {
+        my %want = _border_parts($expected);
+        my %have = _border_parts( _effective( $node, $key ) );
+        if ( !%have ) {
+            my %all = _border_parts( _effective( $node, 'border' ) );
+            %have = %all if %all;
+        }
+        for my $part (qw(width style color)) {
+            next if !defined $want{$part};
+            if ( !defined $have{$part} || _norm_value( $have{$part} ) ne _norm_value( $want{$part} ) ) {
+                _difference( $region, "$label $key $part", $want{$part}, $have{$part} );
+            }
+        }
+        return;
+    }
+    my $actual = _effective( $node, $key );
+    my $equal =
+      $key eq 'font-family'
+      ? ( defined $actual && _norm_font_family($actual) eq _norm_font_family($expected) )
+      : ( defined $actual && _norm_value($actual) eq _norm_value($expected) );
+    _difference( $region, "$label $key", $expected, $actual ) if !$equal;
+    return;
+}
+
+# Check a set of design properties (a spec hash) against a node.
+# Keys the checker does not treat as style properties are skipped
+# here and handled by the region checkers themselves.
+my %NOT_STYLE = map { $_ => 1 } qw(element text items applies_to state name
+  order role mock_selector mock_class identification counts field value
+  placeholder rows head_state_text label position order_on_page);
+
+sub _check_style_hash {
+    my ( $region, $node, $label, $hash ) = @_;
+    for my $key ( sort keys %$hash ) {
+        next if $NOT_STYLE{$key};
+        next if ref $hash->{$key};
+        _check_prop( $region, $node, $label, $key, $hash->{$key} );
+    }
+    return;
+}
+
+sub _check_text {
+    my ( $region, $label, $node, $expected ) = @_;
+    return if !defined $expected;
+    if ( !$node ) {
+        _difference( $region, "$label text", $expected, undef );
+        return;
+    }
+    my $actual = _text_of($node);
+    _difference( $region, "$label text", $expected, $actual )
+      if $actual ne $expected;
+    return;
+}
+
+# ---------------------------------------------------------------------------
+# Region identification, by role.
+
+sub _contains {
+    my ( $ancestor, $node ) = @_;
+    my $cur = $node;
+    while ($cur) {
+        return 1 if $cur == $ancestor;
+        $cur = $cur->{parent};
+    }
+    return 0;
+}
+
+sub _doc_order {
+    my ($root) = @_;
+    my @nodes = _walk($root);
+    my %position;
+    $position{ $nodes[$_] } = $_ for 0 .. $#nodes;
+    return \%position;
+}
+
+sub _first_descendant {
+    my ( $node, $predicate ) = @_;
+    for my $candidate ( _walk($node) ) {
+        next if $candidate == $node;
+        return $candidate if $predicate->($candidate);
+    }
+    return undef;
+}
+
+my @SECTION_NAMES = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
+
+sub _identify_regions {
+    my ( $root, $body_node ) = @_;
+    my $position = _doc_order($root);
+    my @nodes    = _walk($root);
+    my %region;
+
+    # The layout: the grid container with three column tracks.
+    for my $node (@nodes) {
+        my $style = _computed($node);
+        next if ( $style->{display} // '' ) ne 'grid';
+        my $columns = $style->{'grid-template-columns'} // '';
+        my @tracks = $columns =~ /minmax\([^)]*\)|\S+/g;
+        if ( @tracks == 3 ) {
+            $region{layout} = $node;
+            last;
+        }
+    }
+
+    # The top bar: the region before the layout carrying the
+    # product name in a strong element.
+    my ($strong) = grep {
+        $_->{tag} eq 'strong' && _direct_text_of($_) eq 'Developer Dashboard'
+    } @nodes;
+    if ( $strong && $region{layout} ) {
+        my $cur = $strong;
+        while ( $cur->{parent} && $cur->{parent}{tag} ne '#root' ) {
+            my $parent = $cur->{parent};
+            last if _contains( $parent, $region{layout} );
+            $cur = $parent;
+            $region{top_bar} = $cur;
+        }
+    }
+
+    if ( $region{layout} ) {
+        my @columns = grep { $_->{tag} ne '#text' } @{ $region{layout}{children} };
+        for my $child (@columns) {
+            my @names_in_order;
+            for my $node ( _walk($child) ) {
+                my $text = _direct_text_of($node);
+                push @names_in_order, $text
+                  if grep { $_ eq $text } @SECTION_NAMES;
+            }
+            my $hits = 0;
+            my $next = 0;
+            for my $name (@names_in_order) {
+                if ( $name eq $SECTION_NAMES[$next] ) { $hits++; $next++ }
+            }
+            $region{left_rail} = $child if $hits >= 6 && !$region{left_rail};
+            $region{centre_column} = $child
+              if _first_descendant( $child, sub { $_[0]{tag} eq 'h1' } )
+              && !$region{centre_column};
+        }
+        for my $child (@columns) {
+            next if $region{left_rail} && $child == $region{left_rail};
+            next if $region{centre_column} && $child == $region{centre_column};
+            $region{right_guidance_panel} = $child;
+        }
+    }
+
+    # The note strip: a region after the layout carrying the
+    # design note's heading.
+    if ( $region{layout} ) {
+        for my $node (@nodes) {
+            next if _contains( $region{layout}, $node );
+            next
+              if $position->{$node} < $position->{ $region{layout} };
+            my $heading = _first_descendant(
+                $node,
+                sub {
+                    ( $_[0]{tag} eq 'h2' || $_[0]{tag} eq 'h3' )
+                      && _text_of( $_[0] ) =~ /^Note - Proposal 1/;
+                }
+            );
+            if ($heading) {
+                $region{note_strip} = $node
+                  if !$region{note_strip}
+                  || _contains( $region{note_strip}, $node );
+            }
+        }
+    }
+    $region{body}     = $body_node;
+    $region{position} = $position;
+    return \%region;
+}
+
+# ---------------------------------------------------------------------------
+# The region checkers. Each appends to @DIFFERENCES.
+
+sub _check_layout {
+    my ( $region, $rspec ) = @_;
+    my $layout = $region->{layout};
+    if ( !$layout ) {
+        _difference( 'layout', 'the three-column layout', 'a grid of 240px, 1fr, 270px', undef );
+        return;
+    }
+    my $style = _computed($layout);
+    _check_prop( 'layout', $layout, 'layout', 'display', 'grid' );
+    my $columns = $style->{'grid-template-columns'} // '';
+    my @tracks = map { my $t = $_; $t =~ s/^minmax\(\s*0\s*,\s*(.*?)\s*\)$/$1/; _norm_value($t) }
+      ( $columns =~ /minmax\([^)]*\)|\S+/g );
+    my @want = map { _norm_value($_) } @{ $rspec->{left_rail}{placement}{parent}{grid_template_columns} };
+    _difference( 'layout', 'grid-template-columns', join( ', ', @want ), join( ', ', @tracks ) )
+      if join( ',', @tracks ) ne join( ',', @want );
+    _check_prop( 'layout', $layout, 'layout', 'min_height',
+        $rspec->{left_rail}{placement}{parent}{min_height} );
+
+    # The responsive rule: at 900px or less the layout becomes a
+    # single column and the regions stack.
+    my @media = grep { defined $_->{media} && $_->{media} =~ /max-width:\s*900px/ } @MEDIA_RULES;
+    my $stacked = 0;
+    for my $rule (@media) {
+        $stacked = 1
+          if _selector_matches( $layout, $rule->{selector} )
+          && _norm_value( $rule->{decl}{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+    }
+    _difference( 'layout', 'responsive rule at 900px',
+        'grid-template-columns becomes 1fr and the regions stack', 'no such rule' )
+      if !$stacked;
+    for my $name (qw(left_rail right_guidance_panel)) {
+        my $node = $region->{$name} or next;
+        for my $rule (@media) {
+            next if !_selector_matches( $node, $rule->{selector} );
+            next if ( $rule->{decl}{display} // '' ) ne 'none';
+            _difference( $name, 'responsive rule at 900px',
+                'the region stacks in the single column',
+                'the region is hidden (display: none)' );
+        }
+    }
+    return;
+}
+
+sub _check_top_bar {
+    my ( $region, $rspec ) = @_;
+    my $bar  = $region->{top_bar};
+    my $spec = $rspec->{top_bar};
+    if ( !$bar ) {
+        _difference( 'top_bar', 'the top bar', 'the page header bar', undef );
+        return;
+    }
+    _check_style_hash( 'top_bar', $bar, 'top bar', $spec->{placement} );
+    _check_style_hash( 'top_bar', $bar, 'top bar', $spec->{box} );
+    my @elements = @{ $spec->{elements} };
+    my ($strong) = grep { $_->{tag} eq 'strong' } _walk($bar);
+    _check_text( 'top_bar', 'product name', $strong, $elements[0]{text} );
+    _check_prop( 'top_bar', $strong, 'product name', 'font_size', $elements[0]{font_size} )
+      if $strong;
+    my ($span) = grep { $_->{tag} eq 'span' } _walk($bar);
+    _check_text( 'top_bar', 'page state', $span, $elements[1]{text} );
+    if ($span) {
+        _check_prop( 'top_bar', $span, 'page state', 'font_size', $elements[1]{font_size} );
+        _check_prop( 'top_bar', $span, 'page state', 'color',     $elements[1]{color} );
+    }
+    my @buttons = grep { $_->{tag} eq 'button' } _walk($bar);
+    if ( @buttons != $spec->{counts}{buttons} ) {
+        _difference( 'top_bar', 'buttons',
+            $spec->{counts}{buttons} . ' (' . join( ', ', @{ $spec->{counts}{button_texts_in_order} } ) . ')',
+            scalar(@buttons) . ( @buttons ? ' (' . join( ', ', map { _text_of($_) } @buttons ) . ')' : '' ) );
+        return;
+    }
+    for my $i ( 0 .. $#buttons ) {
+        my $want = $elements[ 2 + $i ];
+        _check_text( 'top_bar', "button " . ( $i + 1 ), $buttons[$i], $want->{text} );
+        _check_style_hash( 'top_bar', $buttons[$i], "button " . ( $i + 1 ), $spec->{button_style} );
+        _check_prop( 'top_bar', $buttons[$i], "button " . ( $i + 1 ), 'background', $want->{background} );
+    }
+    return;
+}
+
+sub _check_left_rail {
+    my ( $region, $rspec ) = @_;
+    my $rail = $region->{left_rail};
+    my $spec = $rspec->{left_rail};
+    if ( !$rail ) {
+        _difference( 'left_rail', 'the left rail', 'the section navigation rail', undef );
+        return;
+    }
+    _check_style_hash( 'left_rail', $rail, 'rail', $spec->{box} );
+
+    my ($heading) = grep { $_->{tag} eq 'h2' } _walk($rail);
+    _check_text( 'left_rail', 'rail heading', $heading, $spec->{heading}{text} );
+    _check_style_hash( 'left_rail', $heading, 'rail heading', $spec->{heading} ) if $heading;
+
+    my ($intro) = grep { $_->{tag} eq 'p' } _walk($rail);
+    if ( !$intro ) {
+        _difference( 'left_rail', 'intro paragraph', $spec->{intro_paragraph}{text}, undef );
+    }
+    else {
+        _check_text( 'left_rail', 'intro paragraph', $intro, $spec->{intro_paragraph}{text} );
+        _check_style_hash( 'left_rail', $intro, 'intro paragraph', $spec->{intro_paragraph} );
+    }
+
+    my ($list) = grep { $_->{tag} eq 'ul' || $_->{tag} eq 'ol' } _walk($rail);
+    my @entries = $list ? grep { $_->{tag} eq 'li' } @{ $list->{children} } : ();
+    if ( @entries != @{ $spec->{entries} } ) {
+        _difference( 'left_rail', 'section entries',
+            scalar( @{ $spec->{entries} } ) . ' in emit order', scalar(@entries) );
+    }
+    _difference( 'left_rail', 'entry element', 'a link (a), displayed as a block',
+        'a list item (li)' )
+      if @entries;
+    for my $i ( 0 .. $#{ $spec->{entries} } ) {
+        my $want  = $spec->{entries}[$i];
+        my $entry = $entries[$i];
+        my $label = "entry " . ( $i + 1 ) . " ($want->{name})";
+        if ( !$entry ) {
+            _difference( 'left_rail', $label, 'present in the rail', undef );
+            next;
+        }
+        my @parts = grep { $_ != $entry } _walk($entry);
+        my ($name_el) = grep { _direct_text_of($_) eq $want->{name} } @parts;
+        if ( !$name_el ) {
+            _difference( 'left_rail', "$label name", $want->{name}, _text_of($entry) );
+            next;
+        }
+        my ($tag_el) = grep {
+            $_ != $name_el && _direct_text_of($_) ne ''
+              && _direct_text_of($_) !~ /^\s*$/
+              && length( _direct_text_of($_) ) <= 20
+              && _direct_text_of($_) ne $want->{name}
+        } @parts;
+        my ($desc_el) = grep {
+            $_ != $name_el && ( !$tag_el || $_ != $tag_el )
+              && _direct_text_of($_) ne ''
+        } @parts;
+        $desc_el = ( sort { length( _direct_text_of($b) ) <=> length( _direct_text_of($a) ) }
+            grep { $_ != $name_el && ( !$tag_el || $_ != $tag_el ) && _direct_text_of($_) ne '' } @parts )[0]
+          if $desc_el;
+        _check_prop( 'left_rail', $entry, $label, 'padding',       $spec->{entry_style}{padding} );
+        _check_prop( 'left_rail', $entry, $label, 'border_radius', $spec->{entry_style}{border_radius} );
+        _check_prop( 'left_rail', $entry, $label, 'margin_bottom', $spec->{entry_style}{margin_bottom} );
+        _check_prop( 'left_rail', $name_el, "$label name", 'font_family', $spec->{entry_style}{font_family} );
+        _check_prop( 'left_rail', $name_el, "$label name", 'font_size',   $spec->{entry_style}{font_size} );
+        _check_prop( 'left_rail', $name_el, "$label name", 'color',       $spec->{entry_style}{color} )
+          if $want->{state} ne 'active';
+        if ($tag_el) {
+            _check_text( 'left_rail', "$label tag", $tag_el, $want->{tag} );
+            my %tag_style = %{ $spec->{entry_tag_style} };
+            if ( $want->{state} eq 'hidden-section' ) {
+                # The hidden-section style overrides the standard
+                # tag colours; it is checked on its own below.
+                delete @tag_style{qw(background color)};
+            }
+            _check_style_hash( 'left_rail', $tag_el, "$label tag", \%tag_style );
+        }
+        else {
+            _difference( 'left_rail', "$label tag", $want->{tag}, undef );
+        }
+        if ($desc_el) {
+            _check_text( 'left_rail', "$label description", $desc_el, $want->{description} );
+            my %desc_style = %{ $spec->{entry_description_style} };
+            delete $desc_style{color} if $want->{state} eq 'active';
+            _check_style_hash( 'left_rail', $desc_el, "$label description", \%desc_style );
+        }
+        else {
+            _difference( 'left_rail', "$label description", $want->{description}, undef );
+        }
+        if ( $want->{state} eq 'active' ) {
+            _check_prop( 'left_rail', $entry, "$label (active)", 'background', $spec->{active_entry_style}{background} );
+            _check_prop( 'left_rail', $entry, "$label (active)", 'color',      $spec->{active_entry_style}{color} );
+            _check_prop( 'left_rail', $desc_el, "$label (active) description", 'color',
+                $spec->{active_entry_style}{description_color} )
+              if $desc_el;
+        }
+        if ( $want->{state} eq 'hidden-section' && $tag_el ) {
+            _check_prop( 'left_rail', $tag_el, "$label tag", 'background', $spec->{hidden_section_entry}{tag_background} );
+            _check_prop( 'left_rail', $tag_el, "$label tag", 'color',      $spec->{hidden_section_entry}{tag_color} );
+        }
+    }
+    my @buttons = grep { $_->{tag} eq 'button' } _walk($rail);
+    for my $button (@buttons) {
+        _difference( 'left_rail', 'rail contents',
+            'the heading, the intro paragraph and the eight entries only',
+            'an extra button ("' . _text_of($button) . '") inside the rail' );
+    }
+    return;
+}
+
+sub _check_centre_column {
+    my ( $region, $rspec ) = @_;
+    my $centre = $region->{centre_column};
+    my $spec   = $rspec->{centre_column};
+    if ( !$centre ) {
+        _difference( 'centre_column', 'the centre column', 'the page blocks column', undef );
+        return;
+    }
+    _check_style_hash( 'centre_column', $centre, 'centre column', $spec->{box} );
+
+    my ($h1) = grep { $_->{tag} eq 'h1' } _walk($centre);
+    my $card = $h1 ? $h1->{parent} : undef;
+    if ( !$card ) {
+        _difference( 'centre_column', 'introduction card', 'the introduction card', undef );
+    }
+    else {
+        _check_style_hash( 'centre_column', $card, 'introduction card', $spec->{introduction_card}{box} );
+        _check_text( 'centre_column', 'introduction heading', $h1, $spec->{introduction_card}{heading}{text} );
+        _check_style_hash( 'centre_column', $h1, 'introduction heading', $spec->{introduction_card}{heading} );
+        my ($p) = grep { $_->{tag} eq 'p' } _walk($card);
+        _check_text( 'centre_column', 'introduction paragraph', $p, $spec->{introduction_card}{paragraph}{text} );
+        _check_style_hash( 'centre_column', $p, 'introduction paragraph', $spec->{introduction_card}{paragraph} )
+          if $p;
+    }
+
+    # The blocks. A missing block is carried by an addable card;
+    # a present block is carried by a block card with a head and a
+    # field. The served page is judged as it stands.
+    # A block's card is the outermost element whose subtree names
+    # exactly that one block: the addables container names three,
+    # the name element names one but stands inside the card.
+    my @cards = grep { $_->{tag} eq 'div' || $_->{tag} eq 'section' } _walk($centre);
+    my %card_for;
+    for my $candidate (@cards) {
+        my %names;
+        for my $node ( _walk($candidate) ) {
+            my $text = _direct_text_of($node);
+            $names{$text} = 1 if $text =~ /^(TITLE|HEAD|STASH|HTML|CODE1)$/;
+        }
+        next if keys %names != 1;
+        my ($name) = keys %names;
+        $card_for{$name} = $candidate
+          if !$card_for{$name} || _contains( $candidate, $card_for{$name} );
+    }
+    for my $block ( @{ $spec->{blocks} } ) {
+        my $label = "block $block->{name} ($block->{state})";
+        my $found = $card_for{ $block->{name} };
+        if ( !$found ) {
+            _difference( 'centre_column', $label,
+                $block->{state} eq 'missing'
+                  ? 'an addable card in the specified missing-block form'
+                  : 'a block card with its head and field in the served page',
+                undef );
+            next;
+        }
+        next if $block->{state} ne 'missing';
+        _check_prop( 'centre_column', $found, "$label card", 'border',     $spec->{missing_block_style}{border} );
+        _check_prop( 'centre_column', $found, "$label card", 'background', $spec->{missing_block_style}{background} );
+        _difference( 'centre_column', "$label head",
+            'a block head with background ' . $spec->{missing_block_style}{block_head_background}
+              . ' and the state text "' . $block->{head_state_text} . '"',
+            'no block head in the card' )
+          if !_first_descendant( $found,
+            sub { _text_of( $_[0] ) eq $block->{head_state_text} } );
+        my ($field_p) = grep { $_->{tag} eq 'p' } _walk($found);
+        _check_text( 'centre_column', "$label field text", $field_p, $block->{field}{text} );
+    }
+    my @present = grep { $_->{state} eq 'present' } @{ $spec->{blocks} };
+    for my $block (@present) {
+        next if $card_for{ $block->{name} };
+        # Already reported above as missing from the served page.
+    }
+    return;
+}
+
+sub _check_panel {
+    my ( $region, $rspec ) = @_;
+    my $panel = $region->{right_guidance_panel};
+    my $spec  = $rspec->{right_guidance_panel};
+    if ( !$panel ) {
+        _difference( 'right_guidance_panel', 'the guidance panel', 'the guidance panel', undef );
+        return;
+    }
+    _check_style_hash( 'right_guidance_panel', $panel, 'panel', $spec->{box} );
+    my $position = $region->{position};
+    my @found_positions;
+    for my $element ( @{ $spec->{elements} } ) {
+        my $label = "element $element->{order} ($element->{element})";
+        my $found;
+        if ( $element->{element} eq 'h2' || $element->{element} eq 'h3' ) {
+            ($found) = grep {
+                $_->{tag} eq $element->{element} && _text_of($_) eq $element->{text}
+            } _walk($panel);
+            if ( !$found ) {
+                my ($any) = grep { $_->{tag} eq $element->{element} } _walk($panel);
+                _difference( 'right_guidance_panel', "$label text", $element->{text},
+                    $any ? _text_of($any) : undef );
+                next;
+            }
+        }
+        elsif ( $element->{element} =~ /^div\.(check|alert)$/ ) {
+            my $background = $element->{style}{background};
+            ($found) = grep {
+                my $bg = _effective( $_, 'background' );
+                defined $bg && _norm_value($bg) eq _norm_value($background);
+            } _walk($panel);
+            if ( !$found ) {
+                _difference( 'right_guidance_panel', $label,
+                    'a box with background ' . $background, undef );
+                next;
+            }
+            _check_style_hash( 'right_guidance_panel', $found, $label, $element->{style} );
+            _check_text( 'right_guidance_panel', $label, $found, $element->{text} );
+        }
+        elsif ( $element->{element} eq 'ol' ) {
+            ($found) = grep { $_->{tag} eq 'ol' } _walk($panel);
+            if ( !$found ) {
+                _difference( 'right_guidance_panel', $label,
+                    'an ordered list: ' . join( ', ', @{ $element->{items} } ), undef );
+                next;
+            }
+            my @items = map { _text_of($_) } grep { $_->{tag} eq 'li' } @{ $found->{children} };
+            _difference( 'right_guidance_panel', "$label items",
+                join( ', ', @{ $element->{items} } ), join( ', ', @items ) )
+              if join( ',', @items ) ne join( ',', @{ $element->{items} } );
+        }
+        elsif ( $element->{element} eq 'p' ) {
+            ($found) = grep {
+                $_->{tag} eq 'p' && _text_of($_) eq $element->{text}
+            } _walk($panel);
+            if ( !$found ) {
+                _difference( 'right_guidance_panel', "$label text", $element->{text}, undef );
+                next;
+            }
+        }
+        push @found_positions, $position->{$found} if $found;
+    }
+    for my $i ( 1 .. $#found_positions ) {
+        if ( $found_positions[$i] < $found_positions[ $i - 1 ] ) {
+            _difference( 'right_guidance_panel', 'element order',
+                'the nine elements in the design order',
+                'elements out of order in the panel' );
+            last;
+        }
+    }
+    return;
+}
+
+sub _check_note_strip {
+    my ( $region, $rspec ) = @_;
+    my $note = $region->{note_strip};
+    my $spec = $rspec->{note_strip};
+    if ( !$note ) {
+        _difference( 'note_strip', 'the note strip',
+            'the strip below the layout with the heading "' . $spec->{heading}{text} . '"',
+            undef );
+        return;
+    }
+    _check_style_hash( 'note_strip', $note, 'note strip', $spec->{box} );
+    my ($heading) = grep { $_->{tag} eq 'h2' } _walk($note);
+    _check_text( 'note_strip', 'note heading', $heading, $spec->{heading}{text} );
+    _check_style_hash( 'note_strip', $heading, 'note heading', $spec->{heading} ) if $heading;
+    my @paragraphs = grep { $_->{tag} eq 'p' } _walk($note);
+    for my $i ( 0 .. $#{ $spec->{paragraphs} } ) {
+        my $want = $spec->{paragraphs}[$i];
+        my $have = $paragraphs[$i];
+        if ( !$have ) {
+            _difference( 'note_strip', "paragraph " . ( $i + 1 ), $want->{label} . ' ' . $want->{text}, undef );
+            next;
+        }
+        _check_text( 'note_strip', "paragraph " . ( $i + 1 ), $have, $want->{label} . ' ' . $want->{text} );
+    }
+    return;
+}
+
+sub _check_page {
+    my ( $region, $rspec ) = @_;
+    _check_style_hash( 'page', $region->{body}, 'body', $spec->{page}{body} );
+    my $position = $region->{position};
+    my @order    = @{ $spec->{page}{region_order} };
+    my @present  = grep { $region->{$_} } @order;
+    if ( @present != @order ) {
+        my @missing = grep { !$region->{$_} } @order;
+        _difference( 'page', 'regions present',
+            'all five regions: ' . join( ', ', @order ),
+            'missing: ' . join( ', ', @missing ) );
+    }
+    for my $i ( 1 .. $#present ) {
+        if ( $position->{ $region{ $present[$i] } } < $position->{ $region{ $present[ $i - 1 ] } } ) {
+            _difference( 'page', 'region order',
+                join( ', ', @order ), 'regions out of order on the page' );
+            last;
+        }
+    }
+    return;
+}
+
+# ---------------------------------------------------------------------------
+# The conformance run: serve, parse, identify, judge.
+
+sub _conformance_differences {
+    my ($html) = @_;
+    my ($style) = $html =~ /<style[^>]*>(.*?)<\/style>/s;
+    @RULES       = grep { !defined $_->{media} } _parse_rules( $style // '' );
+    @MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $style // '' );
+    my ($body_tag) = $html =~ /(<body[^>]*>)/s;
+    my ($body_html) = $html =~ /<body[^>]*>(.*)<\/body>/s;
+    $body_html //= '';
+    $body_html =~ s/<script\b.*?<\/script>//gs;
+    my $root = _parse_dom($body_html);
+    my %body_attrs;
+    if ( $body_tag && $body_tag =~ /class="([^"]*)"/ ) { $body_attrs{class} = $1 }
+    if ( $body_tag && $body_tag =~ /style="([^"]*)"/ ) { $body_attrs{style} = $1 }
+    my $body_node = { tag => 'body', attrs => \%body_attrs, children => [], text => '', parent => $root };
+    # The body element parents the parsed content, so inherited
+    # properties resolve through it to the body rule.
+    $body_node->{children} = $root->{children};
+    $_->{parent} = $body_node for @{ $body_node->{children} };
+    $root->{children} = [$body_node];
+    my $region = _identify_regions( $root, $body_node );
+    @DIFFERENCES = ();
+    _check_page( $region, $spec );
+    _check_layout( $region, $spec->{regions} );
+    _check_top_bar( $region, $spec->{regions} );
+    _check_left_rail( $region, $spec->{regions} );
+    _check_centre_column( $region, $spec->{regions} );
+    _check_panel( $region, $spec->{regions} );
+    _check_note_strip( $region, $spec->{regions} );
+    return ( \@DIFFERENCES, $region );
+}
+
+# ---------------------------------------------------------------------------
+
+my $html = _serve_fresh_page();
+ok( length($html) > 0, 'the fresh editor page serves' );
+
+my ( $differences, $region ) = _conformance_differences($html);
+ok( $region->{top_bar},  'the top bar is identified by its role' );
+ok( $region->{layout},   'the three-column layout is identified by its role' );
+ok( $region->{left_rail}, 'the left rail is identified by its role' );
+ok( $region->{centre_column}, 'the centre column is identified by its role' );
+ok( $region->{right_guidance_panel}, 'the guidance panel is identified by its role' );
+diag("issue 349 conformance difference: $_") for @$differences;
+is( scalar(@$differences), 0,
+    'the built Editor Workspace conforms to the issue 349 specification' );
+
+subtest 'the checker catches a staged drift' => sub {
+    my $drifted = $html;
+    my $done = $drifted =~ s/#1f2f42/#1f2f43/;
+    ok( $done, 'the rail background drift is staged' );
+    my ($drift_differences) = _conformance_differences($drifted);
+    ok( ( grep { /left_rail: rail background/ } @$drift_differences ),
+        'the checker names the staged rail background drift' );
+
+    my $drifted_text = $html;
+    $done = $drifted_text =~
+      s/Start your first page - here is what you actually have/Start your first page - drifted/;
+    ok( $done, 'the introduction heading drift is staged' );
+    my ($text_differences) = _conformance_differences($drifted_text);
+    ok( ( grep { /centre_column: introduction heading text/ } @$text_differences ),
+        'the checker names the staged introduction heading drift' );
+};
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1123-design-conformance-editor-workspace.t - the issue 349 design
+conformance harness for the Editor Workspace
+
+=head1 DESCRIPTION
+
+Serves the fresh editor page on a fixture home and judges it
+against Ada's issue 349 conformance specification
+(design/issue349/spec-issue349-editor-workspace.json, from the
+mock of record, Proposal 1 - Editor Workspace). Regions are
+identified by role and each element's styling is resolved from
+the page's own inline stylesheet through a small cascade, so a
+design value counts only where it is applied to the element the
+design means. Every difference found is printed as a diagnostic
+and fails the conformance test: that output is the harness's
+first-run report. The staged-drift subtest mutates the served
+page and requires the checker to name the planted differences.
+
+=head1 WORKFLOW
+
+=over
+
+=item * The specification is the designer's artefact. A value
+that is wrong in the specification is corrected in the
+specification, through Ryan to Ada - never by weakening a check
+here to match the page.
+
+=item * A difference that is a product gap goes to Marco
+through Ryan, against these checks as the pins.
+
+=item * The eyeball step keeps its place beside this harness
+for the judgement a machine cannot make, and leaves its
+comparison as a filed artefact.
+
+=back
+
+=head1 SEE ALSO
+
+t/1106 (the workspace's behaviour), t/1107 (the restyle fragment
+pins this harness supersedes as the conformance instrument, kept
+standing as its own pins), design/issue349 (the specification in
+its markdown and JSON forms).
+
+=cut
