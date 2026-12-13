@@ -934,9 +934,12 @@ sub _proc_tree_rows {
 # group and start token. A file that does not parse to a pid
 # and a numeric start token is not a record and is skipped:
 # it can never validate, so nothing is ever signalled for it.
+# A record an earlier cash-out already escalated also
+# carries that cash-out's retained pairs, one pair= line
+# per pid-and-token pair; they are read into stored_pairs.
 # Input: none.
 # Output: list of record hash references, each with pid,
-# pgid, starttime, singleton and file keys.
+# pgid, starttime, singleton, stored_pairs and file keys.
 sub _read_ajax_spawn_records {
     my ($self) = @_;
     my $files = $self->{files} or return ();
@@ -950,18 +953,58 @@ sub _read_ajax_spawn_records {
         my $path = File::Spec->catfile( $dir, $name );
         open my $fh, '<', $path or next;
         my %rec;
+        my @stored_pairs;
         while ( my $line = <$fh> ) {
             chomp $line;
             $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|singleton)=(.*)\z/;
+            if ( $line =~ /\Apair=(\d+):(\d+)\z/ ) {
+                push @stored_pairs, [ $1 + 0, $2 + 0 ];
+            }
         }
         close $fh;
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
         next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
         $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
-        $rec{file} = $path;
+        $rec{file}         = $path;
+        $rec{stored_pairs} = \@stored_pairs;
         push @records, \%rec;
     }
     return @records;
+}
+
+# _write_ajax_spawn_record($rec)
+# Writes one spawn record back to its file with the
+# escalation's retained pairs in it, one pair= line per
+# pair, beside the fields the record already carries. A
+# stop runs the cash-out more than once - the serve-side
+# teardown and the control side's own stop both cash the
+# records, and the first process can be ended by the second
+# mid-escalation - so the retention lives in the record
+# itself: whichever cash-out reaches a record reads every
+# pair an earlier cash-out of that record validated, and
+# leaves its own discoveries behind for the next. The write
+# goes to a sibling temporary and is renamed over the
+# record, so a reader never sees a half-written record.
+# Input: record hash reference with file, pid, pgid,
+# starttime and optionally singleton, plus the record's
+# retained pairs under the usual keys.
+# Output: true value.
+sub _write_ajax_spawn_record {
+    my ( $self, $rec ) = @_;
+    my $path = $rec->{file} or return 1;
+    my $tmp  = "$path.tmp-$$";
+    open my $fh, '>', $tmp or return 1;
+    print {$fh} "pid=$rec->{pid}\n";
+    print {$fh} "pgid=$rec->{pgid}\n";
+    print {$fh} "starttime=$rec->{starttime}\n";
+    print {$fh} "singleton=$rec->{singleton}\n" if defined $rec->{singleton};
+    my $pairs = $self->_ajax_record_retained_pairs($rec);
+    for my $pair (@$pairs) {
+        print {$fh} "pair=$pair->[0]:$pair->[1]\n";
+    }
+    close $fh;
+    rename $tmp, $path or unlink $tmp;
+    return 1;
 }
 
 # _ajax_record_state($rows, $rec)
@@ -1048,11 +1091,65 @@ sub _ajax_record_group_standing {
     return grep { $_->{pgid} == $rec->{pgid} && $_->{state} ne 'Z' } @$rows;
 }
 
+# _ajax_record_retained_pairs($rec)
+# The pid-and-token pairs one record's escalation has
+# discovered and retained: the walk roots and the census
+# targets of the listings read so far, and any pairs an
+# earlier cash-out of the same record wrote back into it,
+# each pid with the start token it was discovered under.
+# The retained set is the escalation's memory - a pair in
+# it is judged and signalled by its own pid and token,
+# never by whether a later walk can still reach it, so a
+# child that reparents out of every root mid-escalation
+# stays in the set until its own token says it is gone.
+# Input: record hash reference.
+# Output: array reference of [pid, started] pairs.
+sub _ajax_record_retained_pairs {
+    my ( $self, $rec ) = @_;
+    my %seen;
+    my @pairs;
+    for my $pid ( sort { $a <=> $b } keys %{ $rec->{roots} || {} } ) {
+        push @pairs, [ $pid + 0, $rec->{roots}{$pid} ] if !$seen{$pid}++;
+    }
+    for my $pair ( @{ $rec->{targets} || [] } ) {
+        push @pairs, [ $pair->[0] + 0, $pair->[1] ] if !$seen{ $pair->[0] }++;
+    }
+    for my $pair ( @{ $rec->{stored_pairs} || [] } ) {
+        push @pairs, [ $pair->[0] + 0, $pair->[1] ] if !$seen{ $pair->[0] }++;
+    }
+    return \@pairs;
+}
+
+# _ajax_record_retained_standing($rows, $rec)
+# The retained pairs of one record that still stand in one
+# listing: the pid stands in the listing, is not a zombie,
+# and its start token in the listing still matches the
+# token the pair was retained under - a recycled pid fails
+# the token and is not standing, exactly as the recorded
+# worker's own validation reads.
+# Input: listing rows array reference, record hash reference.
+# Output: array reference of the standing [pid, started]
+# pairs.
+sub _ajax_record_retained_standing {
+    my ( $self, $rows, $rec ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my @standing;
+    for my $pair ( @{ $self->_ajax_record_retained_pairs($rec) } ) {
+        my $row = $by_pid{ $pair->[0] };
+        next if !$row || $row->{state} eq 'Z';
+        next if $row->{started} ne $pair->[1];
+        push @standing, $pair;
+    }
+    return \@standing;
+}
+
 # _ajax_record_anything_standing($rows, $rec)
 # Reports whether one record still has anything to reach in
 # one listing: its worker standing as recorded, a live
 # member of its process group, a walk root standing with
-# its token, or a validated descendant.
+# its token, a validated descendant, or a retained pair
+# from an earlier listing of this escalation still standing
+# with its token.
 # Input: listing rows array reference, record hash reference.
 # Output: true when anything stands.
 sub _ajax_record_anything_standing {
@@ -1066,18 +1163,24 @@ sub _ajax_record_anything_standing {
         return 1 if $row && $row->{state} ne 'Z' && $row->{started} eq $roots->{$pid};
     }
     my $targets = $self->_ajax_record_targets( $rows, $rec );
-    return @$targets ? 1 : 0;
+    return 1 if @$targets;
+    my $retained = $self->_ajax_record_retained_standing( $rows, $rec );
+    return @$retained ? 1 : 0;
 }
 
 # _signal_ajax_record($rows, $rec, $targets, $sig, $own_group)
 # Signals one record's reach in one listing: the signal goes
 # to the worker's whole process group, and individually to
-# every walk root and census target standing outside the
-# group - the worker itself when it stands outside its own
-# group, a direct child of the worker that setpgid'd itself
-# away, and the deeper descendants that left the group below
-# it. The caller's own process group is never signalled as
-# a group, and the caller itself never at all.
+# every walk root, census target and retained pair standing
+# outside the group - the worker itself when it stands
+# outside its own group, a direct child of the worker that
+# setpgid'd itself away, the deeper descendants that left
+# the group below it, and a child an earlier listing of
+# this escalation retained that no walk in this listing can
+# still reach, signalled on its retained pid only while
+# its token still matches in this listing. The caller's own
+# process group is never signalled as a group, and the
+# caller itself never at all.
 # Input: listing rows, record hash reference, census target
 # pairs, signal name, the caller's own process group id.
 # Output: true value.
@@ -1090,8 +1193,11 @@ sub _signal_ajax_record {
     my %group_member = map { $_->{pid} => 1 }
       grep { $_->{pgid} == $pgid && $_->{state} ne 'Z' } @$rows;
     my %signalled;
-    my $roots = $self->_ajax_record_roots( $rows, $rec );
-    my @individual = ( keys %$roots, map { $_->[0] } @$targets );
+    my $roots         = $self->_ajax_record_roots( $rows, $rec );
+    my $retained      = $self->_ajax_record_retained_standing( $rows, $rec );
+    my @target_pids   = map { $_->[0] } @{ $targets  || [] };
+    my @retained_pids = map { $_->[0] } @{ $retained || [] };
+    my @individual = ( keys %$roots, @target_pids, @retained_pids );
     for my $pid (@individual) {
         next if $group_member{$pid} || $signalled{$pid}++;
         next if $pid == $$ || $pid <= 1;
@@ -1119,9 +1225,24 @@ sub _signal_ajax_record {
 # re-walks the census as it polls, so a child born inside
 # the window is found and TERMed too; at the KILL step the
 # walk is taken again and what still stands takes the group
-# KILL and the census KILL. A record whose whole set is gone
-# at the end is consumed; one with a set still standing is
-# left for the next stop's validation. Runs on POSIX only:
+# KILL and the census KILL. Every pid the cash-out discovers
+# is retained with its start token through the whole
+# escalation, and the retained pairs are written back into
+# the record itself, because a stop cashes the records
+# more than once - the serve-side teardown first, the
+# control side's own stop after it, the first process
+# ending mid-escalation when the second stops the serve -
+# so the retention has to live where any cash-out of the
+# record can pick it up: standing is judged on the retained
+# pairs as well as on each fresh walk, fresh finds are
+# merged into the retained set rather than replacing it,
+# and the KILL signals a retained pair on its own pid while
+# its token still matches - so a child that reparents out
+# of every walk root mid-escalation, TERMed at the census
+# and still dying slowly, is KILLed from the retained pair
+# and its record is consumed only when no retained pair
+# stands. One with a set still standing is left for the
+# next stop's validation. Runs on POSIX only:
 # the record is a process-group shape, and the Windows stop
 # paths keep their existing reaches.
 # Input: none.
@@ -1155,6 +1276,15 @@ sub _terminate_recorded_ajax_trees {
     }
     return 1 if !@active;
 
+    # The census's discoveries are written back into each
+    # record before anything is signalled, so the retained
+    # set survives this process: a stop's later cash-out of
+    # the same record, in whichever process it runs, starts
+    # from every pair this census validated.
+    for my $rec (@active) {
+        $self->_write_ajax_spawn_record($rec);
+    }
+
     for my $rec (@active) {
         $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
     }
@@ -1182,6 +1312,9 @@ sub _terminate_recorded_ajax_trees {
                 @{ $rec->{roots} }{ keys %$fresh_roots } = values %$fresh_roots;
                 kill 'TERM', grep { $_ != $$ && $_ > 1 } @new_roots;
             }
+            if ( @new || @new_roots ) {
+                $self->_write_ajax_spawn_record($rec);
+            }
         }
     }
 
@@ -1191,7 +1324,18 @@ sub _terminate_recorded_ajax_trees {
     return 1 if !defined $rows;
     if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
         for my $rec (@active) {
-            $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+            # The KILL step's walk is taken again, and what
+            # it finds is merged into the retained set, never
+            # put in its place: a pair an earlier listing -
+            # or an earlier cash-out of this record -
+            # retained stays in the set even when this walk
+            # can no longer reach it, and is signalled below
+            # on its own pid while its token still matches.
+            my $fresh = $self->_ajax_record_targets( $rows, $rec );
+            my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
+            push @{ $rec->{targets} }, grep { !$known{ $_->[0] } } @$fresh;
+            my $fresh_roots = $self->_ajax_record_roots( $rows, $rec );
+            @{ $rec->{roots} }{ keys %$fresh_roots } = values %$fresh_roots;
             $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL', $own_group );
         }
         my $settle = 0;
