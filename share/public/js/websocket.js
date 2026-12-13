@@ -307,6 +307,21 @@
     return n;
   }
 
+  // How many pending one-shot calls besides the given record
+  // share its replacement group - the same supplied name and
+  // base command. The server resolves an unsubscribe naming
+  // an earlier spelling of the group to the run the group
+  // currently holds, so a cleanup leaves the group's
+  // subscription standing while the count is non-zero.
+  function pendingInGroup(except) {
+    var n = 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec !== except && rec.name === except.name && rec.base === except.base) n += 1;
+    }
+    return n;
+  }
+
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
@@ -414,7 +429,7 @@
           identity: identity,
           identities: [identity],
           settleConnection: null,
-          watch: null,
+          watches: [],
           watchReplacement: null
         };
 
@@ -435,26 +450,38 @@
         // producer first and replaces only on success, and on
         // failure it preserves this call's run and this
         // connection's subscription to it. So the call keeps
-        // its original binding and only watches the declared
-        // identity: a refusal there withdraws the watch and
-        // settles nothing here, and the replacement's first
-        // frame promotes the call onto the replacement -
-        // standing in its entry, judging its closing lines,
-        // and retiring the vacated entry, which the server
-        // has already moved this connection off. The output
-        // collected from the first run stays collected.
-        function clearWatch() {
-          if (!record.watch) return;
-          var wEntry = subscriptions[record.watch.identity];
+        // its original binding and watches each declared
+        // identity, retaining every watch until its outcome
+        // is known: a refusal withdraws only that watch,
+        // leaving the call bound wherever it stood, and a
+        // declared run's first frame promotes the call onto
+        // that run - standing in its entry, judging its
+        // closing lines, and retiring the vacated entry,
+        // which the server has already moved this connection
+        // off. Watches declared before the promoting one can
+        // never fire once it has - their runs were replaced
+        // by it - so promotion drops them; watches declared
+        // after it stay outstanding, and the call follows the
+        // group onward if a later replacement stands. The
+        // output collected from the first run stays
+        // collected.
+        function dropWatch(watch) {
+          var wEntry = subscriptions[watch.identity];
           if (wEntry) {
-            var wi = wEntry.handlers.indexOf(record.watch.handler);
+            var wi = wEntry.handlers.indexOf(watch.handler);
             if (wi >= 0) wEntry.handlers.splice(wi, 1);
           }
-          if (record.watch.identity !== record.identity) {
-            var ii = record.identities.indexOf(record.watch.identity);
+          if (watch.identity !== record.identity) {
+            var ii = record.identities.indexOf(watch.identity);
             if (ii >= 0) record.identities.splice(ii, 1);
           }
-          record.watch = null;
+          var ri = record.watches.indexOf(watch);
+          if (ri >= 0) record.watches.splice(ri, 1);
+        }
+        function clearWatches() {
+          while (record.watches.length) {
+            dropWatch(record.watches[record.watches.length - 1]);
+          }
         }
         function promote(newIdentity) {
           var oldIdentity = record.identity;
@@ -473,29 +500,32 @@
           expected = closingTexts(newIdentity);
         }
         record.watchReplacement = function (newIdentity) {
-          clearWatch();
-          var watchHandler = function (frame) {
+          var watch = { identity: newIdentity, handler: null };
+          watch.handler = function (frame) {
             if (settled || !frame || typeof frame.raw !== 'string') return;
             if (/^(Subscription|Send) refused:/.test(frame.raw)) {
-              clearWatch();
+              dropWatch(watch);
               return;
             }
-            var wEntry = subscriptions[newIdentity];
-            if (wEntry) {
-              var wi = wEntry.handlers.indexOf(watchHandler);
-              if (wi >= 0) wEntry.handlers.splice(wi, 1);
-              if (wEntry.handlers.indexOf(handler) < 0) {
-                wEntry.handlers.push(handler);
-              }
-            }
-            record.watch = null;
+            // The promoting watch and every watch declared
+            // before it are spent; later watches stay.
+            // Promotion switches the current identity first,
+            // so dropping the spent watches keeps the
+            // promoted identity on the record.
+            var at = record.watches.indexOf(watch);
+            var spent = record.watches.slice(0, at + 1);
             promote(newIdentity);
+            for (var s = 0; s < spent.length; s++) dropWatch(spent[s]);
+            var wEntry = subscriptions[newIdentity];
+            if (wEntry && wEntry.handlers.indexOf(handler) < 0) {
+              wEntry.handlers.push(handler);
+            }
             handler(frame);
           };
-          record.watch = { identity: newIdentity, handler: watchHandler };
+          record.watches.push(watch);
           var entry = subscriptions[newIdentity];
-          if (entry && entry.handlers.indexOf(watchHandler) < 0) {
-            entry.handlers.push(watchHandler);
+          if (entry && entry.handlers.indexOf(watch.handler) < 0) {
+            entry.handlers.push(watch.handler);
           }
           if (record.identities.indexOf(newIdentity) < 0) {
             record.identities.push(newIdentity);
@@ -507,9 +537,13 @@
         // the server still holds the subscription (timeout,
         // cancellation, connection loss) the unsubscribe verb
         // is what leaves - unless another one-shot call is
-        // still pending on the same entry, in which case only
-        // this call's handler goes and the shared subscription
-        // stands for the call that remains. Where the server
+        // still pending on the same entry, or anywhere in
+        // this call's replacement group (the server resolves
+        // an unsubscribe naming an earlier spelling of the
+        // group to the run the group currently holds, which
+        // may be a group member's), in which case only this
+        // call's handler goes and the subscription stands for
+        // the call that remains. Where the server
         // already ended it - the closing line detaches every
         // subscriber as the producer is forgotten, and a
         // refusal never stood - the verb would draw a not-held
@@ -530,7 +564,7 @@
           if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
           var pIdx = pendingRunCalls.indexOf(record);
           if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
-          clearWatch();
+          clearWatches();
           for (var i = 0; i < record.identities.length; i++) {
             var stood = subscriptions[record.identities[i]];
             if (stood) {
@@ -541,7 +575,8 @@
           var current = subscriptions[record.identity];
           if (serverEnded) {
             if (current) current.live = false;
-          } else if (pendingCallsOn(record.identity, record) === 0) {
+          } else if (pendingCallsOn(record.identity, record) === 0
+            && pendingInGroup(record) === 0) {
             D2WS.unsubscribe(record.identity);
           }
           for (var j = 0; j < record.identities.length; j++) {
@@ -605,14 +640,21 @@
         // subscription declares the replacement theirs is
         // waiting for, and each promotes onto it when its
         // first frame lands - or keeps its own run untouched
-        // if this call is refused.
-        for (var f = 0; f < pendingRunCalls.length; f++) {
-          var other = pendingRunCalls[f];
-          if (other === record) continue;
-          if (other.name !== name) continue;
-          if (other.base !== record.base) continue;
-          if (other.identity === identity) continue;
-          other.watchReplacement(identity);
+        // if this call is refused. Short-form identities
+        // never take part: the server's replacement rule
+        // reaches only colon-form subscriptions, and two
+        // short-form streams under one name are independent
+        // runs, not a run and its replacement.
+        if (identity.indexOf('ws:cmd@') !== 0) {
+          for (var f = 0; f < pendingRunCalls.length; f++) {
+            var other = pendingRunCalls[f];
+            if (other === record) continue;
+            if (other.name !== name) continue;
+            if (other.base !== record.base) continue;
+            if (other.identity === identity) continue;
+            if (other.identity.indexOf('ws:cmd@') === 0) continue;
+            other.watchReplacement(identity);
+          }
         }
       });
     },
