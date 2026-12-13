@@ -1464,6 +1464,74 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _kill_pairs($pairs);
 }
 
+# The failed-listing cell, from the blocking concern on
+# the token delta: the cash-out's no-table guard covers
+# the root's absence, but a root that stands while its
+# stat cannot be read, or carries no boot-time line,
+# yields an empty listing the cash-out cannot tell from
+# a true one. Against that empty listing every record
+# classifies as gone, the group signal goes out
+# unvalidated, and the record is consumed - the outcome
+# the boundary exists to prevent. The cell stages a
+# recorded tree standing, then drives the cash-out
+# in-process under a staged root whose stat carries no
+# boot-time line (the unreadable-stat shape follows the
+# same path: no boot time can be established, so the
+# listing comes back empty), and judges that nothing is
+# signalled and no record is consumed. The in-process
+# drive is the same staging the token cell uses for the
+# write side: the root is a package variable with no
+# external hook, so it cannot be staged for a separate
+# CLI process.
+{
+    my $fl_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($fl_home);
+    my $fl_log = File::Spec->catfile( $fl_home, 'wscratch', 'ajaxstaged-fl.log' );
+    my $driver = _spawn_self( $fl_home, $fl_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $fl_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $fl_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'failed listing: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $fl_paths = Developer::Dashboard::PathRegistry->new( home => $fl_home );
+    my $dir = File::Spec->catdir( $fl_paths->state_root, 'ajax-spawns' );
+    my @records;
+    if ( opendir my $dh, $dir ) {
+        @records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @records == 1, 'failed listing: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@records) );
+    my $record_file = @records == 1 ? File::Spec->catfile( $dir, $records[0] ) : undef;
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $badroot = File::Spec->catdir( $fl_home, 'wscratch', 'bad-procfs' );
+    make_path($badroot);
+    _write( File::Spec->catfile( $badroot, 'stat' ),
+        "cpu  1 0 1 1 0 0 0 0 0 0\nintr 0\nctxt 0\nprocesses 1\nprocs_running 1\n" );
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $fl_paths );
+    my $rm = bless { files => $files }, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $badroot;
+        $rm->_terminate_recorded_ajax_trees;
+    }
+    # A signal the cash-out did send needs its moment to
+    # land before survival is judged: the cash-out's own
+    # wait reads the same failed listing and returns at
+    # once, so judging immediately would read a signalled
+    # tree as standing.
+    Time::HiRes::sleep(3);
+    _judge_alive( 'failed listing: nothing is signalled against a listing that failed',
+        $pairs );
+    ok( defined $record_file && -f $record_file,
+        'failed listing: no record is consumed against a listing that failed' );
+    _kill_pairs($pairs);
+}
+
 done_testing();
 
 __END__
