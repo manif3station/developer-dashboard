@@ -164,7 +164,7 @@ my $server = $LOADED
 my $started = $server && eval { $server->start; 1 };
 
 sub _run_driver {
-    my $url = "ws://127.0.0.1:$port";
+    my $url = sprintf 'ws://127.0.0.1:%d', $port;
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd' );
@@ -389,6 +389,11 @@ SKIP: {
             'the call resolves with the output after the silence' );
         ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 46000,
             'the call was still pending through the stale window' );
+        ok( $cell->{sawStale}, 'the stale state was actually entered' );
+        ok( defined $cell->{staleAfterMs} && $cell->{staleAfterMs} >= 44000,
+            'the stale state came only after the full silence window' );
+        ok( $cell->{pendingAtStale},
+            'the call was still pending when the stale state fired' );
     };
 
     subtest 'guard: an ordinary subscription runs undisturbed alongside' => sub {

@@ -53,6 +53,28 @@ class CountingWS extends RealWS {
   }
 }
 
+// A CountingWS that swallows the server's liveness envelopes
+// before they reach the library: the connection then sees
+// total frame silence even though the server keeps beating,
+// which is the real shape of a stale connection - the only
+// way a driver can let the library's own stale clock run
+// out, since the server's 15-second beats otherwise always
+// reset it. Only the ws:liveness identity is swallowed;
+// every other frame is delivered untouched.
+class LivenessDropWS extends CountingWS {
+  set onmessage(fn) {
+    super.onmessage = (event) => {
+      let env = null;
+      try { env = JSON.parse(event.data); } catch (err) { env = null; }
+      if (env && env.identity === 'ws:liveness') return;
+      fn(event);
+    };
+  }
+  get onmessage() {
+    return super.onmessage;
+  }
+}
+
 // A minimal RFC 6455 client over a raw socket presenting the
 // fixture session cookie at the handshake - the built-in client
 // cannot set handshake headers, and the status command sits
@@ -639,15 +661,31 @@ async function runcmdMain() {
     lib.close();
   }
 
-  // Stale alone does not reject: the bridge marks the socket
-  // stale after 45 seconds of silence, and a call whose command
-  // stays silent past that mark and then finishes still
-  // resolves - only a close while pending rejects as
-  // connection. The fixture is silent for 48 seconds.
+  // Stale alone does not reject: the library marks the
+  // socket stale after 45 seconds of total frame silence,
+  // and a call whose command stays silent past that mark
+  // and then finishes still resolves - only a close while
+  // pending rejects as connection. The fixture is silent
+  // for 48 seconds. The server's liveness beats would
+  // normally keep resetting the stale clock (that is their
+  // design), so this scenario loads the library over the
+  // transport that swallows the beats: the stale state is
+  // then genuinely entered, and the observation records
+  // that it fired, when, and that the call was still
+  // pending at that moment.
   {
-    const lib = freshLib();
+    const lib = loadLibrary(LivenessDropWS, HTTP_PAGE);
+    lib.connect({ url });
+    const holder = { rec: null, staleAt: null, pendingAtStale: null };
+    lib.onstate((state) => {
+      if (state === 'stale' && holder.staleAt === null) {
+        holder.staleAt = Date.now();
+        holder.pendingAtStale = holder.rec ? holder.rec.settles === 0 : null;
+      }
+    });
     const t0 = Date.now();
     const { rec, done } = rcSettle(lib.runCommand('runfix.slowstale'));
+    holder.rec = rec;
     const settled = await rcAwait(rec, done, 75000);
     obs({
       check: 'runcmd_stale_resolves',
@@ -656,6 +694,9 @@ async function runcmdMain() {
       rejected: rec.rejected,
       segments: rcSegments(rec.resolved),
       elapsedMs: Date.now() - t0,
+      sawStale: holder.staleAt !== null,
+      staleAfterMs: holder.staleAt === null ? null : holder.staleAt - t0,
+      pendingAtStale: holder.pendingAtStale,
     });
     lib.close();
   }
