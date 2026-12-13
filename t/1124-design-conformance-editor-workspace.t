@@ -1096,7 +1096,7 @@ sub _check_page {
             'missing: ' . join( ', ', @missing ) );
     }
     for my $i ( 1 .. $#present ) {
-        if ( $position->{ $region{ $present[$i] } } < $position->{ $region{ $present[ $i - 1 ] } } ) {
+        if ( $position->{ $region->{ $present[$i] } } < $position->{ $region->{ $present[ $i - 1 ] } } ) {
             _difference( 'page', 'region order',
                 join( ', ', @order ), 'regions out of order on the page' );
             last;
