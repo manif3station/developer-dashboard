@@ -925,8 +925,12 @@ sub _managed_ajax_processes {
 # and signal its group unvalidated.
 # Input: none.
 # Output: array reference of hash references with pid, ppid,
-# pgid, state and started keys, or undef when the listing
-# failed.
+# pgid, state, started and ticks keys, or undef when the
+# listing failed. The ticks are the row's raw start ticks,
+# the boot-time-independent half of its identity: a record
+# that carries its own ticks validates against them in
+# preference to the boot-carried epoch (issue 343,
+# CodeRabbit finding 4903789162).
 sub _proc_tree_rows {
     my ($self) = @_;
     my @rows;
@@ -958,6 +962,7 @@ sub _proc_tree_rows {
             pgid    => $f[2] + 0,
             state   => $f[0],
             started => int( $btime + $f[19] / $hz ),
+            ticks   => $f[19] + 0,
         };
     }
     return \@rows;
@@ -975,7 +980,8 @@ sub _proc_tree_rows {
 # per pid-and-token pair; they are read into stored_pairs.
 # Input: none.
 # Output: list of record hash references, each with pid,
-# pgid, starttime, singleton, stored_pairs and file keys.
+# pgid, starttime, startticks (where the spawn's table read
+# supplied them), singleton, stored_pairs and file keys.
 sub _read_ajax_spawn_records {
     my ($self) = @_;
     my $files = $self->{files} or return ();
@@ -992,7 +998,7 @@ sub _read_ajax_spawn_records {
         my @stored_pairs;
         while ( my $line = <$fh> ) {
             chomp $line;
-            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|singleton)=(.*)\z/;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton)=(.*)\z/;
             if ( $line =~ /\Apair=(\d+):(\d+)\z/ ) {
                 push @stored_pairs, [ $1 + 0, $2 + 0 ];
             }
@@ -1001,6 +1007,8 @@ sub _read_ajax_spawn_records {
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
         next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
         $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
+        delete $rec{startticks}
+          if defined $rec{startticks} && $rec{startticks} !~ /^\d+\z/;
         $rec{file}         = $path;
         $rec{stored_pairs} = \@stored_pairs;
         push @records, \%rec;
@@ -1022,8 +1030,8 @@ sub _read_ajax_spawn_records {
 # goes to a sibling temporary and is renamed over the
 # record, so a reader never sees a half-written record.
 # Input: record hash reference with file, pid, pgid,
-# starttime and optionally singleton, plus the record's
-# retained pairs under the usual keys.
+# starttime, optionally startticks and singleton, plus the
+# record's retained pairs under the usual keys.
 # Output: true value.
 sub _write_ajax_spawn_record {
     my ( $self, $rec ) = @_;
@@ -1033,6 +1041,7 @@ sub _write_ajax_spawn_record {
     print {$fh} "pid=$rec->{pid}\n";
     print {$fh} "pgid=$rec->{pgid}\n";
     print {$fh} "starttime=$rec->{starttime}\n";
+    print {$fh} "startticks=$rec->{startticks}\n" if defined $rec->{startticks};
     print {$fh} "singleton=$rec->{singleton}\n" if defined $rec->{singleton};
     my $pairs = $self->_ajax_record_retained_pairs($rec);
     for my $pair (@$pairs) {
@@ -1043,6 +1052,28 @@ sub _write_ajax_spawn_record {
     return 1;
 }
 
+# _ajax_record_row_validates($row, $rec)
+# Reports whether one listing row is the process one spawn
+# record names, on the record's dual identity: where the
+# record carries its raw start ticks and the row carries
+# its own, the ticks decide - they never ride on the boot
+# time, so a boot time that shifted between the spawn and
+# this listing cannot fail the worker's own validation
+# (issue 343, CodeRabbit finding 4903789162). Where either
+# side lacks ticks - a record written by the portable
+# source's ps fallback, which reports no ticks - the
+# boot-carried start token decides, as it always has.
+# Input: listing row hash reference, record hash reference.
+# Output: true when the row validates as the recorded worker.
+sub _ajax_record_row_validates {
+    my ( $self, $row, $rec ) = @_;
+    return 0 if !$row;
+    if ( defined $rec->{startticks} && defined $row->{ticks} ) {
+        return $row->{ticks} == $rec->{startticks} ? 1 : 0;
+    }
+    return $row->{started} eq $rec->{starttime} ? 1 : 0;
+}
+
 # _ajax_record_state($rows, $rec)
 # Classifies one spawn record against one process listing:
 # 'live' when the recorded pid stands with the recorded
@@ -1050,14 +1081,17 @@ sub _write_ajax_spawn_record {
 # unreaped zombie counts as gone - it is a dead process
 # holding a stat), and 'recycled' when a live process holds
 # the pid under a different start token, which proves the
-# worker the record names is not the pid's holder.
+# worker the record names is not the pid's holder. The
+# token comparison is the record's dual identity (see
+# _ajax_record_row_validates): the raw start ticks where
+# both sides carry them, the boot-carried epoch otherwise.
 # Input: listing rows array reference, record hash reference.
 # Output: state string.
 sub _ajax_record_state {
     my ( $self, $rows, $rec ) = @_;
     my ($row) = grep { $_->{pid} == $rec->{pid} } @$rows;
     return 'gone' if !$row || $row->{state} eq 'Z';
-    return 'recycled' if $row->{started} ne $rec->{starttime};
+    return 'recycled' if !$self->_ajax_record_row_validates( $row, $rec );
     return 'live';
 }
 
@@ -1082,7 +1116,7 @@ sub _ajax_record_roots {
         next if $row->{state} eq 'Z';
         if ( $row->{pid} == $rec->{pid} ) {
             $roots{ $row->{pid} } = $row->{started}
-              if $row->{started} eq $rec->{starttime};
+              if $self->_ajax_record_row_validates( $row, $rec );
         }
         elsif ( $row->{pgid} == $rec->{pgid} || $row->{ppid} == $rec->{pid} ) {
             $roots{ $row->{pid} } = $row->{started};

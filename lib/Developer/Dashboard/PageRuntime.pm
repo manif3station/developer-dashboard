@@ -1070,13 +1070,34 @@ sub _saved_ajax_start_token {
     return defined $epoch ? int($epoch) : undef;
 }
 
+# _saved_ajax_start_ticks($pid)
+# Reads one process's raw start ticks from the collector's
+# portable source (Developer::Dashboard::CollectorRunner's
+# _process_start_ticks_posix): the boot-time-independent
+# half of the identity the spawn record carries beside the
+# start token, so a stop whose boot time has shifted since
+# the spawn still validates the record on the ticks both
+# sides hold. Undef where the table read cannot supply
+# them - the record then carries the token alone and
+# validates on it, exactly as before.
+# Input: process id integer.
+# Output: start ticks integer, or undef when they cannot be read.
+sub _saved_ajax_start_ticks {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    require Developer::Dashboard::CollectorRunner;
+    return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+}
+
 # _record_saved_ajax_spawn(%args)
 # Writes the spawn record for one saved-Ajax worker (issue
 # 343): the record the stop paths read to terminate everything
 # the serve spawned. One file per spawn in the runtime's
 # ajax-spawns directory, named for the worker pid and holding
-# the worker's pid, its process group, its start token and
-# the subreaper root - the worker itself, which the launcher
+# the worker's pid, its process group, its start token, the
+# raw start ticks beside the token where the table read
+# supplied them, and the subreaper root - the worker itself,
+# which the launcher
 # made a subreaper for its subtree before the exec, so the
 # record names the root the validated census walks from. The
 # record is a POSIX shape: the launcher establishes the
@@ -1100,6 +1121,7 @@ sub _record_saved_ajax_spawn {
     my $paths = $self->{paths} or return 1;
     my $token = _saved_ajax_start_token($pid);
     return 1 if !defined $token || $token !~ /^\d+$/;
+    my $ticks = _saved_ajax_start_ticks($pid);
     eval {
         require Developer::Dashboard::FileRegistry;
         my $files = $self->{files}
@@ -1116,6 +1138,7 @@ sub _record_saved_ajax_spawn {
             "pid=$pid",
             'pgid=' . ( $args{process_group} || $pid ),
             "starttime=$token",
+            ( defined $ticks ? ("startticks=$ticks") : () ),
             "root=$pid",
             "singleton=$singleton",
             '' );

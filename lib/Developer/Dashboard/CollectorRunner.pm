@@ -1274,6 +1274,32 @@ sub _process_creation_epoch_posix {
     return $piece->epoch;
 }
 
+# _process_start_ticks_posix($pid)
+# Returns one process's raw start ticks on POSIX: field 22 of
+# $PROCFS_ROOT/<pid>/stat, the clock ticks since boot the creation
+# epoch above is carried onto the boot time from. The ticks are the
+# boot-time-independent half of the process's identity: a boot time
+# that shifts between two reads moves every epoch computed from it
+# and no ticks, so a reader holding both halves validates on the
+# ticks where it has them (issue 343, CodeRabbit finding 4903789162).
+# There is no ps fallback - ps reports no ticks - so where the table
+# read is unavailable the ticks are undef and the caller validates on
+# the epoch alone.
+# Input: process id integer.
+# Output: start ticks integer or undef when they cannot be read.
+sub _process_start_ticks_posix {
+    my ( $self, $pid ) = @_;
+    return if !defined $pid || $pid !~ /^\d+$/;
+    my $stat = $self->_read_proc_file("$PROCFS_ROOT/$pid/stat");
+    return if !defined $stat;
+    my $rp = rindex( $stat, ')' );
+    return if $rp < 0;
+    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+    my $start_ticks = $fields[19];
+    return if !defined $start_ticks || $start_ticks !~ /^\d+$/;
+    return $start_ticks + 0;
+}
+
 # _state_recorded_at($name)
 # Returns the moment the loop's persisted state was last written, as epoch
 # seconds: the recorded-at bound the bystander gate checks worker creation
