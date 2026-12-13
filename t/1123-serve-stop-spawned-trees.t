@@ -389,6 +389,58 @@ if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
     exit 0;
 }
 
+if ( _env('DD1123_CHILD') eq 'watchpair' ) {
+    # The wait-loop admission cell's death clock:
+    # waits for the start file the parent writes at
+    # the cash-out's start, then polls the two given
+    # pids and records the elapsed second at which
+    # each is first seen dead, so the parent can
+    # judge which step of the escalation felled each.
+    require Time::HiRes;
+    my $wpid_c = _env('DD1123_WATCH_C');
+    my $wpid_d = _env('DD1123_WATCH_D');
+    my $wout   = _env('DD1123_WATCH_OUT');
+    my $wstart = _env('DD1123_WATCH_START');
+    my $wguard = time() + 180;
+    while ( !-e $wstart && time() < $wguard ) {
+        select undef, undef, undef, 0.1;
+    }
+    my $t0 = 0;
+    if ( open my $sf, '<', $wstart ) {
+        my $line = <$sf>;
+        close $sf;
+        $t0 = $line + 0 if defined $line;
+    }
+    my %seen;
+    my $walive = sub {
+        my ($pid) = @_;
+        open my $fh, '<', "/proc/$pid/stat" or return 0;
+        my $s = do { local $/; <$fh> };
+        close $fh;
+        return 0 if !defined $s;
+        my $i = rindex( $s, ')' );
+        return 0 if $i < 0;
+        my @f = split ' ', substr( $s, $i + 2 );
+        return $f[0] ne 'Z' ? 1 : 0;
+    };
+    my $wend = Time::HiRes::time() + 60;
+    while ( Time::HiRes::time() < $wend && keys %seen < 2 ) {
+        for my $wpair ( [ C => $wpid_c ], [ D => $wpid_d ] ) {
+            next if $seen{ $wpair->[0] } || !$wpair->[1];
+            if ( !$walive->( $wpair->[1] ) ) {
+                $seen{ $wpair->[0] } = 1;
+                if ( open my $of, '>>', $wout ) {
+                    printf {$of} "%s %.2f\n", $wpair->[0],
+                      Time::HiRes::time() - $t0;
+                    close $of;
+                }
+            }
+        }
+        select undef, undef, undef, 0.1;
+    }
+    exit 0;
+}
+
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -2607,6 +2659,138 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _kill_pairs( [ $u_pair, $c_pair ] );
 }
 
+# The wait loop's own admission, judged by timing,
+# ahead of the fix for the same finding's first
+# clause: inside the cash-out's five-second window
+# the re-walk admits fresh roots and targets and
+# TERMs them on admission, by pid alone - so a pid
+# presented to the re-walk under a recycled identity
+# is signalled at the TERM step, long before the
+# KILL step the revalidation belongs to. The cell
+# stages the recycled cell's world (a recorded tree
+# under a staged root, the table swapped inside the
+# window so the worker's pid stands under an
+# unrelated token with that process's child
+# presented as its descendant) and adds a death
+# clock: a watcher records when the presented child
+# dies and when the validated TERM-ignoring
+# descendant dies, the descendant's death marking
+# the KILL step. A child felled well before that
+# mark was felled at the TERM step, on admission.
+{
+    my $rc_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($rc_home);
+    my $rc_log = File::Spec->catfile( $rc_home, 'wscratch', 'ajaxstaged-rc7.log' );
+    my $driver = _spawn_self( $rc_home, $rc_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $rc_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'recyc.pl' );
+    my $pairs = _await_census( $rc_home, 'recyc', 2, 90 );
+    ok( @$pairs >= 2, 'wait-loop admission: the recorded tree is staged' );
+    my ($w_pair) = grep { $_->[2] eq 'recyc:W' } @$pairs;
+    my ($d_pair) = grep { $_->[2] eq 'recyc:D' } @$pairs;
+    require Developer::Dashboard::PathRegistry;
+    my $rc_paths = Developer::Dashboard::PathRegistry->new( home => $rc_home );
+    my $rc_dir = File::Spec->catdir( $rc_paths->state_root, 'ajax-spawns' );
+    my @rc_records;
+    if ( opendir my $dh, $rc_dir ) {
+        @rc_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @rc_records == 1, 'wait-loop admission: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@rc_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $u_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $c_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $u_pair = [ $u_pid, _start_token($u_pid), 'recyc:U' ];
+    my $c_pair = [ $c_pid, _start_token($c_pid), 'recyc:C' ];
+    ok( $u_pair->[1] && $c_pair->[1],
+        'wait-loop admission: the unrelated process and its child are staged' );
+    my $sroot = File::Spec->catdir( $rc_home, 'wscratch', 'recyc7-procfs' );
+    make_path($sroot);
+    my $boot_text = '';
+    if ( open my $bf, '<', '/proc/stat' ) {
+        $boot_text = do { local $/; <$bf> };
+        close $bf;
+    }
+    _write( File::Spec->catfile( $sroot, 'stat' ), $boot_text );
+    my %real_stat;
+    for my $pid ( $w_pair->[0], $d_pair->[0], $u_pid, $c_pid ) {
+        if ( open my $sf, '<', "/proc/$pid/stat" ) {
+            $real_stat{$pid} = do { local $/; <$sf> };
+            close $sf;
+        }
+    }
+    for my $pair ( $w_pair, $d_pair ) {
+        my $pdir = File::Spec->catdir( $sroot, $pair->[0] );
+        make_path($pdir);
+        _write( File::Spec->catfile( $pdir, 'stat' ), $real_stat{ $pair->[0] } );
+    }
+    my $payload = File::Spec->catdir( $rc_home, 'wscratch', 'recyc7-payload' );
+    {
+        my $wdir = File::Spec->catdir( $payload, $w_pair->[0] );
+        make_path($wdir);
+        my $wstat = $real_stat{$u_pid};
+        $wstat =~ s/^\d+/$w_pair->[0]/;
+        _write( File::Spec->catfile( $wdir, 'stat' ), $wstat );
+        my $cdir = File::Spec->catdir( $payload, $c_pid );
+        make_path($cdir);
+        my $cstat = $real_stat{$c_pid};
+        my $rp = rindex( $cstat, ')' );
+        my @f = split ' ', substr( $cstat, $rp + 2 );
+        $f[1] = $w_pair->[0];
+        $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
+        _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
+    }
+    my $swap_log = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
+    my $helper = _spawn_self( $rc_home, $swap_log,
+        DD1123_CHILD     => 'recyclehelper',
+        DD1123_SWAP_FROM => $payload,
+        DD1123_SWAP_TO   => $sroot,
+        DD1123_DELAY     => 2 );
+    my $watch_out = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.out' );
+    my $watch_start = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.start' );
+    my $watch_log = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.log' );
+    my $watcher = _spawn_self( $rc_home, $watch_log,
+        DD1123_CHILD       => 'watchpair',
+        DD1123_WATCH_C     => $c_pid,
+        DD1123_WATCH_D     => $d_pair ? $d_pair->[0] : 0,
+        DD1123_WATCH_OUT   => $watch_out,
+        DD1123_WATCH_START => $watch_start );
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    require Time::HiRes;
+    my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
+    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    _write( $watch_start, sprintf( "%.3f\n", Time::HiRes::time() ) );
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
+        $rc_rm->_terminate_recorded_ajax_trees;
+    }
+    _await_exit( $helper, 15 );
+    _await_exit( $watcher, 30 );
+    my %death;
+    if ( open my $wf, '<', $watch_out ) {
+        while ( my $line = <$wf> ) {
+            $death{$1} = $2 + 0 if $line =~ /^([CD]) ([0-9.]+)/;
+        }
+        close $wf;
+    }
+    ok( defined $death{D},
+        'wait-loop admission: the validated descendant was felled, marking the KILL step' )
+      or diag( 'death clock: ' . join( ', ', map { "$_=$death{$_}" } keys %death ) );
+    my $mark = defined $death{D} ? $death{D} : 5.0;
+    ok( !defined $death{C} || $death{C} >= $mark - 1,
+        'wait-loop admission: the presented child is not felled at the TERM step, before the KILL step' )
+      or diag( "death clock: C at $death{C}s against the KILL mark at ${mark}s" );
+    _judge_alive( 'wait-loop admission: the unrelated process is not signalled',
+        [$u_pair] );
+    _kill_pairs( [ $w_pair, $d_pair ] );
+    _kill_pairs( [ $u_pair, $c_pair ] );
+}
+
 # The signal step's own revalidation, at unit level,
 # ahead of the fix for the same review finding in its
 # precise form: _signal_ajax_record checks its
@@ -2676,7 +2860,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid. The wait window's own admissions are pinned by their timing: a presented child felled before the validated descendant's KILL-step death was signalled at the window's TERM step, on admission, without revalidation.
 
 =head1 WHEN TO USE
 
