@@ -359,7 +359,7 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     }
     ok( defined $intro_at,
         'the introduction card in the centre states the starting point (TITLE and STASH only)' );
-    my $add_at = index( $fresh_text, 'Add HTML' );
+    my $add_at = index( $fresh_text, 'Add a HEAD block here' );
     ok( defined $intro_at && $add_at >= 0 && $intro_at < $add_at,
         'the introduction card stands ahead of the centre block cards' );
 }
