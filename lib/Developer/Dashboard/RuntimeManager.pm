@@ -214,12 +214,25 @@ sub _stop_websocket_companion {
 # Output: true value.
 sub _stop_companion_before_web_end {
     my ($self) = @_;
-    return 1 if !$self->{websocket_server};
+    if ( !$self->{websocket_server} ) {
+        # No companion to stop, but the recorded Ajax trees
+        # (issue 343, record arm) end in this same web-end
+        # sequence: a web process whose companion never
+        # started still holds spawns the stop must reach.
+        $self->_terminate_recorded_ajax_trees;
+        return 1;
+    }
     my $escape = sub { $self->_shutdown_web('stopped') };
     local $SIG{TERM} = $escape;
     local $SIG{INT}  = $escape;
     local $SIG{HUP}  = $escape;
     $self->_stop_websocket_companion;
+    # Issue 343, record arm: the recorded Ajax trees end in
+    # the same web-end sequence, under the same escape
+    # handlers, so a direct signal to a foreground serve
+    # terminates them through the serve's own teardown and
+    # not only through a control side's stop.
+    $self->_terminate_recorded_ajax_trees;
     return 1;
 }
 
@@ -733,6 +746,13 @@ sub stop_web {
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
 
+    # Issue 343, record arm: the recorded Ajax trees are
+    # terminated here, after the web pid is down so no new
+    # spawn can land behind the teardown's back, with the
+    # validated record reach beside the title and marker
+    # finders above.
+    $self->_terminate_recorded_ajax_trees;
+
     $self->_cleanup_web_files;
     $self->_progress_emit(
         $progress,
@@ -848,6 +868,313 @@ sub _managed_ajax_processes {
         }
     }
     return @matches;
+}
+
+# _proc_tree_rows()
+# The POSIX process tree listing the recorded-Ajax census
+# walks: every process with its parent pid, its process
+# group, its state and its start token, read from procfs.
+# The start token is the process start time from
+# /proc/<pid>/stat - the same token the spawn record stores -
+# so a row validates against a record exactly. Where there
+# is no procfs the listing is empty and the census reaches
+# nothing, leaving the stop with its other reaches.
+# Input: none.
+# Output: array reference of hash references with pid, ppid,
+# pgid, state and started keys.
+sub _proc_tree_rows {
+    my ($self) = @_;
+    my @rows;
+    return \@rows if !$self->_procfs_available;
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        my ($pid) = $dir =~ m{/(\d+)\z};
+        next if !$pid;
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = <$fh>;
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        next if !defined $f[19];
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $f[1] + 0,
+            pgid    => $f[2] + 0,
+            state   => $f[0],
+            started => $f[19],
+        };
+    }
+    return \@rows;
+}
+
+# _read_ajax_spawn_records()
+# Reads the saved-Ajax spawn records (issue 343) the serving
+# side wrote at spawn: one file per spawn in the runtime's
+# ajax-spawns directory, holding the worker's pid, process
+# group and start token. A file that does not parse to a pid
+# and a numeric start token is not a record and is skipped:
+# it can never validate, so nothing is ever signalled for it.
+# Input: none.
+# Output: list of record hash references, each with pid,
+# pgid, starttime, singleton and file keys.
+sub _read_ajax_spawn_records {
+    my ($self) = @_;
+    my $files = $self->{files} or return ();
+    my $dir = $files->ajax_spawn_records_dir;
+    return () if !-d $dir;
+    opendir my $dh, $dir or return ();
+    my @names = sort grep { /^\d+\.record\z/ } readdir $dh;
+    closedir $dh;
+    my @records;
+    for my $name (@names) {
+        my $path = File::Spec->catfile( $dir, $name );
+        open my $fh, '<', $path or next;
+        my %rec;
+        while ( my $line = <$fh> ) {
+            chomp $line;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|singleton)=(.*)\z/;
+        }
+        close $fh;
+        next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
+        next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
+        $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
+        $rec{file} = $path;
+        push @records, \%rec;
+    }
+    return @records;
+}
+
+# _ajax_record_state($rows, $rec)
+# Classifies one spawn record against one process listing:
+# 'live' when the recorded pid stands with the recorded
+# start token, 'gone' when no live process holds the pid (an
+# unreaped zombie counts as gone - it is a dead process
+# holding a stat), and 'recycled' when a live process holds
+# the pid under a different start token, which proves the
+# worker the record names is not the pid's holder.
+# Input: listing rows array reference, record hash reference.
+# Output: state string.
+sub _ajax_record_state {
+    my ( $self, $rows, $rec ) = @_;
+    my ($row) = grep { $_->{pid} == $rec->{pid} } @$rows;
+    return 'gone' if !$row || $row->{state} eq 'Z';
+    return 'recycled' if $row->{started} ne $rec->{starttime};
+    return 'live';
+}
+
+# _ajax_record_roots($rows, $rec)
+# The walk roots for one spawn record against one process
+# listing: the recorded worker when it stands as recorded,
+# every process standing in the worker's process group, and
+# every process still naming the worker as its parent, so
+# the children of a worker that already exited are walked
+# from the group members they stand beside. Each root
+# carries its own start token. The roots are members of the
+# record's set in their own right, not only walk anchors: a
+# root that left the worker's group (a child that setpgid'd
+# itself away) is reached by signalling it directly, never
+# by the group signal.
+# Input: listing rows array reference, record hash reference.
+# Output: hash reference of root pid to start token.
+sub _ajax_record_roots {
+    my ( $self, $rows, $rec ) = @_;
+    my %roots;
+    for my $row (@$rows) {
+        next if $row->{state} eq 'Z';
+        if ( $row->{pid} == $rec->{pid} ) {
+            $roots{ $row->{pid} } = $row->{started}
+              if $row->{started} eq $rec->{starttime};
+        }
+        elsif ( $row->{pgid} == $rec->{pgid} || $row->{ppid} == $rec->{pid} ) {
+            $roots{ $row->{pid} } = $row->{started};
+        }
+    }
+    return \%roots;
+}
+
+# _ajax_record_targets($rows, $rec)
+# The validated descendants census for one spawn record
+# against one process listing: the walk from the record's
+# roots (see _ajax_record_roots), where a process is taken
+# only when its start time shows it is not older than the
+# process holding its parent pid. The roots themselves are
+# not returned - they are signalled as roots, by the group
+# signal or directly. Zombies are dead processes and are
+# never returned as targets. The caller is spared, as in
+# the web tree walk this reuses.
+# Input: listing rows array reference, record hash reference.
+# Output: array reference of [pid, started] pairs, deepest
+# first.
+sub _ajax_record_targets {
+    my ( $self, $rows, $rec ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my $roots = $self->_ajax_record_roots( $rows, $rec );
+    return [] if !%$roots;
+    my ( $found, $refused ) = $self->_descendant_pids_sparing( $rows, $roots, $$ );
+    my @live = grep {
+        my $row = $by_pid{ $_->[0] };
+        $row && $row->{state} ne 'Z';
+    } @$found;
+    return \@live;
+}
+
+# _ajax_record_group_standing($rows, $rec)
+# Reports whether any live process stands in one record's
+# process group in one listing.
+# Input: listing rows array reference, record hash reference.
+# Output: true when a live group member stands.
+sub _ajax_record_group_standing {
+    my ( $self, $rows, $rec ) = @_;
+    return grep { $_->{pgid} == $rec->{pgid} && $_->{state} ne 'Z' } @$rows;
+}
+
+# _ajax_record_anything_standing($rows, $rec)
+# Reports whether one record still has anything to reach in
+# one listing: its worker standing as recorded, a live
+# member of its process group, a walk root standing with
+# its token, or a validated descendant.
+# Input: listing rows array reference, record hash reference.
+# Output: true when anything stands.
+sub _ajax_record_anything_standing {
+    my ( $self, $rows, $rec ) = @_;
+    return 1 if $self->_ajax_record_state( $rows, $rec ) eq 'live';
+    return 1 if $self->_ajax_record_group_standing( $rows, $rec );
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my $roots  = $self->_ajax_record_roots( $rows, $rec );
+    for my $pid ( keys %$roots ) {
+        my $row = $by_pid{$pid};
+        return 1 if $row && $row->{state} ne 'Z' && $row->{started} eq $roots->{$pid};
+    }
+    my $targets = $self->_ajax_record_targets( $rows, $rec );
+    return @$targets ? 1 : 0;
+}
+
+# _signal_ajax_record($rows, $rec, $targets, $sig, $own_group)
+# Signals one record's reach in one listing: the signal goes
+# to the worker's whole process group, and individually to
+# every walk root and census target standing outside the
+# group - the worker itself when it stands outside its own
+# group, a direct child of the worker that setpgid'd itself
+# away, and the deeper descendants that left the group below
+# it. The caller's own process group is never signalled as
+# a group, and the caller itself never at all.
+# Input: listing rows, record hash reference, census target
+# pairs, signal name, the caller's own process group id.
+# Output: true value.
+sub _signal_ajax_record {
+    my ( $self, $rows, $rec, $targets, $sig, $own_group ) = @_;
+    my $pgid = $rec->{pgid};
+    if ( $pgid && $pgid > 1 && $pgid != $own_group ) {
+        kill $sig, -$pgid;
+    }
+    my %group_member = map { $_->{pid} => 1 }
+      grep { $_->{pgid} == $pgid && $_->{state} ne 'Z' } @$rows;
+    my %signalled;
+    my $roots = $self->_ajax_record_roots( $rows, $rec );
+    my @individual = ( keys %$roots, map { $_->[0] } @$targets );
+    for my $pid (@individual) {
+        next if $group_member{$pid} || $signalled{$pid}++;
+        next if $pid == $$ || $pid <= 1;
+        kill $sig, $pid;
+    }
+    return 1;
+}
+
+# _terminate_recorded_ajax_trees()
+# The recorded reach of the stop paths (issue 343): every
+# saved-Ajax spawn wrote a record at spawn, and this is where
+# the records are cashed. Each recorded pid is start-token
+# validated before anything is signalled - a pid recycled
+# onto an unrelated process fails the token and its record
+# is dropped unsignalled, so a stop acting on a stale record
+# signals no standing process. For a record that validates,
+# and for one whose worker is already gone leaving its group
+# and descendants standing, the reach is the worker's process
+# group plus the validated descendants census: descendants
+# that left the group, grandchildren the worker adopted as
+# its subtree's subreaper, and the children of a worker that
+# already exited are all reached, each validated by start
+# time before it is signalled. TERM goes to the group and to
+# every census pid outside it; the window that follows
+# re-walks the census as it polls, so a child born inside
+# the window is found and TERMed too; at the KILL step the
+# walk is taken again and what still stands takes the group
+# KILL and the census KILL. A record whose whole set is gone
+# at the end is consumed; one with a set still standing is
+# left for the next stop's validation. Runs on POSIX only:
+# the record is a process-group shape, and the Windows stop
+# paths keep their existing reaches.
+# Input: none.
+# Output: true value.
+sub _terminate_recorded_ajax_trees {
+    my ($self) = @_;
+    return 1 if is_windows();
+    my @records = $self->_read_ajax_spawn_records;
+    return 1 if !@records;
+    my $own_group = getpgrp(0);
+
+    my $rows = $self->_proc_tree_rows;
+    my @active;
+    for my $rec (@records) {
+        if ( $self->_ajax_record_state( $rows, $rec ) eq 'recycled' ) {
+            unlink $rec->{file};
+            next;
+        }
+        $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+        $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
+        push @active, $rec;
+    }
+    return 1 if !@active;
+
+    for my $rec (@active) {
+        $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
+    }
+
+    my $waited = 0;
+    while ( $waited < 50 ) {
+        my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
+        last if !$standing;
+        sleep $self->_runtime_poll_interval;
+        $waited++;
+        $rows = $self->_proc_tree_rows;
+        for my $rec (@active) {
+            my $fresh = $self->_ajax_record_targets( $rows, $rec );
+            my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
+            my @new = grep { !$known{ $_->[0] } } @$fresh;
+            if (@new) {
+                push @{ $rec->{targets} }, @new;
+                kill 'TERM', map { $_->[0] } @new;
+            }
+            my $fresh_roots = $self->_ajax_record_roots( $rows, $rec );
+            my @new_roots = grep { !exists $rec->{roots}{$_} } keys %$fresh_roots;
+            if (@new_roots) {
+                @{ $rec->{roots} }{ keys %$fresh_roots } = values %$fresh_roots;
+                kill 'TERM', grep { $_ != $$ && $_ > 1 } @new_roots;
+            }
+        }
+    }
+
+    $rows = $self->_proc_tree_rows;
+    if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
+        for my $rec (@active) {
+            $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+            $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL', $own_group );
+        }
+        my $settle = 0;
+        while ( $settle < 20 ) {
+            $rows = $self->_proc_tree_rows;
+            last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
+            sleep $self->_runtime_poll_interval;
+            $settle++;
+        }
+    }
+
+    $rows = $self->_proc_tree_rows;
+    for my $rec (@active) {
+        unlink $rec->{file} if !$self->_ajax_record_anything_standing( $rows, $rec );
+    }
+    return 1;
 }
 
 # _numeric_pid($pid)
