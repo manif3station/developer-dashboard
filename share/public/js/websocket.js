@@ -343,6 +343,18 @@
       if (rec.identity.indexOf('ws:cmd@') === 0) continue;
       rec.watchReplacement(identity);
     }
+    // A deferred retirement in the group is carried onto
+    // the new declaration as well: the run it was registered
+    // against has been replaced by this one, and the
+    // retirement's answer - a first frame, or a refusal -
+    // now comes from here.
+    for (var d = 0; d < deferredRetirements.length; d++) {
+      var de = deferredRetirements[d];
+      if (de.vacated.indexOf('ws:cmd:') !== 0) continue;
+      if (de.vacated.split(':')[2] !== name) continue;
+      if (identityBaseCommand(de.vacated) !== base) continue;
+      addDeferredTrack(de, identity);
+    }
   }
 
   // Retirements owed for an entry a call vacated by settling
@@ -350,52 +362,112 @@
   // The group guard rightly suppressed the call's
   // unsubscribe, and its promotion - the retirement's usual
   // home - never ran, so the retirement is registered
-  // against the declared identity itself: the declared run's
-  // first frame retires the vacated entry (a page's own
-  // handlers standing there are preserved), and a refusal
-  // finishes the deferred leave once no one-shot call still
-  // needs the vacated subscription.
+  // against the declared identity itself, as one handler per
+  // tracked declaration: a tracked run's first frame retires
+  // the vacated entry (a page's own handlers standing there
+  // are preserved), a refusal drops only that track, and
+  // when the last track is refused the deferred leave is
+  // finished once no one-shot call still needs the vacated
+  // subscription. A later declaration in the group carries
+  // the retirement onto itself, and two moments settle it
+  // without a frame: the vacated identity's last pending
+  // helper detaching retires the entry at once, and the
+  // declared identity's last detach - its unsubscribe -
+  // settles every retirement tracking it.
   var deferredRetirements = [];
 
-  function deferRetirement(vacated, declared) {
-    var entry = { vacated: vacated, declared: declared, handler: null };
-    entry.handler = function (frame) {
+  // A vacated spelling can be re-based: a fresh subscription
+  // under it, after the deferral was registered, gives the
+  // spelling a run of its own, and the deferred retirement
+  // must not touch the entry then - its subscribers are
+  // entitled to its delivery. Retirements and rebases are
+  // sequenced here, outside the entries themselves, so the
+  // order survives an entry's deletion and recreation.
+  var spellingMarks = {};
+  var spellingSeq = 0;
+
+  function markSpelling(vacated, kind) {
+    var m = spellingMarks[vacated] || (spellingMarks[vacated] = {});
+    m[kind] = ++spellingSeq;
+  }
+
+  function spellingRebasedSince(vacated, seq) {
+    var m = spellingMarks[vacated];
+    return !!(m && m.rebased && m.rebased > seq);
+  }
+
+  function retireVacatedEntry(vacated) {
+    var v = subscriptions[vacated];
+    if (v) {
+      v.live = false;
+      if (v.handlers.length === 0) delete subscriptions[vacated];
+    }
+    markSpelling(vacated, 'retired');
+  }
+
+  function addDeferredTrack(entry, declared) {
+    if (entry.tracks[declared]) return;
+    var handler = function (frame) {
       if (!frame || typeof frame.raw !== 'string') return;
       if (/^(Subscription|Send) refused:/.test(frame.raw)) {
-        removeDeferred(entry);
-        finishDeferred(vacated);
+        removeDeferredTrack(entry, declared);
+        if (!Object.keys(entry.tracks).length) {
+          var rebased = spellingRebasedSince(entry.vacated, entry.seq);
+          removeDeferred(entry);
+          if (!rebased) finishDeferred(entry.vacated);
+        }
         return;
       }
       confirmDeferred(entry);
     };
-    deferredRetirements.push(entry);
+    entry.tracks[declared] = handler;
     var sub = subscriptions[declared];
-    if (sub && sub.handlers.indexOf(entry.handler) < 0) {
-      sub.handlers.push(entry.handler);
+    if (sub && sub.handlers.indexOf(handler) < 0) {
+      sub.handlers.push(handler);
     }
   }
 
-  function removeDeferred(entry) {
-    var sub = subscriptions[entry.declared];
+  function removeDeferredTrack(entry, declared) {
+    var handler = entry.tracks[declared];
+    if (!handler) return;
+    var sub = subscriptions[declared];
     if (sub) {
-      var i = sub.handlers.indexOf(entry.handler);
+      var i = sub.handlers.indexOf(handler);
       if (i >= 0) sub.handlers.splice(i, 1);
+    }
+    delete entry.tracks[declared];
+  }
+
+  function deferRetirement(vacated, declared) {
+    var entry = { vacated: vacated, tracks: {}, seq: spellingSeq };
+    deferredRetirements.push(entry);
+    addDeferredTrack(entry, declared);
+  }
+
+  function removeDeferred(entry) {
+    var declaredList = Object.keys(entry.tracks);
+    for (var i = 0; i < declaredList.length; i++) {
+      removeDeferredTrack(entry, declaredList[i]);
     }
     var j = deferredRetirements.indexOf(entry);
     if (j >= 0) deferredRetirements.splice(j, 1);
   }
 
   function confirmDeferred(entry) {
-    var vacated = entry.vacated;
-    var v = subscriptions[vacated];
-    if (v) {
-      v.live = false;
-      if (v.handlers.length === 0) delete subscriptions[vacated];
+    if (!spellingRebasedSince(entry.vacated, entry.seq)) {
+      retireVacatedEntry(entry.vacated);
     }
     var siblings = deferredRetirements.filter(function (e) {
-      return e.vacated === vacated;
+      return e.vacated === entry.vacated;
     });
     for (var i = 0; i < siblings.length; i++) removeDeferred(siblings[i]);
+  }
+
+  function settleDeferredOn(declared) {
+    var tracking = deferredRetirements.filter(function (e) {
+      return !!e.tracks[declared];
+    });
+    for (var i = 0; i < tracking.length; i++) confirmDeferred(tracking[i]);
   }
 
   function finishDeferred(vacated) {
@@ -418,7 +490,13 @@
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
       Object.keys(subscriptions).forEach(function (identity) {
-        if (subscriptions[identity].live) ws.send(identity);
+        if (subscriptions[identity].live) {
+          ws.send(identity);
+          if (identity.indexOf('ws:cmd:') === 0) {
+            markSpelling(identity, 'rebased');
+            declareReplacement(identity);
+          }
+        }
       });
     };
     ws.onmessage = function (event) { route(event.data); };
@@ -451,7 +529,10 @@
         sub.live = true;
         if (socket && socket.readyState === 1) socket.send(identity);
         else openSocket();
-        if (identity.indexOf('ws:cmd:') === 0) declareReplacement(identity);
+        if (identity.indexOf('ws:cmd:') === 0) {
+          markSpelling(identity, 'rebased');
+          declareReplacement(identity);
+        }
       }
     },
     unsubscribe: function (identity) {
@@ -469,6 +550,10 @@
       sub.live = true;
       if (socket && socket.readyState === 1) socket.send(identity);
       else openSocket();
+      if (identity.indexOf('ws:cmd:') === 0) {
+        markSpelling(identity, 'rebased');
+        declareReplacement(identity);
+      }
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
@@ -581,6 +666,7 @@
             dropWatch(outstanding[i]);
             deferRetirement(record.identity, declared);
           }
+          return outstanding.length > 0;
         }
         function promote(newIdentity) {
           var oldIdentity = record.identity;
@@ -672,7 +758,8 @@
           if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
           var pIdx = pendingRunCalls.indexOf(record);
           if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
-          if (!serverEnded) deferWatches();
+          var deferredAny = false;
+          if (!serverEnded) deferredAny = deferWatches();
           else clearWatches();
           for (var i = 0; i < record.identities.length; i++) {
             var stood = subscriptions[record.identities[i]];
@@ -681,12 +768,26 @@
               if (hIdx >= 0) stood.handlers.splice(hIdx, 1);
             }
           }
+          // The last pending helper off an identity this
+          // call vacated by settling early: its entry stops
+          // reporting live at once - no helper stands on it
+          // any longer, and the deferred retirements keep
+          // only their refused-branch leave outstanding.
+          if (deferredAny
+            && pendingCallsOn(record.identity, record) === 0) {
+            retireVacatedEntry(record.identity);
+          }
           var current = subscriptions[record.identity];
           if (serverEnded) {
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
             && pendingInGroup(record) === 0) {
             D2WS.unsubscribe(record.identity);
+            // The declared identity's last detach settles
+            // the retirements tracking it: no frame can
+            // reach their handlers once this connection has
+            // left the run.
+            settleDeferredOn(record.identity);
           }
           for (var j = 0; j < record.identities.length; j++) {
             var after = subscriptions[record.identities[j]];
