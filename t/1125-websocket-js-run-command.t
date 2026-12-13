@@ -168,6 +168,14 @@ select( undef, undef, undef, 3.0 );
 print "slow end\n";
 PERL
 
+# slow4 is a plain slow copy owned by the page-subscribe
+# staging, whose second half removes it.
+_write_cmd( 'slow4', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
 _write_cmd( 'sleeper6', $SLEEPER );
 _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
@@ -203,10 +211,12 @@ sub _run_driver {
         $paths->skill_root('runfix'), 'cli', 'slow' );
     my $slow3_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow3' );
+    my $slow4_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow4' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
-        $slow_path, $slow3_path );
+        $slow_path, $slow3_path, $slow4_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -572,6 +582,62 @@ SKIP: {
             'the second call settles on its own run too' );
     };
 
+    subtest 'duplicate watches: two declarations of one replacement promote the first call once' => sub {
+        my $cell = $obs->{runcmd_duplicate_watches} || {};
+        ok( $cell->{bStood},
+            'the replacement producer stood before the second declaration' );
+        ok( $cell->{b1Settled}, 'the first declaring call settles' );
+        ok( _segments_match( $cell->{b1Segments}, 'start', 'slow end' ),
+            'the first declaring call completes on the replacement run' );
+        ok( $cell->{b2Settled}, 'the second declaring call settles' );
+        ok( _segments_match( $cell->{b2Segments}, 'start', 'slow end' ),
+            'the second declaring call completes on the replacement run' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the first call receives the replacement output to its end' );
+        my $b_epoch = $cell->{b1StartEpoch};
+        ok( ( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{aStartEpochs} || [] } ),
+            'the first call received the replacement start line' );
+    };
+
+    subtest 'unretired vacated entry: a later call on the original arguments runs afresh' => sub {
+        my $cell = $obs->{runcmd_unretired_vacated} || {};
+        ok( $cell->{aSettled}, 'the aborting call settles' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the aborting call rejects as cancelled' );
+        ok( $cell->{bSettled}, 'the replacement settles' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the replacement completes on its own run' );
+        ok( $cell->{cSettled}, 'the later call settles' );
+        ok( !$cell->{cRejected}, 'the later call does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
+            'the later call completes on a run' );
+        ok( defined $cell->{cStartEpoch}
+              && defined $cell->{bStartEpoch}
+              && $cell->{cStartEpoch} > $cell->{bStartEpoch},
+            'the later call run is a fresh run of its own' );
+    };
+
+    subtest 'return to earlier arguments: the third call follows the group to the replacement' => sub {
+        my $cell = $obs->{runcmd_return_to_earlier} || {};
+        ok( $cell->{bStood},
+            'the replacement producer stood before the third call' );
+        ok( $cell->{bSettled}, 'the replacement settles' );
+        ok( $cell->{aSettled}, 'the first call settles on the replacement' );
+        ok( $cell->{cSettled}, 'the third call settles' );
+        ok( !$cell->{cRejected}, 'the third call does not reject' );
+        my $segs = $cell->{cSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the third call receives the replacement output to its end' );
+        my $b_epoch = $cell->{bStartEpoch};
+        ok( ( defined $b_epoch
+              && grep { $_ == $b_epoch } @{ $cell->{cStartEpochs} || [] } ),
+            'the third call received the replacement start line' );
+    };
+
     subtest 'discarded watch: a refused second replacement leaves the first call on the first replacement' => sub {
         my $cell = $obs->{runcmd_discarded_watch} || {};
         ok( $cell->{bStood},
@@ -605,6 +671,22 @@ SKIP: {
         ok( !$cell->{aRejected}, 'the first call does not reject' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
             'the first call receives its own run output and closing line' );
+    };
+
+    subtest 'page subscribe declares: the pending call follows, and keeps its binding when refused' => sub {
+        my $cell = $obs->{runcmd_page_subscribe_declares} || {};
+        ok( $cell->{a1Settled}, 'the first call settles' );
+        ok( !$cell->{a1Rejected}, 'the first call does not reject' );
+        my $segs = $cell->{a1Segments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the first call receives the page-declared run output to its end' );
+        is( scalar @{ $cell->{a1StartEpochs} || [] }, 2,
+            'the first call received both runs start lines' );
+        ok( $cell->{removed}, 'the fixture executable was removed' );
+        ok( $cell->{a2Settled}, 'the second call settles' );
+        ok( !$cell->{a2Rejected}, 'the second call does not reject' );
+        ok( _segments_match( $cell->{a2Segments}, 'start', 'slow end' ),
+            'the second call keeps its binding and completes on its own run' );
     };
 }
 

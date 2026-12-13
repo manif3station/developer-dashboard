@@ -1031,6 +1031,157 @@ async function runcmdMain() {
     lib.close();
   }
 
+  // Adjudicated pin round 5: duplicate watches. Two calls
+  // declare the same replacement before it emits, so the
+  // first call holds two watches on the one identity; when
+  // the replacement's first frame lands, the second watch
+  // must not promote the call off the run it just joined.
+  // The replacement is the gated slow3, so both
+  // declarations land before any frame, on any machine
+  // speed. Judged by all three calls settling on the
+  // replacement.
+  {
+    const lib = freshLib();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow3-started';
+    const releaseFile = tmp + '/d2-slow3-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const a = rcSettle(lib.runCommand('runfix.slow3', { identity: 'd1' }));
+    await sleep(1000);
+    const b1 = rcSettle(
+      lib.runCommand('runfix.slow3 wait', { identity: 'd1' })
+    );
+    let bStood = false;
+    const stoodDeadline = Date.now() + 10000;
+    while (Date.now() < stoodDeadline) {
+      if (fs.existsSync(startedFile)) { bStood = true; break; }
+      await sleep(100);
+    }
+    const b2 = rcSettle(
+      lib.runCommand('runfix.slow3 wait', { identity: 'd1' })
+    );
+    await sleep(300);
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const b1Settled = await rcAwait(b1.rec, b1.done, 12000);
+    const b2Settled = await rcAwait(b2.rec, b2.done, 12000);
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const aSegments = rcSegments(a.rec.resolved);
+    const b1Segments = rcSegments(b1.rec.resolved);
+    obs({
+      check: 'runcmd_duplicate_watches',
+      bStood,
+      aSettled,
+      aRejected: a.rec.rejected,
+      aSegments,
+      aStartEpochs: (aSegments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+      b1Settled,
+      b1Segments,
+      b1StartEpoch: rcStartEpoch(b1Segments),
+      b2Settled,
+      b2Segments: rcSegments(b2.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 5: the unretired vacated entry.
+  // A call watching its replacement aborts before the
+  // replacement's first frame; the group guard rightly
+  // sends no unsubscribe, but its own entry is left
+  // standing live and empty. A later call on the first
+  // call's original arguments must subscribe afresh and
+  // complete on a fresh run of its own, not stand in the
+  // empty entry receiving nothing.
+  {
+    const lib = freshLib();
+    const controller = new AbortController();
+    const a = rcSettle(
+      lib.runCommand('runfix.slow', {
+        identity: 'v1',
+        signal: controller.signal,
+      })
+    );
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow again', { identity: 'v1' })
+    );
+    controller.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const c = rcSettle(lib.runCommand('runfix.slow', { identity: 'v1' }));
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    const bSegments = rcSegments(b.rec.resolved);
+    const cSegments = rcSegments(c.rec.resolved);
+    obs({
+      check: 'runcmd_unretired_vacated',
+      aSettled,
+      aRejected: a.rec.rejected,
+      bSettled,
+      bSegments,
+      bStartEpoch: rcStartEpoch(bSegments),
+      cSettled,
+      cRejected: c.rec.rejected,
+      cSegments,
+      cStartEpoch: rcStartEpoch(cSegments),
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 5: the return to earlier
+  // arguments. A call on the first arguments, a
+  // replacement declared on the second, then a third call
+  // on the first arguments again, all before the
+  // replacement emits (the gated slow3 again): the third
+  // call joins an identity whose run the group has
+  // already replaced, so it must follow the group to the
+  // replacement and settle on its output.
+  {
+    const lib = freshLib();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow3-started';
+    const releaseFile = tmp + '/d2-slow3-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const a = rcSettle(lib.runCommand('runfix.slow3', { identity: 'r3' }));
+    await sleep(1000);
+    const b = rcSettle(
+      lib.runCommand('runfix.slow3 wait', { identity: 'r3' })
+    );
+    let bStood = false;
+    const stoodDeadline = Date.now() + 10000;
+    while (Date.now() < stoodDeadline) {
+      if (fs.existsSync(startedFile)) { bStood = true; break; }
+      await sleep(100);
+    }
+    const c = rcSettle(lib.runCommand('runfix.slow3', { identity: 'r3' }));
+    await sleep(300);
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    const bSegments = rcSegments(b.rec.resolved);
+    const cSegments = rcSegments(c.rec.resolved);
+    obs({
+      check: 'runcmd_return_to_earlier',
+      bStood,
+      aSettled,
+      bSettled,
+      bSegments,
+      bStartEpoch: rcStartEpoch(bSegments),
+      cSettled,
+      cRejected: c.rec.rejected,
+      cSegments,
+      cStartEpochs: (cSegments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+    });
+    lib.close();
+  }
+
   // Adjudicated pin round 4: the discarded earlier watch.
   // A watches replacement B; before B emits, replacement
   // C is declared under the same name, discarding A's
@@ -1053,6 +1204,8 @@ async function runcmdMain() {
     const tmp = process.env.TMPDIR || '/tmp';
     const startedFile = tmp + '/d2-slow3-started';
     const releaseFile = tmp + '/d2-slow3-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
     const a = rcSettle(lib.runCommand('runfix.slow3', { identity: 'w1' }));
     await sleep(1000);
     const b = rcSettle(
@@ -1140,6 +1293,53 @@ async function runcmdMain() {
       aSegments: rcSegments(a.rec.resolved),
       bSettled,
       bRejected: b.rec.rejected,
+    });
+    lib.close();
+  }
+
+  // Adjudicated pin round 5: the ordinary-subscribe
+  // declaration. A replacement can be declared by a
+  // page-level D2WS.subscribe under the same name and
+  // command with different arguments, not only by another
+  // runCommand; a pending call must follow it and settle
+  // on its output - and must keep its original binding
+  // when that declaration is refused (the second half:
+  // the fixture executable removed before the page
+  // subscribes, so the declaration refuses and the call
+  // completes on its own run). The scenario has its own
+  // fixture, slow4, whose removal disturbs no other
+  // staging; the wrapper passes its path as the tenth
+  // argument.
+  {
+    const lib = freshLib();
+    const slow4Fixture = process.argv[9] || '';
+    const a1 = rcSettle(lib.runCommand('runfix.slow4', { identity: 'p4' }));
+    await sleep(1000);
+    lib.subscribe('ws:cmd:p4:runfix.slow4?again', () => {});
+    const a1Settled = await rcAwait(a1.rec, a1.done, 12000);
+    const a1Segments = rcSegments(a1.rec.resolved);
+    const a2 = rcSettle(lib.runCommand('runfix.slow4', { identity: 'p5' }));
+    await sleep(1000);
+    let removed = false;
+    if (slow4Fixture) {
+      try { fs.unlinkSync(slow4Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow4Fixture);
+    }
+    lib.subscribe('ws:cmd:p5:runfix.slow4?again', () => {});
+    const a2Settled = await rcAwait(a2.rec, a2.done, 12000);
+    obs({
+      check: 'runcmd_page_subscribe_declares',
+      a1Settled,
+      a1Rejected: a1.rec.rejected,
+      a1Segments,
+      a1StartEpochs: (a1Segments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+      removed,
+      a2Settled,
+      a2Rejected: a2.rec.rejected,
+      a2Segments: rcSegments(a2.rec.resolved),
     });
     lib.close();
   }
