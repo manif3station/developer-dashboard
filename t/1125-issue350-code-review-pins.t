@@ -144,6 +144,8 @@ like( $branch, qr/editor-title-input/,
 
 done_testing();
 
+__END__
+
 =head1 NAME
 
 t/1125-issue350-code-review-pins.t - pins for the two corrections accepted from the PR 364 code review
