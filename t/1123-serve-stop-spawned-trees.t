@@ -58,7 +58,21 @@ if ( _env('DD1123_CHILD') eq 'wsdrive' ) {
     my $deadline = time() + $hold;
     while ( time() < $deadline ) {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
-        last if !defined $opcode;
+        if ( !defined $opcode ) {
+            # A read timeout and a closed socket both come
+            # back from the probe as an empty result, and
+            # only the close ends the hold: treating a
+            # one-second scheduling pause as the close
+            # would detach a live subscription and turn its
+            # producer into a no-listener one before the
+            # form under judgement ever runs. A one-byte
+            # peek tells them apart - it returns 0 at end
+            # of file and would-block on a live socket.
+            my $peek = q{};
+            my $n = recv( $sock, $peek, 1, 2 );
+            last if defined $n && $n == 0;
+            next;
+        }
         next if $opcode != 1 || !defined $payload;
         $frames++;
         if ( $frames == 1 ) {
@@ -369,11 +383,9 @@ $AJAX_BODY{'escslow.pl'} = join( "\n",
     'sleep 600;',
     '' );
 $AJAX_BODY{'spawn-late.pl'} = join( "\n",
-    'sleep 8;',
-    'my $c = fork(); die if !defined $c;',
-    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    '$SIG{TERM} = sub { my $c = fork(); if (defined $c && $c == 0) { $SIG{TERM} = \'DEFAULT\'; open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; } };',
     'open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
-    'print "late tree standing\\n";',
+    'print "late root standing\\n";',
     'sleep 600;',
     '' );
 $AJAX_BODY{'single.pl'} = $AJAX_BODY{'tree.pl'};
@@ -432,8 +444,25 @@ sub _write_fixtures {
 # Parent helpers
 # ----------------------------------------------------------------
 
-my @known_pids;
-END { for my $pid (@known_pids) { eval { kill 'KILL', $pid } } }
+my @known_pairs;
+END {
+    for my $p (@known_pairs) {
+        eval { kill 'KILL', $p->[0] } if _alive( $p->[0], $p->[1] );
+    }
+}
+
+# Every process this file spawns or adopts is remembered
+# as a pid and start-token pair at first observation, and
+# the END cleanup signals only identities that still
+# verify: a fixture process that exited and whose pid was
+# recycled is never signalled in its replacement's place.
+sub _note_pid {
+    my ($pid) = @_;
+    return $pid if !$pid;
+    my $token = _start_token($pid);
+    push @known_pairs, [ $pid, $token ] if defined $token;
+    return $pid;
+}
 
 sub _start_token {
     my ($pid) = @_;
@@ -470,8 +499,9 @@ sub _alive {
 
 sub _pair {
     my ( $pid, $name ) = @_;
-    push @known_pids, $pid;
-    return [ $pid, _start_token($pid), $name ];
+    my $token = _start_token($pid);
+    push @known_pairs, [ $pid, $token ] if defined $token;
+    return [ $pid, $token, $name ];
 }
 
 sub _wait_dead {
@@ -534,7 +564,7 @@ sub _spawn_cli {
           File::Spec->catfile( $REPO, 'bin', 'd2' ), @args ],
         { env => _child_env($home), stdout => $log, stderr => $log, process_group => 1 }
     );
-    push @known_pids, $pid;
+    _note_pid($pid);
     return $pid;
 }
 
@@ -547,7 +577,7 @@ sub _spawn_self {
           File::Spec->rel2abs( File::Spec->catfile( $Bin, '1123-serve-stop-spawned-trees.t' ) ) ],
         { env => _child_env( $home, %mode_env ), stdout => $log, stderr => $log, process_group => 1 }
     );
-    push @known_pids, $pid;
+    _note_pid($pid);
     return $pid;
 }
 
@@ -566,24 +596,49 @@ sub _run_form {
     my $log = File::Spec->catfile( $home, 'wscratch', "form-$tag.log" );
     my $pid = _spawn_cli( $home, $log, @args );
     my $done = _await_exit( $pid, 180 );
-    if ( !$done ) {
+    my $status;
+    if ($done) {
+        # The exit status is part of the form's evidence: a
+        # CLI form that returns having rejected the request
+        # is not the same event as one that carried it out,
+        # so the status is reaped and returned beside the
+        # completion flag for callers that judge the form.
+        $status = eval { wait_process($pid) };
+    }
+    else {
         eval { terminate_process( $pid, 'KILL' ) };
         diag("form @args did not return inside 180 seconds");
     }
-    return $done;
+    return wantarray ? ( $done, $status ) : $done;
 }
 
 sub _http_status {
     my ($port) = @_;
     require IO::Socket::INET;
+    require IO::Select;
     my $sock = IO::Socket::INET->new(
         PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 3 );
     return 0 if !$sock;
     $sock->autoflush(1);
     print {$sock} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
-    my $line = <$sock>;
+    # The socket timeout covers the connect only, so the
+    # status line is read under its own deadline: a peer
+    # that accepts and stays silent must not block the
+    # readiness polls past the bound their callers set.
+    my $sel      = IO::Select->new($sock);
+    my $deadline = time() + 3;
+    my $line     = q{};
+    while ( $line !~ /\n/ ) {
+        my $remain = $deadline - time();
+        last if $remain <= 0;
+        last if !$sel->can_read($remain);
+        my $buf;
+        my $n = sysread( $sock, $buf, 1024 );
+        last if !defined $n || $n == 0;
+        $line .= $buf;
+    }
     close $sock;
-    return ( $line && $line =~ /200/ ) ? 1 : 0;
+    return $line =~ /200/ ? 1 : 0;
 }
 
 sub _await_http {
@@ -684,12 +739,80 @@ sub _start_serve {
     my $ready = _await_http( $port, 120 );
     my $master;
     if ($ready) {
-        my $after = _masters();
-        my @new = grep { !$before->{$_} } keys %$after;
-        $master = $new[0];
-        push @known_pids, $master if $master;
+        # Identification polls briefly: the process-table
+        # scan and the serve's own state record settle at
+        # different moments, and either can lag the HTTP
+        # readiness by seconds under load. Another master
+        # starting anywhere on the box inside the window
+        # must not be adopted as this serve's, and descent
+        # from the CLI process cannot settle it - a
+        # detached serve is reparented away from its CLI
+        # before identification runs.
+        my $deadline = time() + 30;
+        while ( !defined $master && time() < $deadline ) {
+            my $after = _masters();
+            my @new = grep { !$before->{$_} } keys %$after;
+            if ( @new == 1 ) { $master = $new[0]; last; }
+            # The serve's own record: the pid the fixture
+            # home's web state names is a worker of this
+            # serve, so the master is that pid's parent.
+            # The state is this home's, keyed to its own
+            # runtime, and its port must be the port this
+            # serve was started on.
+            my $state = _web_state($home);
+            if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
+                my $parent = _ppid_of( $state->{pid} );
+                if ( $parent && grep { $_ == $parent } @new ) { $master = $parent; last; }
+                if ( $parent && _alive( $parent, _start_token($parent) ) ) {
+                    $master = $parent;
+                    last;
+                }
+            }
+            Time::HiRes::sleep(0.5);
+        }
+        if ( defined $master ) {
+            _note_pid($master);
+        }
+        else {
+            # Identification failed: the serve is stopped
+            # again through its own CLI form rather than
+            # left standing to answer the next section's
+            # readiness on the shared port, and the staging
+            # is reported not ready.
+            diag("serve $tag: master identification unverifiable inside 30 seconds");
+            _run_form( $home, "$tag-ident-stop", 'stop' );
+            $ready = 0;
+        }
     }
     return ( $ready, $master, $cli );
+}
+
+sub _web_state {
+    my ($home) = @_;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::JSON;
+    my $paths = eval { Developer::Dashboard::PathRegistry->new( home => $home ) };
+    return undef if !$paths;
+    my $file = File::Spec->catfile( $paths->state_root, 'web.json' );
+    open my $fh, '<', $file or return undef;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my $state = eval { Developer::Dashboard::JSON::json_decode( $text || q{} ) };
+    return ( $state && ref $state eq 'HASH' ) ? $state : undef;
+}
+
+sub _descendants_of {
+    my ($root) = @_;
+    my %seen;
+    my @queue = ($root);
+    while (@queue) {
+        my $p = shift @queue;
+        for my $kid ( _children_of($p) ) {
+            next if $seen{$kid}++;
+            push @queue, $kid;
+        }
+    }
+    return \%seen;
 }
 
 sub _census_pairs {
@@ -799,10 +922,17 @@ sub _stop_quietly {
 # after that, and under load the gap runs to minutes, so
 # the driver retries its handshake from inside and the
 # warm-up waits for the one driver's first frame.
+my $warmup_seq = 0;
+
 sub _await_companion {
     my ( $home, $wsport ) = @_;
-    my $census = File::Spec->catfile( $home, 'wscratch', 'ws-warmup.txt' );
-    my $log    = File::Spec->catfile( $home, 'wscratch', 'ws-warmup.log' );
+    # Every warm-up invocation gets its own census path:
+    # a shared one lets a later warm-up read the previous
+    # driver's first-frame line as its own readiness and
+    # kill the new driver before it has even connected.
+    $warmup_seq++;
+    my $census = File::Spec->catfile( $home, 'wscratch', "ws-warmup-$warmup_seq.txt" );
+    my $log    = File::Spec->catfile( $home, 'wscratch', "ws-warmup-$warmup_seq.log" );
     my $pid    = _spawn_self(
         $home, $log,
         DD1123_CHILD    => 'wsdrive',
@@ -890,10 +1020,19 @@ sub _form_section {
     }
     {
         my ( $d1, $pairs, $census ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk2.parent', 'shared', 'u2a', $tag );
-        my ($d2) = _drive_ws( $home, $wsport, 'ws:cmd@wsk2.parent', 'shared2', 'u2b', $tag );
+        my ( $d2, $pairs2 ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk2.parent', 'shared2', 'u2b', $tag );
         push @drivers, $d1, $d2;
         $ws_case{shared} = $pairs;
         ok( @$pairs >= 2, "$tag: the shared producer family is staged" );
+        # The second subscription is the cell's premise,
+        # not a bystander: both drivers must report the
+        # SAME producer family before the form judges it,
+        # or a refused or separately-spawned second
+        # subscription would pass unseen.
+        my ($root1) = map { $_->[0] } grep { $_->[2] =~ /:P$/ } @$pairs;
+        my ($root2) = map { $_->[0] } grep { $_->[2] =~ /:P$/ } @$pairs2;
+        ok( defined $root1 && defined $root2 && $root1 == $root2,
+            "$tag: both subscriptions report the same producer family" );
     }
     {
         my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk5.parent', 'gen5', 'u5', $tag );
@@ -995,10 +1134,17 @@ sub _descendants {
     return \%seen;
 }
 
+my $raw_seq = 0;
+
 sub _spawn_ws_raw {
     my ( $h, $wp, $identity, $case, $user ) = @_;
-    my $census = File::Spec->catfile( $h, 'wscratch', "ws-$case.txt" );
-    my $log    = File::Spec->catfile( $h, 'wscratch', "ws-$case.log" );
+    # Per-invocation census paths, as in _await_companion:
+    # a case name repeats across sections, and a later
+    # driver must never be judged on an earlier one's
+    # lines.
+    $raw_seq++;
+    my $census = File::Spec->catfile( $h, 'wscratch', "ws-$case-$raw_seq.txt" );
+    my $log    = File::Spec->catfile( $h, 'wscratch', "ws-$case-$raw_seq.log" );
     my $pid    = _spawn_self(
         $h, $log,
         DD1123_CHILD    => 'wsdrive',
@@ -1123,14 +1269,27 @@ if ($by_home) {
     _await_companion( $home, $wsport );
     my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent', 'grace', 'gu1', 'grace' );
     ok( @$pairs >= 2, 'grace: the producer family is staged' );
+    my $grace_t0 = time();
     eval { kill 'KILL', $dpid };
     Time::HiRes::sleep(5);
+    # The cell's claim is that the STOP, not the grace,
+    # terminates the family, so the family is re-asserted
+    # alive immediately before the form and the whole
+    # judgement is bounded inside the thirty-second
+    # no-listener grace: a stop that returns after the
+    # grace has expired proves nothing, and the cell says
+    # so instead of passing on the idle cleanup's work.
+    _judge_alive( 'grace: the producer family still stands immediately before the stop', $pairs );
     _run_form( $home, 'a2-stop', 'stop' );
+    ok( time() - $grace_t0 < 30,
+        'grace: the stop completed inside the no-listener grace window' );
+    my $grace_left = 30 - ( time() - $grace_t0 );
     _judge_dead( 'a producer inside its no-listener grace is terminated by d2 stop, not left to the grace',
-        $pairs, 10 );
+        $pairs, $grace_left > 1 ? $grace_left : 1 );
 }
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'stale' );
+    ok( $ready, 'stale record: the serve staged' );
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
         _kill_pairs($pairs);
@@ -1158,14 +1317,18 @@ my $restart_extra = sub {
 };
 my $restart_post = sub {
     my ( $h, $p, $wp ) = @_;
-    my $before = _census_pairs( $h, 'leaf' );
-    my %seen = map { $_->[0] => 1 } @$before;
-    _drive_ajax( $h, $p, 'leaf.pl', q{}, 'leaf', scalar(@$before) + 1 );
+    # Exactly one new leaf is requested and the drive's
+    # own new pairs are the identity judged afterwards:
+    # asking for the historical count plus one could
+    # never be satisfied by one leaf and burned the
+    # drive's whole bound on every run, and re-reading
+    # the census afterwards could hand the alive
+    # judgement an empty list to pass on.
+    my ( undef, $leaf_pair ) = _drive_ajax( $h, $p, 'leaf.pl', q{}, 'leaf', 1 );
+    ok( @$leaf_pair == 1, 'collector scope: the leaf process is staged' );
     my $col_pairs = [ map { _pair( $_, 'scope:collector' ) } _collectors($h) ];
     _run_form( $h, 'b-collector-stop', 'collector', 'stop' );
     _judge_dead( 'collector scope: d2 collector stop terminates the collectors', $col_pairs, 10 );
-    my $after = _census_pairs( $h, 'leaf' );
-    my $leaf_pair = [ grep { !$seen{ $_->[0] } } @$after ];
     _judge_alive( 'collector scope: the web serve\'s Ajax process stands untouched', $leaf_pair );
     ok( _http_status($p), 'collector scope: the web serve still answers' );
     _kill_pairs($leaf_pair);
@@ -1189,8 +1352,9 @@ my $stopweb_post = sub {
     my $decoy_log = File::Spec->catfile( $h, 'wscratch', 'decoy2.log' );
     my $decoy = _spawn_self( $h, $decoy_log, DD1123_CHILD => 'sleeper', DD1123_HOLD => 300 );
     my $decoy_pair = _pair( $decoy, 'noop:decoy' );
-    my $done = _run_form( $h, 'c-stopweb-again', 'stop', 'web' );
-    ok( $done, 'a second d2 stop web returns as a clean no-op' );
+    my ( $done, $status ) = _run_form( $h, 'c-stopweb-again', 'stop', 'web' );
+    ok( $done && defined $status && $status == 0,
+        'a second d2 stop web returns as a clean no-op' );
     _judge_alive( 'a second d2 stop web signals nothing', [$decoy_pair] );
     eval { kill 'KILL', $decoy };
     return 1;
@@ -1212,26 +1376,45 @@ _form_section(
 # A stop issued during a restart.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'overlap' );
+    ok( $ready, 'overlap: the serve staged' );
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        # A stubborn tree stands beside the judged one so
+        # the restart's own stop phase has a kill ladder
+        # to climb and stays pending for a measurable
+        # window: a bare sleep before issuing the stop
+        # proved nothing, since a restart that completed
+        # inside it leaves the stop running against the
+        # replacement serve and the old tree's death is
+        # then the restart's own work, not the overlap's.
+        my ( undef, $stub_pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
         my $rlog = File::Spec->catfile( $home, 'wscratch', 'overlap-restart.log' );
         my $rpid = _spawn_cli( $home, $rlog, 'restart',
             '--host', '127.0.0.1', '--port', $port, '--workers', 4 );
-        Time::HiRes::sleep(3);
+        Time::HiRes::sleep(0.5);
+        ok( !process_exited($rpid),
+            'overlap: the restart is still in flight when the stop is issued' );
         _run_form( $home, 'overlap-stop', 'stop' );
         _await_exit( $rpid, 60 );
         _judge_dead( 'a stop issued during a restart still terminates the Ajax tree',
             $pairs, 10 );
         _stop_quietly($home) if _http_status($port);
         _kill_pairs($pairs);
+        _kill_pairs($stub_pairs);
     }
 }
 
-# A tree whose child is born inside the stop window: the
-# stop is issued four seconds into the request, the child
-# arrives at eight, on the census's staged bounds.
+# A tree whose child is born inside the stop window:
+# the root acknowledges readiness with its census line
+# first, and the child is created by the root's own TERM
+# handler, so the birth is caused by the stop itself and
+# cannot be missed by it. The earlier shape - a child
+# forked on a timer - could be pre-empted by the stop
+# killing the root before the fork, leaving an empty
+# census for the death judgement to pass on.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'late' );
+    ok( $ready, 'late child: the serve staged' );
     if ($ready) {
         my $out = File::Spec->catfile( $home, 'wscratch', 'ajax-late.out' );
         my $log = File::Spec->catfile( $home, 'wscratch', 'ajax-late.log' );
@@ -1239,9 +1422,11 @@ _form_section(
             DD1123_CHILD => 'httpdrive',
             DD1123_URL   => "http://127.0.0.1:$port/ajax/spawn-late.pl",
             DD1123_OUT   => $out );
-        Time::HiRes::sleep(4);
+        my $root_pairs = _await_census( $home, 'spawn-late', 1, 30 );
+        ok( @$root_pairs >= 1, 'late child: the root acknowledges readiness before the stop' );
         _run_form( $home, 'late-stop', 'stop' );
         my $pairs = _await_census( $home, 'spawn-late', 2, 30 );
+        ok( @$pairs >= 2, 'late child: the child was born inside the stop window' );
         _judge_dead( 'a child born inside the stop window is terminated with its root',
             $pairs, 10 );
         _kill_pairs($pairs);
@@ -1254,6 +1439,7 @@ _form_section(
 for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my ( $sig, $tag ) = @$sig_spec;
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, "fg-$tag", foreground => 1 );
+    ok( $ready && $master, "fg-$tag: the foreground serve staged" );
     if ( $ready && $master ) {
         my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
         my $master_pair = _pair( $master, "fg-$tag:master" );
@@ -1274,11 +1460,23 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # teardown would defeat it.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'fg-second', foreground => 1 );
+    ok( $ready && $master, 'second signal: the foreground serve staged' );
     if ( $ready && $master ) {
-        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        # The staged tree is a stubborn one, whose root
+        # ignores TERM: the web-end cash-out then polls
+        # its full TERM window before the KILL step, so
+        # the teardown is measurably still pending one
+        # second into the first signal. With an ordinary
+        # tree the teardown can complete inside the sleep
+        # and the second signal is never sent at all,
+        # leaving the escape hatch it exists to judge
+        # unexercised and unrecorded.
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
         my $master_pair = _pair( $master, 'fg-second:master' );
         kill 'TERM', $master;
         Time::HiRes::sleep(1);
+        ok( _alive( $master, $master_pair->[1] ),
+            'second signal: the teardown is still pending one second into the first signal' );
         kill 'TERM', $master if _alive( $master, $master_pair->[1] );
         _judge_dead( 'a second signal during the teardown takes the immediate exit',
             [$master_pair], 5 );
@@ -1295,6 +1493,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # killed out of band, and the same name is driven again.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'reengage' );
+    ok( $ready, 're-engagement: the serve staged' );
     if ($ready) {
         _await_companion( $home, $wsport );
         my $prior = _census_pairs( $home, 'single' );
@@ -1316,21 +1515,32 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             }
         }
         ok( @$set1 >= 3, 're-engagement: the singleton tree is staged' );
-        my %first = map { $_->[0] => 1 } @$set1;
         my ($root) = grep { $_->[2] eq 'single:A' } @$set1;
+        ok( $root, 're-engagement: the singleton root is identified' );
         if ($root) {
             # The recorded worker is the titled process the
-            # serve spawned for the name, which is the
-            # parent of the process running the file: the
-            # census's kill took the worker, and it is the
-            # worker's death the record must survive.
-            my $worker = _ppid_of( $root->[0] );
+            # serve spawned for the name: it runs the file
+            # itself, so the census's first line is the
+            # worker's own pid, and it is the worker's
+            # death the record must survive.
             my $target = $root;
-            if ( $worker && _cmdline_of($worker) =~ /^d2 ajax:/ ) {
-                $target = [ $worker, _start_token($worker), 'single:W' ];
+            if ( _cmdline_of( $root->[0] ) !~ /^d2 ajax:/ ) {
+                my $worker = _ppid_of( $root->[0] );
+                if ( $worker && _cmdline_of($worker) =~ /^d2 ajax:/ ) {
+                    $target = [ $worker, _start_token($worker), 'single:W' ];
+                }
             }
             kill 'KILL', $target->[0] if _alive( $target->[0], $target->[1] );
             Time::HiRes::sleep(1);
+            # The baseline for the re-drive is the whole
+            # census as it stands immediately before the
+            # second request - the earlier sections' rows
+            # included. Filtering against only the first
+            # drive's own set let those historical rows
+            # satisfy the count before the re-drive had
+            # spawned anything.
+            my $base_all = _census_pairs( $home, 'single' );
+            my %base = map { $_->[0] => 1 } @$base_all;
             my $out2 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage2.out' );
             my $log2 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage2.log' );
             my $d2 = _spawn_self( $home, $log2,
@@ -1341,7 +1551,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             my @new;
             while ( time() < $deadline ) {
                 my $all = _census_pairs( $home, 'single' );
-                @new = grep { !$first{ $_->[0] } } @$all;
+                @new = grep { !$base{ $_->[0] } } @$all;
                 last if @new >= 3;
                 Time::HiRes::sleep(0.25);
             }
@@ -1357,43 +1567,80 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 
 # The cross-generation singleton shape, ruled in as one
 # more cell on the delivery adjudication: the first serve
-# spawns the singleton, its worker is killed out of band,
-# the first serve stops with the record unnoticed, and a
-# second serve on the same home drives the same name. The
-# spawn record's discipline is judged across the generation
-# boundary. Staged at master the shape respawns, as do the
+# spawns the singleton, its recorded worker is killed out
+# of band, the first serve ends with the record
+# unnoticed, and a second serve on the same home drives
+# the same name. The spawn record's discipline is judged
+# across the generation boundary.
+#
+# The record is staged stale in fact, not in name: the
+# worker and its whole tree are killed out of band, and
+# the first serve is then ended hard, with a KILL, so no
+# stop path runs and nothing cashes the record out - the
+# earlier shape stopped the first serve normally, and
+# that stop consumed the record, leaving the second
+# drive facing no stale record at all. The record's
+# survival is asserted before the second serve starts
+# and again immediately before its drive. Staged this
+# way at master the shape respawns, as do the
 # kill-after-boot and adopt-then-kill orderings tried
 # against it, so the cell stands as the guard for that
 # discipline; the census staging's one stall observation
 # did not reproduce under any of them.
 {
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'xgen1' );
+    ok( $ready, 'cross-generation: the first serve staged' );
     if ($ready) {
         _await_companion( $home, $wsport );
         my ( undef, $set1 ) = _drive_ajax( $home, $port, 'single.pl',
             'singleton=cs-xgen', 'single', 3 );
         ok( @$set1 >= 3, 'cross-generation: the first serve singleton tree is staged' );
         my ($root) = grep { $_->[2] eq 'single:A' } @$set1;
+        ok( $root, 'cross-generation: the singleton root is identified' );
         if ($root) {
-            kill 'KILL', $root->[0] if _alive( $root->[0], $root->[1] );
+            # The recorded worker runs the file itself: the
+            # census's first line is the worker's own pid
+            # and it carries the ajax title; the spawn
+            # record is filed under that pid.
+            ok( _cmdline_of( $root->[0] ) =~ /^d2 ajax:/,
+                'cross-generation: the recorded worker is identified' )
+              or diag( 'file process cmdline: ' . _cmdline_of( $root->[0] ) );
+            my $worker_pair = $root;
+            require Developer::Dashboard::PathRegistry;
+            my $xg_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $record_file = File::Spec->catfile( $xg_paths->state_root, 'ajax-spawns',
+                "$worker_pair->[0].record" );
+            ok( defined $record_file && -f $record_file,
+                'cross-generation: the spawn record stands under the first serve' );
+            # The worker and its whole tree die out of band:
+            # the worker is the set's own first line.
+            _kill_pairs($set1);
             Time::HiRes::sleep(1);
-            _run_form( $home, 'xgen-stop', 'stop' );
-            my $dl = time() + 30;
-            while ( time() < $dl ) {
-                last if !_http_status($port);
-                Time::HiRes::sleep(0.5);
-            }
-            my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port, 4, 'xgen2' );
+            # The first serve ends hard: its descendants
+            # are gathered first so nothing of it lingers,
+            # then the master takes a KILL and no stop
+            # path runs on the record.
+            my $desc = _descendants_of($master);
+            my @desc_pairs = map { [ $_, _start_token($_), 'xgen:desc' ] } keys %$desc;
+            kill 'KILL', $master if _alive( $master, _start_token($master) );
+            _kill_pairs( \@desc_pairs );
+            _await_exit( $cli, 10 );
+            ok( defined $record_file && -f $record_file,
+                'cross-generation: the stale record survives the first serve ending unnoticed' );
+            my $port2 = Local::WebSocketProbe::free_port();
+            my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port2, 4, 'xgen2' );
+            ok( $ready2, 'cross-generation: the second serve staged' );
             if ($ready2) {
-                _await_companion( $home, $wsport );
-                my ( undef, $set2 ) = _drive_ajax( $home, $port, 'single.pl',
+                ok( defined $record_file && -f $record_file,
+                    'cross-generation: the stale record stands immediately before the second drive' );
+                my ( undef, $set2 ) = _drive_ajax( $home, $port2, 'single.pl',
                     'singleton=cs-xgen', 'single', 3 );
                 ok( @$set2 >= 3,
                     'cross-generation: a name whose recorded worker died under a previous serve respawns under the next' )
                   or diag( 'new pids under the second serve: ' . scalar(@$set2) );
                 _kill_pairs($set2);
             }
-            _stop_quietly($home) if _http_status($port);
+            _stop_quietly($home) if _http_status($port2);
         }
         _kill_pairs($set1);
     }
@@ -1479,6 +1726,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _await_exit( $driver, 15 );
     _judge_alive( 'token source: the staged tree survives its spawner', $pairs );
     my ( $ready, $master, $cli ) = _start_serve( $tk_home, $tk_port, 2, 'token' );
+    ok( $ready, 'token source: the cash-out serve staged' );
     if ($ready) {
         _run_form( $tk_home, 'token-stop', 'stop' );
         _judge_dead( 'token source: the recorded tree is terminated at the cash-out',
@@ -1578,6 +1826,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _write_fixtures($es_home);
     my $es_port = Local::WebSocketProbe::free_port();
     my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
+    ok( $ready, 'escapee plus slow exit: the serve staged' );
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $es_home, $es_port, 'escslow.pl', q{}, 'escslow', 2 );
         ok( @$pairs >= 2, 'escapee plus slow exit: the escaped child set is staged' );
@@ -1630,6 +1879,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     ok( $ear, 'companion-start failure: the companion port is occupied before the serve starts' );
     if ($ear) {
         my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
+        ok( $ready && $master, 'companion-start failure: the foreground serve staged' );
         if ( $ready && $master ) {
             my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
             ok( @$pairs >= 3, 'companion-start failure: the recorded Ajax tree is staged' );
