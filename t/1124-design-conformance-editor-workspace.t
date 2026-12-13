@@ -1237,6 +1237,26 @@ subtest 'the checker catches a staged drift' => sub {
         'the checker names the staged introduction heading drift' );
 };
 
+subtest 'the region order check fires on a staged out-of-order page' => sub {
+    # Stage the inversion at the checker's boundary: the real
+    # regions of the served page, with the recorded document
+    # positions of the left rail and the right guidance panel
+    # exchanged, so the page the checker judges carries those two
+    # regions out of order.
+    my ( undef, $region ) = _conformance_differences($html);
+    my %staged   = %$region;
+    my %position = %{ $region->{position} };
+    my ( $rail_node, $panel_node ) = @staged{qw(left_rail right_guidance_panel)};
+    @position{ $rail_node, $panel_node } = @position{ $panel_node, $rail_node };
+    $staged{position} = \%position;
+    @DIFFERENCES = ();
+    _check_page( \%staged, $spec );
+    my @order_differences = grep { /^page: region order - / } @DIFFERENCES;
+    is( scalar(@order_differences), 1,
+        'the order check names the staged region inversion' )
+      or diag explain \@DIFFERENCES;
+};
+
 done_testing();
 
 __END__
