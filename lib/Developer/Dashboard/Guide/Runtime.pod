@@ -121,6 +121,13 @@ listener port back to the real listener pid when the live web process has
 renamed itself into a C<starman master> shape, so minimal Docker runs still
 stop the actual serving process instead of leaving the listener behind.
 
+Stopping or restarting the serve now also ends everything the serve itself
+started. The command producers behind live websocket subscriptions and the
+workers that saved Ajax handlers run as are terminated together with the
+serve, on C<d2 stop> and C<d2 restart> alike, including the forms that name
+only the web service: a stop or restart leaves none of the serve's spawned
+processes running behind it, and a restart starts from a clean set.
+
 Managed collector stop and restart flows also wait for the previous loop to
 really die before accepting a replacement, so a slow shutdown does not leave a
 stale collector process rewriting loop state while the next restart is proving
