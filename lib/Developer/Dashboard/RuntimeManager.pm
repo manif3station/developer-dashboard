@@ -149,18 +149,29 @@ sub _start_websocket_companion {
     my $started = eval {
         require Developer::Dashboard::WebSocket;
         my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
-        $server->start;
-        $self->{websocket_server} = $server;
         # Issue 343, arm one: register this process's
         # companion teardown as the web server's close hook,
         # so a signal-driven close of the serve - whose
         # handler exits the process from inside the close -
         # runs the teardown before the exit, the same stop
         # the process's other endings run through
-        # _stop_companion_before_web_end.
+        # _stop_companion_before_web_end. The registration
+        # stands before the companion's start, not after it
+        # (CodeRabbit finding 4903465768, adjudicated
+        # accepted): a companion whose start throws - its
+        # port already held, say - leaves the web process
+        # serving with no companion, and the hook is the
+        # only signal-path entry to the web-end teardown;
+        # registered here, the close still runs it, and the
+        # helper it names covers the companion-never-started
+        # case by design. Registered after the start, a
+        # failed start left the close with no hook at all
+        # and the recorded trees standing.
         require Developer::Dashboard::Web::StarmanServer;
         Developer::Dashboard::Web::StarmanServer->set_close_hook(
             sub { $self->_stop_companion_before_web_end } );
+        $server->start;
+        $self->{websocket_server} = $server;
         1;
     };
     if ( !$started ) {
