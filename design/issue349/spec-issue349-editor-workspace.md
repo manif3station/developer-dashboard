@@ -2,7 +2,7 @@
 
 Designer's half of the design conformance harness: the checkable properties of the agreed design, specified from the mock so Faye can build the harness against them.
 
-Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock; the machine-readable form of the rail specification is spec-issue349-rail.json in this folder.
+Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock, with one corrected exception: the rail tag texts, corrected under the issue 303 state-word ruling as noted in Region 1. The machine-readable form of the rail specification is spec-issue349-rail.json in this folder.
 
 This document now covers the whole page, in page order: top bar, left rail, centre column, right guidance panel, and note strip. The machine-readable form of the whole-page specification is spec-issue349-editor-workspace.json in this folder (the earlier rail-only file, spec-issue349-rail.json, is the same rail section on its own). Both forms are published on branch design/issue349-conformance-spec, under design/issue349/, so Faye reads them from origin.
 
@@ -44,14 +44,16 @@ Identification for the harness: the leftmost region of the three-column layout, 
 
 | Order | Name | Tag | Description |
 | --- | --- | --- | --- |
-| 1 | TITLE | Present | Already on this page: Developer Dashboard |
-| 2 | ICON | Optional | Not on this page yet |
-| 3 | HEAD | Hidden today | Browser and search settings - add it here, Tab never creates it |
-| 4 | BOOKMARK | Optional | Not on this page yet |
-| 5 | NOTE | Optional | Not on this page yet |
-| 6 | STASH | Present | Already on this page, empty |
-| 7 | HTML | Needed | Not on this page yet - the visible page content |
-| 8 | CODE1 | Optional | First code block, then CODE2, CODE3, CODE4 upward |
+| 1 | TITLE | present | Already on this page: Developer Dashboard |
+| 2 | ICON | missing | Not on this page yet |
+| 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
+| 4 | BOOKMARK | missing | Not on this page yet |
+| 5 | NOTE | missing | Not on this page yet |
+| 6 | STASH | present and empty | Already on this page, empty |
+| 7 | HTML | missing | Not on this page yet - the visible page content |
+| 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
+
+Correction, 13 December 2026 - the tag texts above are corrected, and this is the one place where the specification departs from the mock's literal text. As ruled on issue 303 and recorded in the header of t/1107-editor-workspace-restyle.t, a chip's word is the state word. The mock's rail tags mixed state with requirement - Optional, Needed, Hidden today - which was my specification transcribing the mock without carrying that standing ruling; it was not the design's intent, and the built page's state words are right. The corrected tags are the state words: present (TITLE), present and empty (STASH), and missing for the other six entries. Whether a section is optional or needed stays where the design already carries it, in each entry's description line. Every other value in this specification stands as read from the mock.
 
 ### Two entries with different styling
 
