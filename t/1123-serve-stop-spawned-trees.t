@@ -1290,10 +1290,12 @@ sub _form_section {
         Time::HiRes::sleep(1);
         my $after = _census_pairs( $home, 'leaf' );
         $fresh_pairs = [ grep { !$seen{ $_->[0] } } @$after ];
+        ok( @$fresh_pairs >= 1, "$tag: a fresh leaf is staged by the drive" );
     }
 
     my $extra = $a{extra} ? $a{extra}->( $home, $port, $wsport ) : undef;
 
+    _judge_alive( "$tag: the collector loops stand before $a{label}", $collector_pairs );
     _run_form( $home, $tag, @{ $a{args} } );
     if ( $a{restart} ) {
         my $back = _await_http( $port, 60 );
@@ -1435,6 +1437,8 @@ if ($by_home) {
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $by_home, $by_port, 'tree.pl', q{}, 'tree', 3 );
         $by_pairs = $pairs;
+        _judge_alive( 'bystander: the other runtime\'s Ajax tree stands before this home\'s forms',
+            $by_pairs );
     }
 }
 
@@ -1443,8 +1447,10 @@ my $premise = sub {
     my $before = _descendants($master);
     my ( $d1, $c1 ) = _spawn_ws_raw( $h, $wp, 'ws:cmd@d2.ws.status', 'prem-status', 'pu1' );
     my ( $d2, $c2 ) = _spawn_ws_raw( $h, $wp, 'ws:collectors', 'prem-collectors', 'pu2' );
-    _await_frame1($c1);
-    _await_frame1($c2);
+    my $frame1 = _await_frame1($c1);
+    my $frame2 = _await_frame1($c2);
+    ok( defined $frame1 && defined $frame2,
+        'premise: both internal subscriptions are answered' );
     Time::HiRes::sleep(2);
     my $after = _descendants($master);
     my @new = grep { !$before->{$_} } keys %$after;
@@ -1557,6 +1563,8 @@ my $restart_post = sub {
     my ( undef, $leaf_pair ) = _drive_ajax( $h, $p, 'leaf.pl', q{}, 'leaf', 1 );
     ok( @$leaf_pair == 1, 'collector scope: the leaf process is staged' );
     my $col_pairs = [ map { _pair( $_, 'scope:collector' ) } _collectors($h) ];
+    _judge_alive( 'collector scope: the collector loops stand before the collector stop',
+        $col_pairs );
     _run_form( $h, 'b-collector-stop', 'collector', 'stop' );
     _judge_dead( 'collector scope: d2 collector stop terminates the collectors', $col_pairs, 10 );
     _judge_alive( 'collector scope: the web serve\'s Ajax process stands untouched', $leaf_pair );
@@ -1672,12 +1680,18 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     ok( $ready && $master, "fg-$tag: the foreground serve staged" );
     if ( $ready && $master ) {
         my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        my ( $wdpid, $wfam ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent',
+            "fg$tag", "fu-$tag", "fg-$tag" );
+        ok( @$wfam >= 2, "fg-$tag: the producer family is staged" );
         my $master_pair = _pair( $master, "fg-$tag:master" );
         kill $sig, $master;
         _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
         _judge_dead( "a direct $sig terminates the Ajax tree through the serve's own teardown",
             $pairs, 10 );
+        _judge_dead( "a direct $sig terminates the producer family through the serve's own teardown",
+            $wfam, 10 );
         _kill_pairs($pairs);
+        _kill_pairs($wfam);
         _stop_quietly($home) if _http_status($port);
     }
 }
@@ -1762,6 +1776,14 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             }
             kill 'KILL', $target->[0] if _alive( $target->[0], $target->[1] );
             Time::HiRes::sleep(1);
+            _judge_dead( 're-engagement: the recorded worker is dead before the re-drive',
+                [$target], 5 );
+            require Developer::Dashboard::PathRegistry;
+            my $re_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $re_record = File::Spec->catfile( $re_paths->state_root, 'ajax-spawns',
+                "$target->[0].record" );
+            ok( -f $re_record,
+                're-engagement: the spawn record stands after the worker is killed' );
             # The baseline for the re-drive is the whole
             # census as it stands immediately before the
             # second request - the earlier sections' rows
@@ -1944,9 +1966,9 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $epoch = $oracle->_process_creation_epoch_posix( $rec{pid} );
     }
     ok( defined $rec{starttime}
-          && $rec{starttime} =~ /\A\d+(?:\.\d+)?\z/
+          && $rec{starttime} =~ /\A\d+\z/
           && defined $epoch
-          && abs( $rec{starttime} - $epoch ) <= 2,
+          && $rec{starttime} eq int($epoch),
         'token source: the record starttime is the standing worker creation epoch from the portable source' )
       or diag( 'record starttime: '
           . ( defined $rec{starttime} ? $rec{starttime} : 'none' )
@@ -2068,14 +2090,25 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
           ? File::Spec->catfile( $es_paths->state_root, 'ajax-spawns',
             "$root_pair->[0].record" )
           : undef;
-        ok( defined $record_file && -f $record_file,
+        my $record_seen = 0;
+        if ( defined $record_file ) {
+            my $rdl = time() + 15;
+            while ( time() < $rdl ) {
+                if ( -f $record_file ) { $record_seen = 1; last; }
+                Time::HiRes::sleep(0.25);
+            }
+        }
+        ok( $record_seen,
             'escapee plus slow exit: the spawn record stands before the stop' );
+        my $es_started = time();
         _run_form( $es_home, 'escslow-stop', 'stop' );
         _judge_dead( 'escapee plus slow exit: the root dies at the TERM step',
             $root_pair ? [$root_pair] : [], 10 );
+        my $es_left = 30 - ( time() - $es_started );
+        $es_left = 1 if $es_left < 1;
         _judge_dead(
             'escapee plus slow exit: the child that escaped the group and outlasts the TERM window is terminated at the KILL step',
-            $child_pair ? [$child_pair] : [], 30 );
+            $child_pair ? [$child_pair] : [], $es_left );
         my $child_alive = $child_pair && _alive( $child_pair->[0], $child_pair->[1] );
         ok( $child_alive
               ? ( defined $record_file && -f $record_file )
