@@ -585,6 +585,7 @@ my @operator_local_files = qw(
         t/lib/Local/header-label-driver.js
         t/1095-websocket-js-longform-routing.t
         t/lib/Local/ws-longform-driver.js
+        t/1125-websocket-js-run-command.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
