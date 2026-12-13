@@ -157,6 +157,14 @@ if ( _env('DD1123_CHILD') eq 'ajaxstaged' ) {
     my $root  = _env('DD1123_PROCFS_ROOT');
     my $apath = _env('DD1123_AJAX');
     $ENV{HOME} = $home;
+    if ( my $tz = _env('DD1123_TZ') ) {
+        # The zone-shifted token staging: this process,
+        # and the ps it consults for the token, run under
+        # the shifted zone from before the app is built.
+        $ENV{TZ} = $tz;
+        require POSIX;
+        POSIX::tzset();
+    }
     require Developer::Dashboard::CollectorRunner;
     require Developer::Dashboard::RuntimeManager;
     require Developer::Dashboard::ActionRunner;
@@ -196,6 +204,155 @@ if ( _env('DD1123_CHILD') eq 'ajaxstaged' ) {
     );
     if ( ref $r eq 'ARRAY' && ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE' ) {
         $r->[2]{stream}->( sub { } );
+    }
+    my $end = time() + 600;
+    while ( time() < $end ) { select undef, undef, undef, 0.5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
+    # The token-lookup-throw staging driver. A throwing
+    # lookup cannot be staged inside a whole request:
+    # the spawn's open3 peaks at seven free descriptors
+    # and holds two, while the fallback's capture throws
+    # only at three free or fewer, so no single limit
+    # lets the spawn succeed and the lookup fail; and
+    # the temporary-directory route is closed because
+    # the temp-file machinery validates its directory
+    # and falls back to a sound one. The throw is
+    # therefore staged at the seam the finding names -
+    # the record call in the serving process, the
+    # failed-listing cell's in-process precedent - with
+    # the descriptor limit set for the lookup alone,
+    # and a whole request served beside it as the
+    # guard that this driver streams and ends its
+    # worker normally. The driver builds the web app on
+    # its fixture home with the procfs roots pointed at
+    # an empty directory, so the token lookup takes the
+    # ps fallback; serves one saved-Ajax request; then
+    # spawns a standing worker of its own, lowers its
+    # descriptor limit to two above its open count, and
+    # calls the record seam on that worker, recording
+    # whether the call returned or threw.
+    my $home  = _env('DD1123_HOME');
+    my $root  = _env('DD1123_PROCFS_ROOT');
+    my $apath = _env('DD1123_AJAX');
+    my $out   = _env('DD1123_OUT');
+    $ENV{HOME} = $home;
+    require File::Spec;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::ActionRunner;
+    require Developer::Dashboard::ProcessSupervision;
+    $Developer::Dashboard::CollectorRunner::PROCFS_ROOT   = $root;
+    $Developer::Dashboard::RuntimeManager::PROCFS_ROOT     = $root;
+    $Developer::Dashboard::ActionRunner::PROCFS_ROOT       = $root;
+    $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $root;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageStore;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::Web::App;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $config =
+      Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $auth =
+      Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+    eval { $auth->add_user( username => 'ajax-helper', password => 'ajax-helper-password' ) };
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => 'ajax-helper', remote_addr => '127.0.0.1' );
+    my $cookie   = 'dashboard_session=' . $session->{session_id};
+    my $app      = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        sessions => $sessions,
+    );
+    my $body = '';
+    my $status = 0;
+    my $error = eval {
+        my $r = $app->handle(
+            path        => "/ajax/$apath",
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1', cookie => $cookie },
+        );
+        $status = ( ref $r eq 'ARRAY' && $r->[0] ) ? $r->[0] : 0;
+        if ( ref $r eq 'ARRAY' && ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE' ) {
+            $r->[2]{stream}->( sub { $body .= $_[0] if defined $_[0]; } );
+        }
+        elsif ( ref $r eq 'ARRAY' && ref $r->[2] eq 'ARRAY' ) {
+            $body .= $_ for grep { defined } @{ $r->[2] };
+        }
+        1;
+    } ? '' : ( $@ || 'unknown error' );
+    chomp $error;
+    my ($worker) = $apath =~ /^(.*)\.pl\z/;
+    my $census = File::Spec->catfile( $home, 'census', "$worker.txt" );
+    my $wpid;
+    if ( open my $cf, '<', $census ) {
+        while ( my $line = <$cf> ) { $wpid = $1 if $line =~ /^[A-Z] (\d+)$/; }
+        close $cf;
+    }
+    my $standing = 0;
+    if ($wpid) {
+        if ( open my $sf, '<', "/proc/$wpid/stat" ) {
+            my $stat = do { local $/; <$sf> };
+            close $sf;
+            if ( defined $stat ) {
+                my $rp = rindex( $stat, ')' );
+                my @f = $rp >= 0 ? split( ' ', substr( $stat, $rp + 2 ) ) : ();
+                $standing = 1 if @f && $f[0] ne 'Z';
+            }
+        }
+    }
+    # The seam staging: a standing worker of this
+    # driver's own, the descriptor limit lowered to two
+    # above the open count so the fallback's capture
+    # throws, and the record call made on the worker.
+    my $record_died  = 'no';
+    my $record_error = '';
+    {
+        require Developer::Dashboard::GoRoutine;
+        my $sw = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'sleep 600;' ], { process_group => 1 } );
+        if ($sw) {
+            Time::HiRes::sleep(0.5);
+            my @fds = glob("/proc/$$/fd/*");
+            my $limit = scalar(@fds) + 2;
+            syscall( 160, 7, pack( 'Q< Q<', $limit, $limit ) );
+            require Developer::Dashboard::PageRuntime;
+            my $pr = bless { paths => $paths }, 'Developer::Dashboard::PageRuntime';
+            my $ok = eval {
+                $pr->_record_saved_ajax_spawn(
+                    pid           => $sw,
+                    process_group => $sw,
+                    singleton     => '',
+                );
+                1;
+            };
+            if ( !$ok ) {
+                $record_died  = 'yes';
+                $record_error = $@ || 'unknown error';
+                chomp $record_error;
+            }
+            kill 'KILL', $sw;
+            Developer::Dashboard::GoRoutine::wait_process($sw);
+        }
+    }
+    if ( open my $of, '>', $out ) {
+        print {$of} "status=$status\n";
+        print {$of} "error=" . ( $error =~ /\S/ ? 'yes' : 'no' ) . "\n";
+        print {$of} "error_text=$error\n";
+        print {$of} "worker=" . ( $wpid || 'none' ) . "\n";
+        print {$of} "worker_standing=" . ( $standing ? 'yes' : 'no' ) . "\n";
+        print {$of} "record_died=$record_died\n";
+        print {$of} "record_error=$record_error\n";
+        print {$of} "body=$body\n";
+        close $of;
     }
     my $end = time() + 600;
     while ( time() < $end ) { select undef, undef, undef, 0.5; }
@@ -382,6 +539,37 @@ $AJAX_BODY{'escslow.pl'} = join( "\n",
     'print "escslow standing\\n";',
     'sleep 600;',
     '' );
+$AJAX_BODY{'escord.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgrp(0, 0);',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/escord.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    delete $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON};',
+    '    exec { $^X } $^X, \'-e\', \'sleep 600;\' or exit 1;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escord.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escord standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'escnl.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgrp(0, 0);',
+    '    my $nm = "esc\\nnl";',
+    '    syscall(157, 15, $nm);',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/escnl.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escnl.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escnl standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'leaflet.pl'} = join( "\n",
+    'open my $fh, \'>>\', "$ENV{HOME}/census/leaflet.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "leaflet streamed\\n";',
+    'sleep 3;',
+    'exit 0;',
+    '' );
 $AJAX_BODY{'spawn-late.pl'} = join( "\n",
     '$SIG{TERM} = sub { my $c = fork(); if (defined $c && $c == 0) { $SIG{TERM} = \'DEFAULT\'; open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; } };',
     'open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
@@ -467,7 +655,7 @@ sub _note_pid {
 sub _start_token {
     my ($pid) = @_;
     open my $fh, '<', "/proc/$pid/stat" or return undef;
-    my $stat = <$fh>;
+    my $stat = do { local $/; <$fh> };
     close $fh;
     return undef if !$stat;
     my $rp = rindex( $stat, ')' );
@@ -480,7 +668,7 @@ sub _alive {
     my ( $pid, $token ) = @_;
     return 0 if !$pid;
     open my $fh, '<', "/proc/$pid/stat" or return 0;
-    my $stat = <$fh>;
+    my $stat = do { local $/; <$fh> };
     close $fh;
     return 0 if !$stat;
     my $rp = rindex( $stat, ')' );
@@ -672,7 +860,7 @@ sub _children_of {
     my @kids;
     for my $dir ( glob('/proc/[0-9]*') ) {
         open my $fh, '<', "$dir/stat" or next;
-        my $stat = <$fh>;
+        my $stat = do { local $/; <$fh> };
         close $fh;
         next if !$stat;
         my $rp = rindex( $stat, ')' );
@@ -686,7 +874,7 @@ sub _children_of {
 sub _ppid_of {
     my ($pid) = @_;
     open my $fh, '<', "/proc/$pid/stat" or return undef;
-    my $stat = <$fh>;
+    my $stat = do { local $/; <$fh> };
     close $fh;
     return undef if !$stat;
     my $rp = rindex( $stat, ')' );
@@ -1950,6 +2138,280 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     eval { kill 'KILL', $fm_pid };
 }
 
+# The zone-shifted token cell, ahead of the fix for
+# CodeRabbit finding 4903789157 on PageRuntime: with the
+# primary source absent, the token comes from the ps
+# fallback, whose lstart the reader parses as UTC while
+# ps prints it in the local zone - so a spawn under a
+# shifted zone writes a token off by exactly the zone
+# offset, and at a cash-out whose rows come from the
+# primary source the record classifies recycled and the
+# tree is left standing. The cell stages the token
+# write under a zone thirteen hours east, through the
+# token cell's own driver with a zone added, and judges
+# the recorded tree terminated at a cash-out run with
+# the root and the zone in their real places.
+{
+    my $zn_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($zn_home);
+    my $zn_empty = File::Spec->catdir( $zn_home, 'wscratch', 'empty-procfs' );
+    make_path($zn_empty);
+    my $zn_log = File::Spec->catfile( $zn_home, 'wscratch', 'ajaxstaged-zn.log' );
+    my $driver = _spawn_self( $zn_home, $zn_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $zn_home,
+        DD1123_PROCFS_ROOT => $zn_empty,
+        DD1123_AJAX        => 'tree.pl',
+        DD1123_TZ          => 'Pacific/Auckland' );
+    my $pairs = _await_census( $zn_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'zone token: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $zn_paths = Developer::Dashboard::PathRegistry->new( home => $zn_home );
+    my $zn_dir = File::Spec->catdir( $zn_paths->state_root, 'ajax-spawns' );
+    my @zn_records;
+    if ( opendir my $dh, $zn_dir ) {
+        @zn_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @zn_records == 1, 'zone token: a spawn record is written for the staged worker' )
+      or diag( 'records standing: ' . scalar(@zn_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    _judge_alive( 'zone token: the staged tree survives its spawner', $pairs );
+    my $zn_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $zn_home, $zn_port, 2, 'zone' );
+    ok( $ready, 'zone token: the cash-out serve staged' );
+    if ($ready) {
+        _run_form( $zn_home, 'zone-stop', 'stop' );
+        _judge_dead( 'zone token: the recorded tree is terminated at the cash-out',
+            $pairs, 30 );
+        _stop_quietly($zn_home) if _http_status($zn_port);
+    }
+    _kill_pairs($pairs);
+}
+
+# The boot-time-shift cell, ahead of the fix for
+# CodeRabbit finding 4903789162 on PageRuntime: a
+# record's token and a stop's rows both ride on the
+# boot time - the token from the portable source, the
+# rows from the process table's own stat - so a boot
+# time that shifts between the spawn and the stop (a
+# settimeofday moves it, as the finding's kernel note
+# records) shifts every row's start by the same amount
+# and the record classifies recycled against its own
+# standing worker. The cell stages a recorded tree
+# under the real root, then drives the cash-out
+# in-process under a staged root whose stat carries a
+# boot time one hour later, its per-pid stats copied
+# from the real table, and judges the recorded tree
+# validated and terminated. The in-process drive is
+# the failed-listing cell's staging: the root is a
+# package variable with no external hook.
+{
+    my $bt_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($bt_home);
+    my $bt_log = File::Spec->catfile( $bt_home, 'wscratch', 'ajaxstaged-bt.log' );
+    my $driver = _spawn_self( $bt_home, $bt_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $bt_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $bt_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'boot-time shift: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $bt_paths = Developer::Dashboard::PathRegistry->new( home => $bt_home );
+    my $bt_dir = File::Spec->catdir( $bt_paths->state_root, 'ajax-spawns' );
+    my @bt_records;
+    if ( opendir my $dh, $bt_dir ) {
+        @bt_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @bt_records == 1, 'boot-time shift: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@bt_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $sroot = File::Spec->catdir( $bt_home, 'wscratch', 'shifted-procfs' );
+    make_path($sroot);
+    my $boot_text = '';
+    if ( open my $bf, '<', '/proc/stat' ) {
+        $boot_text = do { local $/; <$bf> };
+        close $bf;
+    }
+    $boot_text =~ s/^btime (\d+)$/ 'btime ' . ( $1 + 3600 ) /me;
+    _write( File::Spec->catfile( $sroot, 'stat' ), $boot_text );
+    for my $pair (@$pairs) {
+        my $pdir = File::Spec->catdir( $sroot, $pair->[0] );
+        make_path($pdir);
+        my $stat_text = '';
+        if ( open my $sf, '<', "/proc/$pair->[0]/stat" ) {
+            $stat_text = do { local $/; <$sf> };
+            close $sf;
+        }
+        _write( File::Spec->catfile( $pdir, 'stat' ), $stat_text );
+    }
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $bt_files = Developer::Dashboard::FileRegistry->new( paths => $bt_paths );
+    my $bt_rm = bless { files => $bt_files }, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
+        $bt_rm->_terminate_recorded_ajax_trees;
+    }
+    _judge_dead( 'boot-time shift: the recorded tree is still validated and terminated',
+        $pairs, 10 );
+    _kill_pairs($pairs);
+}
+
+# The token-lookup-throw cell, ahead of the fix for
+# CodeRabbit finding 4903789164 on PageRuntime: the
+# record's token lookup runs outside the record
+# write's protection, so a lookup that throws kills
+# the request after the spawn and before the
+# streaming, and the worker is left to no one's
+# cleanup. The throw cannot be staged inside a whole
+# request - the spawn's open3 peaks at seven free
+# descriptors and holds two, while the fallback's
+# capture throws only at three free or fewer, and the
+# temp-file machinery validates its directory and
+# falls back to a sound one - so the cell stages it
+# at the record seam in the driver process, with the
+# descriptor limit set for the lookup alone, and
+# judges that the call returns normally; a whole
+# request served in the same driver stands as the
+# guard that the driver streams and ends its worker
+# normally, so the seam's red cannot be read as the
+# driver's own failure.
+{
+    my $th_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($th_home);
+    my $th_empty = File::Spec->catdir( $th_home, 'wscratch', 'empty-procfs' );
+    make_path($th_empty);
+    my $th_out = File::Spec->catfile( $th_home, 'wscratch', 'ajaxthrow.out' );
+    my $th_log = File::Spec->catfile( $th_home, 'wscratch', 'ajaxthrow.log' );
+    my $driver = _spawn_self( $th_home, $th_log,
+        DD1123_CHILD       => 'ajaxthrow',
+        DD1123_HOME        => $th_home,
+        DD1123_PROCFS_ROOT => $th_empty,
+        DD1123_AJAX        => 'leaflet.pl',
+        DD1123_OUT         => $th_out );
+    my %th;
+    {
+        my $dl = time() + 90;
+        while ( time() < $dl ) {
+            if ( -f $th_out && open my $of, '<', $th_out ) {
+                while ( my $line = <$of> ) {
+                    chomp $line;
+                    $th{$1} = $2 if $line =~ /^(status|error|worker|worker_standing|record_died|body)=(.*)$/;
+                }
+                close $of;
+                last if defined $th{record_died};
+            }
+            Time::HiRes::sleep(0.25);
+        }
+    }
+    ok( defined $th{worker}, 'token lookup throw: the staged driver ran' )
+      or diag( 'driver log: ' . $th_log );
+    ok( ( $th{status} || 0 ) == 200 && ( $th{error} || 'yes' ) eq 'no'
+          && ( $th{body} || '' ) =~ /leaflet streamed/
+          && ( $th{worker_standing} || 'yes' ) eq 'no',
+        'token lookup throw: the guard request streams and its worker terminates normally in this driver' )
+      or diag( 'status: ' . ( $th{status} || 'none' ) . ', error: ' . ( $th{error} || 'none' )
+          . ', worker standing: ' . ( $th{worker_standing} || 'none' ) );
+    ok( ( $th{record_died} || 'yes' ) eq 'no',
+        'token lookup throw: a token lookup that throws does not escape the record call' )
+      or diag( 'the record call threw under descriptor exhaustion staged for the lookup' );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+}
+
+# The legacy-ordering cell, ahead of the fix for
+# CodeRabbit finding 4903789167 on RuntimeManager: a
+# CLI stop's own sweeps can signal a recorded worker
+# before any recorded census has run - the control
+# side holds no companion, so its first census is the
+# cash-out at the very end of its stop, and the web
+# process's own census waits behind its companion
+# teardown - and a worker killed in that window takes
+# the only links to its out-of-group child with it:
+# the child reparents, matches no group and carries
+# no marker, and every later census walks past it.
+# The cell stages a singleton worker with an
+# out-of-group child that re-execs itself
+# marker-less, holds a live producer family open
+# beside it, stops through the real CLI form, and
+# judges the child terminated. The recorded limit of
+# this staging, measured on this platform: the sweep
+# does not in fact select the titled worker here -
+# once the worker takes its title, its spawn-time
+# environment markers no longer read back from its
+# process entry, and the finder's title scan passes
+# over a worker whose markers do not read - so the
+# worker falls only to a cash-out, whose census
+# still finds the child through it. The race the
+# finding names is therefore judged by this cell as
+# a guard on its outcome - the recorded tree's
+# out-of-group child terminated by the control-form
+# stop - and by the finding's own staged evidence
+# for the ordering itself.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'escord' );
+    ok( $ready, 'legacy ordering: the serve staged' );
+    if ($ready) {
+        _await_companion( $home, $wsport );
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'escord.pl',
+            'singleton=cs-escord', 'escord', 2 );
+        ok( @$pairs >= 2, 'legacy ordering: the singleton worker and its out-of-group child are staged' );
+        my ( $wdpid, $fam ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent',
+            'ordfam', 'uo1', 'escord' );
+        ok( @$fam >= 2, 'legacy ordering: the producer family is staged' );
+        my ($child_pair) = grep { $_->[2] eq 'escord:B' } @$pairs;
+        _run_form( $home, 'escord-stop', 'stop' );
+        _judge_dead( 'legacy ordering: the out-of-group child is terminated by the stop',
+            $child_pair ? [$child_pair] : [], 30 );
+        _judge_dead( 'legacy ordering: the recorded worker is terminated by the stop',
+            $pairs, 10 );
+        _judge_dead( 'legacy ordering: the producer family is terminated by the stop',
+            $fam, 10 );
+        _kill_pairs($pairs);
+        _kill_pairs($fam);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
+# The newline-census cell, ahead of the fix for
+# CodeRabbit finding 4903789174 on RuntimeManager: the
+# process table's read takes the first line of a
+# process's stat, and a process name carrying a
+# newline ends that line before the name's closing
+# parenthesis, so the row is dropped whole - a child
+# in its own group, reachable only through the census,
+# is invisible to every walk the cash-out makes. The
+# cell stages a recorded tree whose out-of-group
+# child renames itself with a newline, stops through
+# the real CLI form, and judges the child terminated.
+# The file's own stat readers read the whole stat for
+# the same reason; with a first-line read the cell
+# could not judge its own child.
+{
+    my $nl_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($nl_home);
+    my $nl_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $nl_home, $nl_port, 2, 'escnl' );
+    ok( $ready, 'newline census: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $nl_home, $nl_port, 'escnl.pl', q{}, 'escnl', 2 );
+        ok( @$pairs >= 2, 'newline census: the tree and its renamed child are staged' );
+        my ($child_pair) = grep { $_->[2] eq 'escnl:B' } @$pairs;
+        _run_form( $nl_home, 'escnl-stop', 'stop' );
+        _judge_dead( 'newline census: the child with a newline in its name is terminated by the stop',
+            $child_pair ? [$child_pair] : [], 30 );
+        _judge_dead( 'newline census: the recorded worker is terminated by the stop',
+            $pairs, 10 );
+        _kill_pairs($pairs);
+        _stop_quietly($nl_home) if _http_status($nl_port);
+    }
+}
+
 done_testing();
 
 __END__
@@ -1964,7 +2426,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Five further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; and a process whose name carries a newline must stand inside the census and be terminated with its tree.
 
 =head1 WHEN TO USE
 
