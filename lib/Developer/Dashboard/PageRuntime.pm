@@ -1107,7 +1107,14 @@ sub _saved_ajax_start_ticks {
 # that cannot be written leaves the stop paths with their
 # title and marker finders, exactly the coverage the product
 # had before the record existed - and never fails the Ajax
-# call the worker was spawned for. Each write also sweeps
+# call the worker was spawned for. The start-token lookups
+# run inside the same protection: a lookup can itself throw
+# (the portable source's ps fallback captures a subprocess,
+# which fails hard under descriptor exhaustion), and a throw
+# escaping from here would kill the request after the spawn
+# and before the streaming, leaving the worker to no one's
+# cleanup (issue 343, CodeRabbit finding 4903789164). Each
+# write also sweeps
 # the directory for records whose worker is fully gone (no
 # process under its pid and nothing standing in its group),
 # so the store holds only spawns a stop could still reach.
@@ -1119,10 +1126,10 @@ sub _record_saved_ajax_spawn {
     my $pid = $args{pid};
     return 1 if !defined $pid || $pid !~ /^\d+$/;
     my $paths = $self->{paths} or return 1;
-    my $token = _saved_ajax_start_token($pid);
-    return 1 if !defined $token || $token !~ /^\d+$/;
-    my $ticks = _saved_ajax_start_ticks($pid);
     eval {
+        my $token = _saved_ajax_start_token($pid);
+        return 1 if !defined $token || $token !~ /^\d+$/;
+        my $ticks = _saved_ajax_start_ticks($pid);
         require Developer::Dashboard::FileRegistry;
         my $files = $self->{files}
           || Developer::Dashboard::FileRegistry->new( paths => $paths );
