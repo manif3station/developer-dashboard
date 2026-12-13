@@ -1,127 +1,79 @@
-# Issue 350 - Editor Workspace: built page against the Proposal 1 mock
+# Issue 350 - Editor Workspace: the comparison at the corrected head
 
-Tester: Maya. Date: 13 Dec 2026.
+Tester: Maya. Refreshed 13 Dec 2026. This comparison supersedes the
+first one filed on this branch; the built half is a new capture.
 
 The pair:
 
-- Built: Peter's capture of the new blank Editor Workspace page on the staged
-  instance (seat dd-i350b, master 1a610aaf6), 1920 x 959, filed on this branch
-  at docs/images/issue350-built-editor-workspace.png.
-- Mock: the chosen Proposal 1 mock, branch design/issue303-editor-workspace at
-  7326657d, file design/issue303/proposal-1-editor-workspace.html; rendered
-  capture filed on this branch at docs/images/issue350-mock-editor-workspace.pdf.
+- Built: Peter's capture of the new blank Editor Workspace page at the
+  corrected head 3eadb1e9 (fix/issue350-editor-workspace), shot through
+  the browser skill and filed on this branch at
+  docs/images/issue350-built-editor-workspace.png (1920 x 1177).
+- Mock: the chosen Proposal 1 mock, branch design/issue303-editor-workspace
+  at 7326657d, file design/issue303/proposal-1-editor-workspace.html;
+  rendered capture filed on this branch at
+  docs/images/issue350-mock-editor-workspace.pdf.
 
-Judged region by region, left rail first. Wording in quotes is read from the
-two pages themselves.
+Verification behind this comparison: the corrected head is PROVEN on
+the gate the ticket states - the 349 conformance harness (t/1124)
+stands at 26 differences against 56 at master, of which 25 are the
+pre-existing remainder recorded on issue 349 and one is the Play
+restoration below; t/1107 and t/08 pass whole; t/03's Play tests pass.
 
-## What matches
+## What now matches, region by region
 
-- Three-column structure with a dark blue left rail, centre blocks and a right
-  guidance panel.
-- Rail entries stand in emit order in both: TITLE, ICON, HEAD, BOOKMARK, NOTE,
-  STASH, HTML, CODE1.
-- TITLE is the highlighted active entry in both; the HEAD tag is red in both.
-- The welcome heading is identical, and its paragraph differs by one wording
-  only ("so you can add them in order" in the mock, "so they can be added in
-  order" in the built page).
-- The Tab sequence is identical in both: TITLE, BOOKMARK, NOTE, STASH, HTML,
-  CODE1, CODE2.
-- Both right panels carry a green starting-point box and the HEAD alert box.
+Left rail: the full heading "Page sections - in page order"; the
+emit-order intro paragraph; the eight entries in emit order carrying
+the state-word tags (present, missing, present and empty for STASH,
+HEAD's tag in red) and the mock's state-line descriptions, word for
+word; TITLE active; no Add HEAD button - a missing HEAD's own entry
+is the link that adds it.
 
-## Left rail
+Topbar: "Developer Dashboard - New page" with Preview and Save page
+buttons. The furniture row that stood under the old bar (the
+share/bookmark line, the address and date line, the H mark) is gone
+from the editor page.
 
-1. Heading shortened. Mock: "Page sections - in page order". Built:
-   "PAGE SECTIONS" - the "- in page order" part is missing.
-2. The mock's intro paragraph is missing from the built rail: "Sections are
-   emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then
-   CODE1 upward. The ones a new user needs are marked."
-3. Tag vocabulary differs. Mock tags: Present, Optional, Hidden today,
-   Needed. Built tags: present, missing, present and empty. In particular
-   HEAD is "Hidden today" in the mock and "missing" in the built page, and
-   HTML is "Needed" in the mock and "missing" in the built page.
-4. Every entry's small description differs. The mock's are state lines; the
-   built page's are purpose lines:
-   - TITLE - mock: "Already on this page: Developer Dashboard". Built: "The
-     page title, shown in the browser tab and at the top of the page."
-   - ICON - mock: "Not on this page yet". Built: "A small image that stands
-     for the page in lists and menus."
-   - HEAD - mock: "Browser and search settings - add it here, Tab never
-     creates it". Built: "Browser and search settings for the page. Tab never
-     seeds it, so it is added from this rail."
-   - BOOKMARK - mock: "Not on this page yet". Built: "A saved link the page
-     offers to its readers."
-   - NOTE - mock: "Not on this page yet". Built: "A short note that travels
-     with the page."
-   - STASH - mock: "Already on this page, empty". Built: "Data the page keeps
-     for its own features."
-   - HTML - mock: "Not on this page yet - the visible page content". Built:
-     "The visible content that visitors read on the page."
-   - CODE1 - mock: "First code block, then CODE2, CODE3, CODE4 upward".
-     Built: "The first of the code blocks the page runs, in running order."
-5. The built rail carries an "Add HEAD" button under the HEAD entry. The mock
-   has no such button; its HEAD entry is the link itself.
+Centre: the welcome card in the mock's words; no hint line under it;
+the blocks in emit order - TITLE (head carrying "Present - first
+line labels the block"; body the mock's single-line light input),
+HEAD missing (dashed block, "Missing - never seeded by Tab, add it
+from the list", the mock's placeholder text), STASH, HTML missing
+("Missing - needed for a first page", the mock's text), CODE1 missing
+("Missing - optional, then CODE2 upward", the mock's text). Every
+block head carries its state span.
 
-## Topbar
+Right panel: "Getting started"; the starting-point box in the mock's
+words; the HEAD alert before "How Tab works", in the mock's words;
+the Tab sequence as an ordered list; the closing paragraph; the
+Self-contained section. The extra labelling paragraph is gone.
 
-6. Mock: "Developer Dashboard - New page", with Preview and Save page buttons
-   at the right. Built: "Developer Dashboard - Page editor", and no Preview
-   or Save page buttons in the bar.
-7. The built page carries a furniture row under the topbar that the mock does
-   not have: the copy/share/bookmark line, the user, address and date line,
-   Play, and the H mark.
+Note strip: built, carrying the mock's heading and its three
+paragraphs (what it changes, what it keeps, cost or risk) word for
+word.
 
-## Centre
+## The remaining differences
 
-8. The built page adds a hint line under the welcome panel that the mock does
-   not carry: "Each bookmark section is edited as its own block. Press Tab
-   inside a block to start the next section."
-9. Block heads: every mock block head carries a right-hand state span -
-   "Present - first line labels the block", "Missing - never seeded by Tab,
-   add it from the list", "Present - empty", "Missing - needed for a first
-   page", "Missing - optional, then CODE2 upward". The built TITLE head
-   carries no state span.
-10. TITLE block body: in the mock it is a single-line light input holding
-    "Developer Dashboard". In the built page it is a tall dark editor area
-    (near-black, about 500px tall in the capture) whose first line reads
-    "TITLE: Developer Dashboard".
-11. Missing blocks: the mock shows HEAD, HTML and CODE1 in the centre as
-    dashed-border placeholder blocks in emit order - HEAD after TITLE, then
-    STASH, HTML, CODE1 - each with its placeholder text. In the built capture
-    the centre below TITLE shows only the STASH block head at the bottom
-    edge; the missing-section placeholders do not appear within the captured
-    page height, displaced by the tall TITLE editor. Judged on the filed
-    capture; the page continues below the frame.
+1. Play stands in the topbar between Preview and Save page, and the
+   bar also carries the user name and the logout link. The mock
+   draws two buttons and neither. Play and the logout link are
+   function, restored inside the new topbar by Ryan's ruling on this
+   verification (13 Dec 2026); the difference is that ruling made
+   visible, recorded here rather than counted as a defect.
+2. The note strip stands directly under the topbar; the mock draws
+   it at the foot of the page, below the three-column layout. Its
+   content is the mock's, complete.
+3. The STASH block's body remains the product's dark block editor
+   (first line "STASH:"), where the mock draws a light two-row
+   textarea. The TITLE block, whose tall dark editor was the
+   first comparison's centre finding, now matches the mock's light
+   input; the present STASH block keeps the product's editor
+   treatment.
+4. The rail tags read in the lower-case state words (present,
+   missing, present and empty) where the mock's chips are
+   capitalised. The words themselves are the vocabulary ruled on
+   issue 303 and corrected in the issue 349 specification; only the
+   case differs from the mock's literal text.
 
-## Right panel
-
-12. Heading: mock "Getting started"; built "How block editing works".
-13. Starting-point box text differs. Mock: "Your starting point: 2 blocks
-    present (TITLE and STASH), the rest are not created yet." Built: "Your
-    starting point: this page carries 2 of the 8 sections; the rail on the
-    left shows the state of each one."
-14. The built panel adds a paragraph the mock does not carry: "Every block is
-    labelled from the first line: the first line carries the section
-    directive, and the lines below it are the content."
-15. Order differs: the mock puts the HEAD alert before "How Tab works"; the
-    built panel puts it after.
-16. "How Tab works" is an ordered list in the mock and inline prose in the
-    built panel; the sequence itself is the same.
-17. Alert text differs. Mock: "HEAD is hidden today. The Tab key never creates
-    a HEAD block and nothing in the editor mentions it. In this proposal HEAD
-    is named in the section list, so a new user can discover and add it."
-    Built: "HEAD is hidden today. The Tab key never creates a HEAD block, and
-    without the rail nothing would mention it. Here HEAD is named in the
-    section list, so it can be discovered and added."
-18. Absent from the built panel: the mock's closing paragraph after the Tab
-    list ("That replaces the single hint line that is the only guidance on
-    the page today...") and its "Self-contained" section.
-
-## Bottom
-
-19. The mock's bottom note section ("Note - Proposal 1: Editor Workspace -
-    what it changes, what it keeps, cost or risk") is a proposal annotation,
-    not a product element; no built counterpart is expected. Carried here so
-    the comparison is complete, with that reason.
-
-Report filed by Maya, 13 Dec 2026. The merge on this item waits on the
+Refreshed by Maya, 13 Dec 2026. The merge on this item waits on the
 product owner's word on this comparison.
