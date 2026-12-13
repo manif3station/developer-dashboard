@@ -14,6 +14,9 @@
 # in the mock's exact words, and the guidance fact the alert
 # rewrite must keep true.
 
+use strict;
+use warnings;
+
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
