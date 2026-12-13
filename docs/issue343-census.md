@@ -104,3 +104,37 @@ Timing and scope singles (22):
   the second batch on.
 - Every staged process was cleaned up by exact pid or group and verified
   gone; no serve processes remain.
+
+## Annotation, 13 Dec 2026 (Faye, on Ryan's adjudication)
+
+The history above stands as filed. This annotation rides beside one line
+of it: the edge-case entry "GAP (singleton dispatch, found by the census):
+after a singleton worker was killed out of band, a fresh drive of the same
+singleton name produced nothing, while a new name engaged at once."
+
+The re-engagement observation in that line is unreproduced. Four orderings
+were staged against master after the pins were delivered: (1) the worker
+killed before the first serve's stop, a second serve driving the name -
+the ruled pin shape; (2) the worker killed after the second serve had
+booted; (3) a second serve driving the name in its own generation, its
+own worker killed out of band, the same serve driving the name again;
+(4) the same-serve shape, the worker spawned, killed and re-driven under
+one serve, staged twice. Every ordering respawns or replaces; none
+stalls. A further staged fact from the same work: a new serve's first
+drive of a singleton name terminates the previous generation's standing
+set and spawns its own, rather than joining the standing worker.
+
+The original staging did not record the two conditions a reconstruction
+needs: which serve generation the stalled drive ran under, and the wait
+it was given. Those conditions were never written down, so the
+observation cannot be reconstructed exactly, and it is annotated as
+unreproduced on that basis, not as withdrawn staging.
+
+The closing shape: the cross-generation cell stands in
+t/1123-serve-stop-spawned-trees.t as a green guard over the ruled shape
+(branch test/issue343-stop-restart-spawned-trees at 34a2a9fec).
+
+No census verdict or tally moves. The count stands at 102 cases, GAP 78,
+HOLDS 24. The stop-survival finding for singleton trees stands untouched
+- it staged repeatedly, in the census batches and again in every ordering
+above. Only the re-engagement observation in the named line is annotated.
