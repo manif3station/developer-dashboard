@@ -30,11 +30,12 @@ use utf8;
 # rail can form, because the guidance's Tab sequence carries no ICON
 # and names HEAD outside its order.
 #
-# One stated limit: requirement 6 (the rail and panel fold on narrow
-# screens) is pinned at the level a server-side test can hold - the
-# page's inline style carries a max-width media rule that folds the
-# very containers the rail and the guidance stand in. What a real
-# narrow viewport renders is beyond this pin.
+# One stated limit: the narrow-screen rule is pinned at the level a
+# server-side test can hold - the page's inline style carries a
+# max-width media rule, and since issue 365 the design's stacking
+# stands there: the workspace takes a single column and no region
+# is folded away. What a real narrow viewport renders is beyond
+# this pin.
 
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -428,13 +429,11 @@ like( $html, qr/id="instruction-blocks"/, 'the editor block stack stands inside 
 {
     my ($media) = $style =~ /(\@media[^{]*\{(?:[^{]|\{[^{]*\})*\})/s;
     ok( defined $media && $media =~ /max-width/, 'narrow screens: a max-width media rule stands in the inline style' );
-    my $rail_token = defined $rail ? _container_token( $body, $rail_markup_from ) : undef;
-    ok( defined $rail_token && defined $media && index( $media, $rail_token ) >= 0,
-        'narrow screens: the media rule folds the rail container' );
+    ok( defined $media && $media =~ /grid-template-columns\s*:\s*minmax\(0,\s*1fr\)/,
+        'narrow screens: the media rule takes the workspace to a single column' );
     my $tab = _chain( $text, [qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2)] );
-    my $panel_token = defined $tab ? _container_token( $body, $map->[ $tab->[0][1] ] ) : undef;
-    ok( defined $panel_token && defined $media && index( $media, $panel_token ) >= 0 && $media =~ /display\s*:\s*none/,
-        'narrow screens: the media rule folds the guidance container away' );
+    ok( defined $media && $media !~ /display\s*:\s*none/,
+        'narrow screens: the media rule folds nothing away - the rail and the guidance panel stack in the column' );
 }
 
 # ----------------------------------------------------------------
