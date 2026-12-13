@@ -1,0 +1,200 @@
+# Issue 350 pins: the two corrections accepted from the code
+# review of PR 364 (CodeRabbit findings 4904592810 and
+# 4904592818, adjudicated by Ryan, 13 Dec 2026).
+#
+# The first: the editor stylesheet lowers the block editor's
+# minimum height to 48px in the shared rule Felix's change
+# touched, but a later standalone rule for the same selector
+# sets 220px, and under equal specificity the later rule wins -
+# so an empty block editor (the empty STASH block is the
+# standing case) still renders at the tall height instead of
+# the content height the Proposal 1 design shows. The pin reads
+# the served sheet as the browser's cascade does: the effective
+# minimum height is the last one the sheet declares for the
+# selector.
+#
+# The second: the TITLE block's body stands in a single-line
+# input, which is right for ordinary titles, but the builder
+# assigns the whole body to that input's value, and an input's
+# value cannot hold a newline - a page whose TITLE body runs
+# over two lines is folded at load and saved back folded. The
+# pin holds the load path to the adjudicated shape: a body
+# containing a newline is told apart from an ordinary one-line
+# body inside the block builder's TITLE branch and given a
+# field that can hold it, while the single-line input stays
+# for ordinary titles.
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $store,
+    sessions => $sessions,
+);
+
+sub _drain {
+    my ($body) = @_;
+    return $body if ref($body) ne 'HASH' || ref( $body->{stream} ) ne 'CODE';
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    return $out;
+}
+
+sub _get {
+    my ($path) = @_;
+    my $r = $app->handle(
+        path        => $path,
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1' },
+    );
+    return ( $r->[0], _drain( $r->[2] ) );
+}
+
+# The stylesheet's rules as [selector, body] pairs, in source
+# order - the order the cascade reads them in.
+sub _rules {
+    my ($style) = @_;
+    my @rules;
+    while ( $style =~ /([^{}]+)\{([^{}]*)\}/gs ) {
+        push @rules, [ $1, $2 ];
+    }
+    return \@rules;
+}
+
+my ( $fresh_status, $fresh ) = _get('/');
+is( $fresh_status, 200, 'the blank editor serves at the root route' );
+my ($style) = $fresh =~ /<style[^>]*>(.*?)<\/style>/s;
+my $rules = _rules( defined $style ? $style : '' );
+
+# Pin one: the block editor's effective minimum height. Every
+# min-height the sheet declares for the block editor selector,
+# in source order; the last one is the one the browser applies.
+my @min_heights;
+for my $rule (@$rules) {
+    my ( $selector, $body ) = @$rule;
+    next unless $selector =~ /\.instruction-block-editor\b/;
+    next unless $body =~ /\bmin-height\s*:\s*([0-9]+)px/;
+    push @min_heights, $1;
+}
+ok( scalar @min_heights >= 1,
+    'the sheet declares a minimum height for the block editor' );
+is( $min_heights[-1], '48',
+    'the effective minimum height of the block editor is the lowered 48px, not the later 220px rule' );
+
+# Pin two: a two-line TITLE body and the load path. The fixture
+# page's title itself runs over two lines, so the source the
+# store saves for it carries a TITLE body over two lines.
+my $doc = Developer::Dashboard::PageDocument->new(
+    id          => 'twolinetitle',
+    title       => "First line of the title\nSecond line of the title",
+    description => 'A page whose TITLE body runs over two lines',
+    layout      => { body => '<p>body</p>' },
+    state       => { project => 'demo' },
+    meta        => {},
+);
+$store->save_page($doc);
+my ( $page_status, $page ) = _get('/app/twolinetitle/edit');
+is( $page_status, 200, 'the two-line TITLE page opens in the editor' );
+ok( index( $page, "TITLE: First line of the title\nSecond line of the title" ) >= 0,
+    'the editor page carries the two-line TITLE body intact in its source' );
+
+# The block builder's TITLE branch: the text from its condition
+# to the early return that ends it.
+my $branch = '';
+if ( $fresh =~ /(if\s*\(\s*directive\s*===\s*'TITLE'\s*\).*?return wrapper;)/s ) {
+    $branch = $1;
+}
+ok( $branch ne '', 'the block builder carries a TITLE branch' );
+like( $branch, qr/\\n/,
+    'the TITLE branch tells a body containing a newline apart from an ordinary one-line body' );
+ok( $branch =~ /createElement\(\s*'textarea'\s*\)/ || $branch =~ /instruction-block-editor/,
+    'the TITLE branch gives a multi-line body a field that can hold it' );
+like( $branch, qr/editor-title-input/,
+    'the single-line input stays in the TITLE branch for ordinary titles' );
+
+done_testing();
+
+=head1 NAME
+
+t/1125-issue350-code-review-pins.t - pins for the two corrections accepted from the PR 364 code review
+
+=head1 PURPOSE
+
+Pin the two behaviours the PR 364 code review found wanting and
+the team lead accepted: the block editor's effective minimum
+height under the stylesheet cascade, and the editor load path's
+treatment of a TITLE body that runs over two lines.
+
+=head1 WHY IT EXISTS
+
+Issue 350's restyle lowered the block editor's minimum height in
+one rule while a later rule for the same selector quietly kept
+the old height, and it put the TITLE body in a single-line input
+that folds any second line at load. Both defects survived the
+region-by-region verification because each reads correctly in
+isolation; these pins hold the composed behaviour - the cascade
+as applied, and the round trip of a real two-line title.
+
+=head1 WHEN TO USE
+
+Run this file when the editor stylesheet's block-editor rules
+change, when the block builder's TITLE branch changes, or when
+either accepted correction is revisited. It is part of the
+standing suite beside t/1106 and t/1107.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root, with the built
+library on the include path:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1125-issue350-code-review-pins.t
+
+The file boots the web application against a fixture home,
+serves the blank editor and a saved page whose TITLE body runs
+over two lines, and asserts against the served page itself.
+
+=head1 WHAT USES IT
+
+The prove suite runs this file with the rest of t/. The issue
+350 verification and the PR 364 review chain cite its results.
+
+=head1 EXAMPLES
+
+A stylesheet that lowers the later standalone block-editor rule
+to 48px passes the first pin; one that leaves any later rule
+above 48px fails it. A block builder whose TITLE branch tests
+the body for a newline and builds a multi-line field on that
+path passes the second pin; one that assigns every TITLE body
+to the single-line input fails it.
+
+=cut
