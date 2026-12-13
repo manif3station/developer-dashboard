@@ -2197,6 +2197,7 @@ sub _edit_html {
       display: grid;
       grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
+      min-height: 640px;
     }
     .editor-workspace form {
       background: #f7f9fb;
@@ -2207,6 +2208,7 @@ sub _edit_html {
       background: #1f2f42;
       color: #d7e1ec;
       padding: 16px 12px;
+      box-sizing: border-box;
     }
     .editor-rail h2 {
       font-size: 12px;
@@ -2215,23 +2217,21 @@ sub _edit_html {
       letter-spacing: 1px;
       color: #8fa6bd;
     }
-    .editor-rail ul {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 3px;
-    }
     .editor-rail-entry {
+      display: block;
+      margin-bottom: 3px;
       padding: 8px 10px;
       border-radius: 4px;
+      color: #d7e1ec;
+      text-decoration: none;
     }
     .editor-rail-entry.active {
       background: #2273c2;
       color: #fff;
     }
     .editor-rail-name {
-      font: 14px Consolas, Menlo, "Courier New", monospace;
+      font-size: 14px;
+      font-family: Consolas, monospace;
     }
     .editor-rail-state {
       float: right;
@@ -2264,11 +2264,6 @@ sub _edit_html {
       line-height: 1.5;
       color: #a9bccd;
       margin: 0 8px 12px;
-    }
-    .editor-rail-link {
-      display: block;
-      color: #d7e1ec;
-      text-decoration: none;
     }
     .editor-intro {
       background: #fff;
@@ -2313,12 +2308,14 @@ sub _edit_html {
       border: 1px solid #bcd8bc;
       padding: 10px 12px;
       margin-bottom: 12px;
+      line-height: 1.5;
     }
     .editor-guide-alert {
       background: #fdf0ef;
       border: 1px solid #e0b4b0;
       padding: 10px 12px;
       margin-bottom: 12px;
+      line-height: 1.5;
     }
     .editor-guide ol {
       padding-left: 18px;
@@ -2328,8 +2325,6 @@ sub _edit_html {
       margin: 0;
     }
     @media (max-width: 900px) {
-      .editor-rail { display: none; }
-      .editor-guide { display: none; }
       .editor-workspace { grid-template-columns: minmax(0, 1fr); }
     }
   </style>
@@ -3051,19 +3046,18 @@ sub _editor_rail_html {
           . '</span><span class="editor-rail-purpose">'
           . _editor_rail_state_line( $name, $state, $bodies->{$name} )
           . '</span>';
+        my $attrs = '';
         if ( $name eq 'HEAD' && $state eq 'missing' ) {
-            $inner =
-                '<a href="#" class="editor-rail-link" onclick="ddAddSection(\'HEAD\'); return false;">'
-              . $inner . '</a>';
+            $attrs = ' href="#" onclick="ddAddSection(\'HEAD\'); return false;"';
         }
         push @entries,
-          '<li class="' . $entry_class . '">' . $inner . '</li>';
+          '<a class="' . $entry_class . '"' . $attrs . '>' . $inner . '</a>';
     }
     return
         '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2>'
-      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p><ul>'
+      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p>'
       . join( '', @entries )
-      . '</ul></nav>';
+      . '</nav>';
 }
 
 # _editor_user_html($page)
