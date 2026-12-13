@@ -322,6 +322,8 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
+=item * C<D2WS.runCommand(command, options)> - the one-shot form of a command subscription, for a command the page wants once, whole. It subscribes to the command under a stream name - C<options.identity> when given, a generated unique name otherwise, so the call has a run of its own unless the name is shared on purpose - collects the output lines, and returns a promise that settles when the stream's closing line arrives: it resolves with the complete output as one string, the closing line itself excluded and a final line without a newline included like any other. It rejects with an error whose C<kind> names the outcome - C<refused> when the subscription is refused, C<connection> when the socket closes while the call is pending (a stale socket alone never rejects), C<timeout> when C<options.timeoutMs> elapses (no timeout is set when it is absent), C<cancelled> when C<options.signal>, an C<AbortSignal>, aborts (an already-aborted signal rejects before anything is subscribed), and C<error> when the stream closes with the output-could-not-be-read line - and every rejection carries the output collected before the outcome on the error's C<output> property. On every outcome the call removes its own handler and leaves the identity, and the subscription entry it created is deleted once nothing remains registered on it; a handler of the page's own on a shared identity is left registered and untouched. The cleanup detaches the subscription only, as an unsubscribe does: it does not stop the run, which continues for any remaining listener and, with none, ends under the Idle Rule below.
+
 =item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing.
 
 =back
@@ -342,6 +344,13 @@ A page watching a collector's log is the whole pattern:
   D2WS.subscribe('ws:collector:demo.clock', function (line) {
       document.getElementById('log').textContent += line + '\n';
   });
+
+A page running one command to completion is the other:
+
+  D2WS.connect();
+  D2WS.runCommand('d2.ws.echo', { timeoutMs: 5000 }).then(
+      function (output) { show(output); },
+      function (err) { show(err.kind + ': ' + err.output); });
 
 =head1 Frames and Routing
 

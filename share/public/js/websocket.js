@@ -16,6 +16,37 @@
 //   D2WS.resubscribe('ws:collector:build');
 //   D2WS.onstate(function (state) { ... });
 //   D2WS.send('ws:cmd@d2.ws.echo', 'ping');
+//   D2WS.runCommand('d2.ws.echo').then(function (output) { ... });
+//
+// D2WS.runCommand(command, options) is the one-shot form of a
+// command subscription: it subscribes to the command under a
+// name (options.identity, or a generated unique name), collects
+// the output lines as they arrive, and settles a promise when
+// the documented closing line ends the stream - resolving with
+// the complete output as one string, the closing line itself
+// excluded, a final line without a newline included like any
+// other. It rejects with an Error whose kind a caller can
+// switch on - refused (the subscription was refused),
+// connection (the socket closed while the call was pending; a
+// stale socket alone never rejects), timeout (options.timeoutMs
+// elapsed; absent, the helper sets no timeout of its own),
+// cancelled (options.signal, an AbortSignal, aborted; an
+// already-aborted signal rejects before anything is
+// subscribed) or error (the stream closed with the
+// output-could-not-be-read closing line) - and every rejection
+// carries the output collected before the outcome on its
+// output property, an empty string when nothing arrived. On
+// every outcome the call cleans up after itself: its handler
+// is removed, the call leaves the identity (by the unsubscribe
+// verb where the server still holds the subscription; the
+// server's own ending of a completed or refused subscription
+// needs no verb and answers one with a refusal), and the
+// subscription entry it created is deleted once nothing
+// remains registered on it, while a handler of the page's own
+// on a shared identity is left registered and untouched. The
+// cleanup detaches the subscription only: it does not stop
+// the run, which continues for any remaining listener and,
+// with none, ends under the server's idle rule.
 //
 // A state handler registered with onstate after the connection
 // already has a state is told the current state immediately, so
@@ -198,6 +229,26 @@
     if (socket && socket.readyState === 1) socket.send(text);
   }
 
+  // The one-shot helper's rejection shape: an Error a caller
+  // can switch on, carrying the outcome's kind and the output
+  // collected before the outcome.
+  function outcomeError(kind, message, output) {
+    var err = new Error(message);
+    err.kind = kind;
+    err.output = output;
+    return err;
+  }
+
+  var oneshotSeq = 0;
+
+  // A generated stream name for a one-shot call that supplies
+  // none: unique within the page, and free of the characters
+  // the identity grammar reserves.
+  function generatedOneshotName() {
+    oneshotSeq += 1;
+    return 'oneshot-' + oneshotSeq + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
@@ -268,6 +319,114 @@
         return true;
       }
       return false;
+    },
+    runCommand: function (command, options) {
+      options = options || {};
+      return new Promise(function (resolve, reject) {
+        if (typeof command !== 'string' || command === '') {
+          reject(outcomeError('error', 'D2WS.runCommand: a command string is required', ''));
+          return;
+        }
+        var signal = options.signal || null;
+        if (signal && signal.aborted) {
+          reject(outcomeError('cancelled', 'D2WS.runCommand: the call was cancelled before it subscribed', ''));
+          return;
+        }
+        var name = options.identity != null ? String(options.identity) : generatedOneshotName();
+        var identity = canonicalIdentity('ws:cmd:' + name + ':' + command);
+        var lines = [];
+        var settled = false;
+        var timer = null;
+
+        function collected() { return lines.join('\n'); }
+        function fail(kind, message, serverEnded) {
+          settle(reject, outcomeError(kind, message, collected()), serverEnded);
+        }
+        function onAbort() {
+          fail('cancelled', 'D2WS.runCommand: the call was cancelled');
+        }
+        // The cleanup detaches the call's subscription. Where
+        // the server still holds it (timeout, cancellation,
+        // connection loss) the unsubscribe verb is what leaves;
+        // where the server already ended it - the closing line
+        // detaches every subscriber as the producer is
+        // forgotten, and a refusal never stood - the verb would
+        // draw a not-held refusal under this identity, whose
+        // delivery marks the identity not-live here and would
+        // silently drop the frames of the identity's next
+        // subscription, so the leaving is done locally instead.
+        function cleanup(serverEnded) {
+          if (timer !== null) {
+            if (typeof global.clearTimeout === 'function') global.clearTimeout(timer);
+            timer = null;
+          }
+          if (signal && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          var entry = subscriptions[identity];
+          if (entry) {
+            var idx = entry.handlers.indexOf(handler);
+            if (idx >= 0) entry.handlers.splice(idx, 1);
+          }
+          if (serverEnded) {
+            if (entry) entry.live = false;
+          } else {
+            D2WS.unsubscribe(identity);
+          }
+          var after = subscriptions[identity];
+          if (after && !after.live && after.handlers.length === 0) {
+            delete subscriptions[identity];
+          }
+        }
+        function settle(fn, value, serverEnded) {
+          if (settled) return;
+          settled = true;
+          cleanup(serverEnded);
+          fn(value);
+        }
+        function handler(frame) {
+          if (settled || !frame || typeof frame.raw !== 'string') return;
+          var line = frame.raw;
+          if (/^(Subscription|Send) refused:/.test(line)) {
+            fail('refused', 'D2WS.runCommand: ' + line, true);
+            return;
+          }
+          if (/^Command '.*' finished - stream ended$/.test(line)) {
+            settle(resolve, collected(), true);
+            return;
+          }
+          if (/^Command '.*' finished - output could not be read, stream ended$/.test(line)) {
+            fail('error', 'D2WS.runCommand: ' + line, true);
+            return;
+          }
+          lines.push(line);
+        }
+        // A state replayed at registration describes the past,
+        // not this call: only a close that fires while the call
+        // is pending is its connection failure. A stale state
+        // never settles the call.
+        var registering = true;
+        function onState(state) {
+          if (settled || registering) return;
+          if (state === 'close') {
+            fail('connection', 'D2WS.runCommand: the connection closed while the command was pending');
+          }
+        }
+        D2WS.onstate(onState);
+        registering = false;
+        if (signal && typeof signal.addEventListener === 'function') {
+          signal.addEventListener('abort', onAbort);
+        }
+        if (options.timeoutMs != null && typeof global.setTimeout === 'function') {
+          var timeoutMs = Number(options.timeoutMs);
+          if (isFinite(timeoutMs) && timeoutMs >= 0) {
+            timer = global.setTimeout(function () {
+              fail('timeout', 'D2WS.runCommand: no closing line within ' + timeoutMs + ' ms');
+            }, timeoutMs);
+          }
+        }
+        D2WS.subscribe(identity, handler);
+      });
     },
     onstate: function (fn) {
       if (!fn) return;
