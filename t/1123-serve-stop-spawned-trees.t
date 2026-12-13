@@ -111,6 +111,66 @@ if ( _env('DD1123_CHILD') eq 'sleeper' ) {
     exit 0;
 }
 
+if ( _env('DD1123_CHILD') eq 'ajaxstaged' ) {
+    # The token-source staging driver: builds the web
+    # app on its fixture home in this process with every
+    # procfs root the token path may consult pointed at
+    # an empty directory, then serves one saved-Ajax
+    # request in-process. The request's worker is
+    # spawned from this process and its spawn record is
+    # written from this process, under the staged root;
+    # the driver then stands until the parent kills it,
+    # leaving the recorded tree standing for the
+    # cash-out half of the cell.
+    my $home  = _env('DD1123_HOME');
+    my $root  = _env('DD1123_PROCFS_ROOT');
+    my $apath = _env('DD1123_AJAX');
+    $ENV{HOME} = $home;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::ActionRunner;
+    require Developer::Dashboard::ProcessSupervision;
+    $Developer::Dashboard::CollectorRunner::PROCFS_ROOT   = $root;
+    $Developer::Dashboard::RuntimeManager::PROCFS_ROOT     = $root;
+    $Developer::Dashboard::ActionRunner::PROCFS_ROOT       = $root;
+    $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $root;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageStore;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::Web::App;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $config =
+      Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $auth =
+      Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+    eval { $auth->add_user( username => 'ajax-helper', password => 'ajax-helper-password' ) };
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => 'ajax-helper', remote_addr => '127.0.0.1' );
+    my $cookie   = 'dashboard_session=' . $session->{session_id};
+    my $app      = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        sessions => $sessions,
+    );
+    my $r = $app->handle(
+        path        => "/ajax/$apath",
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1', cookie => $cookie },
+    );
+    if ( ref $r eq 'ARRAY' && ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE' ) {
+        $r->[2]{stream}->( sub { } );
+    }
+    my $end = time() + 600;
+    while ( time() < $end ) { select undef, undef, undef, 0.5; }
+    exit 0;
+}
+
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -1315,6 +1375,95 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     }
 }
 
+# The token-source cell, from Q's finding on the record
+# arm: the record's start token was read from the Linux
+# process table only, so where that source is absent the
+# arm wrote no record and was silently inactive. The
+# adjudicated fix routes the token through the
+# collector's portable creation-epoch source - the
+# source that reads the process table through its
+# configurable root and falls back to the start time ps
+# reports where the table does not exist - honouring
+# that root, and the record keeps its starttime field
+# carrying the epoch. The cell stages the primary
+# source absent by pointing every procfs root at an
+# empty directory for the process that serves the Ajax
+# request, on its own fixture home so the record
+# directory holds only this drive's records. As the
+# branch stands, the token path reads the literal
+# process table and is deaf to the staging: a record is
+# written, but its starttime is the raw start-time
+# ticks, which the token judgement below exposes. On
+# the fix the same staging must produce a record whose
+# starttime is the worker's creation epoch from the
+# fallback, and that record must still validate at a
+# cash-out run with the root standing at its real
+# place.
+{
+    my $tk_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($tk_home);
+    my $tk_port = Local::WebSocketProbe::free_port();
+    my $empty   = File::Spec->catdir( $tk_home, 'wscratch', 'empty-procfs' );
+    make_path($empty);
+    my $log = File::Spec->catfile( $tk_home, 'wscratch', 'ajaxstaged.log' );
+    my $driver = _spawn_self( $tk_home, $log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $tk_home,
+        DD1123_PROCFS_ROOT => $empty,
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $tk_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'token source: the staged Ajax tree stands' );
+    require Developer::Dashboard::PathRegistry;
+    my $tk_paths = Developer::Dashboard::PathRegistry->new( home => $tk_home );
+    my $dir = File::Spec->catdir( $tk_paths->state_root, 'ajax-spawns' );
+    my @records;
+    if ( opendir my $dh, $dir ) {
+        @records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @records == 1,
+        'token source: a spawn record is written for the staged worker with the primary source absent' )
+      or diag( 'records standing: ' . scalar(@records) );
+    my %rec;
+    if ( @records == 1 ) {
+        my $file = File::Spec->catfile( $dir, $records[0] );
+        if ( open my $fh, '<', $file ) {
+            while ( my $line = <$fh> ) {
+                chomp $line;
+                $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|root|singleton)=(.*)\z/;
+            }
+            close $fh;
+        }
+    }
+    my $epoch;
+    if ( $rec{pid} ) {
+        require Developer::Dashboard::CollectorRunner;
+        my $oracle = bless {}, 'Developer::Dashboard::CollectorRunner';
+        local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $empty;
+        $epoch = $oracle->_process_creation_epoch_posix( $rec{pid} );
+    }
+    ok( defined $rec{starttime}
+          && $rec{starttime} =~ /\A\d+(?:\.\d+)?\z/
+          && defined $epoch
+          && abs( $rec{starttime} - $epoch ) <= 2,
+        'token source: the record starttime is the standing worker creation epoch from the portable source' )
+      or diag( 'record starttime: '
+          . ( defined $rec{starttime} ? $rec{starttime} : 'none' )
+          . '; portable creation epoch: '
+          . ( defined $epoch ? $epoch : 'none' ) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    _judge_alive( 'token source: the staged tree survives its spawner', $pairs );
+    my ( $ready, $master, $cli ) = _start_serve( $tk_home, $tk_port, 2, 'token' );
+    if ($ready) {
+        _run_form( $tk_home, 'token-stop', 'stop' );
+        _judge_dead( 'token source: the recorded tree is terminated at the cash-out',
+            $pairs, 30 );
+        _stop_quietly($tk_home) if _http_status($tk_port);
+    }
+    _kill_pairs($pairs);
+}
+
 done_testing();
 
 __END__
@@ -1329,7 +1478,7 @@ This file pins the behaviour of issue 343: on every stop and restart form (d2 st
 
 =head1 WHY IT EXISTS
 
-The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it.
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it.
 
 =head1 WHEN TO USE
 
