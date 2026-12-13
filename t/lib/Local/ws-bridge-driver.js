@@ -199,7 +199,360 @@ function recorder(bucket) {
 
 const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' };
 
+// --- Issue 362: the one-shot command helper (runCommand). ------
+// Gated on argv[6] === 'runcmd': the phases below never run in
+// this mode, and this mode never runs in theirs (t/1059 passes
+// no sixth argument). Each scenario loads a fresh copy of the
+// library, drives D2WS.runCommand against the real server the
+// Perl wrapper started, and reports one OBS line per scenario.
+// The wrapper (t/1124) asserts on the fields.
+
+function rcSegments(text) {
+  if (typeof text !== 'string') return null;
+  const parts = text.split('\n');
+  if (parts.length && parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
+
+function rcStartEpoch(parts) {
+  if (!parts || !parts.length) return null;
+  const m = /^start (\d+)$/.exec(parts[0]);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function rcSettle(promise) {
+  const rec = { settles: 0, resolved: null, rejected: null };
+  const done = Promise.resolve(promise).then(
+    (v) => { rec.settles += 1; rec.resolved = v; },
+    (e) => {
+      rec.settles += 1;
+      rec.rejected = {
+        kind: e && e.kind != null ? String(e.kind) : null,
+        message: e && e.message ? String(e.message) : String(e),
+      };
+    }
+  );
+  return { rec, done };
+}
+
+async function rcAwait(rec, done, boundMs) {
+  await Promise.race([done, sleep(boundMs)]);
+  return rec.settles > 0;
+}
+
+async function rcWaitFor(fn, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() >= deadline) return null;
+    await sleep(150);
+  }
+}
+
+// After a helper call settles on an identity, subscribe to the
+// same identity in the ordinary streaming way and report the
+// first start-line epoch the fresh subscription observes: a
+// fresh producer carries a new epoch; a record the helper left
+// standing replays the old one.
+async function rcFollowUp(lib, identity, waitMs) {
+  const frames = [];
+  lib.subscribe(identity, recorder(frames));
+  const firstStart = await rcWaitFor(() => {
+    for (const f of frames) {
+      const m = /^start (\d+)$/.exec(f.raw);
+      if (m) return parseInt(m[1], 10);
+    }
+    return null;
+  }, waitMs);
+  const sawTerminal = frames.some((f) => f.raw.indexOf('finished -') >= 0);
+  lib.unsubscribe(identity);
+  return { firstStart, sawTerminal, frameCount: frames.length };
+}
+
+async function runcmdMain() {
+  const surfaceLib = loadLibrary(CountingWS, HTTP_PAGE);
+  const surface = {
+    check: 'runcmd_surface',
+    present: !!(surfaceLib && typeof surfaceLib.runCommand === 'function'),
+    calls: {},
+  };
+  for (const name of ['connect', 'subscribe', 'unsubscribe', 'resubscribe', 'send', 'onstate', 'unsubscribeAll', 'close']) {
+    surface.calls[name] = surfaceLib ? typeof surfaceLib[name] : 'missing';
+  }
+  obs(surface);
+  if (!surface.present) {
+    obs({ check: 'runcmd_absent' });
+    return;
+  }
+
+  const freshLib = () => {
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url });
+    return lib;
+  };
+
+  // Success on a generated identity.
+  {
+    const lib = freshLib();
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines'));
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_success',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+      resolvedHasTerminal: typeof rec.resolved === 'string' && rec.resolved.indexOf('finished -') >= 0,
+      elapsedMs: Date.now() - t0,
+    });
+    lib.close();
+  }
+
+  // A final partial line is part of the complete output.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.partial'));
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_partial_line',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
+
+  // A supplied identity is used verbatim after canonicalisation:
+  // the long form names the same subscription as the short form.
+  {
+    const lib = freshLib();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.lines', { identity: 'ws:cmd:runfix.lines:runfix.lines' })
+    );
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_supplied_identity',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Two invocations in flight keep their outputs apart.
+  {
+    const lib = freshLib();
+    const a = rcSettle(lib.runCommand('runfix.lines'));
+    const b = rcSettle(lib.runCommand('runfix.lines2'));
+    const sa = await rcAwait(a.rec, a.done, 12000);
+    const sb = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_concurrent',
+      aSettled: sa,
+      bSettled: sb,
+      aSegments: rcSegments(a.rec.resolved),
+      bSegments: rcSegments(b.rec.resolved),
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+    });
+    lib.close();
+  }
+
+  // Refusal: an unknown command is refused by the server, and
+  // the rejection does not wedge the library.
+  {
+    const lib = freshLib();
+    const bad = rcSettle(lib.runCommand('runfix.absent', { identity: 'ws:cmd@runfix.absent' }));
+    const settledBad = await rcAwait(bad.rec, bad.done, 12000);
+    const good = rcSettle(lib.runCommand('runfix.lines'));
+    const settledGood = await rcAwait(good.rec, good.done, 12000);
+    obs({
+      check: 'runcmd_refusal',
+      settled: settledBad,
+      settles: bad.rec.settles,
+      rejected: bad.rec.rejected,
+      followUpSettled: settledGood,
+      followUpSegments: rcSegments(good.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Cleanup after success: once the helper resolves on a
+  // supplied identity, an ordinary subscription to that identity
+  // starts a fresh run (a new start epoch), not a replay of the
+  // run the helper consumed.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.lines';
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines', { identity }));
+    const settled = await rcAwait(rec, done, 12000);
+    const firstEpoch = rcStartEpoch(rcSegments(rec.resolved));
+    const follow = await rcFollowUp(lib, identity, 8000);
+    obs({
+      check: 'runcmd_cleanup_success',
+      settled,
+      firstEpoch,
+      followEpoch: follow.firstStart,
+      followSawTerminal: follow.sawTerminal,
+    });
+    lib.close();
+  }
+
+  // Timeout: a short caller timeout rejects a long-running
+  // command, and the helper still unsubscribes - judged by the
+  // fresh start epoch a later ordinary subscription observes
+  // once the abandoned run has ended.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.sleeper6';
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.sleeper6', { identity, timeoutMs: 800 })
+    );
+    const settled = await rcAwait(rec, done, 6000);
+    const rejectedMs = Date.now() - t0;
+    const remaining = 8500 - (Date.now() - t0);
+    if (remaining > 0) await sleep(remaining);
+    const follow = await rcFollowUp(lib, identity, 8000);
+    obs({
+      check: 'runcmd_timeout',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      rejectedMs,
+      windowStartEpoch: Math.floor(t0 / 1000),
+      followEpoch: follow.firstStart,
+      followSawTerminal: follow.sawTerminal,
+    });
+    lib.close();
+  }
+
+  // Cancellation: aborting the signal mid-run rejects as
+  // cancelled and cleans up the same way.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.sleeper7';
+    const t0 = Date.now();
+    const controller = new AbortController();
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.sleeper7', { identity, signal: controller.signal })
+    );
+    await sleep(600);
+    controller.abort();
+    const settled = await rcAwait(rec, done, 6000);
+    const remaining = 8500 - (Date.now() - t0);
+    if (remaining > 0) await sleep(remaining);
+    const follow = await rcFollowUp(lib, identity, 8000);
+    obs({
+      check: 'runcmd_cancel',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      windowStartEpoch: Math.floor(t0 / 1000),
+      followEpoch: follow.firstStart,
+      followSawTerminal: follow.sawTerminal,
+    });
+    lib.close();
+  }
+
+  // An already-aborted signal rejects before anything is
+  // subscribed: an ordinary subscription afterwards observes a
+  // run that starts only then.
+  {
+    const lib = freshLib();
+    const identity = 'ws:cmd@runfix.sleeper8';
+    const controller = new AbortController();
+    controller.abort();
+    const callEpoch = Math.floor(Date.now() / 1000);
+    const { rec, done } = rcSettle(
+      lib.runCommand('runfix.sleeper8', { identity, signal: controller.signal })
+    );
+    const settled = await rcAwait(rec, done, 6000);
+    await sleep(2500);
+    const follow = await rcFollowUp(lib, identity, 8000);
+    obs({
+      check: 'runcmd_pre_aborted',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      callEpoch,
+      followEpoch: follow.firstStart,
+    });
+    lib.close();
+  }
+
+  // Connection failure: no server listening at the endpoint.
+  if (deadPort) {
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url: 'ws://127.0.0.1:' + deadPort });
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines'));
+    const settled = await rcAwait(rec, done, 15000);
+    obs({
+      check: 'runcmd_connection',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+    });
+    lib.close();
+  }
+
+  // No timeout of the helper's own when timeoutMs is absent: a
+  // command that runs for three seconds still resolves.
+  {
+    const lib = freshLib();
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(lib.runCommand('runfix.slow'));
+    const settled = await rcAwait(rec, done, 12000);
+    obs({
+      check: 'runcmd_no_default_timeout',
+      settled,
+      settles: rec.settles,
+      rejected: rec.rejected,
+      segments: rcSegments(rec.resolved),
+      elapsedMs: Date.now() - t0,
+    });
+    lib.close();
+  }
+
+  // Guard (ticket R1 and AC4): an ordinary long-running
+  // subscription runs undisturbed alongside a one-shot call,
+  // and the ordinary unsubscribe still stops its delivery.
+  {
+    const lib = freshLib();
+    const guardFrames = [];
+    lib.subscribe('ws:cmd@runfix.guard', recorder(guardFrames));
+    const { rec, done } = rcSettle(lib.runCommand('runfix.lines'));
+    const settled = await rcAwait(rec, done, 12000);
+    await sleep(2600);
+    lib.unsubscribe('ws:cmd@runfix.guard');
+    await sleep(400);
+    const ticksAtUnsub = guardFrames.filter((f) => /^tick \d+$/.test(f.raw)).length;
+    await sleep(2300);
+    const ticksLater = guardFrames.filter((f) => /^tick \d+$/.test(f.raw)).length;
+    obs({
+      check: 'runcmd_guard_streaming',
+      oneShotSettled: settled,
+      oneShotSegments: rcSegments(rec.resolved),
+      guardSawStart: guardFrames.some((f) => /^start \d+$/.test(f.raw)),
+      guardSawRefusal: guardFrames.some((f) => /refused/i.test(f.raw)),
+      ticksAtUnsub,
+      ticksGrewAfterUnsub: ticksLater - ticksAtUnsub,
+    });
+    lib.close();
+  }
+}
+
 (async () => {
+  if (process.argv[6] === 'runcmd') {
+    await runcmdMain();
+    obs({ check: 'done' });
+    process.exit(0);
+  }
+
   // --- Phase 1: J2 to J4, the original scenario. ---------------
   const frames = { A: [], B: [], S: [] };
   const states = [];

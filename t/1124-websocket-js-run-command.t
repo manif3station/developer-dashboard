@@ -1,0 +1,323 @@
+use strict;
+use warnings;
+use File::Path qw(make_path);
+use File::Spec;
+use FindBin qw($Bin);
+use JSON::PP ();
+use Test::More;
+use Config ();
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+# Issue 362: the one-shot command helper on the browser bridge.
+# The pins drive the real share/public/js/websocket.js in Node
+# (the ws-bridge-driver's runcmd mode) against a real fixture
+# serve, and judge D2WS.runCommand(command, options) exactly as
+# the settled contract reads: it subscribes to the command
+# identity, collects payload frames to the documented terminal
+# frame, and resolves with the complete output as one string,
+# the terminal frame excluded; it rejects with an Error whose
+# kind reads refused, connection, timeout or cancelled;
+# options.signal cancels, and an already-aborted signal rejects
+# before anything is subscribed; a supplied options.identity is
+# used verbatim after canonicalisation; timeoutMs absent means
+# no timeout of the helper's own. Cleanup is judged from
+# outside: after the helper settles on a supplied identity, an
+# ordinary subscription to that identity must observe a fresh
+# run (a new start epoch), never a replay of the consumed run.
+# At master the helper does not exist, so every cell is red on
+# its absence.
+
+my $NODE   = _find_node();
+my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
+my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
+
+sub _find_node {
+    for my $dir ( File::Spec->path ) {
+        my $candidate = File::Spec->catfile( $dir, 'node' );
+        return $candidate if -x $candidate;
+    }
+    return undef;
+}
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $port     = Local::WebSocketProbe::free_port();
+my $deadport = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+
+sub _write_cmd {
+    my ( $name, $body ) = @_;
+    my $skill_dir = $paths->skill_root('runfix');
+    my $cli_dir   = File::Spec->catdir( $skill_dir, 'cli' );
+    make_path($cli_dir);
+    my $script = File::Spec->catfile( $cli_dir, $name );
+    open my $fh, '>', $script or die "cannot write fixture command $name: $!";
+    print {$fh} "#!$^X\nuse strict; use warnings;\n\$| = 1;\n$body\n";
+    close $fh;
+    chmod 0755, $script;
+    return;
+}
+
+my $SLEEPER = <<'PERL';
+print 'start ' . time() . "\n";
+for my $n ( 1 .. 6 ) {
+    select( undef, undef, undef, 1.0 );
+    print "tick $n\n";
+}
+PERL
+
+_write_cmd( 'lines', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 0.3 );
+print "alpha one\n";
+select( undef, undef, undef, 0.3 );
+print "alpha two\n";
+PERL
+
+_write_cmd( 'lines2', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 0.3 );
+print "beta one\n";
+select( undef, undef, undef, 0.3 );
+print "beta two\n";
+PERL
+
+_write_cmd( 'partial', <<'PERL' );
+print 'start ' . time() . "\n";
+print "whole line\n";
+select( undef, undef, undef, 0.3 );
+print 'tail-without-newline';
+PERL
+
+_write_cmd( 'slow', <<'PERL' );
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
+_write_cmd( 'sleeper6', $SLEEPER );
+_write_cmd( 'sleeper7', $SLEEPER );
+_write_cmd( 'sleeper8', $SLEEPER );
+_write_cmd( 'guard',    $SLEEPER );
+
+my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+my $server = $LOADED
+  ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 60 )
+  : undef;
+my $started = $server && eval { $server->start; 1 };
+
+sub _run_driver {
+    my $url = "ws://127.0.0.1:$port";
+    my $cmd = join ' ',
+      map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
+      ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd' );
+    my $out = `$cmd 2>/dev/null`;
+    my %obs;
+    return \%obs if !defined $out;
+    for my $line ( split /\n/, $out ) {
+        next if $line !~ /^OBS (\{.*\})$/;
+        my $decoded = eval { JSON::PP->new->decode($1) };
+        next if !$decoded || ref $decoded ne 'HASH';
+        $obs{ $decoded->{check} } = $decoded if $decoded->{check};
+    }
+    return \%obs;
+}
+
+sub _segments_match {
+    my ( $segments, $first, @rest ) = @_;
+    return 0 if !$segments || ref $segments ne 'ARRAY';
+    return 0 if @$segments != @rest + 1;
+    return 0 if $segments->[0] !~ /^\Q$first\E \d+$/;
+    for my $i ( 0 .. $#rest ) {
+        return 0 if $segments->[ $i + 1 ] ne $rest[$i];
+    }
+    return 1;
+}
+
+SKIP: {
+    skip 'this perl is built without interpreter threads', 1
+      if !$Config::Config{useithreads};
+    ok( $started, 'server: the WebSocket server starts' );
+}
+
+SKIP: {
+    skip 'node is not available', 13 if !$NODE || !$started;
+
+    my $obs = _run_driver();
+
+    subtest 'surface: runCommand exists and the streaming calls stand' => sub {
+        my $surface = $obs->{runcmd_surface} || {};
+        ok( $surface->{present}, 'D2WS.runCommand is a function' );
+        for my $call (qw(connect subscribe unsubscribe resubscribe send onstate unsubscribeAll close)) {
+            is( ( $surface->{calls} || {} )->{$call}, 'function',
+                "D2WS.$call is still a function" );
+        }
+    };
+
+    subtest 'success: a finite command resolves with its complete output' => sub {
+        my $cell = $obs->{runcmd_success} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start', 'alpha one', 'alpha two' ),
+            'the resolution is the collected lines in order' );
+        ok( !$cell->{resolvedHasTerminal}, 'the terminal frame is excluded' );
+    };
+
+    subtest 'a final partial line is part of the complete output' => sub {
+        my $cell = $obs->{runcmd_partial_line} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start', 'whole line', 'tail-without-newline' ),
+            'the unterminated tail is delivered as the last line' );
+    };
+
+    subtest 'a supplied identity is used verbatim after canonicalisation' => sub {
+        my $cell = $obs->{runcmd_supplied_identity} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        ok( _segments_match( $cell->{segments}, 'start', 'alpha one', 'alpha two' ),
+            'the long-form identity runs the command' );
+    };
+
+    subtest 'two invocations in flight keep their outputs apart' => sub {
+        my $cell = $obs->{runcmd_concurrent} || {};
+        ok( $cell->{aSettled} && $cell->{bSettled}, 'both promises settle' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the first invocation resolves with its own output' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'beta one', 'beta two' ),
+            'the second invocation resolves with its own output' );
+    };
+
+    subtest 'refusal: an unknown command rejects as refused and nothing wedges' => sub {
+        my $cell = $obs->{runcmd_refusal} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'refused', 'the rejection kind is refused' );
+        ok( $cell->{followUpSettled}, 'a later invocation still settles' );
+        ok( _segments_match( $cell->{followUpSegments}, 'start', 'alpha one', 'alpha two' ),
+            'a later invocation resolves with its output' );
+    };
+
+    subtest 'cleanup after success: the identity is free for a fresh run' => sub {
+        my $cell = $obs->{runcmd_cleanup_success} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        ok( defined $cell->{firstEpoch}, 'the consumed run carried a start epoch' );
+        ok( defined $cell->{followEpoch} && defined $cell->{firstEpoch}
+              && $cell->{followEpoch} > $cell->{firstEpoch},
+            'an ordinary subscription afterwards starts a fresh run' );
+        ok( $cell->{followSawTerminal}, 'the fresh run delivers its terminal frame' );
+    };
+
+    subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
+        my $cell = $obs->{runcmd_timeout} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'timeout', 'the rejection kind is timeout' );
+        ok( defined $cell->{rejectedMs} && $cell->{rejectedMs} < 4000,
+            'the rejection arrives on the caller timeout, not the command end' );
+        ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
+              && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
+            'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
+    };
+
+    subtest 'cancellation: aborting the signal rejects as cancelled and cleans up' => sub {
+        my $cell = $obs->{runcmd_cancel} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
+        ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
+              && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
+            'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
+    };
+
+    subtest 'an already-aborted signal rejects before anything is subscribed' => sub {
+        my $cell = $obs->{runcmd_pre_aborted} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
+        ok( defined $cell->{followEpoch} && defined $cell->{callEpoch}
+              && $cell->{followEpoch} >= $cell->{callEpoch} + 2,
+            'the run an ordinary subscription observes starts only then' );
+    };
+
+    subtest 'connection failure: no server listening rejects as connection' => sub {
+        my $cell = $obs->{runcmd_connection} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1, 'it settles exactly once' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
+    };
+
+    subtest 'no timeout of the helper own when timeoutMs is absent' => sub {
+        my $cell = $obs->{runcmd_no_default_timeout} || {};
+        ok( $cell->{settled}, 'the promise settles' );
+        ok( !$cell->{rejected}, 'it does not reject' );
+        ok( _segments_match( $cell->{segments}, 'start', 'slow end' ),
+            'a three-second command resolves with its output' );
+        ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 2800,
+            'the helper waited for the command to finish' );
+    };
+
+    subtest 'guard: an ordinary subscription runs undisturbed alongside' => sub {
+        my $cell = $obs->{runcmd_guard_streaming} || {};
+        ok( $cell->{oneShotSettled}, 'the one-shot call settles' );
+        ok( _segments_match( $cell->{oneShotSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the one-shot call resolves with its output' );
+        ok( $cell->{guardSawStart}, 'the ordinary subscription received its run' );
+        ok( !$cell->{guardSawRefusal}, 'the ordinary subscription saw no refusal' );
+        ok( defined $cell->{ticksAtUnsub} && $cell->{ticksAtUnsub} >= 2,
+            'the ordinary subscription kept receiving ticks' );
+        is( $cell->{ticksGrewAfterUnsub}, 0,
+            'the ordinary unsubscribe still stops its delivery' );
+    };
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1124-websocket-js-run-command.t - pins for the one-shot command helper on the browser WebSocket bridge
+
+=head1 PURPOSE
+
+Pin D2WS.runCommand, the promise-based one-shot command helper
+on share/public/js/websocket.js, against the settled contract:
+complete output to the documented terminal frame, distinct
+refusal, connection, timeout and cancellation outcomes, and
+cleanup of the temporary subscription and its handlers after
+every outcome.
+
+=head1 WHY IT EXISTS
+
+Issue 362: callers of the browser bridge had to assemble the
+command subscription lifecycle by hand - subscribing,
+accumulating frames, watching for the terminal frame and
+unsubscribing - and every caller assembled it differently.
+The helper settles that lifecycle in one documented call;
+these pins hold it to the contract, and hold the existing
+streaming API unchanged beside it.
+
+=head1 WHEN TO USE
+
+Run it when the bridge library or the command lifecycle
+changes, and in the proof set for issue 362.
+
+=head1 HOW TO USE
+
+Run it with prove like any other test file. It stands up a
+real fixture serve in-process and drives the served bridge
+library in Node through the ws-bridge-driver's runcmd mode.
+
+=head1 WHAT USES IT
+
+Nothing calls this file; it is a test. The proof jobs and
+local prove runs execute it.
+
+=head1 EXAMPLES
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1124-websocket-js-run-command.t
+
+=cut
