@@ -744,6 +744,14 @@ sub stop_web {
     $self->_send_signal( 'TERM', @listener_terms )
       if @listener_terms;
     $self->_pkill_perl( '^d2 web:', \%term_sent );
+    # Issue 343, CodeRabbit finding 4903789167: the recorded
+    # census is taken here, before the sweeps below can
+    # signal a recorded worker, so each record's tree is
+    # retained in its record while the worker still stands
+    # to anchor the walk. The census signals nothing; the
+    # cash-out at the end of this stop is kept, for spawns
+    # that land after the census.
+    $self->_census_recorded_ajax_trees;
     my @ajax_workers = $self->_managed_ajax_processes;
     my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
     $self->_send_signal( 'TERM', @ajax_worker_pids );
@@ -1272,6 +1280,43 @@ sub _signal_ajax_record {
         next if $group_member{$pid} || $signalled{$pid}++;
         next if $pid == $$ || $pid <= 1;
         kill $sig, $pid;
+    }
+    return 1;
+}
+
+# _census_recorded_ajax_trees()
+# The stop path's first recorded census (issue 343,
+# CodeRabbit finding 4903789167): taken before any of the
+# stop's own sweeps can signal a recorded worker, it walks
+# every spawn record's tree while the worker still stands
+# to anchor the walk, and writes the discovered roots and
+# descendants back into the record as retained pairs. The
+# census signals nothing itself. Without it, a worker the
+# title sweep kills before any census has run takes the
+# only links to its out-of-group children with it - the
+# children reparent, match no group and carry no marker,
+# and the cash-out at the end of the stop walks past them;
+# with the pairs retained in the record, the cash-out
+# reaches the children on their own pids and tokens
+# however the worker died. A listing that fails leaves
+# the records exactly as they stand, the cash-out's own
+# discipline; a recycled record is left for the cash-out's
+# own classification.
+# Input: none.
+# Output: true value.
+sub _census_recorded_ajax_trees {
+    my ($self) = @_;
+    return 1 if is_windows();
+    my @records = $self->_read_ajax_spawn_records;
+    return 1 if !@records;
+    my $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
+    for my $rec (@records) {
+        next if $self->_ajax_record_state( $rows, $rec ) eq 'recycled';
+        $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+        $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
+        next if !%{ $rec->{roots} } && !@{ $rec->{targets} };
+        $self->_write_ajax_spawn_record($rec);
     }
     return 1;
 }
