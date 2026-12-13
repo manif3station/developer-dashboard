@@ -108,4 +108,44 @@ handler that serves through this class.
 L<Developer::Dashboard::RuntimeManager> - registers the
 companion teardown as the close hook.
 
+=head1 PURPOSE
+
+This module is the Starman server the dashboard serves through. Beyond the stock server it carries one process-wide close hook, held in a class variable, and runs that hook from inside the server's close, before the workers are closed and the process exits.
+
+=head1 WHY IT EXISTS
+
+It exists because the stock server's close path offers no dashboard-owned step: Net::Server ends the process from within its own signal handler, so anything a caller placed after the serve never runs on a signal-driven ending. The websocket companion's teardown has to run at exactly that point or the processes the companion spawned are orphaned by the serve's exit, so the dashboard needs a server class whose close it can hook - this class is that hook point, and nothing more.
+
+=head1 WHEN TO USE
+
+Use this file when changing what runs as the dashboard's serve closes, when registering or clearing the close hook, or when a serve ending starts stranding processes the web process spawned. Behaviour of the serve while it runs - workers, sockets, request handling - stays with the stock classes and is not changed here.
+
+=head1 HOW TO USE
+
+Do not construct this class directly in product code: name it through C<Developer::Dashboard::Web::StarmanHandler>, which builds it with the stock handler's option preparation. Register the process's teardown once, before the serve starts, with the class method C<set_close_hook>, as C<Developer::Dashboard::RuntimeManager> does when it starts the websocket companion in the web process. The hook then runs inside C<pre_server_close_hook> on every close of the serve, guarded so a hook that fails warns instead of breaking the close. Clear the registration with C<set_close_hook(undef)> in a process that outlives its serve.
+
+=head1 WHAT USES IT
+
+It is used by C<Developer::Dashboard::Web::StarmanHandler>, which constructs it for every non-Windows serve, and by C<Developer::Dashboard::RuntimeManager>, which registers the websocket companion's teardown as its close hook. The stop and restart behaviour that registration produces is judged by the issue 343 pins in C<t/1123-serve-stop-spawned-trees.t>.
+
+=head1 EXAMPLES
+
+Example 1:
+
+  perl -Ilib -MDeveloper::Dashboard::Web::StarmanServer -e 1
+
+Compile and load the module from a source checkout before running anything larger.
+
+Example 2:
+
+  prove -lv t/1123-serve-stop-spawned-trees.t
+
+Run the pins that judge the companion teardown the close hook exists to run at every serve ending.
+
+Example 3:
+
+  prove -lv t/09-runtime-manager.t
+
+Run the runtime manager suite that covers the stop and restart paths which register and rely on the hook.
+
 =cut
