@@ -1675,11 +1675,19 @@ sub _check_note_strip {
 sub _grid_items {
     my ($node) = @_;
     my @items;
+    my $run_open = 0;
     for my $child ( @{ $node->{children} } ) {
         if ( $child->{tag} eq '#text' ) {
-            push @items, $child if ( $child->{text} // '' ) =~ /\S/;
+            # Contiguous text - interrupted only by what
+            # generates nothing, such as a comment - is one
+            # run and forms a single anonymous item.
+            if ( ( $child->{text} // '' ) =~ /\S/ ) {
+                push @items, $child if !$run_open;
+                $run_open = 1;
+            }
             next;
         }
+        $run_open = 0;
         my $display = _computed($child)->{display} // '';
         if ( $display eq 'contents' ) {
             push @items, _grid_items($child);
