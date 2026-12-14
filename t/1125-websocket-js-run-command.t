@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 61 if !$NODE || !$started;
+    skip 'node is not available', 63 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1066,6 +1066,39 @@ SKIP: {
         ok(!$cell->{retryRejected}, 'the retry is not refused');
         ok( _segments_match( $cell->{retrySegments}, 'start', 'slow end' ),
             'the retry completes on its run' );
+    };
+
+    subtest 'withdrawn accepted replacement: resubscribe restarts the displaced entry cleanly' => sub {
+        my $cell = $obs->{runcmd_accepted_replacement_withdrawn} || {};
+        ok( $cell->{bStood}, 'the replacement stood before the withdrawal' );
+        is_deeply( $cell->{resubVerbs},
+            [ 'unsubscribe ws:cmd:rz2:runfix.slow7?wait1 a',
+              'ws:cmd:rz2:runfix.slow7?wait1 a' ],
+            'resubscribe sends the leave and the bare identity' );
+        ok( $cell->{aRestood}, 'the displaced entry restarts on the server' );
+        ok( !$cell->{refusalSeen},
+            'no refusal reaches the restarted entry' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the restarted entry receives its run output' );
+    };
+
+    subtest 'group leave ownership: the last cancellation detaches the standing run' => sub {
+        my $cell = $obs->{runcmd_group_leave_ownership} || {};
+        ok( $cell->{aStood} && $cell->{bStood}, 'both calls stood' );
+        ok( $cell->{bSettled} && $cell->{bRejected}
+                && $cell->{bRejected}{kind} eq 'cancelled',
+            'the second call rejects cancelled' );
+        is_deeply( $cell->{leavesAfterB},
+            [ 'unsubscribe ws:cmd:x2:runfix.slow7?wait1' ],
+            'cancelling the second call sends no leave of its own' );
+        ok( $cell->{aSettled} && $cell->{aRejected}
+                && $cell->{aRejected}{kind} eq 'cancelled',
+            'the first call rejects cancelled' );
+        ok( ( grep { $_ eq 'unsubscribe ws:cmd:x2:runfix.slow7?wait2' }
+                @{ $cell->{leavesAfterA} || [] } ) == 1,
+            'the last cancellation sends the leave for the standing run' );
+        is( scalar( @{ $cell->{leavesAfterA} || [] } ), 2,
+            'exactly two leaves go out in all' );
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {

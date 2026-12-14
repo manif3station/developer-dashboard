@@ -2752,6 +2752,91 @@ async function runcmdMain() {
       retrySegments: rcSegments(retry.rec.resolved) });
     lib.close();
   }
+  // Withdrawing an ACCEPTED replacement: B replaced A
+  // on the server, so unsubscribing B cannot restore A.
+  // Resubscribing A must restart it cleanly - the leave
+  // it sends for the displaced entry must not disable
+  // the restarted stream.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz2:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz2:runfix.slow7?wait2 b';
+    const framesA = [];
+    lib.subscribe(A, (f) => { framesA.push(f.raw); });
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(500);
+    try { fs.unlinkSync(s1); } catch (err) {}
+    const mark = spySent.length;
+    const framesBefore = framesA.length;
+    lib.resubscribe(A);
+    await sleep(800);
+    const resubVerbs = spySent.slice(mark);
+    const aRestood = await stood(s1);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    await sleep(2500);
+    const newFrames = framesA.slice(framesBefore);
+    const refusalSeen = newFrames.some(
+      (x) => /^(Subscription|Send) refused:/.test(x));
+    obs({ check: 'runcmd_accepted_replacement_withdrawn',
+      bStood, resubVerbs, aRestood, refusalSeen,
+      aSegments: rcSegments(newFrames.join('\n')) });
+    lib.close();
+  }
+
+  // Group leave ownership: helper A is unsubscribed at
+  // page level while pending; helper B replaces it.
+  // Cancelling B defers its leave to A's watch; when A
+  // is cancelled last, the leave owed is B's, and A's
+  // earlier leave must not discharge it.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:x2:runfix.slow7?wait1';
+    const B = 'ws:cmd:x2:runfix.slow7?wait2';
+    lib.subscribe(A, () => {});
+    const ctlA = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1',
+      { identity: 'x2', signal: ctlA.signal }));
+    const aStood = await stood(s1);
+    lib.unsubscribe(A);
+    await sleep(400);
+    const ctlB = new AbortController();
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2',
+      { identity: 'x2', signal: ctlB.signal }));
+    const bStood = await stood(s2);
+    ctlB.abort();
+    const bSettled = await rcAwait(b.rec, b.done, 6000);
+    const leavesAfterB = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0);
+    ctlA.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const leavesAfterA = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0);
+    obs({ check: 'runcmd_group_leave_ownership',
+      aStood, bStood, bSettled, aSettled,
+      bRejected: b.rec.rejected, aRejected: a.rec.rejected,
+      leavesAfterB, leavesAfterA });
+    lib.close();
+  }
 }
 
 (async () => {
