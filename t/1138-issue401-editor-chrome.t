@@ -258,3 +258,74 @@ sub root_home_page {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1138-issue401-editor-chrome.t - pins for the shared top chrome on the editor-served pages
+
+=head1 PURPOSE
+
+Pin that the editor-served home page and the editor save
+response carry the shared top chrome: the indicator strip,
+the header WebSocket script, the collectors subscription,
+the wiring that paints the top status area, and the share
+link. Pin also that issue 256's removal of the standalone
+connection label stands, that the rendered page's chrome is
+unchanged, that a root editor page carries exactly one Play
+button, and that the chrome advertises no token share href
+while token URLs are disabled.
+
+=head1 WHY IT EXISTS
+
+The shared top chrome was emitted only on the rendered page
+path, while editor pages were built by a separate builder
+that carried none of it, so the home page, which is served
+through the editor path, rendered with no indicator strip
+and no WebSocket wiring, and the editor save response
+carried no share link at all. Without a pin, a later change
+to the editor page builder could drop the chrome from those
+surfaces again, resurrect the connection label issue 256
+removed, or add a second Play button that the editor script
+never wires, with no test naming any of it.
+
+=head1 WHEN TO USE
+
+Run this file when the editor page builder, the shared top
+chrome, the share link emission or the transient URL guard
+changes.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root, with the built
+library on the include path:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1138-issue401-editor-chrome.t
+
+The home page parts boot the web application in-process
+against a fixture home with a helper session and assert
+against the served page; the save response parts drive the
+real route table through PSGI against a hermetic home, save
+a bookmark whose name carries spaces, a percent sign and a
+hash, and follow the share link the response returns.
+
+=head1 WHAT USES IT
+
+The prove suite runs this file with the rest of t/. The
+issue 401 verification cites its results beside the
+neighbouring header and bookmark suites.
+
+=head1 EXAMPLES
+
+An editor page builder that omits the chrome fails the home
+page pins for the status area, the header script and the
+collectors subscription; a save response whose share link
+is not the encoded editor URL fails the save pins, as does
+one whose link opens the editor on different source. A
+second Play button on a root editor page fails the count
+pin, a token share href served while token URLs are
+disabled fails the transient guard, and allowing token URLs
+keeps the transient page's share link.
+
+=cut
