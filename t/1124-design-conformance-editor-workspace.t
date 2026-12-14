@@ -929,8 +929,15 @@ sub _difference {
 sub _effective {
     my ( $node, $prop ) = @_;
     my $own = _computed($node);
-    if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|unset|revert|revert-layer)$/ ) {
+    if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|revert|revert-layer)$/ ) {
         return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef;
+    }
+    if ( defined $own->{$prop} && $own->{$prop} eq 'unset' ) {
+        # unset follows the property: an inherited property
+        # inherits, any other resets to its initial value.
+        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef
+          if $INHERITED{$prop};
+        return undef;
     }
     return undef if defined $own->{$prop} && $own->{$prop} eq 'initial';
     return $own->{$prop} if defined $own->{$prop};
@@ -2278,8 +2285,9 @@ sub _check_page {
             }
             my @auto_sorted = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @auto;
             my @grid_visible;
-            my $total = scalar @items;
-            for my $row ( 1 .. $total ) {
+            my $highest = scalar @items;
+            for my $row ( keys %by_row ) { $highest = $row if $row > $highest; }
+            for my $row ( 1 .. $highest ) {
                 if ( exists $by_row{$row} ) { push @grid_visible, $by_row{$row}; }
                 elsif (@auto_sorted) { push @grid_visible, shift @auto_sorted; }
             }
