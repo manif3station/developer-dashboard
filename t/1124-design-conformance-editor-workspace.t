@@ -2432,6 +2432,44 @@ subtest 'a required region with no participating grid item is named' => sub {
         'the hidden guidance panel is named as holding no grid item' );
 };
 
+subtest 'border none keeps its width, and inline borders enter the edge cascade' => sub {
+    my $drawn = $html;
+    $drawn =~ s/(<\/style>)/.editor-overlay { border: none; border-style: solid; }\n$1/;
+    my ($drawn_diffs) = _conformance_differences( $drawn, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$drawn_diffs ),
+        'a solid style over border: none draws at the initial width and is named' );
+    my $zero = $html;
+    $zero =~ s/(<\/style>)/.editor-overlay { border: 0; border-style: solid; }\n$1/;
+    my ($zero_diffs) = _conformance_differences( $zero, $rendered_html );
+    ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$zero_diffs ),
+        'a solid style over border: 0 stays invisible and is not named' );
+
+    my $inline_node = { tag => 'div', children => [],
+        attrs => { class => 'editor-overlay', style => 'border: 2px solid red' } };
+    is( _visible_border_edge($inline_node), 'border-top: 2px solid',
+        'an inline border shorthand resolves into the edge cascade' );
+};
+
+subtest 'text runs and display: contents stand as the browser lays them out' => sub {
+    my $textual = $html;
+    my $done = $textual =~ s/(<div class="editor-workspace">)/$1Status\n/;
+    ok( $done, 'the text run is staged' );
+    my ($text_diffs) = _conformance_differences($textual);
+    ok( ( grep { /^left_rail: grid column/ } @$text_diffs ),
+        'a non-whitespace text run takes the first grid column as an anonymous item' );
+
+    my $wrapped = $html;
+    $wrapped =~ s/(<div class="editor-workspace">)/$1<div style="display: contents"><\/div>/;
+    my ($wrapped_diffs) = _conformance_differences($wrapped);
+    ok( !( grep { /grid column/ } @$wrapped_diffs ),
+        'an empty display: contents wrapper takes no grid column' );
+    my $filled = $html;
+    $filled =~ s/(<div class="editor-workspace">)/$1<div style="display: contents"><span><\/span><\/div>/;
+    my ($filled_diffs) = _conformance_differences($filled);
+    ok( ( grep { /^left_rail: grid column/ } @$filled_diffs ),
+        'the child of a display: contents wrapper takes the column in its place' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
