@@ -2900,7 +2900,10 @@ HTML
 # with the chosen Proposal 1 mock by issue 350): the sections in
 # emit order. The rail shows each section with its state word as
 # the tag (the 303 ruling, restored on 350 by Ryan's ruling of
-# 13 Dec 2026) and a state line, never a purpose line.
+# 13 Dec 2026) and a line beneath it: a state line for a section
+# on the page, and for a missing section a purpose line that
+# teaches what the section is for (issue 370), never a bare
+# restatement of its state.
 my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 
 # The centre placeholder text for a missing addable section, in
@@ -2980,8 +2983,14 @@ sub _editor_rail_state_line {
         }
         return 'Already on this page';
     }
+    return 'An icon for the page.'
+      if $name eq 'ICON';
     return 'Browser and search settings - add it here, Tab never creates it'
       if $name eq 'HEAD';
+    return 'A saved link that appears on the page.'
+      if $name eq 'BOOKMARK';
+    return 'A note kept with the page.'
+      if $name eq 'NOTE';
     return 'Not on this page yet - the visible page content'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
