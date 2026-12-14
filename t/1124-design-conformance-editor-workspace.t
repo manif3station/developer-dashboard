@@ -2361,6 +2361,34 @@ subtest 'grid placement longhands, signed order and non-participating children' 
         'a display: none child occupies no grid column' );
 };
 
+subtest 'border components resolve in cascade order, and hidden placement is silent' => sub {
+    my $reset = $html;
+    $reset =~ s/(<\/style>)/.editor-overlay { border-top: 2px solid red; border: 0; }\n$1/;
+    my ($reset_diffs) = _conformance_differences( $reset, $rendered_html );
+    ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$reset_diffs ),
+        'a later border shorthand resets an earlier visible edge' );
+    my $drawn = $html;
+    $drawn =~ s/(<\/style>)/.editor-overlay { border: 0; border-top: 2px solid red; }\n$1/;
+    my ($drawn_diffs) = _conformance_differences( $drawn, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$drawn_diffs ),
+        'a later visible edge over a reset border is named' );
+
+    my $probe = $html;
+    $probe =~ s/(<\/style>)/.probe-child { grid-column-start: 1; }\n$1/;
+    $probe =~ s/(<div class="editor-workspace">)/$1<div class="probe-child" style="display: none"><\/div>/;
+    my ($probe_diffs) = _conformance_differences($probe);
+    ok( !( grep { /^layout: grid placement/ } @$probe_diffs ),
+        'a placement longhand on a non-participating child is not named' );
+};
+
+subtest 'a required region with no participating grid item is named' => sub {
+    my $hidden = $html;
+    $hidden =~ s/(<\/style>)/.editor-guide { display: none; }\n$1/;
+    my ($diffs) = _conformance_differences($hidden);
+    ok( ( grep { /^right_guidance_panel: grid column.*no participating grid item/ } @$diffs ),
+        'the hidden guidance panel is named as holding no grid item' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
