@@ -685,6 +685,18 @@ sub _expand_declaration {
 
 sub _font_components {
     my ($value) = @_;
+    # A CSS-wide keyword is a complete valid shorthand: it
+    # sets every longhand to the keyword, and the value
+    # machinery resolves the keyword against the ancestors.
+    if ( $value =~ /^(?:inherit|initial|unset|revert|revert-layer)$/ ) {
+        return (
+            [ 'font-style',  $value ],
+            [ 'font-weight', $value ],
+            [ 'font-size',   $value ],
+            [ 'line-height', $value ],
+            [ 'font-family', $value ],
+        );
+    }
     # Tokenise keeping quoted family names whole.
     my @tokens;
     my $rest = $value;
@@ -837,7 +849,11 @@ sub _resolved {
     my $cur = $node;
     while ( $cur && $cur->{tag} ne '#root' ) {
         my $style = _computed($cur);
-        return $style->{$prop} if defined $style->{$prop};
+        if ( defined $style->{$prop} ) {
+            return undef if $style->{$prop} eq 'initial';
+            return $style->{$prop}
+              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/;
+        }
         return undef if !$INHERITED{$prop};
         $cur = $cur->{parent};
     }
@@ -913,6 +929,10 @@ sub _difference {
 sub _effective {
     my ( $node, $prop ) = @_;
     my $own = _computed($node);
+    if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|unset|revert|revert-layer)$/ ) {
+        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef;
+    }
+    return undef if defined $own->{$prop} && $own->{$prop} eq 'initial';
     return $own->{$prop} if defined $own->{$prop};
     if ( $prop eq 'font-size' || $prop eq 'font-family' ) {
         if ( defined $own->{font} ) {
@@ -2226,7 +2246,7 @@ sub _check_page {
         }
         my $ord = _computed($item)->{order};
         $ord = 0 if !defined $ord || $ord !~ /^[+-]?\d+$/;
-        push @items, [ $ord + 0, $position->{$item} // 0, $item_name{$name} ];
+        push @items, [ $ord + 0, $position->{$item} // 0, $item_name{$name}, $item ];
     }
     if ( @items >= 2 ) {
         my @visible = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @items;
@@ -2238,12 +2258,35 @@ sub _check_page {
         my $main_style = $main ? _computed($main) : {};
         my $display = $main_style->{display} // '';
         if ( $display eq 'grid' || $display eq 'inline-grid' ) {
-            # A grid container also sequences its items in
+            # A grid container sequences its items in
             # order-modified document order, without any flex
-            # direction semantics.
+            # direction semantics - except that an item with a
+            # definite row placement stands in that row, and
+            # order governs only the auto-placed remainder,
+            # which flows into the rows the placed items leave.
+            my ( %by_row, @auto );
+            for my $entry (@items) {
+                my $row = _computed( $entry->[3] )->{'grid-row'};
+                my $start;
+                if ( defined $row ) {
+                    ($start) = split m{/}, $row;
+                    $start =~ s/^\s+|\s+$//g;
+                    $start = ( $start =~ /^\d+$/ && $start >= 1 ) ? $start + 0 : undef;
+                }
+                if ( defined $start && !exists $by_row{$start} ) { $by_row{$start} = $entry->[2]; }
+                else { push @auto, $entry; }
+            }
+            my @auto_sorted = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @auto;
+            my @grid_visible;
+            my $total = scalar @items;
+            for my $row ( 1 .. $total ) {
+                if ( exists $by_row{$row} ) { push @grid_visible, $by_row{$row}; }
+                elsif (@auto_sorted) { push @grid_visible, shift @auto_sorted; }
+            }
+            push @grid_visible, @auto_sorted;
             _difference( 'page', 'visible region order',
-                join( ', ', @expected ), join( ', ', @visible ) )
-              if join( ',', @visible ) ne join( ',', @expected );
+                join( ', ', @expected ), join( ', ', @grid_visible ) )
+              if join( ',', @grid_visible ) ne join( ',', @expected );
         }
         if ( $display eq 'flex' || $display eq 'inline-flex' ) {
         my $direction = $main_style->{'flex-direction'} // 'row';
