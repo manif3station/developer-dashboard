@@ -253,7 +253,7 @@
         },
         "paragraph": {
           "element": "p",
-          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.",
+          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order.",
           "font_size": "14px",
           "line_height": "1.55",
           "color": "#435468",
@@ -519,6 +519,7 @@
     "issue_371_update": "Updated under issue 371 (14 Dec 2026) to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock): the rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.",
     "issue_393_update": "Updated under issue 393 (14 Dec 2026) to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock): the guidance panel's Tab paragraph closing sentence reads \"Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\" - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.",
     "issue_373_update": "Updated under issue 373 (14 Dec 2026) to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.",
+    "issue_375_update": "Updated under issue 375 (14 Dec 2026) to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock): the welcome card paragraph closes with \"The missing sections are shown below in place, so you can add them in order.\" - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.",
     "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it."
   }
 }

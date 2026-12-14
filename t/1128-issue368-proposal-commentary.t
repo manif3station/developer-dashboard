@@ -103,11 +103,20 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
 is( $status, 200, 'the blank editor serves at the root route' );
 my $text = _text($html);
 
-# The removals.
-ok( $html !~ /<section class="editor-note">/,
-    'the note strip is removed - the page opens straight into the workspace' );
-ok( $text !~ /Proposal 1|What it changes|What it keeps|Cost or risk|final draft, aligned to the investigation/,
-    'none of the note strip passages stand on the page' );
+# The removals - with the composition exception: under the
+# issue 349 composition arbitration (14 Dec 2026) the note
+# strip is RETAINED on the composed page and in the composed
+# specification, so its assertions here state the composed
+# position (strip retained, passages per the composed spec);
+# on master, where the strip stands removed, this file's
+# original assertions hold as written there.
+ok( $html =~ /<section class="editor-note">/,
+    'the note strip stands on the composed page, below the workspace' );
+ok( $text =~ /Note - Proposal 1: Editor Workspace \(final draft, aligned to the investigation\)/
+      && $text =~ /What it changes:/
+      && $text =~ /What it keeps:/
+      && $text =~ /Cost or risk:/,
+    'the note strip passages stand on the composed page' );
 ok( $html !~ /<h3>Self-contained<\/h3>/ && $text !~ /matching how the editor is built today/,
     'the proposal-implementation section is removed from the guidance panel' );
 ok( $text !~ /In this proposal/,

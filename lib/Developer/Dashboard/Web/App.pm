@@ -2332,6 +2332,7 @@ sub _edit_html {
 <body>
 <main>
   __BAR_HTML__
+  __CHROME_HTML__
   <div class="editor-workspace">
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
@@ -2930,6 +2931,7 @@ HTML
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
     my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
     $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
+    $html =~ s/__CHROME_HTML__/$self->_editor_root_chrome_html($page, $urls)/ge;
     $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
     $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
     $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
@@ -2938,6 +2940,44 @@ HTML
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
     $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
     return $html;
+}
+
+# _editor_root_chrome_html($page, $urls)
+# Builds the shared top chrome for an editor page served at
+# the root path. The dashboard home page and the root save
+# response are dashboard pages, so they carry the shared
+# chrome exactly as rendered pages do (issue 401): the
+# indicator strip, the WebSocket wiring and the share link.
+# The named Editor Workspace route (/app/<id>/edit) is a
+# separate workspace surface and keeps its own topbar only.
+# Two adjudicated shapes differ from the rendered path
+# (CodeRabbit Minors on PR 411): the chrome is built with
+# no render URL, so it emits no Play button - the editor
+# topbar's Play is the one the editor script wires by id,
+# and a second button with that id would never be wired;
+# and a transient page's share link is the token URL, so it
+# is advertised only when transient token URLs are allowed,
+# the same guard the rendered path applies first in
+# _render_page_html.
+# Input: page document object and the page route URLs hash
+# reference from _page_route_urls.
+# Output: chrome HTML string, or an empty string when the
+# page is not root-served.
+sub _editor_root_chrome_html {
+    my ( $self, $page, $urls ) = @_;
+    my $ctx = $page->{meta}{request_context} || {};
+    return q{} if ( $ctx->{path} || '' ) ne '/';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $share = $urls->{edit} || '';
+    $share = q{} if $source_kind eq 'transient' && !_transient_url_tokens_allowed();
+    return $self->_top_chrome_html(
+        $page,
+        {
+            edit   => $share,
+            render => '',
+            source => $urls->{source} || '',
+        },
+    );
 }
 
 # The Editor Workspace section model (issue 303, brought in line
@@ -3163,7 +3203,7 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order.</p>';
     }
     else {
         $text =
