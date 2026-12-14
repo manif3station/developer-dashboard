@@ -60,17 +60,25 @@ let stablePolls = 0;
 const timer = setInterval(() => {
   const container = document.getElementById('instruction-blocks');
   const blocks = container ? container.querySelectorAll('.editor-block') : [];
+  // Readiness requires a built card: the served placeholders
+  // carry .editor-block-missing and must not satisfy the wait on
+  // their own if the page script never builds the present cards.
+  const built = container
+    ? container.querySelectorAll('.editor-block:not(.editor-block-missing)')
+    : [];
   const count = blocks.length;
-  if (count > 0 && count === lastCount) {
+  if (built.length > 0 && count === lastCount) {
     stablePolls += 1;
   } else {
     stablePolls = 0;
   }
   lastCount = count;
-  if (count > 0 && stablePolls >= 3) {
+  if (built.length > 0 && stablePolls >= 3) {
     clearInterval(timer);
-    process.stdout.write('<!DOCTYPE html>\n' + document.documentElement.outerHTML + '\n');
-    process.exit(0);
+    const out = '<!DOCTYPE html>\n' + document.documentElement.outerHTML + '\n';
+    // Flush before exiting: writes to a pipe are asynchronous
+    // and process.exit can discard a pending large write.
+    process.stdout.write(out, () => process.exit(0));
   }
   if (Date.now() > deadline) {
     clearInterval(timer);
