@@ -3511,10 +3511,24 @@ package main;
     my $zepoch = int( Developer::Dashboard::CollectorRunner
           ->_process_creation_epoch_posix($zpid) );
     kill 'KILL', $zpid;
-    Time::HiRes::sleep(0.5);
+    # The bounded wait for the zombie state (CodeRabbit
+    # finding 4921651417): a fixed sleep establishes
+    # nothing about when the kill lands, and on a loaded
+    # box the listing can still show the child live,
+    # failing the premise below and inverting the two
+    # assertions' evidence. Poll the listing until the
+    # row shows Z; the child stays unreaped until both
+    # assertions finish, and the reap stands after them.
     my $zrm = bless {}, 'Developer::Dashboard::RuntimeManager';
-    my $zrows = $zrm->_proc_tree_rows;
-    my ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
+    my $zrows;
+    my ($zrow);
+    my $zdeadline = time() + 10;
+    while ( time() < $zdeadline ) {
+        $zrows = $zrm->_proc_tree_rows;
+        ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
+        last if $zrow && ( $zrow->{state} || q{} ) eq 'Z';
+        Time::HiRes::sleep(0.25);
+    }
     ok( $zrow && ( $zrow->{state} || q{} ) eq 'Z',
         'zombie state: the killed worker stands as a zombie in the listing (premise)' );
     ok( $zrm->_ajax_record_state( $zrows,
