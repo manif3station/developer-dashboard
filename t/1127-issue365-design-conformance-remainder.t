@@ -91,6 +91,12 @@ sub _get {
 sub _rules {
     my ( $css, $conditions ) = @_;
     $conditions = defined $conditions ? $conditions : [];
+    # Comments are removed before any prelude is classified:
+    # a comment standing before an @media block would
+    # otherwise be read as part of its prelude, the block
+    # would not be recognised as a media block, and its
+    # declarations would be lost (PR 367, item AA13).
+    $css =~ s{/\*.*?\*/}{}gs;
     my @rules;
     while ( $css =~ /\G\s*([^{}]+)\{/gcs ) {
         my $prelude = $1;
@@ -264,6 +270,10 @@ sub _served_element {
     my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
     if ( $html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
         my $tag = $&;
+        # The element keeps its complete class list, not only
+        # the sought class: a rule naming a further class it
+        # carries must be able to match it (PR 367, item AA14).
+        $element->{class} = $1 if $tag =~ /\bclass="([^"]*)"/;
         $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
         if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
             my ( $decl, $important ) = _parse_declarations($1);
@@ -368,29 +378,31 @@ sub _selector_matches {
     }
     return 0 unless @parts;
     return 0 unless _compound_fits( $parts[-1][1], $element );
-    my $next_ancestor = 0;
-    for ( my $i = $#parts - 1; $i >= 0; $i-- ) {
-        my ( $comb, $compound ) = @{ $parts[$i] };
-        my $link = $parts[ $i + 1 ][0];
-        if ( $link eq '>' ) {
-            return 0 if $next_ancestor > $#$ancestors;
-            return 0 unless _compound_fits( $compound, $ancestors->[$next_ancestor] );
-            $next_ancestor++;
-        }
-        else {
-            my $found = 0;
-            while ( $next_ancestor <= $#$ancestors ) {
-                if ( _compound_fits( $compound, $ancestors->[$next_ancestor] ) ) {
-                    $found = 1;
-                    $next_ancestor++;
-                    last;
-                }
-                $next_ancestor++;
-            }
-            return 0 unless $found;
-        }
+    return _match_parts( \@parts, $#parts - 1, $ancestors, 0 );
+}
+
+# The parts left of the element, matched right to left against
+# the ancestor chain: a child link fixes the next ancestor, a
+# descendant link tries each fitting ancestor in turn and
+# retries farther ones when the rest of the selector fails
+# against the nearer (PR 367, item AA15) - committing to the
+# nearest fitting ancestor would reject a selector that
+# matches through a farther one.
+sub _match_parts {
+    my ( $parts, $i, $ancestors, $next ) = @_;
+    return 1 if $i < 0;
+    my $compound = $parts->[$i][1];
+    my $link     = $parts->[ $i + 1 ][0];
+    if ( $link eq '>' ) {
+        return 0 if $next > $#$ancestors;
+        return 0 unless _compound_fits( $compound, $ancestors->[$next] );
+        return _match_parts( $parts, $i - 1, $ancestors, $next + 1 );
     }
-    return 1;
+    for ( my $j = $next; $j <= $#$ancestors; $j++ ) {
+        next unless _compound_fits( $compound, $ancestors->[$j] );
+        return 1 if _match_parts( $parts, $i - 1, $ancestors, $j + 1 );
+    }
+    return 0;
 }
 
 sub _specificity {
@@ -453,16 +465,23 @@ sub _decl_for_box {
 }
 
 # A box's effective line-height: its own winning declaration,
-# else the value it inherits from the panel that carries it -
-# the panel resolved through the same screen cascade, as the
-# box's first ancestor with the rest of the chain above it.
+# else the value it inherits - the ancestors resolved in
+# order, nearest first, each through the same screen cascade
+# with the rest of the chain above it, until one declares a
+# line-height. The panel that carries the box is its first
+# ancestor, so the standing panel fallback is the walk's
+# first step; an unstyled ancestor no longer ends it
+# (PR 367, item AA16).
 sub _box_line_height {
     my ( $rules, $box, $ancestors ) = @_;
     my $own = _decl_for_box( $rules, $box, $ancestors );
     return $own->{'line-height'} if defined $own->{'line-height'};
-    my ( $panel, @above ) = @$ancestors;
-    my $panel_decl = _decl_for_element( $rules, $panel, \@above );
-    return $panel_decl->{'line-height'};
+    for my $k ( 0 .. $#$ancestors ) {
+        my @above = @{ $ancestors }[ $k + 1 .. $#$ancestors ];
+        my $decl = _decl_for_element( $rules, $ancestors->[$k], \@above );
+        return $decl->{'line-height'} if defined $decl->{'line-height'};
+    }
+    return undef;
 }
 
 my ( $status, $page_html ) = _get('/');
@@ -827,6 +846,61 @@ my $void_chain_two = _ancestor_chain(
     'editor-guide-check' );
 is( join( ',', map { $_->{tag} } @$void_chain_two ), 'aside,div,main,body,html',
     'a base and an embed are likewise left out of the chain' );
+
+# The 14:38 pass (PR 367, items AA13 to AA16): four more
+# shapes of the served page and its sheets that the cascade
+# must read as written.
+my $commented_media = _decl_for_box(
+    _rules( '.editor-guide-check { line-height: 1.5; }'
+          . ' /* screen override */'
+          . ' @media (min-width: 1000px) { .editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $commented_media->{'line-height'}, '2',
+    'a media block preceded by a comment keeps its declarations' );
+my $extra_classed = _served_element(
+    '<p class="editor-guide-check extra">x</p>', 'editor-guide-check' );
+is( $extra_classed->{class}, 'editor-guide-check extra',
+    'the served element keeps its complete class list' );
+my $extra_matched = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check.extra { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }' ),
+    $extra_classed, $box_chain );
+is( $extra_matched->{'line-height'}, '2',
+    'a rule naming the extra class matches the element that carries it' );
+my $fork_chain = [
+    { tag => 'aside', class => 'editor-guide', id => '' },
+    { tag => 'div',   class => 'editor-guide', id => '' },
+    { tag => 'main',  class => '',             id => '' },
+    { tag => 'body',  class => '',             id => '' },
+    { tag => 'html',  class => '',             id => '' },
+];
+my $backtracked = _decl_for_box(
+    _rules( '.editor-guide-check { line-height: 1.5; }'
+          . ' main > .editor-guide p.editor-guide-check { line-height: 2; }' ),
+    'editor-guide-check', $fork_chain );
+is( $backtracked->{'line-height'}, '2',
+    'a descendant step retries farther ancestors when the child check fails' );
+my $wrapped_chain = [
+    { tag => 'div',   class => '',             id => '' },
+    { tag => 'aside', class => 'editor-guide', id => '' },
+    { tag => 'main',  class => '',             id => '' },
+    { tag => 'body',  class => '',             id => '' },
+    { tag => 'html',  class => '',             id => '' },
+];
+my $inherited = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $wrapped_chain );
+is( $inherited, '1.5',
+    'inheritance walks past an unstyled ancestor to the panel declaration' );
+my $nearest_styled = _box_line_height(
+    _rules('.wrap { line-height: 2; } .editor-guide { line-height: 1.5; }'),
+    'editor-guide-check',
+    [ { tag => 'div',   class => 'wrap',        id => '' },
+      { tag => 'aside', class => 'editor-guide', id => '' },
+      { tag => 'main',  class => '',             id => '' },
+      { tag => 'body',  class => '',             id => '' },
+      { tag => 'html',  class => '',             id => '' } ] );
+is( $nearest_styled, '2', 'inheritance stops at the nearest styled ancestor' );
 
 done_testing();
 
