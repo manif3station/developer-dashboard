@@ -90,12 +90,21 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 chdir $home or die "Unable to chdir to $home: $!";
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 
 my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
 
 # L37 both sides: aliases truthy (left) vs falsy default (right).
 my $runtime          = Developer::Dashboard::PageRuntime->new( paths => $paths, aliases => { alias_x => $home } );
 my $runtime_no_paths = Developer::Dashboard::PageRuntime->new();
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+
 ok( ref($runtime),          'runtime with truthy aliases constructs' );
 ok( ref($runtime_no_paths), 'runtime without paths or aliases constructs' );
 
