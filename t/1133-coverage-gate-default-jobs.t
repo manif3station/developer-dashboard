@@ -14,6 +14,7 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use Config ();
 use Cwd qw(abs_path);
 use Fcntl qw(:flock);
 use File::Spec;
@@ -127,6 +128,14 @@ sub build_stub_path {
         my $path = File::Spec->catfile( $dir, $name );
         write_file( $path, $body );
         chmod 0755, $path or die "cannot make $path executable: $!";
+
+        # A native Windows launch cannot run an extensionless script by
+        # bare name, so on MSWin32 each stub also gets a launchable .bat
+        # twin that runs the same Perl stub with the same arguments.
+        if ( $^O eq 'MSWin32' ) {
+            write_file( "$path.bat",
+                "\@echo off\n\"$^X\" \"$path\" %*\nexit /b %ERRORLEVEL%\n" );
+        }
     }
 
     return { dir => $dir, log => File::Spec->catfile( $dir, 'invocations.log' ) };
@@ -145,7 +154,7 @@ sub run_entry {
       if !grep { $_ eq '--database' } @args;
 
     my ( $stdout, $stderr, $status ) = capture {
-        local $ENV{PATH} = $stub->{dir} . ':' . $ENV{PATH};
+        local $ENV{PATH} = $stub->{dir} . $Config::Config{path_sep} . $ENV{PATH};
         local $ENV{PERL5OPT};
         local $ENV{HARNESS_PERL_SWITCHES};
         delete $ENV{PERL5OPT};
