@@ -208,14 +208,20 @@
   function deliverRefusal(identity, frame) {
     var shielded = subscriptions[identity];
     if (shielded && shielded.shieldStaleLeaveRefusal) {
-      // The refusal answers the stale leave a displaced
-      // entry's resubscribe sent for a run this connection
-      // no longer holds: it is not a refusal of the
-      // subscription that followed the leave, so it is
-      // neither delivered nor rolled back, and the
-      // restarted entry stands.
+      var shieldedOn = shielded.shieldStaleLeaveRefusal;
       delete shielded.shieldStaleLeaveRefusal;
-      return;
+      if (shieldedOn === socket) {
+        // The refusal answers the stale leave a displaced
+        // entry's resubscribe sent for a run this connection
+        // no longer holds: it is not a refusal of the
+        // subscription that followed the leave, so it is
+        // neither delivered nor rolled back, and the
+        // restarted entry stands.
+        return;
+      }
+      // The shield was armed on a socket since replaced;
+      // it lapsed with that socket, and this refusal is
+      // the standing declaration's own.
     }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
@@ -802,7 +808,15 @@
         sub.live = true;
         sub.unsubscribed = false;
         sub.displaced = false;
-        delete sub.shieldStaleLeaveRefusal;
+        // A shield armed on this socket stands across the
+        // retry: its stale refusal may still be queued,
+        // and it answers the leave, not this declaration.
+        // Only a shield armed on a replaced socket has
+        // lapsed, and only that one is cleared here.
+        if (sub.shieldStaleLeaveRefusal
+            && sub.shieldStaleLeaveRefusal !== socket) {
+          delete sub.shieldStaleLeaveRefusal;
+        }
         // A new declaration starts untransmitted, however
         // the entry's earlier subscriptions went out: the
         // mark is this declaration's to earn, at its send
@@ -906,7 +920,7 @@
         // sends no leave, no stale refusal answers it,
         // and the shield left standing would consume the
         // genuine refusal of the replayed declaration.
-        if (staleLeaveSent) sub.shieldStaleLeaveRefusal = true;
+        if (staleLeaveSent) sub.shieldStaleLeaveRefusal = socket;
       }
       sub.live = true;
       if (socket && socket.readyState === 1) {
