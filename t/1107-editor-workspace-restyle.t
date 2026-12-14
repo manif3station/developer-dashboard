@@ -49,6 +49,7 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -251,6 +252,15 @@ my $doc = Developer::Dashboard::PageDocument->new(
 $store->save_page($doc);
 
 my ( $fresh_status, $fresh ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+
 is( $fresh_status, 200, 'the blank editor serves at the root route' );
 my ( $fresh_text, $fresh_map, $fresh_style, $fresh_body ) = _reduce($fresh);
 my $fresh_rules = _rules($fresh_style);
