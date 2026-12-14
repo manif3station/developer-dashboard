@@ -91,6 +91,7 @@ local $ENV{HOME} = $home;
 chdir $home or die "Unable to chdir to $home: $!";
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 
 my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
 
@@ -104,6 +105,13 @@ my $runtime_no_paths = Developer::Dashboard::PageRuntime->new();
 # keeps the deletion load-bearing wherever it is inherited.
 ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
     'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's dashboards directory stands in
+# the lookup path this fixture's store resolves through, so
+# the runtime's store would resolve there instead of under
+# the fixture home. The setup deletes this variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
 
 ok( ref($runtime),          'runtime with truthy aliases constructs' );
 ok( ref($runtime_no_paths), 'runtime without paths or aliases constructs' );
