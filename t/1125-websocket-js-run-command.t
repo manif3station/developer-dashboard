@@ -147,9 +147,15 @@ PERL
 
 # slow5 is a plain slow copy owned by the round-6
 # resubscribe staging, and slow6 is its gated sibling,
-# signalling and holding on its own pair of files.
+# signalling and holding on its own pair of files. slow5
+# prints its own argument list between the start and end
+# lines, so a call's output names the run that produced it:
+# the resubscribe pin judges the replacement by that marker,
+# since every slow5 run ends with the same closing lines.
 _write_cmd( 'slow5', <<'PERL' );
 print 'start ' . time() . "\n";
+my $marker = @ARGV ? join( ' ', @ARGV ) : 'none';
+print "slow5 $marker\n";
 select( undef, undef, undef, 3.0 );
 print "slow end\n";
 PERL
@@ -162,6 +168,51 @@ if ( @ARGV && $ARGV[0] eq 'wait' ) {
       or die "signal: $!";
     close $sig;
     my $release = File::Spec->catfile( $dir, 'd2-slow6-release' );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
+}
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
+# slow7 gates on two independent channels: a first argument
+# of wait1 or wait2 signals on that channel's own started
+# file and holds all output until that channel's release
+# file appears, so a staging can let one run of the command
+# emit while another run of the same command stays held.
+_write_cmd( 'slow7', <<'PERL' );
+use File::Spec ();
+if ( @ARGV && $ARGV[0] =~ /\Await([12])\z/ ) {
+    my $ch  = $1;
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, "d2-slow7-started-$ch" )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, "d2-slow7-release-$ch" );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
+}
+print 'start ' . time() . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
+# slow8 is a gated copy owned by the round-7 deferred-leave
+# staging, which removes its executable mid-cell; it signals
+# and holds on its own pair of files, like slow6.
+_write_cmd( 'slow8', <<'PERL' );
+use File::Spec ();
+if ( @ARGV && $ARGV[0] eq 'wait' ) {
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, 'd2-slow8-started' )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, 'd2-slow8-release' );
     for ( 1 .. 300 ) {
         last if -e $release;
         select( undef, undef, undef, 0.1 );
@@ -244,10 +295,13 @@ sub _run_driver {
         $paths->skill_root('runfix'), 'cli', 'slow5' );
     my $slow6_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow6' );
+    my $slow8_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow8' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
-        $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path );
+        $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path,
+        $slow8_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -722,6 +776,7 @@ SKIP: {
 
     subtest 'deferred carries: a later declaration carries the retirement, and the retry runs afresh' => sub {
         my $cell = $obs->{runcmd_deferred_carries} || {};
+        ok( $cell->{a0Stood}, 'the earlier run stood' );
         ok( $cell->{aStood}, 'the first run stood' );
         ok( $cell->{bStood}, 'the first replacement stood' );
         ok( $cell->{aSettled}, 'the first call settles on its abort' );
@@ -729,7 +784,15 @@ SKIP: {
             'cancelled', 'the first call rejects as cancelled' );
         ok( $cell->{cStood}, 'the second replacement stood' );
         ok( $cell->{bSettled}, 'the first replacement settles' );
+        ok( !$cell->{bRejected}, 'the first replacement does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the first replacement completes on the second replacement run' );
         ok( $cell->{cSettled}, 'the second replacement settles' );
+        ok( !$cell->{cRejected}, 'the second replacement does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
+            'the second replacement resolves with its own run output' );
+        ok( $cell->{a0Settled}, 'the earlier call settles on the second replacement' );
+        ok( $cell->{a2Stood}, 'the retry subscribes a fresh run of its own' );
         ok( $cell->{a2Settled}, 'the retry settles' );
         ok( !$cell->{a2Rejected}, 'the retry does not reject' );
         ok( _segments_match( $cell->{a2Segments}, 'start', 'slow end' ),
@@ -746,9 +809,12 @@ SKIP: {
         ok( $cell->{a2Settled}, 'the second call settles on the shared abort' );
         is( $cell->{a2Rejected} ? $cell->{a2Rejected}{kind} : undef,
             'cancelled', 'the second call rejects as cancelled' );
+        ok( $cell->{bSettled}, 'the replacement settles on its own abort, leaving the group empty' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'cancelled', 'the replacement rejects as cancelled' );
+        ok( $cell->{probeStood}, 'a fresh producer for the vacated identity stands before the release' );
         ok( $cell->{probeStart},
             'an ordinary subscription to the vacated identity starts a fresh run' );
-        ok( $cell->{bSettled}, 'the replacement settles' );
     };
 
     subtest 'resubscribe declares: the pending call follows a replacement declared by resubscribe' => sub {
@@ -758,6 +824,55 @@ SKIP: {
         my $segs = $cell->{aSegments} || [];
         is( @$segs ? $segs->[-1] : undef, 'slow end',
             'the call receives the resubscribed run output to its end' );
+        ok( ( grep { $_ eq 'slow5 b' } @$segs ),
+            'the output is the resubscribed run own, named by its arguments' );
+    };
+
+    subtest 'declaration order: the socket-open replay does not move the newer call backward' => sub {
+        my $cell = $obs->{runcmd_declaration_order_replay} || {};
+        ok( $cell->{bSettled}, 'the newer call settles' );
+        ok( !$cell->{bRejected}, 'the newer call does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow5 again', 'slow end' ),
+            'the newer call completes on its own run' );
+        ok( $cell->{aSettled}, 'the older call settles' );
+        ok( !$cell->{aRejected}, 'the older call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the older call receives the replacement run output to its end' );
+        ok( ( grep { defined $_ && defined $cell->{bStartEpoch} && $_ == $cell->{bStartEpoch} }
+                @{ $cell->{aStartEpochs} || [] } ),
+            'the older call output includes the replacement run start' );
+    };
+
+    subtest 'declaration order: resubscribe of an older spelling does not move the replacement call' => sub {
+        my $cell = $obs->{runcmd_declaration_order_resubscribe} || {};
+        ok( $cell->{aStood}, 'the first run stood' );
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( !$cell->{bSettledEarly},
+            'the replacement call does not settle on the resubscribed older run' );
+        ok( $cell->{bSettled}, 'the replacement call settles on its own release' );
+        ok( !$cell->{bRejected}, 'the replacement call does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow end' ),
+            'the replacement call completes on its own run' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        my $segs = $cell->{aSegments} || [];
+        is( @$segs ? $segs->[-1] : undef, 'slow end',
+            'the first call receives the replacement run output to its end' );
+    };
+
+    subtest 'deferred leave on refusal: the server unsubscribe is sent for the locally retired identity' => sub {
+        my $cell = $obs->{runcmd_deferred_leave_on_refusal} || {};
+        ok( $cell->{aStood}, 'the first run stood' );
+        ok( $cell->{removed}, 'the replacement fixture is removed before it is requested' );
+        ok( $cell->{aSettled}, 'the first call settles on its abort' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the first call rejects as cancelled' );
+        ok( $cell->{bSettled}, 'the replacement call settles' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'refused', 'the replacement call rejects as refused' );
+        ok( $cell->{leaveSent},
+            'the unsubscribe for the vacated identity is sent when the replacement is refused' );
     };
 }
 

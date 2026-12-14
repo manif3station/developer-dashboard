@@ -75,6 +75,37 @@ class LivenessDropWS extends CountingWS {
   }
 }
 
+// A CountingWS that holds one chosen outbound frame back
+// for a set delay, so a scenario can make a server-side
+// ordering the staging depends on - here, the older run
+// emitting before the server reads the newer subscription -
+// happen by construction rather than by the server's pass
+// timing.
+class DelayedWS extends CountingWS {
+  send(text) {
+    if (DelayedWS.holdText && String(text) === DelayedWS.holdText) {
+      const held = String(text);
+      setTimeout(() => { super.send(held); }, DelayedWS.delayMs || 2000);
+      return;
+    }
+    super.send(text);
+  }
+}
+DelayedWS.holdText = null;
+DelayedWS.delayMs = 2000;
+
+// A CountingWS that records every frame the library sends,
+// so a scenario can judge a verb the library owes the server
+// directly at the wire: the deferred-leave scenario reads
+// the capture for the unsubscribe its sequence is owed.
+let spySent = [];
+class SpyWS extends CountingWS {
+  send(text) {
+    spySent.push(String(text));
+    super.send(text);
+  }
+}
+
 // A minimal RFC 6455 client over a raw socket presenting the
 // fixture session cookie at the handshake - the built-in client
 // cannot set handshake headers, and the status command sits
@@ -1345,53 +1376,73 @@ async function runcmdMain() {
   }
 
   // Deferred retirements carry through later declarations:
-  // the first call watches the first replacement and aborts,
-  // so its retirement is registered against that declared
-  // identity; a second replacement is then declared in the
-  // same group and run to completion. The vacated entry is
-  // retired by the carrying, judged by a retry of the first
-  // call subscribing and completing on a fresh run rather
-  // than standing in the live-but-empty entry. The gated
-  // fixture holds each producer until the driver releases
-  // it, so the later declaration is made before the earlier
-  // replacement emits, and the later run completes before
-  // the retry, as the staging requires.
+  // an earlier call stands on the first call's identity, so
+  // when the first call aborts against the first declared
+  // replacement, the earlier call's watch on that identity
+  // keeps the vacated entry standing - the last-helper
+  // retirement cannot fire, and only the carry can retire
+  // the entry, when the second replacement's first frame
+  // confirms the retirement the first declaration was owed.
+  // The vacated entry's retirement is judged by a retry of
+  // the first call: carried, the retry subscribes a fresh
+  // run of its own; uncarried, the retry stands in the
+  // live-but-empty entry and no producer ever stands for
+  // it. The two-channel fixture holds the first spellings
+  // on channel 1 and the replacements on channel 2, so the
+  // second replacement runs to completion before the retry
+  // while the first replacement never emits at all.
   {
     const lib = freshLib();
     const tmp = process.env.TMPDIR || '/tmp';
-    const startedFile = tmp + '/d2-slow6-started';
-    const releaseFile = tmp + '/d2-slow6-release';
-    try { fs.unlinkSync(startedFile); } catch (err) {}
-    try { fs.unlinkSync(releaseFile); } catch (err) {}
-    const stood = async () => {
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
-        if (fs.existsSync(startedFile)) return true;
+        if (fs.existsSync(file)) return true;
         await sleep(120);
       }
-      return fs.existsSync(startedFile);
+      return fs.existsSync(file);
     };
+    const a0 = rcSettle(lib.runCommand('runfix.slow7 wait1 a0', { identity: 'g7' }));
+    const a0Stood = await stood(started1);
+    try { fs.unlinkSync(started1); } catch (err) {}
     const controller = new AbortController();
-    const a = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 'g6', signal: controller.signal }));
-    const aStood = await stood();
-    try { fs.unlinkSync(startedFile); } catch (err) {}
-    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 'g6' }));
-    const bStood = await stood();
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'g7', signal: controller.signal }));
+    const aStood = await stood(started1);
+    try { fs.unlinkSync(started1); } catch (err) {}
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2 x', { identity: 'g7' }));
+    const bStood = await stood(started2);
+    try { fs.unlinkSync(started2); } catch (err) {}
     controller.abort();
     const aSettled = await rcAwait(a.rec, a.done, 6000);
-    try { fs.unlinkSync(startedFile); } catch (err) {}
-    const c = rcSettle(lib.runCommand('runfix.slow6 wait y', { identity: 'g6' }));
-    const cStood = await stood();
-    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const c = rcSettle(lib.runCommand('runfix.slow7 wait2 y', { identity: 'g7' }));
+    const cStood = await stood(started2);
+    try { fs.unlinkSync(started2); } catch (err) {}
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
     const bSettled = await rcAwait(b.rec, b.done, 12000);
     const cSettled = await rcAwait(c.rec, c.done, 12000);
-    const a2 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 'g6' }));
+    const a0Settled = await rcAwait(a0.rec, a0.done, 12000);
+    const a2 = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'g7' }));
+    const a2Stood = await stood(started1);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
     const a2Settled = await rcAwait(a2.rec, a2.done, 12000);
     obs({
       check: 'runcmd_deferred_carries',
-      aStood, bStood, cStood, aSettled,
+      a0Stood, aStood, bStood, cStood, aSettled,
       aRejected: a.rec.rejected,
-      bSettled, cSettled, a2Settled,
+      bSettled,
+      bRejected: b.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+      cSettled,
+      cRejected: c.rec.rejected,
+      cSegments: rcSegments(c.rec.resolved),
+      a0Settled, a2Stood, a2Settled,
       a2Rejected: a2.rec.rejected,
       a2Segments: rcSegments(a2.rec.resolved),
     });
@@ -1402,11 +1453,15 @@ async function runcmdMain() {
   // pending helper detaches: two calls share one identity
   // and one abort signal, a replacement is declared, and
   // the shared abort settles both, each leaving a deferred
-  // retirement against the declared identity. With no
-  // pending helper left in the group, the vacated entry
-  // stops reporting live, judged by an ordinary subscription
-  // to it starting a fresh run - its start line arriving -
-  // rather than joining a live entry and hearing nothing.
+  // retirement against the declared identity. The
+  // replacement then detaches on its own abort signal, so
+  // no pending helper is left anywhere in the group when
+  // the probe subscribes: the vacated entry stops reporting
+  // live through the group-empty settling, judged in two
+  // windows - a fresh producer for the vacated identity
+  // stands before the release (its started marker, cleared
+  // of the earlier producers first), and its start line
+  // arrives only after the release opens the gate.
   {
     const lib = freshLib();
     const tmp = process.env.TMPDIR || '/tmp';
@@ -1427,25 +1482,32 @@ async function runcmdMain() {
     const a2 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 's6', signal: shared.signal }));
     const aStood = await stood();
     try { fs.unlinkSync(startedFile); } catch (err) {}
-    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 's6' }));
+    const bController = new AbortController();
+    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 's6', signal: bController.signal }));
     const bStood = await stood();
     shared.abort();
     const a1Settled = await rcAwait(a1.rec, a1.done, 6000);
     const a2Settled = await rcAwait(a2.rec, a2.done, 6000);
+    bController.abort();
+    const bSettled = await rcAwait(b.rec, b.done, 6000);
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
     let probeStart = false;
     lib.subscribe('ws:cmd:s6:runfix.slow6?wait', (frame) => {
       if (frame && typeof frame.raw === 'string'
         && /^start \d+$/.test(frame.raw)) probeStart = true;
     });
-    await rcWaitFor(() => probeStart, 8000);
+    const probeStood = await stood();
     try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
-    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const probeStartSeen = !!(await rcWaitFor(() => probeStart, 8000));
     obs({
       check: 'runcmd_deferred_last_detach',
       aStood, bStood, a1Settled, a2Settled,
       a1Rejected: a1.rec.rejected,
       a2Rejected: a2.rec.rejected,
-      probeStart, bSettled,
+      bSettled,
+      bRejected: b.rec.rejected,
+      probeStood, probeStart: probeStartSeen,
     });
     lib.close();
   }
@@ -1474,6 +1536,152 @@ async function runcmdMain() {
       aSettled,
       aRejected: rec.rejected,
       aSegments,
+    });
+    lib.close();
+  }
+
+  // Declaration order across the socket-open replay: two
+  // calls under one name are issued before the socket opens,
+  // so both subscriptions stand when the connection lands
+  // and the replay re-sends the older spelling after the
+  // newer declaration was already made at subscribe time.
+  // The replayed older declaration must not install a watch
+  // on the newer call: the older run emits its start line
+  // before the server reads the newer verb, and a backward
+  // watch would promote the newer call onto the older run,
+  // retire the newer entry, and drop the replacement's
+  // frames - closing line included - leaving both pending.
+  // The transport holds the newer verb back for two seconds
+  // so the older run's emission lands first by construction:
+  // read in one pass, the server would retire the older run
+  // before it ever emitted and the staging would judge
+  // nothing.
+  {
+    DelayedWS.holdText = 'ws:cmd:p7:runfix.slow5?again';
+    DelayedWS.delayMs = 2000;
+    const lib = loadLibrary(DelayedWS, HTTP_PAGE);
+    lib.connect({ url });
+    const a = rcSettle(lib.runCommand('runfix.slow5', { identity: 'p7' }));
+    const b = rcSettle(lib.runCommand('runfix.slow5 again', { identity: 'p7' }));
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    const aSegments = rcSegments(a.rec.resolved);
+    const bSegments = rcSegments(b.rec.resolved);
+    obs({
+      check: 'runcmd_declaration_order_replay',
+      aSettled, bSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      aSegments, bSegments,
+      aStartEpochs: (aSegments || [])
+        .map((s) => /^start (\d+)$/.exec(s))
+        .filter(Boolean)
+        .map((m) => parseInt(m[1], 10)),
+      bStartEpoch: rcStartEpoch(bSegments),
+    });
+    lib.close();
+  }
+
+  // Declaration order across resubscribe: a replacement is
+  // declared while the first call's run stands held, then
+  // the older spelling is resubscribed before the
+  // replacement emits. The resubscribe re-sends the older
+  // spelling, but it is not the group's latest declaration,
+  // so it must not move the replacement call onto the
+  // resubscribed run: judged first in the window where only
+  // the resubscribed run is released - the replacement call
+  // must not settle there - and then on the replacement's
+  // own release, where both calls settle on the one run.
+  {
+    const lib = freshLib();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'o7' }));
+    const aStood = await stood(started1);
+    try { fs.unlinkSync(started1); } catch (err) {}
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2 x', { identity: 'o7' }));
+    const bStood = await stood(started2);
+    try { fs.unlinkSync(started2); } catch (err) {}
+    lib.resubscribe('ws:cmd:o7:runfix.slow7?wait1 a');
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    const bSettledEarly = await rcAwait(b.rec, b.done, 6000);
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_declaration_order_resubscribe',
+      aStood, bStood, bSettledEarly, aSettled, bSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // The server leave owed when a locally retired identity's
+  // replacement is refused: the first call aborts against a
+  // declared replacement and, standing last on its identity,
+  // its entry is retired locally at once. The replacement
+  // is then refused - its fixture is removed before it is
+  // requested, and the abort lands in the same tick, before
+  // the refusal can arrive - so the server never moved the
+  // connection and still holds the first subscription. The
+  // deferred retirement's leave is owed at the wire whatever
+  // the local entry's state: judged by the unsubscribe verb
+  // for the vacated identity in the captured sent frames.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const slow8Fixture = process.argv[12] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow8-started';
+    const releaseFile = tmp + '/d2-slow8-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const stood = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(startedFile)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(startedFile);
+    };
+    const controller = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow8 wait', { identity: 'l7', signal: controller.signal }));
+    const aStood = await stood();
+    let removed = false;
+    if (slow8Fixture) {
+      try { fs.unlinkSync(slow8Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow8Fixture);
+    }
+    const b = rcSettle(lib.runCommand('runfix.slow8 wait x', { identity: 'l7' }));
+    controller.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    await sleep(1000);
+    const leaveSent = spySent.some(
+      (f) => f === 'unsubscribe ws:cmd:l7:runfix.slow8?wait');
+    obs({
+      check: 'runcmd_deferred_leave_on_refusal',
+      aStood, removed, aSettled, bSettled, leaveSent,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
     });
     lib.close();
   }
