@@ -1769,6 +1769,41 @@ subtest 'the held present-block mappings are judged as ruled' => sub {
     }
 };
 
+subtest 'the cascade reads combinators, later style blocks and duplicate declarations truly' => sub {
+    # Duplicate declarations in one rule: the important first
+    # value stands against the later normal one; among equals
+    # the later wins.
+    my $dup = $html;
+    my $done = $dup =~ s/(<\/style>)/nav { background: #1f2f42 !important; background: #ff0000; }\n$1/;
+    ok( $done, 'the duplicate declaration rule is staged' );
+    my ($dup_diffs) = _conformance_differences($dup);
+    ok( !( grep { /^left_rail: rail background/ } @$dup_diffs ),
+        'an important declaration is not displaced by a later normal one in its own rule' );
+    my $dup2 = $html;
+    $dup2 =~ s/(<\/style>)/nav { background: #ff0000 !important; background: #00ff00 !important; }\n$1/;
+    my ($dup2_diffs) = _conformance_differences($dup2);
+    ok( ( grep { /^left_rail: rail background.*#00ff00/ } @$dup2_diffs ),
+        'among equally important duplicates the later value wins' );
+
+    # The child combinator: body > .editor-rail styles nothing,
+    # because the rail's parent is the workspace grid.
+    my $child = $html;
+    my $done2 = $child =~ s/\.editor-rail \{/body > .editor-rail {/;
+    ok( $done2, 'the child combinator rule is staged' );
+    my ($child_diffs) = _conformance_differences($child);
+    ok( ( grep { /^left_rail: rail background/ } @$child_diffs ),
+        'a child-combinator rule that cannot match leaves the rail unstyled' );
+
+    # A second style block: its declarations win by document
+    # order and must reach the cascade.
+    my $second = $html;
+    my $done3 = $second =~ s/(<\/style>)/$1<style>.editor-rail { background: #ff0000; }<\/style>/;
+    ok( $done3, 'the second style block is staged' );
+    my ($second_diffs) = _conformance_differences($second);
+    ok( ( grep { /^left_rail: rail background.*#ff0000/ } @$second_diffs ),
+        'a later style block reaches the cascade' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
