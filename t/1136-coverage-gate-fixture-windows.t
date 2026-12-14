@@ -19,6 +19,16 @@
 # On Unix the construction is inert: path_sep is the colon and the twins
 # are files the Unix launch never touches, so the three fixtures must
 # also keep passing whole unchanged - that half is their own runs.
+#
+# The twin pin judges the write, not the words around it (CodeRabbit
+# Minor on PR 405, accepted on Amara's staging): the explanatory comment
+# above each twin write itself names MSWin32 and .bat, so a text match
+# passes on the comment alone with the write removed - proved by a
+# mutation run during the staging. The pin therefore strips comment
+# lines from the builder's source and requires an executable write
+# whose target carries .bat inside the MSWin32 guard block, in either
+# of the two constructions the fixtures use (write_file, or open with
+# a write mode).
 
 use strict;
 use warnings;
@@ -52,6 +62,41 @@ sub sub_body {
     return '';
 }
 
+# Purpose: judge whether a builder's source carries an executable .bat
+# twin write under its MSWin32 guard, with comment lines stripped first
+# so the words around the write cannot satisfy the pin on their own.
+# Input: the builder's source text.
+# Output: true when a write_file or an open-for-write whose target
+# carries .bat stands inside the guard's block, false otherwise.
+sub executable_twin_write {
+    my ($scope) = @_;
+
+    my $code = join "\n", grep { !/^\s*#/ } split /\n/, $scope;
+
+    return 0 if $code !~ /\$\^O eq 'MSWin32'/;
+    my $guard = index( $code, q{$^O eq 'MSWin32'} );
+    my $open  = index( $code, '{', $guard );
+    return 0 if $open < 0;
+
+    my $depth = 0;
+    my $end;
+    for ( my $i = $open; $i < length $code; $i++ ) {
+        my $char = substr( $code, $i, 1 );
+        $depth++ if $char eq '{';
+        if ( $char eq '}' ) {
+            $depth--;
+            if ( $depth == 0 ) { $end = $i; last }
+        }
+    }
+    return 0 if !defined $end;
+
+    my $block = substr( $code, $open, $end - $open );
+    return 1 if $block =~ /write_file\s*\([^;]*\.bat/s;
+    return 1 if $block =~ /open\s+[^;]*?'>'\s*,[^;]*\.bat/s;
+    return 1 if $block =~ /open\s+[^;]*?\.bat[^;]*?'>'/s;
+    return 0;
+}
+
 my %fixture = (
     '1133' => '1133-coverage-gate-default-jobs.t',
     '148'  => '148-coverage-gate-entrypoint.t',
@@ -73,16 +118,15 @@ for my $key ( sort keys %fixture ) {
     );
 
     # The twin write must live where the stubs are built: inside
-    # build_stub_path for t/1133 and t/148. t/149's _write_stub is a
-    # generic writer called with each stub's path and body, so its twin
-    # may stand inside the writer or at its call sites - file scope.
+    # build_stub_path for t/1133 and t/148, inside _write_stub for
+    # t/149 - and it must be a write, judged with comments stripped.
     my $scope =
       $key eq '149'
-      ? $source
+      ? sub_body( $source, '_write_stub' )
       : sub_body( $source, 'build_stub_path' );
 
     ok(
-        $scope =~ /MSWin32/ && $scope =~ /\.bat/,
+        executable_twin_write($scope),
         "t/$key writes a .bat twin beside each stub for MSWin32"
     );
 }
