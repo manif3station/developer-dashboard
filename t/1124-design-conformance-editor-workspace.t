@@ -1445,6 +1445,24 @@ subtest 'the missing block head background is compared' => sub {
         'the missing block head background is named when it drifts' );
 };
 
+subtest 'the present blocks are judged on the rendered page' => sub {
+    plan skip_all => 'the script-executing read is not staged in this run'
+      if !defined $rendered_html;
+    my $value = $rendered_html;
+    my $done = $value =~ s/value="Developer Dashboard"/value="Another Title"/;
+    ok( $done, 'the TITLE value drift is staged in the rendered page' );
+    my ($value_diffs) = _conformance_differences( $html, $value );
+    ok( ( grep { /^centre_column: block TITLE \(present\) field value/ } @$value_diffs ),
+        'the present input value is compared' );
+
+    my $state = $rendered_html;
+    my $done2 = $state =~ s/Present - empty/Present - full/;
+    ok( $done2, 'the STASH head state drift is staged in the rendered page' );
+    my ($state_diffs) = _conformance_differences( $html, $state );
+    ok( ( grep { /^centre_column: block STASH \(present\) head state/ } @$state_diffs ),
+        'the present head state text is compared' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
