@@ -1683,9 +1683,13 @@ ruling has decided stands is encoded in the file as a named
 ruled exception (today one: the Play control in the top bar,
 ruled on issue 349's record) and is reported as accounted,
 with its ruling. Unaccounted differences are printed as
-diagnostics, so a failing run is the differences report. A closing subtest stages two drifts on the
-served page - the rail background and the introduction heading -
-and requires the checker to name both.
+diagnostics, so a failing run is the differences report. The
+closing subtests pin the checker's judgements: staged drifts
+on the served and rendered pages (the rail background, the
+cascade precedence family, the top bar under its count
+difference, the present blocks' head and field, the panel and
+note strip counts, the card order, the region order) must
+each be named by the checker.
 
 =head1 WHAT USES IT
 
