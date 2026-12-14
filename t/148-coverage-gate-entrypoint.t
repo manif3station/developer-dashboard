@@ -143,6 +143,14 @@ sub build_stub_path {
         my $path = File::Spec->catfile( $dir, $name );
         write_file( $path, $body );
         chmod 0755, $path or die "cannot make $path executable: $!";
+
+        # A native Windows launch cannot run an extensionless script by
+        # bare name, so on MSWin32 each stub also gets a launchable .bat
+        # twin that runs the same Perl stub with the same arguments.
+        if ( $^O eq 'MSWin32' ) {
+            write_file( "$path.bat",
+                "\@echo off\n\"$^X\" \"$path\" %*\nexit /b %ERRORLEVEL%\n" );
+        }
     }
 
     return { dir => $dir, log => File::Spec->catfile( $dir, 'invocations.log' ) };
@@ -165,7 +173,7 @@ sub run_entry {
         if !grep { $_ eq '--database' } @args;
 
     my ( $stdout, $stderr, $status ) = capture {
-        local $ENV{PATH}                   = $stub->{dir} . ':' . $ENV{PATH};
+        local $ENV{PATH}                   = $stub->{dir} . $Config::Config{path_sep} . $ENV{PATH};
         local $ENV{DD_COVERAGE_GATE_PROBE} = 'one-environment';
         local $ENV{PERL5OPT};
         local $ENV{HARNESS_PERL_SWITCHES};
@@ -249,19 +257,60 @@ sub invocations {
         qr{t/(?:17-web-server-ssl|231-goroutine-integration|238-goroutine-routine-controls|241-system-menu-runner|244-goroutine-channels|248-dashboard-goroutine-exports)\.t},
         'the instrumented suite excludes tests that start native GoRoutine threads',
     );
+    # Issue 409 re-pin: the separated set is no longer a frozen name
+    # list. The gate detects engine-starting files, so this pin holds
+    # the shape rather than the whole membership - a frozen list here
+    # would fail on the next engine file to land, which is the defect
+    # 409 exists to remove. The command prefix stays exact; the six
+    # surviving named files must still separate in their standing
+    # order; a detected representative of each engine family separates
+    # with them; and a file with no engine start stays out.
+    my @native_args = split / /, $ran[2]{arguments};
     is_deeply(
-        [ split / /, $ran[2]{arguments} ],
+        [ @native_args[ 0 .. 7 ] ],
         [
+            '-j',
+            '8',
+            '--rules=seq=t/05-cli-smoke.t',
+            '--rules=seq=t/09-runtime-manager.t',
+            '--rules=seq=t/15-release-metadata.t',
+            '--rules=seq=t/{148-coverage-gate-entrypoint,149-coverage-gate-moving-target}.t',
+            '--rules=par=**',
             '-l',
-            't/17-web-server-ssl.t',
-            't/231-goroutine-integration.t',
-            't/238-goroutine-routine-controls.t',
-            't/241-system-menu-runner.t',
-            't/244-goroutine-channels.t',
-            't/248-dashboard-goroutine-exports.t',
         ],
-        'the native-thread suite runs every excluded test without coverage instrumentation',
+        'the native-thread suite command keeps its shape under the widened separation',
     );
+    my @separated = @native_args[ 8 .. $#native_args ];
+    my %separated = map { $_ => 1 } @separated;
+    my @named = qw(
+        t/17-web-server-ssl.t
+        t/231-goroutine-integration.t
+        t/238-goroutine-routine-controls.t
+        t/241-system-menu-runner.t
+        t/244-goroutine-channels.t
+        t/248-dashboard-goroutine-exports.t
+    );
+    my %named = map { $_ => 1 } @named;
+    is_deeply(
+        [ grep { $named{$_} } @separated ],
+        \@named,
+        'every surviving named file still separates, in its standing order',
+    );
+    ok( $separated{'t/1043-websocket-handshake-frames.t'},
+        'a websocket-path file separates by detection, not by name (issue 409)' );
+    ok( $separated{'t/1007-goroutine-m3.t'},
+        'a direct GoRoutine file beyond the named list separates by detection' );
+    # t/09 separates by NAME, not detection: it stands in the
+    # named floor because its engine start is a source-string
+    # spawn no text marker separates from inert mentions of the
+    # same call (staged on PR 410 - the identical content under
+    # a novel name stays instrumented). This assertion therefore
+    # pins the floor membership only; detection for the runtime
+    # family is pinned where detection can see it.
+    ok( $separated{'t/09-runtime-manager.t'},
+        't/09 separates, by name: it stands in the named floor' );
+    ok( !$separated{'t/232-goroutine-process.t'},
+        'a file with no engine start stays out of the separated set' );
     like( $ran[1]{harness_switches}, qr/Devel::Cover/, 'the ordinary suite is instrumented' );
     like( $ran[1]{harness_switches}, qr/-select,\^lib\//,
         'the instrumented suite collects repository lib/ source only' );
@@ -441,8 +490,8 @@ sub invocations {
 
     my $stub = build_stub_path();
     my ( $stdout, $stderr, $status ) = capture {
-        local $ENV{PATH}     = $stub->{dir} . ':' . $ENV{PATH};
-        local $ENV{PERL5LIB} = $shadow . ( defined $ENV{PERL5LIB} ? ':' . $ENV{PERL5LIB} : '' );
+        local $ENV{PATH}     = $stub->{dir} . $Config::Config{path_sep} . $ENV{PATH};
+        local $ENV{PERL5LIB} = $shadow . ( defined $ENV{PERL5LIB} ? $Config::Config{path_sep} . $ENV{PERL5LIB} : '' );
         local $ENV{PERL5OPT};
         local $ENV{HARNESS_PERL_SWITCHES};
         delete $ENV{PERL5OPT};

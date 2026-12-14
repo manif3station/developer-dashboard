@@ -49,6 +49,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -251,6 +253,22 @@ my $doc = Developer::Dashboard::PageDocument->new(
 $store->save_page($doc);
 
 my ( $fresh_status, $fresh ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $fresh_status, 200, 'the blank editor serves at the root route' );
 my ( $fresh_text, $fresh_map, $fresh_style, $fresh_body ) = _reduce($fresh);
 my $fresh_rules = _rules($fresh_style);
@@ -362,6 +380,31 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     my $add_at = index( $fresh_text, 'Add a HEAD block here' );
     ok( defined $intro_at && $add_at >= 0 && $intro_at < $add_at,
         'the introduction card stands ahead of the centre block cards' );
+}
+
+# Issue 375: the welcome card closes by helping the user, not by
+# narrating the design. The paragraph's facts stand - on a fresh
+# install the page holds its title and an empty stash, with no
+# content, browser or code sections yet - and its closing sentence
+# is the one the ticket specifies, word for word, with no
+# self-narrating claim about the view standing anywhere in it.
+# The closing-sentence pin is scoped to the welcome paragraph
+# itself (CodeRabbit nitpick on PR 412, adjudicated in): the
+# sentence must follow the facts and end that paragraph, not
+# merely appear somewhere on the fetched page.
+{
+    my $facts =
+        'On a fresh install the blank editor contains only two blocks: '
+      . 'a TITLE block and an empty STASH block. '
+      . 'There is no HTML, HEAD or CODE block yet.';
+    ok( index( $fresh_text, $facts ) >= 0,
+        'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
+    my $sentence =
+      'The missing sections are shown below in place, so you can add them in order.';
+    ok( $fresh =~ /<p>\Q$facts\E \Q$sentence\E<\/p>/,
+        'the welcome paragraph closes with the specified sentence, word for word, at its end' );
+    ok( index( $fresh_text, 'This view shows that starting point honestly' ) < 0,
+        'the welcome card carries no self-narrating claim about the view' );
 }
 
 # The restyle covers the editor on a saved page too.

@@ -28,7 +28,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 ### Elements it carries, in order
 
 1. One heading (h2): the text "Page sections - in page order", rendered uppercase by text-transform. Font size 12px, letter spacing 1px, colour #8fa6bd, margin 4px 8px 10px.
-2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
+2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
 3. Eight section entries, in emit order, listed in the table below. Nothing else is in the rail.
 
 ### Entry properties (all entries)
@@ -66,18 +66,18 @@ Colours are exact hex values. Geometry (the 240px rail column, padding, font siz
 
 ## Region 2: top bar
 
-Role: the page header bar - product name, page state, and the save and preview actions. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
+Role: the page header bar - product name, page state, and the save action. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
 
 - Display flex, space-between, centred vertically. Background #16212e, text colour #fff, padding 14px 20px.
-- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and two buttons on the right.
-- Buttons, in order: Preview, then Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2; Preview (the secondary button) background #31465c.
+- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and one button on the right.
+- Buttons, in order: Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2.
 
 ## Region 3: centre column
 
 Role: the page blocks themselves. Mock selector: .main. It is column 2 of the layout grid, the flexible 1fr column between the 240px rail and the 270px panel.
 
 - Box: padding 20px, background #f7f9fb.
-- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order."
+- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order."
 - Then five blocks, in this order, and no others: TITLE (present), HEAD (missing), STASH (present), HTML (missing), CODE1 (missing).
 - Block style: background #fff, border 1px solid #d5dde5, margin below 12px. A missing block instead has a dashed border, 1px dashed #2273c2, background #f4f9ff, and its head background is #e3eefb.
 - Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
@@ -102,7 +102,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it."
+  7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
 
 ## Page-level properties
 
@@ -118,3 +118,11 @@ Update, issue 368 (13 Dec 2026): updated to the approved after mock of the desig
 Update, issue 369 (13 Dec 2026): updated to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock). The hidden_section_entry exception is removed: HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.
 
 Update, issue 370 (14 Dec 2026): updated to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock). The rail purpose lines for ICON, BOOKMARK and NOTE read "An icon for the page.", "A saved link that appears on the page." and "A note kept with the page." in place of the bare state restatement.
+
+Update, issue 371 (14 Dec 2026): updated to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock). The rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.
+
+Update, issue 393 (14 Dec 2026): updated to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock). The guidance panel's Tab paragraph closing sentence reads "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it." - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.
+
+Update, issue 373 (14 Dec 2026): updated to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.
+
+Update, issue 375 (14 Dec 2026): updated to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock). The welcome card paragraph closes with "The missing sections are shown below in place, so you can add them in order." - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.
