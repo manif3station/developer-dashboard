@@ -184,10 +184,16 @@ sub _parse_declarations {
         $value =~ s/^\s+|\s+$//g;
         # Declaration priority is part of the cascade, not of
         # the value: record it apart and strip the marker.
-        if ( $value =~ s/\s*!important\s*$//i ) {
-            $imp{ lc $prop } = 1;
+        my $important = ( $value =~ s/\s*!important\s*$//i ) ? 1 : 0;
+        my $key = lc $prop;
+        # Duplicate declarations resolve as they are read: a
+        # later normal declaration never displaces an important
+        # one; among declarations of equal importance the later
+        # value wins.
+        if ( !exists $decl{$key} || $important >= ( $imp{$key} // 0 ) ) {
+            $decl{$key} = $value;
+            $imp{$key}  = $important;
         }
-        $decl{ lc $prop } = $value;
     }
     return ( \%decl, \%imp );
 }
@@ -342,23 +348,47 @@ sub _compound_matches {
     return 1;
 }
 
+# A selector as its compounds with the combinator joining
+# each to the one before it: a child combinator binds the
+# immediate parent, a descendant combinator any ancestor.
+sub _selector_parts {
+    my ($selector) = @_;
+    my $spaced = $selector =~ s/\s*>\s*/ > /gr;
+    my @parts;
+    my $combinator = ' ';
+    for my $token ( grep { $_ ne '' } split /\s+/, $spaced ) {
+        if ( $token eq '>' ) { $combinator = '>'; next }
+        push @parts, { compound => $token, combinator => $combinator };
+        $combinator = ' ';
+    }
+    return @parts;
+}
+
 sub _selector_matches {
     my ( $node, $selector ) = @_;
-    my @compounds = _selector_compounds($selector);
-    return 0 if !@compounds;
-    return 0 if !_compound_matches( $node, $compounds[-1] );
-    my $ancestor = $node->{parent};
-    for my $compound ( reverse @compounds[ 0 .. $#compounds - 1 ] ) {
-        my $found = 0;
-        while ( $ancestor && $ancestor->{tag} ne '#root' ) {
-            if ( _compound_matches( $ancestor, $compound ) ) {
-                $found   = 1;
-                $ancestor = $ancestor->{parent};
-                last;
-            }
-            $ancestor = $ancestor->{parent};
+    my @parts = _selector_parts($selector);
+    return 0 if !@parts;
+    return 0 if !_compound_matches( $node, $parts[-1]{compound} );
+    my $current = $node;
+    for my $i ( reverse 0 .. $#parts - 1 ) {
+        if ( $parts[ $i + 1 ]{combinator} eq '>' ) {
+            $current = $current->{parent};
+            return 0 if !$current || $current->{tag} eq '#root';
+            return 0 if !_compound_matches( $current, $parts[$i]{compound} );
         }
-        return 0 if !$found;
+        else {
+            my $ancestor = $current->{parent};
+            my $found;
+            while ( $ancestor && $ancestor->{tag} ne '#root' ) {
+                if ( _compound_matches( $ancestor, $parts[$i]{compound} ) ) {
+                    $found = $ancestor;
+                    last;
+                }
+                $ancestor = $ancestor->{parent};
+            }
+            return 0 if !$found;
+            $current = $found;
+        }
     }
     return 1;
 }
@@ -1481,7 +1511,7 @@ sub _identify_regions_from_html {
 
 sub _conformance_differences {
     my ( $html, $rendered_html ) = @_;
-    my ($style) = $html =~ /<style[^>]*>(.*?)<\/style>/s;
+    my $style = join "\n", $html =~ /<style[^>]*>(.*?)<\/style>/gs;
     @RULES       = grep { !defined $_->{media} } _parse_rules( $style // '' );
     @MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $style // '' );
     my ($body_tag) = $html =~ /(<body[^>]*>)/s;
