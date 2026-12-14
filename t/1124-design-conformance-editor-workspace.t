@@ -2868,6 +2868,12 @@ subtest 'the region order check fires on a staged out-of-order page' => sub {
     # exchanged, so the page the checker judges carries those two
     # regions out of order.
     my ( undef, $region ) = _conformance_differences($html);
+    my $inline_grid = $rendered_html;
+    $inline_grid =~ s/<style[^>]*>.*?<\/style>/<style><\/style>/s;
+    $inline_grid =~ s/(<div class="editor-workspace">)/<div class="editor-workspace" style="display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px;">/;
+    my ($ig_d) = _conformance_differences( $html, $inline_grid );
+    ok( ( grep { /^centre_column: block TITLE \(present\) card background/ } @$ig_d ),
+        'with the rendered centre identified by its inline grid, the emptied sheet reaches the card comparison' );
     my %staged   = %$region;
     my %position = %{ $region->{position} };
     my ( $rail_node, $panel_node ) = @staged{qw(left_rail right_guidance_panel)};
@@ -2955,6 +2961,95 @@ subtest 'the rendered centre answers for present cards, identified under its own
     my $rregion = _identify_regions_from_html($renamed);
     ok( $rregion && $rregion->{centre_column},
         'the rendered centre is identified under the rendered rules' );
+};
+
+subtest 'media chains, alternatives and the responsive range' => sub {
+    my $nest = $html;
+    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    my ($nest_d) = _conformance_differences($nest);
+    ok( !( grep { /^layout: responsive/ } @$nest_d ),
+        'a nested rule whose outer condition excludes the width stays out' );
+    my $alt = $html;
+    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    my ($alt_d) = _conformance_differences($alt);
+    ok( ( grep { /^layout: responsive/ } @$alt_d ),
+        'a media list applies when any alternative applies' );
+    my $low = $html;
+    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    my ($low_d) = _conformance_differences($low);
+    ok( ( grep { /^layout: responsive/ } @$low_d ),
+        'a narrower rule restoring three columns below the breakpoint is named' );
+    my $blk = $html;
+    $blk =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: block; } }\n$1/;
+    my ($blk_d) = _conformance_differences($blk);
+    ok( ( grep { /^layout: responsive/ } @$blk_d ),
+        'the workspace must remain a grid at the breakpoint' );
+    my $hide = $html;
+    $hide =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { display: none; } }\n$1/;
+    my ($hide_d) = _conformance_differences($hide);
+    ok( ( grep { /^centre_column: responsive/ } @$hide_d ),
+        'the centre column participates in the responsive stack' );
+};
+
+subtest 'attribute names, values and body attributes' => sub {
+    my $dg = $html;
+    $dg =~ s/(<h2>Note)/<h2 data-density2="x">Note/;
+    $dg =~ s/(<\/style>)/.editor-note h2[data-density] { font-size: 15px; }\n.editor-note h2 { font-size: 16px; }\n$1/;
+    my ($dg_d) = _conformance_differences($dg);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$dg_d ),
+        'an attribute name is read whole, digits included' );
+    my $sp = $html;
+    $sp =~ s/(<h2>Note)/<h2 data-density="wide mode">Note/;
+    $sp =~ s/(<\/style>)/.editor-note h2[data-density="wide mode"] { font-size: 16px; }\n$1/;
+    my ($sp_d) = _conformance_differences($sp);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$sp_d ),
+        'a quoted attribute value with a space matches as one condition' );
+    my $op = $html;
+    $op =~ s/(<h2>Note)/<h2 data-density="wide">Note/;
+    $op =~ s/(<\/style>)/.editor-note h2[data-density^="zz"] { font-size: 16px; }\n$1/;
+    my ($op_d) = _conformance_differences($op);
+    ok( !( grep { /^note_strip: note heading font-size/ } @$op_d ),
+        'a prefix attribute condition is evaluated, not passed over' );
+    my $bd = $html;
+    $bd =~ s/<body>/<body data-density="wide">/;
+    $bd =~ s/(<\/style>)/body[data-density] .editor-note h2 { font-size: 16px; }\n$1/;
+    my ($bd_d) = _conformance_differences($bd);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$bd_d ),
+        'the body carries its attributes to the matcher' );
+    my $spec_case = $html;
+    $spec_case =~ s/(<h2>Note)/<h2 class="red" data-tone="hot.red">Note/;
+    $spec_case =~ s/(<\/style>)/.editor-note h2[data-tone="hot.red"] { font-size: 15px; }\n.editor-note h2[data-tone] { font-size: 16px; }\n$1/;
+    my ($spec_d) = _conformance_differences($spec_case);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$spec_d ),
+        'specificity counts tokens, not punctuation inside values' );
+};
+
+subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
+    my $sw = $html;
+    $sw =~ s/(<\/style>)/.editor-topbar-actions button { border: +0px solid red; }\n$1/;
+    my ($sw_d) = _conformance_differences($sw);
+    ok( !( grep { /^top_bar: .*border/ } @$sw_d ),
+        'a signed zero in the border shorthand is zero' );
+    my $ct = $html;
+    $ct =~ s/(<\/style>)/.editor-note { display: contents; }\n$1/;
+    my ($ct_d) = _conformance_differences($ct);
+    ok( ( grep { /^note_strip:/ } @$ct_d ),
+        'a contents strip generates no box and is reported' );
+    my $ff = $html;
+    $ff =~ s/(<\/style>)/main { flex-flow: column-reverse; }\n$1/;
+    my ($ff_d) = _conformance_differences($ff);
+    ok( ( grep { /^page: visible region order/ } @$ff_d ),
+        'the flex-flow shorthand resolves into the visible order' );
+    my $row = $html;
+    $row =~ s/(<\/style>)/main { flex-direction: row; }\n$1/;
+    my ($row_d) = _conformance_differences($row);
+    ok( ( grep { /^page: visible region order/ } @$row_d ),
+        'a horizontal row is not a vertical order' );
+    my $one = $rendered_html;
+    $one =~ s/(\.editor-workspace \{[^}]*grid-template-columns: )240px minmax\(0, 1fr\) 270px/${1}minmax(0, 1fr)/;
+    my ($one_d) = _conformance_differences( $html, $one );
+    ok( !( grep { /^centre_column: block (?:TITLE|STASH) \(present\) - design says 'a block card/ } @$one_d ),
+        'a one-track rendered workspace still identifies its cards' );
 };
 
 done_testing();
