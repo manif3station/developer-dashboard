@@ -572,6 +572,13 @@ sub _computed {
             my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, 0, $ipos->{$prop} // 0,
                 $inline->{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
+            # Inline border declarations expand into the edge
+            # cascade through the same path as stylesheet ones.
+            for my $comp ( _border_components( $prop, $inline->{$prop} ) ) {
+                my ( $cprop, $cval ) = @$comp;
+                my $ccand = [ @$cand[ 0 .. 6 ], $cval ];
+                $won{$cprop} = $ccand if _tuple_beats( $ccand, $won{$cprop} );
+            }
         }
     }
     _resolve_shorthand_winners( \%won );
@@ -1244,6 +1251,10 @@ sub _border_components {
     my @out;
     if ( $prop eq 'border' || $prop =~ /^border-(?:top|right|bottom|left)$/ ) {
         my %parts = _border_parts($value);
+        # The value "none" is a style only: the parts reader's
+        # zero width for it is a comparison convenience, and
+        # the shorthand leaves the width at its initial value.
+        delete $parts{width} if _norm_value($value) eq 'none';
         $parts{width} //= 'medium';
         $parts{style} //= 'none';
         $parts{color} //= 'currentcolor';
@@ -1656,11 +1667,34 @@ sub _check_note_strip {
 # children: the child holding each region must stand in its
 # column, so an extra grid child pushing a region across is
 # named even though the regions' relative order is unchanged.
+# The items a grid container lays out, in document order: an
+# element child stands as itself, a non-whitespace text run
+# stands as an anonymous item, and a display: contents child
+# generates no box of its own - its children stand in its
+# place, recursively. Whitespace-only text creates no item.
+sub _grid_items {
+    my ($node) = @_;
+    my @items;
+    for my $child ( @{ $node->{children} } ) {
+        if ( $child->{tag} eq '#text' ) {
+            push @items, $child if ( $child->{text} // '' ) =~ /\S/;
+            next;
+        }
+        my $display = _computed($child)->{display} // '';
+        if ( $display eq 'contents' ) {
+            push @items, _grid_items($child);
+            next;
+        }
+        push @items, $child;
+    }
+    return @items;
+}
+
 sub _check_grid_columns {
     my ( $region, $rspec ) = @_;
     my $layout = $region->{layout};
     return if !$layout;
-    my @children = grep { $_->{tag} ne '#text' } @{ $layout->{children} };
+    my @children = _grid_items($layout);
     # Placement is what the browser lays out, not markup order
     # alone: the grid items are sequenced by their effective
     # order value, markup order breaking ties. An explicit
@@ -1669,7 +1703,8 @@ sub _check_grid_columns {
     # silence.
     my @placed;
     for my $i ( 0 .. $#children ) {
-        my $style = _computed( $children[$i] );
+        # An anonymous text item carries no style of its own.
+        my $style = $children[$i]{tag} eq '#text' ? {} : _computed( $children[$i] );
         # A child that does not participate - display: none, or
         # taken out of flow - occupies no grid cell, stands
         # outside the sequence, and carries no placement to
