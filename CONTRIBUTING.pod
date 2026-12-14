@@ -10,6 +10,20 @@ This file ships the release-visible contribution guide for Developer Dashboard
 so the tarball keeps contributor expectations available even when repository
 Markdown files are excluded from the distribution.
 
+=head1 SETUP
+
+One part of the suite is staged outside the repository. The
+design conformance harness (C<t/1124>) runs the served page's
+own scripts before judging it, through Node and jsdom. Have
+C<node> on the PATH, install jsdom into a C<node_modules>
+directory (for example, run C<npm install jsdom> in a scratch
+directory), and either place that C<node_modules> beside the
+repository root or set the environment variable
+C<DD_JSDOM_NODE_MODULES> to it. jsdom is staged, never
+committed. Without the staging, the harness fails as a named
+staging failure: the render gate does not skip, so stage
+jsdom before running the suite.
+
 =head1 WORKFLOW
 
 =over 4
