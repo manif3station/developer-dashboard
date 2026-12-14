@@ -61,6 +61,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -316,6 +318,22 @@ sub _container_token {
 # The first run: the blank editor at the root route.
 # ----------------------------------------------------------------
 my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $status, 200, 'first run: the root route serves the blank editor' );
 
 my $src = _source_of($html);
@@ -411,14 +429,10 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
         $from = 0 if $from < 0;
         $window = substr( $text, $from, $tab->[-1][2] - $from + 240 );
     }
-    # The design states the labelling point in the note strip,
-    # under "What it keeps" - not in the panel. (Re-pinned to
-    # the design's region under issue 350, 13 Dec 2026.)
-    my ($note) = $body =~ /<section class="editor-note">(.*?)<\/section>/s;
-    $note = defined $note ? $note : '';
-    $note =~ s/<[^>]+>/ /g;
-    ok( $note =~ /blocks labelled from the first line directive/i,
-        'guidance: the note strip states blocks are labelled from the first line directive' );
+    # The labelling pin that read the note strip here was
+    # retired under issue 368 (13 Dec 2026): the strip is
+    # removed by design and the after design carries the
+    # labelling fact nowhere, so the pin's subject is gone.
     ok( $window =~ /never[^.]{0,80}HEAD|HEAD[^.]{0,80}never/is,
         'guidance: the panel states Tab never creates a HEAD block' );
 }

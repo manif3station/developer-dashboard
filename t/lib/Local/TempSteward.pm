@@ -34,6 +34,25 @@ use Time::HiRes ();
 #   spot. That is the backstop for the case where a whole process
 #   group, steward included, was killed together - the next harness
 #   run releases the dead run's directories when it starts.
+# - The sweep is scoped per suite (issue 381): every entry records
+#   the registering process's working root - the checkout its suite
+#   shares, past and future runs alike - and a registration releases
+#   only dead-owner entries from its own scope. Two suites
+#   interleaving on one box share the registry, and before this
+#   scoping one suite's registration released the other's
+#   directories whenever their registering process was shorter-lived
+#   than the work standing in them. An entry with no recorded scope
+#   predates the scoping (or was written by hand, as the corrupt-
+#   entry pins stage): it keeps the standing behaviour, and any
+#   sweep may reap it.
+# - The steward's own release is gated the same way in spirit: a
+#   directory still held when its owner dies is the suite's living
+#   work, not the dead owner's leftover - the registering process
+#   is often a short-lived member of a suite that stands in the
+#   directory after it (issue 381 again). The steward leaves held
+#   directories standing and exits; the owner's own suite's next
+#   registration sweep is their reaper. Unheld directories are
+#   released as before.
 #
 # Peter's machine guard remains the backstop for everything the
 # harness cannot attribute; this steward covers the directories the
@@ -59,15 +78,54 @@ sub _entry_file {
         'e-' . Digest::MD5::md5_hex($dir) . "-$$" );
 }
 
+# The entry record is line-based, so a value carrying a literal
+# newline would be written across two lines and read back as only
+# its first line (issue 381, the line-safety follow-up): a working
+# root with a newline in it recorded a scope its own suite's next
+# run could not match, and a directory path with a newline in it
+# was recorded truncated, so a release aimed at the fragment. The
+# path and scope values are therefore written percent-encoded -
+# the percent sign itself first, then newline and carriage
+# return - and decoded on read, in one pass, so an encoded
+# sequence in the original value is never decoded twice.
+#
+# The decoding applies only to entries carrying the format
+# marker the writer stamps in (format=percent-1). Entries
+# written before the line-safe format stand in the registry in
+# the raw form, and a reader that decoded every value would
+# read a raw path carrying a %HH sequence as a different
+# directory - a sweep could then release that other directory
+# and lose the real one. The marker is what tells the two forms
+# apart; no marker, no decoding.
+sub _encode_entry_value {
+    my ($value) = @_;
+    return $value if !defined $value;
+    $value =~ s/%/%25/g;
+    $value =~ s/\n/%0A/g;
+    $value =~ s/\r/%0D/g;
+    return $value;
+}
+
+sub _decode_entry_value {
+    my ($value) = @_;
+    return $value if !defined $value;
+    $value =~ s/%([0-9A-Fa-f]{2})/chr( hex($1) )/ge;
+    return $value;
+}
+
 sub _read_entry {
     my ($file) = @_;
     open my $fh, '<', $file or return undef;
     my %entry;
     while ( my $line = <$fh> ) {
         chomp $line;
-        $entry{$1} = $2 if $line =~ /\A(path|pid|starttime)=(.*)\z/;
+        $entry{$1} = $2 if $line =~ /\A(format|path|pid|starttime|scope)=(.*)\z/;
     }
     close $fh;
+    if ( defined $entry{format} && $entry{format} eq 'percent-1' ) {
+        $entry{path}  = _decode_entry_value( $entry{path} )  if defined $entry{path};
+        $entry{scope} = _decode_entry_value( $entry{scope} ) if defined $entry{scope};
+    }
     # Entry validation (Q claim 1, PR 336): a pid or start time
     # that is not digits is no entry at all. Without this, a
     # corrupt pid reached kill() in _owner_alive and killed the
@@ -190,7 +248,23 @@ sub _release {
     return;
 }
 
+# The scope a registration acts for: the calling process's
+# working root, canonicalised. A suite is a process tree rooted
+# at a driver that shares one working root (its checkout) with
+# every run of that suite, so the registering process's working
+# directory is the identity its suite's runs have in common -
+# the pins for issue 381 stage exactly that and judge only the
+# outcomes it produces.
+sub _scope {
+    require Cwd;
+    my $cwd = Cwd::getcwd();
+    return undef if !defined $cwd || $cwd eq '';
+    my $abs = Cwd::abs_path($cwd);
+    return defined $abs && $abs ne '' ? $abs : File::Spec->rel2abs($cwd);
+}
+
 sub _sweep {
+    my ($scope) = @_;
     # Prune entry files the reader rejects (Q round 3 claim 1,
     # PR 336): a torn write leaves them behind, and every other
     # path iterates only validated entries, so without this pass
@@ -210,6 +284,16 @@ sub _sweep {
             next;
         }
         next if _owner_alive( $entry->{pid}, $entry->{starttime} );
+        # Issue 381: a registration releases only its own suite's
+        # dead-owner leftovers. An entry scoped to another suite
+        # is left standing however dead its owner is - its own
+        # suite's next registration is its reaper - and a caller
+        # that cannot name its own scope (its working directory
+        # is gone, so _scope read nothing) skips every scoped
+        # entry the same way: an unknown scope matches nothing.
+        # An entry with no recorded scope predates the scoping
+        # and keeps the standing behaviour: any sweep may reap it.
+        next if defined $entry->{scope} && ( !defined $scope || $entry->{scope} ne $scope );
         _release( $entry->{path} );
     }
     # Steward error logs of dead stewards are dropped with them.
@@ -233,13 +317,16 @@ sub register {
             return if !-d $root;
         }
     }
-    _sweep();
+    my $scope = _scope();
+    _sweep($scope);
     my $file = _entry_file($dir);
     if ( open my $fh, '>', $file ) {
-        print {$fh} "path=$dir\n";
+        print {$fh} "format=percent-1\n";
+        print {$fh} 'path=' . _encode_entry_value($dir) . "\n";
         print {$fh} "pid=$$\n";
         my $starttime = _starttime($$);
         print {$fh} "starttime=$starttime\n" if defined $starttime;
+        print {$fh} 'scope=' . _encode_entry_value($scope) . "\n" if defined $scope;
         close $fh;
     }
     _ensure_steward();
@@ -299,6 +386,15 @@ sub steward_main {
             for my $pair ( _entries() ) {
                 my ( $file, $entry ) = @$pair;
                 next if $entry->{pid} != $owner_pid;
+                # Issue 381: a directory still held when its owner
+                # dies is the suite's living work standing in it,
+                # not the dead owner's leftover - the owner is
+                # often a short-lived setup member of a suite that
+                # runs on without it. The steward leaves a held
+                # directory standing; the owner's own suite's next
+                # registration sweep is its reaper.
+                my %holders = _holders( $entry->{path} );
+                next if %holders;
                 _release( $entry->{path} );
             }
             return;
@@ -387,11 +483,13 @@ they build homes through the probe helpers as before.
   Local::TempSteward::register($home);
 
 Registration records the directory with the calling process's pid
-and start time, sweeps any dead run's directories still standing,
-and starts the calling process's one steward. Nothing else is
-required of the caller, and normal-exit cleanup is unchanged: the
-File::Temp removal still happens first, and the steward's later
-release of the same path is a no-op.
+and start time and the suite scope (the calling process's working
+root), sweeps its own suite's dead runs' directories still
+standing - never another suite's, however dead their registering
+process is (issue 381) - and starts the calling process's one
+steward. Nothing else is required of the caller, and normal-exit
+cleanup is unchanged: the File::Temp removal still happens first,
+and the steward's later release of the same path is a no-op.
 
 =head1 WHAT USES IT
 
@@ -404,9 +502,13 @@ owner from its environment.
 
 Example: a test process builds a home through the probe, is
 killed, and its fixture child is left standing with a log open
-inside the home. The steward sees its owner die, ends the holder
-(TERM, a short grace, then KILL), removes the tree, and drops the
-registry entry - the directory and its space are gone within a
-poll interval of the death, and nothing holds the deleted log.
+inside the home. The steward sees its owner die but leaves the
+held home standing - the fixture may be the suite's living work
+(issue 381) - and the suite's next run, registering its own home,
+sweeps the dead run's entry: it ends the holder (TERM, a short
+grace, then KILL), removes the tree, and drops the registry
+entry, so nothing holds the deleted log. A home nobody stands in
+is released by the steward itself within a poll interval of the
+death.
 
 =cut

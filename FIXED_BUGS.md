@@ -1,5 +1,54 @@
 # Fixed Bugs
 
+## 6.59
+
+- Configuring on an unsupported operating system
+  produced a broken build. It is now refused
+  with a named message.
+- Escaped descendants of a run could survive its
+  end. The descendant census now revalidates
+  start times on POSIX and uses the Job Object
+  on Windows, so escaped descendants are found
+  and ended.
+- A watcher whose saved response went stale
+  served the stale response. It is now
+  revalidated silently instead.
+- A subscription replaced under the same unique
+  ID and command with different arguments left
+  the old run alive alongside the new one. The
+  old run now ends at once, and the first
+  browser's stream carries over to the new run.
+- Ending a run could leave members of its
+  process tree alive. Native termination
+  primitives now end whole trees on every
+  platform.
+- The macOS watcher did not close its event
+  resources cleanly. It now does.
+- On macOS, serve children could die by the
+  Objective-C fork-safety abort. Serve is now
+  fork-safe there.
+- A registry publish dropped by the server was
+  lost. It now stays owed until the server
+  accepts it.
+- Product temporary files were not registered
+  with the temp steward. They now are.
+- A subscribe arriving inside the terminating
+  window raced the termination. It is now
+  handled under the termination rules.
+- The declared Perl floor read 5.40.5 in the
+  carriers, refusing Perls 5.40.0 to 5.40.4. It
+  now reads 5.40.0.
+- The built Editor Workspace differed from the
+  chosen Proposal 1 design. It now matches it
+  region by region.
+- The remaining Editor Workspace design
+  conformance differences stood in the rail,
+  layout and guidance panel. They are closed.
+- The built Editor Workspace still carried the
+  proposal commentary strip. It no longer
+  appears.
+
+
 ## 6.57
 
 - The browser top bar did not follow the prompt

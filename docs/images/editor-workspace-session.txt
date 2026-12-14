@@ -17,3 +17,72 @@ window and the picture is cropped to the workspace itself -
 the page as it renders, nothing around it - at 1280 x 1839,
 under the rule that a documentation screenshot is focused on
 the surface it documents.
+
+Replaced again at the issue 368 build 73ae431e6
+(test/issue368-proposal-commentary-removal, "Issue 368: the
+proposal commentary comes off the shipped page"), under the
+rule that a design-carrying pull request is documented with
+a screenshot of the working branch as built, never the
+design mock:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,709 bytes - the page as it now
+  stands: no proposal note strip, no Self-contained section
+  in the guidance panel, the HEAD alert in its new words and
+  the panel closing on the purpose line and example each
+  section in the rail carries.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.
+
+Replaced again at the composed master head db55d49b5, after
+issues 368 and 369 had both merged (PR 379 and PR 382), under
+the held instruction that the standing screenshot is
+recaptured from the composed head once both stand merged:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,602 bytes - the page as it now
+  stands: the 368 panel text (no proposal note strip, no
+  Self-contained section, the HEAD alert in its new words)
+  with 369's chips - HEAD's missing chip in the one standard
+  style, the same as every other missing section's chip.
+
+Replaced again at the issue 370 build 1b971acb6
+(test/issue370-rail-purpose-lines, "Issue 370: three rail
+purpose lines teach their sections"), under the rule that a
+design-carrying pull request is documented with a screenshot
+of the working branch as built, never the design mock:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,627 bytes - the page as it now
+  stands: the ICON purpose line reads "An icon for the
+  page.", BOOKMARK's "A saved link that appears on the
+  page.", NOTE's "A note kept with the page."; every other
+  purpose line, chip, colour and layout as the composed
+  capture before it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.
+
+Replaced again at the issue 371 build 3b47ced59
+(test/issue371-rail-intro-marked-sentence, "Issue 371: the
+rail intro claims no mark the page lacks"):
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,589 bytes - the page as it now
+  stands: the rail intro reads as the one order sentence,
+  "Sections are emitted in this order: TITLE, ICON, HEAD,
+  BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.", and the
+  sentence claiming the needed sections are marked is gone;
+  every chip, purpose line, colour and layout as the issue
+  370 capture before it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.

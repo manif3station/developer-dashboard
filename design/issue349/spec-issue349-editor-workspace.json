@@ -26,7 +26,7 @@
   "regions": {
     "top_bar": {
       "name": "top_bar",
-      "role": "Page header bar - product name, page state, and the save and preview actions",
+      "role": "Page header bar - product name, page state, and the save action",
       "mock_selector": ".topbar",
       "identification": "The full-width bar above the three-column layout, identified by role (page header with actions), not by class name",
       "placement": {
@@ -57,12 +57,6 @@
         },
         {
           "order": 3,
-          "element": "button.secondary",
-          "text": "Preview",
-          "background": "#31465c"
-        },
-        {
-          "order": 4,
           "element": "button",
           "text": "Save page",
           "background": "#2273c2"
@@ -77,9 +71,8 @@
         "font_size": "13px"
       },
       "counts": {
-        "buttons": 2,
+        "buttons": 1,
         "button_texts_in_order": [
-          "Preview",
           "Save page"
         ]
       }
@@ -129,7 +122,7 @@
         "font_size": "12px",
         "line_height": "1.5",
         "margin": "0 8px 12px",
-        "text": "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked."
+        "text": "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward."
       },
       "entry_style": {
         "border_radius": "4px",
@@ -165,12 +158,6 @@
         "color": "#fff",
         "description_color": "#dbeafe"
       },
-      "hidden_section_entry": {
-        "applies_to": "HEAD",
-        "mock_class": "hidden-section",
-        "tag_background": "#c0392b",
-        "tag_color": "#fff"
-      },
       "entries": [
         {
           "description": "Already on this page: Developer Dashboard",
@@ -180,7 +167,7 @@
           "tag": "present"
         },
         {
-          "description": "Not on this page yet",
+          "description": "An icon for the page.",
           "name": "ICON",
           "order": 2,
           "state": "normal",
@@ -190,18 +177,18 @@
           "description": "Browser and search settings - add it here, Tab never creates it",
           "name": "HEAD",
           "order": 3,
-          "state": "hidden-section",
+          "state": "normal",
           "tag": "missing"
         },
         {
-          "description": "Not on this page yet",
+          "description": "A saved link that appears on the page.",
           "name": "BOOKMARK",
           "order": 4,
           "state": "normal",
           "tag": "missing"
         },
         {
-          "description": "Not on this page yet",
+          "description": "A note kept with the page.",
           "name": "NOTE",
           "order": 5,
           "state": "normal",
@@ -381,7 +368,7 @@
     },
     "right_guidance_panel": {
       "name": "right_guidance_panel",
-      "role": "Guidance panel - the starting-point summary, the HEAD warning, the Tab sequence, and the self-contained note",
+      "role": "Guidance panel - the starting-point summary, the HEAD warning, and the Tab sequence",
       "mock_selector": ".side (aside)",
       "identification": "The rightmost region of the three-column layout, identified by role (guidance), not by class name",
       "placement": {
@@ -442,7 +429,7 @@
             "font_size": "13px",
             "line_height": "1.5"
           },
-          "text": "HEAD is hidden today. The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it."
+          "text": "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
         },
         {
           "order": 4,
@@ -470,17 +457,7 @@
         {
           "order": 7,
           "element": "p",
-          "text": "That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder."
-        },
-        {
-          "order": 8,
-          "element": "h3",
-          "text": "Self-contained"
-        },
-        {
-          "order": 9,
-          "element": "p",
-          "text": "All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on."
+          "text": "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
         }
       ]
     },
@@ -535,6 +512,12 @@
     "counts": "Exactly one heading, exactly one intro paragraph, exactly eight entries.",
     "entry_order": "Exact. The eight entries appear in the order listed, which is the page emit order, with CODE1 standing for the upward code sequence.",
     "entry_text": "Names are exact. Tag texts are the corrected state words under the 303 ruling (see the correction note in the left_rail region). Description texts are as written in the mock.",
-    "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins."
+    "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins.",
+    "issue_368_update": "Updated under issue 368 (13 Dec 2026) to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock): the note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.",
+    "issue_369_update": "Updated under issue 369 (13 Dec 2026) to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock): the hidden_section_entry exception is removed - HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.",
+    "issue_370_update": "Updated under issue 370 (14 Dec 2026) to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock): the rail purpose lines for ICON, BOOKMARK and NOTE read \"An icon for the page.\", \"A saved link that appears on the page.\" and \"A note kept with the page.\" in place of the bare state restatement.",
+    "issue_371_update": "Updated under issue 371 (14 Dec 2026) to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock): the rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.",
+    "issue_393_update": "Updated under issue 393 (14 Dec 2026) to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock): the guidance panel's Tab paragraph closing sentence reads \"Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\" - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.",
+    "issue_373_update": "Updated under issue 373 (14 Dec 2026) to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button."
   }
 }

@@ -3,7 +3,7 @@ package Developer::Dashboard::Web::App;
 use strict;
 use warnings;
 
-our $VERSION = '6.58';
+our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Digest::SHA qw(sha256_hex);
@@ -2249,10 +2249,6 @@ sub _edit_html {
       background: #31465c;
       color: #fff;
     }
-    .editor-rail-state-alert {
-      background: #c0392b;
-      color: #fff;
-    }
     .editor-rail-purpose {
       display: block;
       font-size: 12px;
@@ -2948,7 +2944,10 @@ HTML
 # with the chosen Proposal 1 mock by issue 350): the sections in
 # emit order. The rail shows each section with its state word as
 # the tag (the 303 ruling, restored on 350 by Ryan's ruling of
-# 13 Dec 2026) and a state line, never a purpose line.
+# 13 Dec 2026) and a line beneath it: a state line for a section
+# on the page, and for a missing section a purpose line that
+# teaches what the section is for (issue 370), never a bare
+# restatement of its state.
 my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 
 # The centre placeholder text for a missing addable section, in
@@ -3028,8 +3027,14 @@ sub _editor_rail_state_line {
         }
         return 'Already on this page';
     }
+    return 'An icon for the page.'
+      if $name eq 'ICON';
     return 'Browser and search settings - add it here, Tab never creates it'
       if $name eq 'HEAD';
+    return 'A saved link that appears on the page.'
+      if $name eq 'BOOKMARK';
+    return 'A note kept with the page.'
+      if $name eq 'NOTE';
     return 'Not on this page yet - the visible page content'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
@@ -3063,8 +3068,6 @@ sub _editor_rail_html {
         $entry_class .= ' active'
           if defined $first && $name eq $first;
         my $chip_class = 'editor-rail-state';
-        $chip_class .= ' editor-rail-state-alert'
-          if $name eq 'HEAD' && $state eq 'missing';
         my $inner =
             '<span class="editor-rail-name">'
           . $name
@@ -3082,7 +3085,7 @@ sub _editor_rail_html {
     }
     return
         '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2>'
-      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p>'
+      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p>'
       . join( '', @entries )
       . '</nav>';
 }
@@ -3109,9 +3112,11 @@ sub _editor_user_html {
 # _editor_topbar_html($title, $play_url, $show_logout, $user_html)
 # Renders the editor page's header bar in the design's dark
 # ground, carrying the product name and the page's title, with
-# the mock's Preview and Save page actions at the right. Preview
-# submits the form in render mode; Save page submits it in edit
-# mode; the page script wires both buttons. The Play control and
+# the Play and Save page actions at the right. Play submits the
+# form in render mode; Save page submits it in edit mode; the
+# page script wires both buttons. (Issue 373 removed the Preview
+# button, which duplicated Play's render action; the script's
+# lookup of it stands null-guarded and harmless.) The Play control and
 # the logout link are function, not furniture (Ryan's ruling on
 # issue 350, 13 Dec 2026): Play stands in the bar whenever the
 # page has a render URL, in the chrome button's standing shape,
@@ -3133,7 +3138,7 @@ sub _editor_topbar_html {
     return
         '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
       . $label
-      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button>'
+      . '</span></div><div class="editor-topbar-actions">'
       . $play
       . '<button type="button" id="editor-save-button">Save page</button>'
       . ( defined $user_html ? $user_html : '' )
@@ -3171,10 +3176,9 @@ sub _editor_intro_html {
 # _editor_guide_html($states)
 # Renders the Editor Workspace guidance panel as the mock
 # stands: the Getting started heading, the starting point box in
-# the mock's words, the HEAD alert before How Tab works, the Tab
-# sequence as an ordered list, the closing paragraph, and the
-# Self-contained section. The HEAD alert stands only while HEAD
-# is missing.
+# the mock's words, the HEAD alert before How Tab works, and the
+# Tab sequence as an ordered list with its closing paragraph.
+# The HEAD alert stands only while HEAD is missing.
 # Input: section states hash reference.
 # Output: HTML string.
 sub _editor_guide_html {
@@ -3209,7 +3213,7 @@ sub _editor_guide_html {
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
-            '<p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it.</p>';
+            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p>';
     }
     return
         '<aside class="editor-guide"><h2>Getting started</h2>'
@@ -3218,9 +3222,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder.</p>'
-      . '<h3>Self-contained</h3>'
-      . '<p>All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on.</p>'
+      . '<p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p>'
       . '</aside>';
 }
 

@@ -28,7 +28,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 ### Elements it carries, in order
 
 1. One heading (h2): the text "Page sections - in page order", rendered uppercase by text-transform. Font size 12px, letter spacing 1px, colour #8fa6bd, margin 4px 8px 10px.
-2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
+2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
 3. Eight section entries, in emit order, listed in the table below. Nothing else is in the rail.
 
 ### Entry properties (all entries)
@@ -45,10 +45,10 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | Order | Name | Tag | Description |
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
-| 2 | ICON | missing | Not on this page yet |
+| 2 | ICON | missing | An icon for the page. |
 | 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
-| 4 | BOOKMARK | missing | Not on this page yet |
-| 5 | NOTE | missing | Not on this page yet |
+| 4 | BOOKMARK | missing | A saved link that appears on the page. |
+| 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 7 | HTML | missing | Not on this page yet - the visible page content |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
@@ -58,7 +58,7 @@ Correction, 13 December 2026 - the tag texts above are corrected, and this is th
 ### Two entries with different styling
 
 - TITLE is the active entry: background #2273c2, text colour #fff, and its description colour is #dbeafe instead of the standard #a9bccd.
-- HEAD is the hidden-section entry: its tag background is #c0392b and its tag text colour is #fff, instead of the standard tag background #31465c. This is the discoverability fix made visible - HEAD must stand out in the rail, because Tab never creates it.
+- HEAD's tag wears the standard tag style like every other entry's (issue 369: the earlier hidden-section exception, which coloured HEAD's tag #c0392b, is removed - an absent optional section is a fact, not a fault).
 
 ### What is exact
 
@@ -66,11 +66,11 @@ Colours are exact hex values. Geometry (the 240px rail column, padding, font siz
 
 ## Region 2: top bar
 
-Role: the page header bar - product name, page state, and the save and preview actions. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
+Role: the page header bar - product name, page state, and the save action. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
 
 - Display flex, space-between, centred vertically. Background #16212e, text colour #fff, padding 14px 20px.
-- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and two buttons on the right.
-- Buttons, in order: Preview, then Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2; Preview (the secondary button) background #31465c.
+- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and one button on the right.
+- Buttons, in order: Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2.
 
 ## Region 3: centre column
 
@@ -93,20 +93,18 @@ Update, 14 December 2026 - the block field colour above is updated, and this is 
 
 ## Region 4: right guidance panel
 
-Role: guidance - the starting-point summary, the HEAD warning, the Tab sequence, and the self-contained note. Mock selector: .side (an aside element). It is column 3 of the layout grid, 270px wide.
+Role: guidance - the starting-point summary, the HEAD warning, and the Tab sequence. Mock selector: .side (an aside element). It is column 3 of the layout grid, 270px wide.
 
 - Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
 - Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
-- Elements in order, nine in all:
+- Elements in order, seven in all:
   1. h2: "Getting started".
   2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
-  3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is hidden today. The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it."
+  3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder."
-  8. h3: "Self-contained".
-  9. A paragraph: "All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on."
+  7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
 
 ## Region 5: note strip
 
@@ -124,3 +122,15 @@ Role: the design note under the layout - what the design changes, what it keeps,
 ## Status
 
 Whole-page specification complete: all five regions, in both forms, checked against the mock (see the report to Ryan for the check). Published on branch design/issue349-conformance-spec under design/issue349/, for Faye to read from origin.
+
+Update, issue 368 (13 Dec 2026): updated to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock) and carried on branch test/issue368-proposal-commentary-removal under design/issue349/, where the harness reads it in-tree. The note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.
+
+Update, issue 369 (13 Dec 2026): updated to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock). The hidden_section_entry exception is removed: HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.
+
+Update, issue 370 (14 Dec 2026): updated to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock). The rail purpose lines for ICON, BOOKMARK and NOTE read "An icon for the page.", "A saved link that appears on the page." and "A note kept with the page." in place of the bare state restatement.
+
+Update, issue 371 (14 Dec 2026): updated to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock). The rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.
+
+Update, issue 393 (14 Dec 2026): updated to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock). The guidance panel's Tab paragraph closing sentence reads "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it." - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.
+
+Update, issue 373 (14 Dec 2026): updated to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.

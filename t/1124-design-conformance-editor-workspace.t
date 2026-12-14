@@ -47,10 +47,11 @@
 # encoded in @RULED_EXCEPTIONS below, named with its ruling, and
 # is reported as accounted rather than counted as a failure. One
 # stands today: the Play control in the top bar, ruled on this
-# ticket's record. The harness passes when no difference is
-# unaccounted, and a separate assertion keeps the exception
-# itself observed standing, so it cannot quietly outlive the
-# divergence it accounts.
+# ticket's record and re-keyed on the composed specification.
+# The harness passes when no difference is unaccounted, and a
+# separate assertion keeps the exception itself observed
+# standing, so it cannot quietly outlive the divergence it
+# accounts.
 
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -1885,7 +1886,7 @@ sub _check_page {
     if ( @present != @order ) {
         my @missing = grep { !$region->{$_} } @order;
         _difference( 'page', 'regions present',
-            'all five regions: ' . join( ', ', @order ),
+            'all the specified regions: ' . join( ', ', @order ),
             'missing: ' . join( ', ', @missing ) );
     }
     for my $i ( 1 .. $#present ) {
@@ -1898,14 +1899,16 @@ sub _check_page {
     # The visible order of the page-level regions: they are
     # items of the page's column flex container, so a flex
     # order value moves a region without moving it in the
-    # DOM. The three items are the top bar, the workspace
-    # (which holds the rail, centre and panel) and the note
-    # strip, sequenced by their effective order, DOM position
-    # breaking ties.
+    # DOM. The items are the top bar, the workspace (which
+    # holds the rail, centre and panel) and the note strip
+    # when the specification carries one, sequenced by their
+    # effective order, DOM position breaking ties.
     my %item_name = ( top_bar => 'top bar', layout => 'workspace', note_strip => 'note strip' );
     my @items;
+    my @expected;
     for my $name (qw(top_bar layout note_strip)) {
         my $node = $region->{$name} or next;
+        push @expected, $item_name{$name};
         my $item = $node;
         while ( $item->{parent} && $item->{parent}{tag} ne 'main'
             && $item->{parent}{tag} ne 'body' && $item->{parent}{tag} ne '#root' ) {
@@ -1915,9 +1918,8 @@ sub _check_page {
         $ord = 0 if !defined $ord || $ord !~ /^[+-]?\d+$/;
         push @items, [ $ord + 0, $position->{$item} // 0, $item_name{$name} ];
     }
-    if ( @items == 3 ) {
+    if ( @items >= 2 ) {
         my @visible = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @items;
-        my @expected = map { $item_name{$_} } qw(top_bar layout note_strip);
         _difference( 'page', 'visible region order',
             join( ', ', @expected ), join( ', ', @visible ) )
           if join( ',', @visible ) ne join( ',', @expected );
@@ -1938,9 +1940,9 @@ sub _check_page {
 my @RULED_EXCEPTIONS = (
     {
         name  => 'the Play control in the top bar',
-        match => qr/^top_bar: buttons - design says '2 \(Preview, Save page\)', page has '3 \(Preview, Play, Save page\)'$/,
+        match => qr/^top_bar: buttons - design says '1 \(Save page\)', page has '2 \(Play, Save page\)'$/,
         ruling =>
-          'Ruled divergence on issue 349\'s record: the Play control stands in the top bar by ruling, although the design of record carries two buttons there.',
+          'Ruled divergence on issue 349\'s record: the Play control stands in the top bar by ruling. The composed specification (issue 373 arbitration) carries one button there, Save page, and records Play as standing outside it as the product chrome control it always was.',
     },
 );
 
@@ -2132,14 +2134,17 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
 };
 
 subtest 'the top bar checks the specified buttons even when the count differs' => sub {
-    # Play stands in the bar by ruling, so the count differs;
-    # Preview's background drift must still be named.
+    # An extra control stands in the bar, so the count differs;
+    # the Save page background drift must still be named.
     my $mutated = $html;
-    my $done = $mutated =~ s/#31465c/#31465d/;
-    ok( $done, 'the Preview background drift is staged' );
+    my $done = $mutated =~ s/(<button type="button" id="editor-save-button">)/<button type="button">Export<\/button>$1/;
+    ok( $done, 'the extra control is staged' );
+    $mutated =~ s/(<\/style>)/#editor-save-button { background: #2273c3; }\n$1/;
     my ($diffs) = _conformance_differences($mutated);
+    ok( ( grep { /^top_bar: buttons/ } @$diffs ),
+        'the differing count is named' );
     ok( ( grep { /^top_bar: button 1 background/ } @$diffs ),
-        'the Preview button is style-checked while Play stands' );
+        'the Save page button is style-checked while the count differs' );
 };
 
 subtest 'the rail checks the entry display and text decoration, and counts its contents' => sub {
@@ -2511,13 +2516,15 @@ subtest 'declaration order within a rule and selector backtracking are honoured'
 };
 
 subtest 'the top bar button order is judged apart from the count' => sub {
-    my $swapped = $html;
-    my $d1 = $swapped =~ s/<button[^>]*>Play<\/button>//;
-    my $d2 = $swapped =~ s/(<button[^>]*>Preview<\/button>)(<button[^>]*>Save page<\/button>)/$2$1/;
-    ok( $d1 && $d2, 'the button swap is staged' );
-    my ($diffs) = _conformance_differences($swapped);
+    # The specification carries one button; its sequence is
+    # judged with Play set aside, so a renamed Save page button
+    # is a sequence departure even though the count stands.
+    my $renamed = $html;
+    my $d1 = $renamed =~ s/(<button[^>]*>)Save page<\/button>/${1}Store page<\/button>/;
+    ok( $d1, 'the button rename is staged' );
+    my ($diffs) = _conformance_differences($renamed);
     ok( ( grep { /^top_bar: button order/ } @$diffs ),
-        'two design buttons in the wrong order are named' );
+        'a specified button out of its sequence is named' );
 };
 
 subtest 'the STASH overlay border is judged as a declared value' => sub {

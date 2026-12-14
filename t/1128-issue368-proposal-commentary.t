@@ -1,0 +1,203 @@
+# Issue 368 pins: the design-proposal commentary comes off the
+# shipped Editor Workspace page.
+#
+# The page was built to the chosen design's mock, and the mock
+# carried the proposal's own commentary as page text: a note
+# strip arguing what the proposal changes, keeps and risks; a
+# guidance section explaining the proposal's implementation
+# choice; an alert written in the proposal's voice and stale
+# against the built page; and a paragraph comparing the page
+# against the previous editor. The approved after mock from
+# the design loop's first pass (design/issue368/after.html)
+# carries the page without that voice, and these pins hold
+# the shipped page to it: the two removals, the two rewrites
+# in the mock's exact words, and the guidance fact the alert
+# rewrite must keep true.
+
+use strict;
+use warnings;
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $store,
+    sessions => $sessions,
+);
+
+sub _drain {
+    my ($body) = @_;
+    return $body if ref($body) ne 'HASH' || ref( $body->{stream} ) ne 'CODE';
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    return $out;
+}
+
+sub _get {
+    my ($path) = @_;
+    my $r = $app->handle(
+        path        => $path,
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1' },
+    );
+    return ( $r->[0], _drain( $r->[2] ) );
+}
+
+sub _text {
+    my ($html) = @_;
+    $html =~ s/<style[^>]*>.*?<\/style>//gs;
+    $html =~ s/<script[^>]*>.*?<\/script>//gs;
+    $html =~ s/<[^>]+>/ /g;
+    $html =~ s/\s+/ /g;
+    return $html;
+}
+
+my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
+is( $status, 200, 'the blank editor serves at the root route' );
+my $text = _text($html);
+
+# The removals.
+ok( $html !~ /<section class="editor-note">/,
+    'the note strip is removed - the page opens straight into the workspace' );
+ok( $text !~ /Proposal 1|What it changes|What it keeps|Cost or risk|final draft, aligned to the investigation/,
+    'none of the note strip passages stand on the page' );
+ok( $html !~ /<h3>Self-contained<\/h3>/ && $text !~ /matching how the editor is built today/,
+    'the proposal-implementation section is removed from the guidance panel' );
+ok( $text !~ /In this proposal/,
+    'the proposal voice stands nowhere in the page text' );
+ok( $text !~ /replaces the single hint line|the only guidance on the page today/,
+    'the comparison against the previous editor is removed' );
+
+# The alert rewrite, in the after mock's words.
+my ($alert) = $html =~ /<p class="editor-guide-alert">(.*?)<\/p>/s;
+$alert = defined $alert ? _text($alert) : '';
+$alert =~ s/^\s+|\s+$//g;
+is( $alert,
+    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.',
+    'the guidance alert reads in user voice, in the after design words' );
+
+# The alert's guidance fact still holds against the built page:
+# HEAD is named in the section list, and Tab never creates it.
+my ($rail) = $html =~ /(<nav class="editor-rail".*?<\/nav>)/s;
+ok( defined $rail && $rail =~ /editor-rail-name">\s*HEAD\s*</,
+    'the fact holds: HEAD is named in the section list on the left' );
+my ($tab_list) = $html =~ /<ol class="editor-guide-tab">(.*?)<\/ol>/s;
+ok( defined $tab_list && $tab_list !~ /HEAD/,
+    'the fact holds: the Tab sequence never creates a HEAD block' );
+
+# The Tab paragraph rewrite, in the after mock's words: its
+# guidance kept, its comparison gone (judged above).
+ok( $text =~ /\QEvery section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\E/,
+    'the Tab paragraph keeps its guidance in user voice, in the after design words' );
+
+# The workspace itself stands, untouched by the removals.
+ok( $html =~ /class="editor-workspace"/ && $html =~ /id="instruction-blocks"/,
+    'the workspace stands as built, the removals taken out of it' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary removal
+
+=head1 PURPOSE
+
+Pin the removal of the design-proposal commentary from the
+shipped Editor Workspace page: the note strip and the
+proposal-implementation section removed, the HEAD alert and
+the Tab paragraph rewritten in user voice in the approved
+after design's words, and the alert's guidance fact still
+holding against the built page.
+
+=head1 WHY IT EXISTS
+
+The page was built faithfully to a mock that carried its own
+sales argument as page text, so the shipped editor argued
+for its design in front of the user and one passage had gone
+stale against the page itself. The design loop's first pass
+produced an approved after mock without that voice; without
+pins in the suite, the commentary could return with any
+later copy change and no test would name it.
+
+=head1 WHEN TO USE
+
+Run this file when the editor page's static text changes -
+the note area, the guidance panel's sections, the HEAD
+alert, or the Tab guidance - or when the workspace's opening
+markup changes.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root, with the built
+library on the include path:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1128-issue368-proposal-commentary.t
+
+The file boots the web application against a fixture home,
+serves the blank editor, and asserts against the served
+page's markup and text.
+
+=head1 WHAT USES IT
+
+The prove suite runs this file with the rest of t/. The issue
+368 verification cites its results beside t/1106 and t/1107.
+
+=head1 EXAMPLES
+
+A page still carrying the note strip fails the removal pins;
+one opening straight into the workspace passes them. An
+alert reading "HEAD is hidden today" fails the rewrite pin;
+the after design's user-voice wording passes it, and the two
+fact pins beside it fail if HEAD ever leaves the section
+list or enters the Tab sequence.
+
+=cut
