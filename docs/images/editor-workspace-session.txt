@@ -68,3 +68,21 @@ of the working branch as built, never the design mock:
 The body was rendered in a headless Chromium at a 1280-wide
 window and the picture is cropped to the workspace itself at
 1280 x 837.
+
+Replaced again at the issue 371 build 3b47ced59
+(test/issue371-rail-intro-marked-sentence, "Issue 371: the
+rail intro claims no mark the page lacks"):
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,589 bytes - the page as it now
+  stands: the rail intro reads as the one order sentence,
+  "Sections are emitted in this order: TITLE, ICON, HEAD,
+  BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.", and the
+  sentence claiming the needed sections are marked is gone;
+  every chip, purpose line, colour and layout as the issue
+  370 capture before it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.

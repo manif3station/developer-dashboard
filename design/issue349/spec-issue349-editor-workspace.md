@@ -28,7 +28,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 ### Elements it carries, in order
 
 1. One heading (h2): the text "Page sections - in page order", rendered uppercase by text-transform. Font size 12px, letter spacing 1px, colour #8fa6bd, margin 4px 8px 10px.
-2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
+2. One intro paragraph: the text "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward." Font size 12px, line height 1.5, colour #a9bccd, margin 0 8px 12px.
 3. Eight section entries, in emit order, listed in the table below. Nothing else is in the rail.
 
 ### Entry properties (all entries)
@@ -118,3 +118,5 @@ Update, issue 368 (13 Dec 2026): updated to the approved after mock of the desig
 Update, issue 369 (13 Dec 2026): updated to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock). The hidden_section_entry exception is removed: HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.
 
 Update, issue 370 (14 Dec 2026): updated to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock). The rail purpose lines for ICON, BOOKMARK and NOTE read "An icon for the page.", "A saved link that appears on the page." and "A note kept with the page." in place of the bare state restatement.
+
+Update, issue 371 (14 Dec 2026): updated to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock). The rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.
