@@ -22,6 +22,9 @@
 # panel's check box and alert box stand at line-height 1.5,
 # judged as the effective value the elements carry (2).
 
+use strict;
+use warnings;
+
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
