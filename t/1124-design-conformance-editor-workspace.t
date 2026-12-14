@@ -2618,6 +2618,24 @@ subtest 'negated selectors, resolved card borders and list typography are honour
         'the guidance list item colour is judged against the design' );
 };
 
+subtest 'the fresh STASH value and the visible region order are judged' => sub {
+    my $filled = $rendered_html;
+    my $done = $filled =~ s/(<textarea[^>]*>)STASH:\s*(<\/textarea>)/${1}STASH: sample$2/;
+    ok( $done, 'the rendered STASH value is staged non-empty' );
+    my ($filled_diffs) = _conformance_differences( $html, $filled );
+    ok( ( grep { /^centre_column: block STASH \(present\) field value/ } @$filled_diffs ),
+        'a non-empty fresh STASH body is named even with the empty presentation standing' );
+
+    my ($standing) = _conformance_differences($html);
+    ok( ( grep { /^page: visible region order/ } @$standing ),
+        'the note strip rendering above the workspace is named at the standing page' );
+    my $levelled = $html;
+    $levelled =~ s/(<\/style>)/.editor-workspace { order: 0; }\n$1/;
+    my ($levelled_diffs) = _conformance_differences($levelled);
+    ok( !( grep { /^page: visible region order/ } @$levelled_diffs ),
+        'with the flex order levelled, the visible order is the design order' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
