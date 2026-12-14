@@ -45,10 +45,10 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | Order | Name | Tag | Description |
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
-| 2 | ICON | missing | Not on this page yet |
+| 2 | ICON | missing | An icon for the page. |
 | 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
-| 4 | BOOKMARK | missing | Not on this page yet |
-| 5 | NOTE | missing | Not on this page yet |
+| 4 | BOOKMARK | missing | A saved link that appears on the page. |
+| 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 7 | HTML | missing | Not on this page yet - the visible page content |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
@@ -116,3 +116,5 @@ Whole-page specification complete: all four regions, in both forms, checked agai
 Update, issue 368 (13 Dec 2026): updated to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock) and carried on branch test/issue368-proposal-commentary-removal under design/issue349/, where the harness reads it in-tree. The note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.
 
 Update, issue 369 (13 Dec 2026): updated to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock). The hidden_section_entry exception is removed: HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.
+
+Update, issue 370 (14 Dec 2026): updated to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock). The rail purpose lines for ICON, BOOKMARK and NOTE read "An icon for the page.", "A saved link that appears on the page." and "A note kept with the page." in place of the bare state restatement.

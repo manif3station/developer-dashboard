@@ -173,7 +173,7 @@
           "tag": "present"
         },
         {
-          "description": "Not on this page yet",
+          "description": "An icon for the page.",
           "name": "ICON",
           "order": 2,
           "state": "normal",
@@ -187,14 +187,14 @@
           "tag": "missing"
         },
         {
-          "description": "Not on this page yet",
+          "description": "A saved link that appears on the page.",
           "name": "BOOKMARK",
           "order": 4,
           "state": "normal",
           "tag": "missing"
         },
         {
-          "description": "Not on this page yet",
+          "description": "A note kept with the page.",
           "name": "NOTE",
           "order": 5,
           "state": "normal",
@@ -470,6 +470,7 @@
     "entry_text": "Names are exact. Tag texts are the corrected state words under the 303 ruling (see the correction note in the left_rail region). Description texts are as written in the mock.",
     "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins.",
     "issue_368_update": "Updated under issue 368 (13 Dec 2026) to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock): the note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.",
-    "issue_369_update": "Updated under issue 369 (13 Dec 2026) to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock): the hidden_section_entry exception is removed - HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal."
+    "issue_369_update": "Updated under issue 369 (13 Dec 2026) to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock): the hidden_section_entry exception is removed - HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.",
+    "issue_370_update": "Updated under issue 370 (14 Dec 2026) to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock): the rail purpose lines for ICON, BOOKMARK and NOTE read \"An icon for the page.\", \"A saved link that appears on the page.\" and \"A note kept with the page.\" in place of the bare state restatement."
   }
 }
