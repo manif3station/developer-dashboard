@@ -148,7 +148,8 @@ started. The command producers behind live websocket subscriptions and the
 workers that saved Ajax handlers run as are terminated together with the
 serve, on C<d2 stop> and C<d2 restart> alike, including the forms that name
 only the web service: a stop or restart leaves none of the serve's spawned
-processes running behind it, and a restart starts from a clean set.
+processes running behind it, and a restart starts from a clean set. The
+endings below name the paths where a spawned tree can still be left standing.
 
 The ending runs from both ends. As the web process goes down it ends its
 spawned trees itself, on its natural endings as well as on a stop, and the
@@ -156,13 +157,23 @@ control side of the stop waits for that ending - up to ten seconds - before
 it forces anything. A second signal while the ending is under way takes the
 immediate exit instead, so a stop can never trap the operator in a process
 that will not die; on that escape path the spawned trees can be left running.
+The control side's kill after the wait is not that escape and needs no second
+signal: if the web process is still standing when the ten seconds run out,
+the control side kills it, and the kill can cut the web end's own ending
+short in the same way, leaving spawned trees running.
 At the other end, every worker a saved Ajax handler spawned is on record, and
 a recorded worker is verified before anything is signalled to it - and
 verified again at every later step of the ending, so a process that merely
 inherited a recycled pid is never touched, at the first signal or at any
 that follows, and neither are that process's children or its group; where the
 verification cannot be read, nothing is signalled on a guess and the record
-is left exactly as it stands.
+is left exactly as it stands. Where the process listing itself cannot be
+read, the recorded ending returns without signalling at all: the records are
+left standing and their trees with them, and the stop still reports itself
+done. The record arm is a POSIX shape: on Windows no spawn record is written
+and no recorded ending runs, so a Windows stop signals the managed worker
+processes it finds, and no saved-Ajax descendant is verified or ended through
+a record there.
 
 The boundaries of the behaviour are these. A serve that dies with no
 shutdown at all - killed outright, or crashed - never runs the ending, and
