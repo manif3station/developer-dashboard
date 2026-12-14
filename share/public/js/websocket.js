@@ -15,8 +15,8 @@
 //   D2WS.unsubscribe('ws:collector:build');
 //   D2WS.resubscribe('ws:collector:build');
 //   D2WS.onstate(function (state) { ... });
-//   D2WS.send('ws:cmd@d2.ws.echo', 'ping');
-//   D2WS.runCommand('d2.ws.echo').then(function (output) { ... });
+//   D2WS.send('ws:cmd@skill.command', 'ping');
+//   D2WS.runCommand('skill.command').then(function (output) { ... });
 //
 // D2WS.runCommand(command, options) is the one-shot form of a
 // command subscription: it subscribes to the command under a
@@ -372,18 +372,21 @@
   // completion only took it off the order,
   // noteDeclarationCompleted).
   var refusedDeclarations = {};
-  // Groups with a refused declaration outstanding. A
-  // rollback breaks the group's replacement chain:
-  // whether the refused subscription displaced the
-  // standing run before the refusal came back is not
-  // observable from the refusal frame, so while a refused
-  // record stands in a group, a declaration made in it is
-  // a birth for the calls pending in it - it fans no
-  // watch out, and the calls it displaces re-stand when
-  // its run closes. The record is consumed only by the
-  // refused identity's own re-declaration, so the break
-  // lasts exactly as long as the refusal is unanswered.
-  var refusalTaintedGroups = {};
+  // How many declarations each group has had rolled
+  // back. A rollback breaks the group's replacement
+  // chain: whether the refused subscription displaced
+  // the standing run before the refusal came back is not
+  // observable from the refusal frame. The break binds
+  // the calls that joined the group after it - a call
+  // declares with the count as it stands then (its
+  // declaredRollbackCount), and while that count is
+  // still the group's latest, a new declaration is a
+  // birth for that call: it fans no watch out to it, and
+  // the call re-stands when the new run closes. A call
+  // standing from before the break is not bound by it:
+  // the next declaration the server keeps is a
+  // replacement it follows like any other.
+  var groupRollbackCount = {};
   // Declarations whose run has produced a frame: the
   // declaration stood and the server kept it. A watch
   // superseded by a declaration not yet confirmed is not
@@ -422,38 +425,33 @@
     order.push(identity);
     latestByGroup[key] = identity;
     declarationFrame[identity] = frameSeq;
+    // A fresh declaration of this spelling starts
+    // unconfirmed: a frame the spelling's earlier run
+    // produced says nothing about this declaration,
+    // which the server may yet refuse.
+    delete confirmedDeclarations[identity];
     var revival = !!refusedDeclarations[identity];
-    if (revival) {
-      delete refusedDeclarations[identity];
-      // The refused record just consumed may have been
-      // the group's last: the chain's break is answered,
-      // and the taint lifts with it.
-      var anyLeft = false;
-      for (var rk in refusedDeclarations) {
-        if (rk.split(':')[2] === name
-          && identityBaseCommand(rk) === base) { anyLeft = true; break; }
-      }
-      if (!anyLeft) delete refusalTaintedGroups[key];
-    }
-    if (revival || refusalTaintedGroups[key]) {
-      var displaced = [];
-      for (var i = 0; i < pendingRunCalls.length; i++) {
-        var rec = pendingRunCalls[i];
-        if (rec.name !== name || rec.base !== base) continue;
-        if (rec.identity === identity) continue;
-        if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+    if (revival) delete refusedDeclarations[identity];
+    var displaced = [];
+    var rollbacks = groupRollbackCount[key] || 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec.name !== name || rec.base !== base) continue;
+      if (rec.identity === identity) continue;
+      if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+      // A revival is a birth for every pending call. Any
+      // other declaration is a birth only for a call that
+      // joined the group after its latest rollback, while
+      // that rollback is still the latest; a call standing
+      // from before the break follows the declaration.
+      if (revival || (rollbacks > 0
+        && rec.declaredRollbackCount === rollbacks)) {
         displaced.push(rec);
-      }
-      if (displaced.length) watchForRestand(identity, displaced);
-    } else {
-      for (var i = 0; i < pendingRunCalls.length; i++) {
-        var rec = pendingRunCalls[i];
-        if (rec.name !== name || rec.base !== base) continue;
-        if (rec.identity === identity) continue;
-        if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+      } else {
         rec.watchReplacement(identity);
       }
     }
+    if (displaced.length) watchForRestand(identity, displaced);
     // A deferred retirement in the group is carried onto
     // the new declaration as well: the run it was registered
     // against has been replaced by this one, and the
@@ -523,7 +521,9 @@
   // earlier replacement can still promote and a later
   // call consults the identity the server actually kept.
   // The rollback also breaks the group's replacement
-  // chain until the group drains (declareReplacement).
+  // chain for the calls that join it afterwards: the
+  // group's rollback count moves, and a call declares
+  // with the count as it stands then (declareReplacement).
   function noteDeclarationRefused(identity) {
     var name = identity.split(':')[2];
     if (!name) return;
@@ -538,7 +538,7 @@
       else delete latestByGroup[key];
     }
     refusedDeclarations[identity] = true;
-    refusalTaintedGroups[key] = true;
+    groupRollbackCount[key] = (groupRollbackCount[key] || 0) + 1;
   }
 
   // A completed declaration stops standing at its run's
@@ -753,6 +753,7 @@
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
       if (!sub.live) {
         sub.live = true;
+        sub.unsubscribed = false;
         if (socket && socket.readyState === 1) socket.send(identity);
         else openSocket();
         if (identity.indexOf('ws:cmd:') === 0) {
@@ -766,6 +767,12 @@
       var sub = subscriptions[identity];
       if (!sub || !sub.live) return;
       sub.live = false;
+      // The entry's leave has gone out under this call:
+      // a helper settling on the entry afterwards owes
+      // no second leave of its own (its cleanup reads
+      // this mark), where an entry the helper retired
+      // locally still owes the server its leave.
+      sub.unsubscribed = true;
       sendRaw('unsubscribe ' + identity);
     },
     resubscribe: function (identity) {
@@ -1095,8 +1102,14 @@
             // call's exact identity and detaches its run
             // alone, at its own settle. An exact-identity
             // join still holds the leave back, through the
-            // pending count on the identity itself.
+            // pending count on the identity itself. An
+            // entry the page itself has already
+            // unsubscribed owes no second leave: the verb
+            // went out under the page's own call, and a
+            // second one would land on the run a retry of
+            // this identity stands next.
             if (current && current.live) D2WS.unsubscribe(record.identity);
+            else if (current && current.unsubscribed) { /* leave already sent */ }
             else sendRaw('unsubscribe ' + record.identity);
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
@@ -1225,6 +1238,15 @@
         // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
         D2WS.subscribe(identity, handler);
+        // The call joins its group as the group stands:
+        // the rollback count it declares under is the one
+        // later declarations judge it by - a call standing
+        // from before a rollback follows the next kept
+        // declaration, and a call that joined after one
+        // takes a birth's treatment until a newer rollback
+        // moves the count past it.
+        record.declaredRollbackCount =
+          groupRollbackCount[name + '\n' + record.base] || 0;
         // The subscription above declared this call's run at
         // the shared declaration point, which set the calls
         // pending before it watching. What remains is the
