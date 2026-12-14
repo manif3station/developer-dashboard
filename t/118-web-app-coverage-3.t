@@ -80,6 +80,7 @@ local $ENV{HOME} = $home;
 local $ENV{USER} = 'coverage-user';
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -139,6 +140,14 @@ $store->save_page($nav_bookmark);
 
 my $nav_root = File::Spec->catdir( $paths->dashboards_root, 'nav' );
 write_file( File::Spec->catfile( $nav_root, 'notes.txt' ), "plain notes, not a template\n" );
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+
 ok( -f File::Spec->catfile( $nav_root, 'notes.txt' ), 'nav directory holds a non-template sibling file' );
 ok( -f File::Spec->catfile( $nav_root, 'one.tt' ),    'nav directory holds the saved nav template' );
 
