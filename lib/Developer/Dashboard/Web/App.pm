@@ -2198,7 +2198,6 @@ sub _edit_html {
     }
     .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
     .editor-workspace {
-      order: 1;
       display: grid;
       grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
