@@ -237,7 +237,7 @@ sub _gate_main {
 
     my $database = 'cover_db';
 
-    my ( $dry_run, $help, $jobs ) = ( 0, 0, 1 );
+    my ( $dry_run, $help, $jobs ) = ( 0, 0, 8 );
 
     local @ARGV = @argv;
     GetOptions(
@@ -880,7 +880,7 @@ chain inherits one environment:
   5. enforce 100.0 on all four through script/check-all-metric-coverage
 
   --database DIR  use DIR as the coverage database (default: cover_db)
-  --jobs N        run both prove suites with N parallel workers (default: 1)
+  --jobs N        run both prove suites with N parallel workers (default: 8)
   --dry-run       print the resolved environment and each command, run none
   --help          print this text
 

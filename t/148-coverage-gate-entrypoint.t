@@ -252,6 +252,13 @@ sub invocations {
     is_deeply(
         [ split / /, $ran[2]{arguments} ],
         [
+            '-j',
+            '8',
+            '--rules=seq=t/05-cli-smoke.t',
+            '--rules=seq=t/09-runtime-manager.t',
+            '--rules=seq=t/15-release-metadata.t',
+            '--rules=seq=t/{148-coverage-gate-entrypoint,149-coverage-gate-moving-target}.t',
+            '--rules=par=**',
             '-l',
             't/17-web-server-ssl.t',
             't/231-goroutine-integration.t',
