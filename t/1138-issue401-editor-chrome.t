@@ -1,0 +1,191 @@
+use strict;
+use warnings;
+
+# Issue 401 pins: editor-served pages never receive the shared
+# top chrome.
+#
+# The shared top chrome is emitted only by _top_chrome_html,
+# reached through _render_page_html for rendered pages. Pages
+# served through the editor path are built by the editor page
+# builder and carry none of it: no indicator strip, no
+# WebSocket wiring, no share link. These pins hold the chrome's
+# presence on the two editor-served surfaces the mapping named
+# (the home page, from t/1090 and t/1091's red set; the editor
+# save response, from t/131's red set), hold issue 256's
+# removal of the standalone connection label, and guard the
+# rendered page's chrome against change.
+
+use Cwd qw(getcwd);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use HTTP::Request::Common qw(GET POST);
+use Test::More;
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use lib 'lib';
+use lib 't/lib';
+
+use Local::PSGITest;
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PageRuntime;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Prompt;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Web::DancerApp;
+
+# decoded_attr_value($value)
+# Decodes one HTML attribute value the way a browser does
+# before it uses the value (the t/131 shape).
+sub decoded_attr_value {
+    my ($value) = @_;
+    return $value if !defined $value;
+    $value =~ s/&lt;/</g;
+    $value =~ s/&gt;/>/g;
+    $value =~ s/&quot;/"/g;
+    $value =~ s/&#39;/'/g;
+    $value =~ s/&amp;/&/g;
+    return $value;
+}
+
+# ------------------------------------------------------------------
+# Part A: the editor-served home page carries the chrome.
+# Fixture shape from t/1090 and t/1091 (WebSocketProbe home,
+# in-process Web::App with a helper session).
+# ------------------------------------------------------------------
+my $home_a = Local::WebSocketProbe::make_home();
+{
+    local $ENV{HOME} = $home_a;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home_a);
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $auth  = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user(
+        username => 'ws-helper',
+        password => 'helper-pass',
+        role     => 'helper',
+    );
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    $sessions->create(
+        username    => 'ws-helper',
+        role        => 'helper',
+        remote_addr => '127.0.0.1',
+    );
+    my $app = Developer::Dashboard::Web::App->new(
+        auth   => $auth,
+        config => $config,
+        pages  => Developer::Dashboard::PageStore->new( paths => $paths ),
+        prompt => Developer::Dashboard::Prompt->new(
+            paths      => $paths,
+            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+        ),
+        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+        sessions => $sessions,
+    );
+    my $response = $app->handle(
+        path        => '/',
+        query       => '',
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1:7890' },
+    );
+    my ( $status, undef, $body ) = $response ? @{$response} : ();
+    my $page = ( $status // 0 ) == 200 ? ( $body // '' ) : '';
+    ok( $page ne '', 'setup: the editor-served home page renders' );
+
+    ok( $page =~ /id="status-on-top"/,   'chrome: the top status area renders on the home page' );
+    ok( $page =~ /id="status-server"/,   'chrome: the server context renders on the home page' );
+    ok( $page =~ /id="status-datetime"/, 'chrome: the datetime renders on the home page' );
+
+    my ($header_script) = $page =~
+      m{<script src="/js/websocket\.js"></script>\s*<script>(.*?)</script>}s;
+    ok( defined $header_script && $header_script =~ /D2WS\.connect/,
+        'chrome: the header script is extractable from the home page, in t/1091 test 3 shape' );
+    ok( $page =~ /D2WS\.subscribe\('ws:collectors'/,
+        'chrome: the home page subscribes to the collectors stream' );
+    ok( $page =~ /getElementById\('status-on-top'\)/,
+        'chrome: the home page paints the top status area from the stream' );
+
+    ok( $page !~ /id="status-ws-state"/,
+        'issue 256 stands: no connection-state element is rendered' );
+    ok( $page !~ /status-ws-state/,
+        'issue 256 stands: no page wiring addresses a connection-state element' );
+}
+
+# ------------------------------------------------------------------
+# Part B: the editor save response carries the share link, and
+# the link opens the editor on the same saved source.
+# Fixture shape from t/131 (hermetic home, PSGI through the
+# real Dancer route table).
+# ------------------------------------------------------------------
+my $repo_root = getcwd();
+my $home_b    = tempdir( CLEANUP => 1 );
+{
+    local $ENV{HOME} = $home_b;
+    delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+    delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    chdir $home_b or die "Unable to chdir to $home_b: $!";
+
+    my $paths    = Developer::Dashboard::PathRegistry->new( home => $home_b );
+    my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $app      = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        sessions => $sessions,
+    );
+    my $psgi_app = Developer::Dashboard::Web::DancerApp->build_psgi_app( app => $app );
+
+    my $separator = ':' . ( '-' x 80 ) . ':';
+    my $id        = 'team kpis/50% done #2';
+    my $marker    = 'dd401-marker-alpha';
+    my $instruction = join "\n",
+      'TITLE: Special KPI',
+      $separator,
+      "BOOKMARK: $id",
+      $separator,
+      "HTML: <p>$marker</p>";
+    my $expected_href = '/app/team%20kpis/50%25%20done%20%232';
+
+    Local::PSGITest::test_psgi $psgi_app, sub {
+        my ($cb) = @_;
+        my $save = $cb->(
+            POST 'http://127.0.0.1/',
+            Content => [ instruction => $instruction, mode => 'edit' ],
+        );
+        is( $save->code, 200, 'setup: saving the special-character bookmark answers 200' );
+
+        my ($share) = $save->content =~ /<a href="([^"]*)" id="share-url">/;
+        $share = decoded_attr_value($share);
+        ok( defined $share && $share ne '',
+            'chrome: the editor save response carries a share link' );
+        is( $share, $expected_href . '/edit',
+            'chrome: the share link is the encoded editor URL' );
+
+        my $edit = defined $share ? $cb->( GET 'http://127.0.0.1' . $share ) : undef;
+        ok( $edit && $edit->code == 200 && $edit->content =~ /\Q$marker\E/,
+            'chrome: the share link opens the editor on the same saved source' );
+
+        # Part C: the rendered page's chrome stands as at master.
+        my ($play) = $save->content =~ /data-play-url="([^"]*)"/;
+        $play = decoded_attr_value($play);
+        my $render = defined $play ? $cb->( GET 'http://127.0.0.1' . $play ) : undef;
+        ok( $render && $render->content =~ /id="status-on-top"/,
+            'rendered guard: the rendered page still carries the top status area' );
+        ok( $render && $render->content =~ /id="share-url"/,
+            'rendered guard: the rendered page still carries the share link' );
+    };
+    chdir $repo_root or die "Unable to chdir back to $repo_root: $!";
+}
+
+done_testing();
