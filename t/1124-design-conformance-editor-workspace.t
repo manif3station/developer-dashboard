@@ -3490,6 +3490,25 @@ subtest 'invalid fonts fall before duplicates, and grid containers order their i
         'a grid container reorders its items by their order values' );
 };
 
+subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => sub {
+    # FF1: font: inherit is a valid declaration and resolves
+    # through the ancestors.
+    my $ff1 = $html;
+    my $ff1_done = $ff1 =~ s/\.editor-note h2 \{[^}]*\}/.editor-note h2 { font: 15px Arial; font: inherit; }/;
+    ok( $ff1_done, 'the CSS-wide font case is staged' );
+    my ($ff1_diffs) = _conformance_differences($ff1);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$ff1_diffs ),
+        'a CSS-wide font resolves to the inherited value' );
+
+    # FF2: definite grid rows place their items; order governs
+    # only the auto-placed remainder.
+    my $ff2 = $html;
+    $ff2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 2; order: 1; } .editor-note { grid-row: 3; }\n$1/;
+    my ($ff2_diffs) = _conformance_differences($ff2);
+    ok( !( grep { /^page: visible region order/ } @$ff2_diffs ),
+        'explicitly placed grid items stand in their rows' );
+};
+
 done_testing();
 
 __END__
