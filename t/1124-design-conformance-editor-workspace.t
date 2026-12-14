@@ -1640,6 +1640,9 @@ subtest 'the render driver waits for a built card, not the served placeholders' 
     my $rendered = _render_page($static_page);
     ok( !defined $rendered,
         'a placeholders-only page is not reported as rendered' );
+    my $status = eval { _last_render_status() };
+    is( $status, 3 << 8,
+        'the placeholders-only run is the readiness timeout (exit 3), not any failure' );
 };
 
 subtest 'the cascade pins: state rules, importance, longhands, media precedence' => sub {
@@ -1918,6 +1921,71 @@ subtest 'present blocks are judged on the rendered page alone' => sub {
         'a present block absent from the rendered page is named as missing there' );
     ok( !( grep { /^centre_column: block TITLE \(present\) field value/ } @diffs ),
         'the served card is not judged in the rendered page\'s place' );
+};
+
+subtest 'the render is bounded, its write is checked, and node is found by its platform name' => sub {
+    # node.exe alone on the PATH is a usable node.
+    my $bindir = tempdir( CLEANUP => 1 );
+    my $exe = File::Spec->catfile( $bindir, 'node.exe' );
+    open my $efh, '>', $exe or die "cannot stage node.exe: $!";
+    print {$efh} "staged\n";
+    close $efh;
+    chmod 0755, $exe;
+    my $found_node = do {
+        local $ENV{PATH} = $bindir;
+        _find_node();
+    };
+    is( $found_node, $exe, 'a PATH carrying only node.exe still yields a node' );
+
+    # A page write that cannot complete is a failure, never a
+    # launch: /dev/full accepts the open and refuses the bytes.
+    SKIP: {
+        skip '/dev/full is not available on this machine', 1 if !-e '/dev/full';
+        my $wrote = eval { _write_page( '/dev/full', 'x' x 100_000 ) };
+        ok( defined $wrote && !$wrote, 'a write that cannot finish reports failure' );
+    }
+
+    # A driver that never finishes is bounded by the caller.
+    SKIP: {
+        my $node = _find_node();
+        skip 'node is not available on this machine', 1 if !$node;
+        my $dir = tempdir( CLEANUP => 1 );
+        my $hang = File::Spec->catfile( $dir, 'hang.js' );
+        open my $hfh, '>', $hang or die "cannot stage the hanging driver: $!";
+        print {$hfh} "setInterval(() => {}, 1000);\n";
+        close $hfh;
+        my $page = File::Spec->catfile( $dir, 'page.html' );
+        open my $pfh, '>', $page or die "cannot stage the page: $!";
+        print {$pfh} "<html></html>\n";
+        close $pfh;
+        my $started = time();
+        my ( $out, $status, $timed_out ) = eval {
+            _run_render( $node, $hang, $page, File::Spec->catfile( $dir, 'err.txt' ), 2 );
+        };
+        my $elapsed = time() - $started;
+        ok( $timed_out && $elapsed < 15,
+            'a hanging render is terminated at the caller deadline' );
+    }
+};
+
+subtest 'the driver reports a failed output write' => sub {
+    my $node = _find_node();
+    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
+    if ( !$modules ) {
+        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
+        $modules = $repo_modules if -d File::Spec->catfile( $repo_modules, 'jsdom' );
+    }
+    plan skip_all => 'the render staging is not available for this pin'
+      if !$node || !$modules || !-e '/dev/full';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $page = File::Spec->catfile( $dir, 'page.html' );
+    open my $pfh, '>', $page or die "cannot stage the page: $!";
+    print {$pfh} $html;
+    close $pfh;
+    local $ENV{NODE_PATH} = $modules;
+    my $status = system(
+        "\"$node\" \"$RENDER_DRIVER\" \"$page\" > /dev/full 2> /dev/null");
+    ok( $status != 0, 'a failed stdout write exits nonzero' );
 };
 
 subtest 'the region order check fires on a staged out-of-order page' => sub {
