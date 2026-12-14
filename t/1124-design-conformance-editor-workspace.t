@@ -854,18 +854,29 @@ sub _check_style_hash {
 # an edge whose style is none on both sides draws nothing
 # either way; a drawn edge must match on style, width and
 # colour.
+# An edge is drawn only when its style is visible and its
+# width is nonzero: a solid style at zero width draws nothing,
+# exactly as a none style at any width draws nothing.
+sub _edge_drawn {
+    my ( $style, $width ) = @_;
+    return 0 if !defined $style || $style eq 'none' || $style eq 'hidden';
+    return 1 if defined $width && $width =~ /^(?:thin|medium|thick)$/;
+    my ($n) = defined $width ? ( $width =~ /^([0-9.]+)/ ) : ();
+    return defined $n && $n != 0 ? 1 : 0;
+}
+
 sub _check_border_edge {
     my ( $region, $node, $label, $want ) = @_;
     my $gs = _effective( $node, _border_edge_key( $label, 'style' ) ) // 'none';
+    my $gw = _effective( $node, _border_edge_key( $label, 'width' ) ) // '';
     my $ws = $want->{style} // 'none';
-    my $drawn_want = $ws ne 'none' && $ws ne 'hidden';
-    my $drawn_got  = $gs ne 'none' && $gs ne 'hidden';
+    my $drawn_want = _edge_drawn( $ws, $want->{width} );
+    my $drawn_got  = _edge_drawn( $gs, $gw );
     if ( $drawn_want != $drawn_got || ( $drawn_want && $gs ne $ws ) ) {
         _difference( $region, $label, _border_phrase($want), "style $gs" );
         return;
     }
     return if !$drawn_want;
-    my $gw = _effective( $node, _border_edge_key( $label, 'width' ) ) // '';
     if ( ( $want->{width} // '' ) ne $gw ) {
         _difference( $region, $label, _border_phrase($want), "width $gw" );
         return;
@@ -2702,6 +2713,11 @@ subtest 'a zero-valued border requirement is still checked' => sub {
     my ($diffs) = _conformance_differences($bordered);
     ok( ( grep { /^top_bar: .*border/ } @$diffs ),
         'a border drawn where the design requires none is named' );
+    my $styled = $html;
+    $styled =~ s/(<\/style>)/.editor-topbar-actions button { border-style: solid; }\n$1/;
+    my ($styled_diffs) = _conformance_differences($styled);
+    ok( !( grep { /^top_bar: .*border/ } @$styled_diffs ),
+        'a visible style at zero width draws nothing and is not named' );
 };
 
 subtest 'the fresh STASH value and the visible region order are judged' => sub {
