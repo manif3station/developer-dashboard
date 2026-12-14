@@ -274,7 +274,11 @@ sub _build_runner {
     my $listen_port = $self->{ssl} && $daemon->can('internal_sockport') && defined $daemon->internal_sockport
       ? $daemon->internal_sockport
       : $daemon->sockport;
-    my $server_name = is_windows() ? 'Standalone' : 'Starman';
+    # The dashboard's own Starman handler, not the stock one:
+    # it serves through StarmanServer, whose close path runs
+    # the registered close hook (the websocket companion's
+    # teardown, issue 343) before the process exits.
+    my $server_name = is_windows() ? 'Standalone' : '+Developer::Dashboard::Web::StarmanHandler';
     my @options = (
         '--server', $server_name,
         '--host',   $listen_host,
