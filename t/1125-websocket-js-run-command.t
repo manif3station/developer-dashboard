@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 63 if !$NODE || !$started;
+    skip 'node is not available', 65 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1099,6 +1099,26 @@ SKIP: {
             'the last cancellation sends the leave for the standing run' );
         is( scalar( @{ $cell->{leavesAfterA} || [] } ), 2,
             'exactly two leaves go out in all' );
+    };
+
+    subtest 'unsent replacement withdrawn: the standing entry replays on reconnect' => sub {
+        my $cell = $obs->{runcmd_unsent_replacement_withdrawn} || {};
+        ok( $cell->{bStood}, 'the earlier replacement stood' );
+        ok( $cell->{aStood}, 'the standing entry stood before the drop' );
+        ok( $cell->{aRestood},
+            'the standing entry replays on the reconnect' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the replayed entry receives its run output' );
+    };
+
+    subtest 'disconnected resubscribe: the genuine refusal reaches both consumers' => sub {
+        my $cell = $obs->{runcmd_disconnected_shield_refusal} || {};
+        ok( $cell->{bStood}, 'the replacement stood before the withdrawal' );
+        ok( $cell->{settled}, 'the joined call settles' );
+        is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
+            'refused', 'the joined call rejects as refused' );
+        ok( $cell->{pageRefusals} && $cell->{pageRefusals} >= 1,
+            'the page handler receives the refusal' );
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {

@@ -2845,6 +2845,96 @@ async function runcmdMain() {
       leavesAfterB, leavesAfterA });
     lib.close();
   }
+  // An unsent replacement declaration must not retire
+  // the standing entry: B's entry carries transmitted
+  // from its earlier subscription, but the declaration
+  // made while the socket was down was never sent, so
+  // withdrawing it displaces nothing and A replays on
+  // the reconnect.
+  {
+    const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz3:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz3:runfix.slow7?wait2 b';
+    const framesA = [];
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.subscribe(A, (f) => { framesA.push(f.raw); });
+    const aStood = await stood(s1);
+    if (currentSocket) currentSocket.close();
+    lib.subscribe(B, () => {});
+    lib.unsubscribe(B);
+    try { fs.unlinkSync(s1); } catch (err) {}
+    await sleep(6000);
+    const aRestood = fs.existsSync(s1);
+    const framesBefore = framesA.length;
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    { const deadline = Date.now() + 9000;
+      while (Date.now() < deadline) {
+        if (framesA.slice(framesBefore).some(
+          (x) => x.indexOf('slow end') >= 0)) break;
+        await sleep(150);
+      } }
+    const newFrames = framesA.slice(framesBefore);
+    obs({ check: 'runcmd_unsent_replacement_withdrawn',
+      bStood, aStood, aRestood,
+      aSegments: rcSegments(newFrames.join('\n')) });
+    lib.close();
+  }
+
+  // The stale-leave shield belongs to a leave actually
+  // transmitted: a resubscribe made while disconnected
+  // sends no leave, so the genuine refusal of the
+  // replayed declaration must reach both consumers.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz4:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz4:runfix.slow7?wait2 b';
+    const pageFrames = [];
+    lib.subscribe(A, (f) => { pageFrames.push(f.raw); });
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    const slow7Path = process.argv[14];
+    try { fs.copyFileSync(slow7Path, slow7Path + '.cr16bak'); } catch (err) {}
+    try { fs.unlinkSync(slow7Path); } catch (err) {}
+    // Close the socket without telling the library: its
+    // scheduled reconnect would otherwise tear down the
+    // socket the pre-open calls create, settling the
+    // joined call as a connection loss and masking the
+    // refusal path under test.
+    if (currentSocket) { currentSocket.onclose = null; currentSocket.close(); }
+    lib.resubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1',
+      { identity: 'rz4' }));
+    await sleep(6000);
+    const settled = await rcAwait(call.rec, call.done, 3000);
+    const pageRefusals = pageFrames.filter(
+      (x) => /^(Subscription|Send) refused:/.test(x)).length;
+    try { fs.copyFileSync(slow7Path + '.cr16bak', slow7Path); } catch (err) {}
+    obs({ check: 'runcmd_disconnected_shield_refusal',
+      bStood, settled, rejected: call.rec.rejected, pageRefusals });
+    lib.close();
+  }
 }
 
 (async () => {
