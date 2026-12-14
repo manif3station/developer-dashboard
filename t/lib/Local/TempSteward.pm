@@ -88,6 +88,15 @@ sub _entry_file {
 # the percent sign itself first, then newline and carriage
 # return - and decoded on read, in one pass, so an encoded
 # sequence in the original value is never decoded twice.
+#
+# The decoding applies only to entries carrying the format
+# marker the writer stamps in (format=percent-1). Entries
+# written before the line-safe format stand in the registry in
+# the raw form, and a reader that decoded every value would
+# read a raw path carrying a %HH sequence as a different
+# directory - a sweep could then release that other directory
+# and lose the real one. The marker is what tells the two forms
+# apart; no marker, no decoding.
 sub _encode_entry_value {
     my ($value) = @_;
     return $value if !defined $value;
@@ -110,11 +119,13 @@ sub _read_entry {
     my %entry;
     while ( my $line = <$fh> ) {
         chomp $line;
-        $entry{$1} = $2 if $line =~ /\A(path|pid|starttime|scope)=(.*)\z/;
+        $entry{$1} = $2 if $line =~ /\A(format|path|pid|starttime|scope)=(.*)\z/;
     }
     close $fh;
-    $entry{path}  = _decode_entry_value( $entry{path} )  if defined $entry{path};
-    $entry{scope} = _decode_entry_value( $entry{scope} ) if defined $entry{scope};
+    if ( defined $entry{format} && $entry{format} eq 'percent-1' ) {
+        $entry{path}  = _decode_entry_value( $entry{path} )  if defined $entry{path};
+        $entry{scope} = _decode_entry_value( $entry{scope} ) if defined $entry{scope};
+    }
     # Entry validation (Q claim 1, PR 336): a pid or start time
     # that is not digits is no entry at all. Without this, a
     # corrupt pid reached kill() in _owner_alive and killed the
@@ -310,6 +321,7 @@ sub register {
     _sweep($scope);
     my $file = _entry_file($dir);
     if ( open my $fh, '>', $file ) {
+        print {$fh} "format=percent-1\n";
         print {$fh} 'path=' . _encode_entry_value($dir) . "\n";
         print {$fh} "pid=$$\n";
         my $starttime = _starttime($$);
