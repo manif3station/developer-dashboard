@@ -3068,9 +3068,11 @@ sub _editor_user_html {
 # _editor_topbar_html($title, $play_url, $show_logout, $user_html)
 # Renders the editor page's header bar in the design's dark
 # ground, carrying the product name and the page's title, with
-# the mock's Preview and Save page actions at the right. Preview
-# submits the form in render mode; Save page submits it in edit
-# mode; the page script wires both buttons. The Play control and
+# the Play and Save page actions at the right. Play submits the
+# form in render mode; Save page submits it in edit mode; the
+# page script wires both buttons. (Issue 373 removed the Preview
+# button, which duplicated Play's render action; the script's
+# lookup of it stands null-guarded and harmless.) The Play control and
 # the logout link are function, not furniture (Ryan's ruling on
 # issue 350, 13 Dec 2026): Play stands in the bar whenever the
 # page has a render URL, in the chrome button's standing shape,
@@ -3092,7 +3094,7 @@ sub _editor_topbar_html {
     return
         '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
       . $label
-      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button>'
+      . '</span></div><div class="editor-topbar-actions">'
       . $play
       . '<button type="button" id="editor-save-button">Save page</button>'
       . ( defined $user_html ? $user_html : '' )
