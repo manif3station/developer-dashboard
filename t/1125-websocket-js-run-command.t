@@ -1,5 +1,6 @@
 use strict;
 use warnings;
+use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -308,6 +309,9 @@ my $server = $LOADED
   : undef;
 my $started = $server && eval { $server->start; 1 };
 
+my $DRIVER_EXIT;
+my $DRIVER_STDERR = '';
+
 sub _run_driver {
     my $url = sprintf 'ws://127.0.0.1:%d', $port;
     my $slow_path = File::Spec->catfile(
@@ -324,12 +328,15 @@ sub _run_driver {
         $paths->skill_root('runfix'), 'cli', 'slow8' );
     my $slow9_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow9' );
-    my $cmd = join ' ',
-      map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
-      ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
+    my $slow7_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow7' );
+    my @argv = (
+        $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
         $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path,
-        $slow8_path, $slow9_path );
-    my $out = `$cmd 2>/dev/null`;
+        $slow8_path, $slow9_path, $slow7_path );
+    my ( $out, $err, $exit ) = capture { system(@argv) };
+    $DRIVER_EXIT   = $exit;
+    $DRIVER_STDERR = $err;
     my %obs;
     return \%obs if !defined $out;
     for my $line ( split /\n/, $out ) {
@@ -367,9 +374,15 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 43 if !$NODE || !$started;
+    skip 'node is not available', 50 if !$NODE || !$started;
 
     my $obs = _run_driver();
+
+    subtest 'the driver ran clean' => sub {
+        is( $DRIVER_EXIT, 0, 'the driver exits with status 0' )
+          or diag "driver stderr: $DRIVER_STDERR";
+        ok( $obs->{done}, 'the driver reached its final observation' );
+    };
 
     subtest 'surface: runCommand exists and the streaming calls stand' => sub {
         my $surface = $obs->{runcmd_surface} || {};
@@ -857,6 +870,8 @@ SKIP: {
 
     subtest 'declaration order: the socket-open replay does not move the newer call backward' => sub {
         my $cell = $obs->{runcmd_declaration_order_replay} || {};
+        ok( !$cell->{gateFailed},
+            'the staging gate released on the older run first delivered frame' );
         ok( $cell->{bSettled}, 'the newer call settles' );
         ok( !$cell->{bRejected}, 'the newer call does not reject' );
         ok( _segments_match( $cell->{bSegments}, 'start', 'slow5 again', 'slow end' ),
@@ -930,6 +945,100 @@ SKIP: {
         ok( !$cell->{bRejected}, 'the second call does not reject' );
         ok( _segments_match( $cell->{bSegments}, 'start', 'slow9 wait2 x', 'slow end' ),
             'the second call completes on its own run, named by its arguments' );
+    };
+
+    subtest 'setup throw: the call rejects as connection and a later call completes' => sub {
+        my $cell = $obs->{runcmd_setup_throw} || {};
+        ok( $cell->{aSettled}, 'the first call settles' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'connection', 'the first call rejects as connection, not the raw exception' );
+        ok( $cell->{bSettled}, 'the later call settles' );
+        ok( !$cell->{bRejected}, 'the later call does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'alpha one', 'alpha two' ),
+            'the later call completes on its run' );
+    };
+
+    subtest 'completed declaration: the group order stops naming the completed identity' => sub {
+        my $cell = $obs->{runcmd_completed_declaration_released} || {};
+        ok( $cell->{aStood}, 'the first run stood' );
+        ok( $cell->{aSettled}, 'the first call settles' );
+        ok( !$cell->{aRejected}, 'the first call does not reject' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow9 wait1 a', 'slow end' ),
+            'the first call completes on its own run' );
+        ok( $cell->{removed}, 'the fixture is removed before the second call' );
+        ok( $cell->{bSettled}, 'the second call settles' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'refused', 'the second call rejects as refused' );
+        ok( $cell->{restored}, 'the fixture is restored for the later calls' );
+        ok( $cell->{cStood}, 'the third call run stood' );
+        ok( $cell->{dStood}, 'the revived completed identity run stood' );
+        ok( !$cell->{cSettledEarly},
+            'the third call does not settle on the revived completed run' );
+        ok( $cell->{dSettled}, 'the revived call settles on its own run' );
+        ok( _segments_match( $cell->{dSegments}, 'start', 'slow9 wait1 a', 'slow end' ),
+            'the revived call completes on its own run' );
+        ok( $cell->{cSettled}, 'the third call settles on its own release' );
+        ok( !$cell->{cRejected}, 'the third call does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow9 wait2 c', 'slow end' ),
+            'the third call completes on its own run, named by its arguments' );
+    };
+
+    subtest 'watch survives a refused declaration: the call is carried by the watched run' => sub {
+        my $cell = $obs->{runcmd_watch_survives_refused_declaration} || {};
+        ok( $cell->{aStood}, 'the call run stood' );
+        ok( $cell->{bStood}, 'the watched run stood' );
+        ok( $cell->{refusedSeen}, 'the declaration made during the first frame is refused' );
+        ok( $cell->{aSettled}, 'the call settles on the watched run' );
+        ok( !$cell->{aRejected}, 'the call does not reject' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the call completes on the watched run to its end' );
+    };
+
+    subtest 'watch with the refusal before the frame: the call is carried as usual' => sub {
+        my $cell = $obs->{runcmd_watch_refusal_before_frame} || {};
+        ok( $cell->{aStood}, 'the call run stood' );
+        ok( $cell->{bStood}, 'the watched run stood' );
+        ok( $cell->{refusedSeen}, 'the declaration is refused before the watched run emits' );
+        ok( $cell->{aSettled}, 'the call settles on the watched run' );
+        ok( !$cell->{aRejected}, 'the call does not reject' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the call completes on the watched run to its end' );
+    };
+
+    subtest 'cancel order, replacement first: the held replacement is detached' => sub {
+        my $cell = $obs->{runcmd_cancel_replacement_first} || {};
+        ok( $cell->{aStood}, 'the original run stood' );
+        ok( $cell->{bStood}, 'the replacement run stood' );
+        ok( $cell->{bSettled}, 'the replacement settles on its cancellation' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'cancelled', 'the replacement rejects as cancelled' );
+        ok( $cell->{aSettled}, 'the original settles on its cancellation' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the original rejects as cancelled' );
+        ok( $cell->{cVerbSent},
+            'the later call sends its subscription for the replacement identity' );
+        ok( $cell->{cSettled}, 'the later call settles' );
+        ok( !$cell->{cRejected}, 'the later call does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
+            'the later call completes on a fresh run' );
+    };
+
+    subtest 'cancel order, original first: the group detaches and a later call completes' => sub {
+        my $cell = $obs->{runcmd_cancel_original_first} || {};
+        ok( $cell->{aStood}, 'the original run stood' );
+        ok( $cell->{bStood}, 'the replacement run stood' );
+        ok( $cell->{aSettled}, 'the original settles on its cancellation' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'cancelled', 'the original rejects as cancelled' );
+        ok( $cell->{bSettled}, 'the replacement settles on its cancellation' );
+        is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
+            'cancelled', 'the replacement rejects as cancelled' );
+        ok( $cell->{cVerbSent},
+            'the later call sends its subscription for the replacement identity' );
+        ok( $cell->{cSettled}, 'the later call settles' );
+        ok( !$cell->{cRejected}, 'the later call does not reject' );
+        ok( _segments_match( $cell->{cSegments}, 'start', 'slow end' ),
+            'the later call completes on a fresh run' );
     };
 }
 

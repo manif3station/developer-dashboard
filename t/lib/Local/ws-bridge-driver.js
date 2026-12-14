@@ -99,6 +99,39 @@ DelayedWS.delayMs = 2000;
 // directly at the wire: the deferred-leave scenario reads
 // the capture for the unsubscribe its sequence is owed.
 let spySent = [];
+// A transport whose first construction throws, as a
+// malformed endpoint does in a browser, and which behaves
+// ordinarily afterwards: the setup-throw staging.
+let throwOnceArmed = true;
+class ThrowOnceWS extends CountingWS {
+  constructor(url) {
+    if (throwOnceArmed) {
+      throwOnceArmed = false;
+      throw new SyntaxError('bad URL');
+    }
+    super(url);
+  }
+}
+
+// A transport that holds one exact outbound frame until a
+// gate the scenario sets is released: the replay staging's
+// order is enforced by the gate, not by a delay.
+let gateReleased = false;
+let gateHeldSend = null;
+class GatedWS extends CountingWS {
+  constructor(url) {
+    super(url);
+    this.holdText = null;
+  }
+  send(data) {
+    if (this.holdText !== null && data === this.holdText && !gateReleased) {
+      gateHeldSend = () => super.send(data);
+      return;
+    }
+    super.send(data);
+  }
+}
+
 class SpyWS extends CountingWS {
   send(text) {
     spySent.push(String(text));
@@ -1551,25 +1584,54 @@ async function runcmdMain() {
   // watch would promote the newer call onto the older run,
   // retire the newer entry, and drop the replacement's
   // frames - closing line included - leaving both pending.
-  // The transport holds the newer verb back for two seconds
-  // so the older run's emission lands first by construction:
-  // read in one pass, the server would retire the older run
-  // before it ever emitted and the staging would judge
-  // nothing.
+  // The transport holds the newer verb until the older
+  // run's first frame has been delivered to a page handler
+  // on the older identity, so the order is enforced by the
+  // delivery itself, not by a delay: read in one pass, the
+  // server would retire the older run before it ever
+  // emitted and the staging would judge nothing. The gate
+  // is bounded; if the older run never emits, the staging
+  // reports the gate as failed rather than passing quietly.
   {
-    DelayedWS.holdText = 'ws:cmd:p7:runfix.slow5?again';
-    DelayedWS.delayMs = 2000;
-    const lib = loadLibrary(DelayedWS, HTTP_PAGE);
+    gateReleased = false;
+    gateHeldSend = null;
+    let gateFailed = false;
+    const lib = loadLibrary(GatedWS, HTTP_PAGE);
     lib.connect({ url });
+    if (currentSocket) {
+      currentSocket.holdText = 'ws:cmd:p7:runfix.slow5?again';
+    }
     const a = rcSettle(lib.runCommand('runfix.slow5', { identity: 'p7' }));
+    lib.subscribe('ws:cmd:p7:runfix.slow5', () => {
+      if (!gateReleased) {
+        gateReleased = true;
+        if (gateHeldSend) {
+          const send = gateHeldSend;
+          gateHeldSend = null;
+          send();
+        }
+      }
+    });
+    const gateWatchdog = setTimeout(() => {
+      if (!gateReleased) {
+        gateFailed = true;
+        gateReleased = true;
+        if (gateHeldSend) {
+          const send = gateHeldSend;
+          gateHeldSend = null;
+          send();
+        }
+      }
+    }, 10000);
     const b = rcSettle(lib.runCommand('runfix.slow5 again', { identity: 'p7' }));
     const aSettled = await rcAwait(a.rec, a.done, 12000);
     const bSettled = await rcAwait(b.rec, b.done, 12000);
+    clearTimeout(gateWatchdog);
     const aSegments = rcSegments(a.rec.resolved);
     const bSegments = rcSegments(b.rec.resolved);
     obs({
       check: 'runcmd_declaration_order_replay',
-      aSettled, bSettled,
+      aSettled, bSettled, gateFailed,
       aRejected: a.rec.rejected,
       bRejected: b.rec.rejected,
       aSegments, bSegments,
@@ -1792,6 +1854,371 @@ async function runcmdMain() {
       bRejected: b.rec.rejected,
       a2Segments: rcSegments(a2.rec.resolved),
       bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // A subscription setup that throws - the socket
+  // constructor on a malformed endpoint - must route the
+  // call through the typed rejection and cleanup path: the
+  // call rejects as connection, and the connection flag is
+  // reset, so a later call on the same library can open a
+  // socket and complete. Staged with a transport whose
+  // first construction throws and which behaves ordinarily
+  // afterwards.
+  {
+    // Part one: the call is the first thing to touch the
+    // library, so its own subscribe constructs the socket
+    // and meets the throw.
+    throwOnceArmed = true;
+    const lib = loadLibrary(ThrowOnceWS, HTTP_PAGE);
+    const a = rcSettle(lib.runCommand('runfix.lines', {}));
+    const aSettled = await rcAwait(a.rec, a.done, 8000);
+    // Part two: a page whose connect met the throw - the
+    // driver catches it here, as the page would - must not
+    // be left with the connection flag stuck: a later call
+    // opens a socket and completes.
+    throwOnceArmed = true;
+    const lib2 = loadLibrary(ThrowOnceWS, HTTP_PAGE);
+    try { lib2.connect({ url }); } catch (err) {}
+    const b = rcSettle(lib2.runCommand('runfix.lines', {}));
+    const bSettled = await rcAwait(b.rec, b.done, 15000);
+    obs({
+      check: 'runcmd_setup_throw',
+      aSettled, bSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+    lib2.close();
+  }
+
+  // A completed declaration is not a standing declaration:
+  // when its call completes, the group's order and latest
+  // pointer must stop naming it, so a later refusal in the
+  // group has no completed identity to roll back to, and a
+  // later call does not watch the completed run's identity
+  // when it is revived. Staged on the two-channel fixture:
+  // the first call completes, the second is refused with
+  // the fixture removed, the third is made and gated, the
+  // completed identity is subscribed again and released
+  // first - the third call must not settle on the revived
+  // run, and completes on its own run.
+  {
+    const lib = freshLib();
+    const slow9Fixture = process.argv[13] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow9-started-1';
+    const release1 = tmp + '/d2-slow9-release-1';
+    const started2 = tmp + '/d2-slow9-started-2';
+    const release2 = tmp + '/d2-slow9-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    const a = rcSettle(lib.runCommand('runfix.slow9 wait1 a', { identity: 'a41' }));
+    const aStood = await stood(started1);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    const aSettled = await rcAwait(a.rec, a.done, 15000);
+    let removed = false;
+    let restored = false;
+    if (slow9Fixture) {
+      try { fs.copyFileSync(slow9Fixture, slow9Fixture + '.bak'); } catch (err) {}
+      try { fs.unlinkSync(slow9Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow9Fixture);
+    }
+    const b = rcSettle(lib.runCommand('runfix.slow9 wait2 b', { identity: 'a41' }));
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    if (slow9Fixture && removed) {
+      try {
+        fs.copyFileSync(slow9Fixture + '.bak', slow9Fixture);
+        fs.chmodSync(slow9Fixture, 0o755);
+        restored = fs.existsSync(slow9Fixture);
+      } catch (err) {}
+    }
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const c = rcSettle(lib.runCommand('runfix.slow9 wait2 c', { identity: 'a41' }));
+    const cStood = await stood(started2);
+    try { fs.unlinkSync(started2); } catch (err) {}
+    const d = rcSettle(lib.runCommand('runfix.slow9 wait1 a', { identity: 'a41' }));
+    const dStood = await stood(started1);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    const cSettledEarly = await rcAwait(c.rec, c.done, 6000);
+    const dSettled = await rcAwait(d.rec, d.done, 12000);
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    obs({
+      check: 'runcmd_completed_declaration_released',
+      aStood, aSettled, removed, restored, bSettled, cStood, dStood,
+      cSettledEarly, dSettled, cSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      cRejected: c.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+      cSegments: rcSegments(c.rec.resolved),
+      dSegments: rcSegments(d.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // A watch superseded by a later declaration before its
+  // frame arrived must not be spent on that account alone:
+  // a page handler on the watched identity declares the
+  // next replacement during the watched run's first frame,
+  // and that declaration is then refused - the rollback
+  // restores the pointer, and the call must still be
+  // carried by the watched run to its end. Staged on the
+  // two-channel fixture: the page handler declares the
+  // third spelling from inside the second run's first
+  // frame, with the fixture removed so the declaration is
+  // refused; the watched run is then released to its end.
+  {
+    const lib = freshLib();
+    const slow7Fixture = process.argv[14] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'a50' }));
+    const aStood = await stood(started1);
+    let cRefused = false;
+    let bFrames = 0;
+    lib.subscribe('ws:cmd:a50:runfix.slow7?wait2 b', () => {
+      bFrames += 1;
+      if (bFrames === 1) {
+        if (slow7Fixture) {
+          try { fs.copyFileSync(slow7Fixture, slow7Fixture + '.bak'); } catch (err) {}
+          try { fs.unlinkSync(slow7Fixture); } catch (err) {}
+        }
+        lib.subscribe('ws:cmd:a50:runfix.slow7?wait1 c', (f) => {
+          if (/^(Subscription|Send) refused:/.test(f.raw)) cRefused = true;
+        });
+      }
+    });
+    const bStood = await stood(started2);
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    const refusedSeen = await rcWaitFor(() => cRefused, 3000);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    await rcAwait(a.rec, a.done, 12000);
+    obs({
+      check: 'runcmd_watch_survives_refused_declaration',
+      aStood, bStood, aSettled, refusedSeen,
+      aRejected: a.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // The same declaration refused before the watched run
+  // emits anything: the rollback precedes the frames, and
+  // the call is carried by the watched run as usual. The
+  // guard half of the pair above.
+  {
+    const lib = freshLib();
+    const slow7Fixture = process.argv[14] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    if (slow7Fixture && !fs.existsSync(slow7Fixture)
+      && fs.existsSync(slow7Fixture + '.bak')) {
+      try {
+        fs.copyFileSync(slow7Fixture + '.bak', slow7Fixture);
+        fs.chmodSync(slow7Fixture, 0o755);
+      } catch (err) {}
+    }
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'a51' }));
+    const aStood = await stood(started1);
+    lib.subscribe('ws:cmd:a51:runfix.slow7?wait2 b', () => {});
+    const bStood = await stood(started2);
+    let cRefused = false;
+    if (slow7Fixture) {
+      try { fs.copyFileSync(slow7Fixture, slow7Fixture + '.bak'); } catch (err) {}
+      try { fs.unlinkSync(slow7Fixture); } catch (err) {}
+    }
+    lib.subscribe('ws:cmd:a51:runfix.slow7?wait1 c', (f) => {
+      if (/^(Subscription|Send) refused:/.test(f.raw)) cRefused = true;
+    });
+    const refusedSeen = await rcWaitFor(() => cRefused, 8000);
+    if (slow7Fixture) {
+      try {
+        fs.copyFileSync(slow7Fixture + '.bak', slow7Fixture);
+        fs.chmodSync(slow7Fixture, 0o755);
+      } catch (err) {}
+    }
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    await rcAwait(a.rec, a.done, 12000);
+    obs({
+      check: 'runcmd_watch_refusal_before_frame',
+      aStood, bStood, refusedSeen, aSettled,
+      aRejected: a.rec.rejected,
+      aSegments: rcSegments(a.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Cancellation order, replacement first: the replacement
+  // is cancelled while the original call still watches it,
+  // then the original cancels - the group's owed leave
+  // belongs to the group, not to the last call's own
+  // identity, and the held replacement must be detached,
+  // so a later call on the replacement identity subscribes
+  // afresh and completes. Judged at the wire and by the
+  // later call.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    const slow7Path = process.argv[14] || '';
+    if (slow7Path && !fs.existsSync(slow7Path)
+      && fs.existsSync(slow7Path + '.bak')) {
+      try {
+        fs.copyFileSync(slow7Path + '.bak', slow7Path);
+        fs.chmodSync(slow7Path, 0o755);
+      } catch (err) {}
+    }
+    const ctlA = new AbortController();
+    const ctlB = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1', { identity: 'a55', signal: ctlA.signal }));
+    const aStood = await stood(started1);
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2', { identity: 'a55', signal: ctlB.signal }));
+    const bStood = await stood(started2);
+    ctlB.abort();
+    const bSettled = await rcAwait(b.rec, b.done, 6000);
+    ctlA.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    await sleep(6000);
+    spySent = [];
+    const c = rcSettle(lib.runCommand('runfix.slow7 wait2', { identity: 'a55' }));
+    await sleep(800);
+    const cVerbSent = spySent.some(
+      (f) => f === 'ws:cmd:a55:runfix.slow7?wait2');
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    obs({
+      check: 'runcmd_cancel_replacement_first',
+      aStood, bStood, aSettled, bSettled, cVerbSent, cSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      cRejected: c.rec.rejected,
+      cSegments: rcSegments(c.rec.resolved),
+    });
+    lib.close();
+  }
+
+  // Cancellation order, original first: the original
+  // cancels while the replacement is still pending, then
+  // the replacement cancels - the group detaches, and a
+  // later call subscribes afresh and completes. The guard
+  // half of the pair above.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow7-started-1';
+    const release1 = tmp + '/d2-slow7-release-1';
+    const started2 = tmp + '/d2-slow7-started-2';
+    const release2 = tmp + '/d2-slow7-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    const slow7Path = process.argv[14] || '';
+    if (slow7Path && !fs.existsSync(slow7Path)
+      && fs.existsSync(slow7Path + '.bak')) {
+      try {
+        fs.copyFileSync(slow7Path + '.bak', slow7Path);
+        fs.chmodSync(slow7Path, 0o755);
+      } catch (err) {}
+    }
+    const ctlA = new AbortController();
+    const ctlB = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1', { identity: 'a56', signal: ctlA.signal }));
+    const aStood = await stood(started1);
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2', { identity: 'a56', signal: ctlB.signal }));
+    const bStood = await stood(started2);
+    ctlA.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    ctlB.abort();
+    const bSettled = await rcAwait(b.rec, b.done, 6000);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    await sleep(6000);
+    spySent = [];
+    const c = rcSettle(lib.runCommand('runfix.slow7 wait2', { identity: 'a56' }));
+    await sleep(800);
+    const cVerbSent = spySent.some(
+      (f) => f === 'ws:cmd:a56:runfix.slow7?wait2');
+    const cSettled = await rcAwait(c.rec, c.done, 12000);
+    obs({
+      check: 'runcmd_cancel_original_first',
+      aStood, bStood, aSettled, bSettled, cVerbSent, cSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      cRejected: c.rec.rejected,
+      cSegments: rcSegments(c.rec.resolved),
     });
     lib.close();
   }
