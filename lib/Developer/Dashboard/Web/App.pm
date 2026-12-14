@@ -2312,6 +2312,7 @@ sub _edit_html {
 <body>
 <main>
   __BAR_HTML__
+  __CHROME_HTML__
   <div class="editor-workspace">
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
@@ -2886,6 +2887,7 @@ HTML
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
     my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
     $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
+    $html =~ s/__CHROME_HTML__/$self->_editor_root_chrome_html($page, $urls)/ge;
     $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
     $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
     $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
@@ -2894,6 +2896,32 @@ HTML
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
     $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
     return $html;
+}
+
+# _editor_root_chrome_html($page, $urls)
+# Builds the shared top chrome for an editor page served at
+# the root path. The dashboard home page and the root save
+# response are dashboard pages, so they carry the shared
+# chrome exactly as rendered pages do (issue 401): the
+# indicator strip, the WebSocket wiring and the share link.
+# The named Editor Workspace route (/app/<id>/edit) is a
+# separate workspace surface and keeps its own topbar only.
+# Input: page document object and the page route URLs hash
+# reference from _page_route_urls.
+# Output: chrome HTML string, or an empty string when the
+# page is not root-served.
+sub _editor_root_chrome_html {
+    my ( $self, $page, $urls ) = @_;
+    my $ctx = $page->{meta}{request_context} || {};
+    return q{} if ( $ctx->{path} || '' ) ne '/';
+    return $self->_top_chrome_html(
+        $page,
+        {
+            edit   => $urls->{edit}   || '',
+            render => $urls->{render} || '',
+            source => $urls->{source} || '',
+        },
+    );
 }
 
 # The Editor Workspace section model (issue 303, brought in line
