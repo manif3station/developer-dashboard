@@ -171,6 +171,10 @@
   function deliver(identity, frame) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
+    if (identity.indexOf('ws:cmd:') === 0
+      && !/^(Subscription|Send) refused:/.test(frame.raw)) {
+      confirmedDeclarations[identity] = true;
+    }
     sub.handlers.slice().forEach(function (fn) {
       try { fn(frame); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
@@ -228,6 +232,7 @@
     // subscribe attempt on the reserved identity and takes the
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
+    frameSeq += 1;
     var identity = canonicalIdentity(env.identity);
     var payload = env.payload;
     if (typeof payload === 'string') {
@@ -241,6 +246,12 @@
         raw: payload,
         json: json && typeof json === 'object' ? json : null
       });
+      if (identity.indexOf('ws:cmd:') === 0) {
+        var texts = closingTexts(identity);
+        if (payload === texts.end || payload === texts.error) {
+          noteDeclarationCompleted(identity);
+        }
+      }
       return;
     }
     deliver(identity, { raw: JSON.stringify(payload), json: payload });
@@ -340,14 +351,30 @@
   // pending one-shot call in the group watching it.
   var latestByGroup = {};
   var groupDeclarations = {};
-  // Identities whose declaration was refused and rolled
-  // back (noteDeclarationRefused). The rollback is the
-  // record that the server kept nothing under the identity,
-  // so when it is declared again the declaration is a
-  // birth, not a replacement: it fans no watch out to the
-  // group's pending calls, and the calls its run displaced
-  // stand their own subscriptions again when it closes.
-  var refusedDeclarations = {};
+  // Identities whose declaration no longer stands:
+  // refused and rolled back (noteDeclarationRefused), or
+  // completed (noteDeclarationCompleted). Either way the
+  // server kept nothing under the identity, so when it is
+  // declared again the declaration is a birth, not a
+  // replacement: it fans no watch out to the group's
+  // pending calls, and the calls its run displaced stand
+  // their own subscriptions again when it closes.
+  var lapsedDeclarations = {};
+  // Declarations whose run has produced a frame: the
+  // declaration stood and the server kept it. A watch
+  // superseded by a declaration not yet confirmed is not
+  // spent on that account alone - the declaration may
+  // still be refused, and its rollback restores the
+  // pointer to the watched identity.
+  var confirmedDeclarations = {};
+  // The frame sequence declarations are stamped with:
+  // route counts the frames it delivers, and a declaration
+  // made during a frame's own delivery carries that
+  // frame's number, so a watch meeting the frame can tell
+  // a pointer that moved during the delivery from one
+  // that had already moved before the frame arrived.
+  var frameSeq = 0;
+  var declarationFrame = {};
 
   function declareReplacement(identity) {
     var name = identity.split(':')[2];
@@ -370,8 +397,9 @@
     if (at >= 0) order.splice(at, 1);
     order.push(identity);
     latestByGroup[key] = identity;
-    var revival = !!refusedDeclarations[identity];
-    if (revival) delete refusedDeclarations[identity];
+    declarationFrame[identity] = frameSeq;
+    var revival = !!lapsedDeclarations[identity];
+    if (revival) delete lapsedDeclarations[identity];
     if (revival) {
       var displaced = [];
       for (var i = 0; i < pendingRunCalls.length; i++) {
@@ -460,7 +488,29 @@
     if (at >= 0) order.splice(at, 1);
     if (order.length) latestByGroup[key] = order[order.length - 1];
     else delete latestByGroup[key];
-    refusedDeclarations[identity] = true;
+    lapsedDeclarations[identity] = true;
+  }
+
+  // A completed declaration stops standing at its run's
+  // closing line: the identity comes off the group's
+  // order and the latest falls back to the declaration
+  // before it, so a later refusal in the group has no
+  // completed identity to roll back to, and a revival of
+  // the completed identity is a birth like a refused
+  // one's.
+  function noteDeclarationCompleted(identity) {
+    var name = identity.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(identity);
+    var order = groupDeclarations[key] || [];
+    var at = order.indexOf(identity);
+    if (at < 0) return;
+    order.splice(at, 1);
+    if (latestByGroup[key] === identity) {
+      if (order.length) latestByGroup[key] = order[order.length - 1];
+      else delete latestByGroup[key];
+    }
+    lapsedDeclarations[identity] = true;
   }
 
   // Retirements owed for an entry a call vacated by settling
@@ -599,7 +649,20 @@
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
-    var ws = new global.WebSocket(endpoint());
+    var ws;
+    try {
+      ws = new global.WebSocket(endpoint());
+    } catch (err) {
+      // A construction that throws - a malformed endpoint
+      // is the staged case - is a connection failure, not
+      // an exception that escapes the library: the flag
+      // clears so a later attempt can construct again, and
+      // the close state carries the failure to the calls
+      // pending on it, which reject as connection.
+      connecting = false;
+      fireState('close');
+      return;
+    }
     socket = ws;
     ws.onopen = function () {
       connecting = false;
@@ -836,16 +899,38 @@
               noteDeclarationRefused(newIdentity);
               return;
             }
-            // A watch superseded by a later declaration
-            // before its frame arrived is spent without
-            // promoting: the run it names has been
-            // replaced, and its closing line travels under
-            // the latest identity, where the live watch
-            // carries this call.
-            if (latestByGroup[record.name + '\n' + record.base]
-              !== newIdentity) {
-              dropWatch(watch);
-              return;
+            // A watch superseded by a later declaration is
+            // spent without promoting only once that
+            // declaration has been confirmed by a frame, or
+            // when the watched run itself closes under it:
+            // an unconfirmed declaration may still be
+            // refused, and its rollback restores the pointer
+            // to this identity, where the standing watch
+            // then carries the call as usual. While the
+            // outcome is open the watch stands and this
+            // frame is not its to act on.
+            var groupKey = record.name + '\n' + record.base;
+            if (latestByGroup[groupKey] !== newIdentity) {
+              var superseder = latestByGroup[groupKey];
+              // A declaration made during this frame's own
+              // delivery has not moved the pointer for this
+              // frame: the frame belongs to the watched run
+              // as it stood when its delivery began, and the
+              // new declaration's standing is decided by its
+              // own outcome - so the watch acts on the frame
+              // as if the pointer had not moved, and the
+              // promotion below runs.
+              var movedDuringThisFrame = !!superseder
+                && declarationFrame[superseder] === frameSeq;
+              if (!movedDuringThisFrame) {
+                var ownTexts = closingTexts(newIdentity);
+                if ((superseder && confirmedDeclarations[superseder])
+                  || frame.raw === ownTexts.end
+                  || frame.raw === ownTexts.error) {
+                  dropWatch(watch);
+                }
+                return;
+              }
             }
             // The promoting watch and every watch declared
             // before it are spent; later watches stay.
@@ -928,12 +1013,41 @@
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
             && pendingInGroup(record) === 0) {
-            D2WS.unsubscribe(record.identity);
+            // The leave is the group's, not only this
+            // call's: the server resolves an unsubscribe
+            // naming any spelling of the group to the run
+            // the group currently holds, so the one verb
+            // detaches the held replacement, and every
+            // declared entry in the group is retired with
+            // it - a later call on any of those identities
+            // subscribes afresh instead of joining an entry
+            // this connection has left. Where this call's
+            // own entry was already retired locally (the
+            // early retire above), the unsubscribe call
+            // cannot speak for it and the verb goes out
+            // verbatim, as the deferred leave's own
+            // fallback sends it.
+            if (current && current.live) D2WS.unsubscribe(record.identity);
+            else sendRaw('unsubscribe ' + record.identity);
             // The declared identity's last detach settles
             // the retirements tracking it: no frame can
             // reach their handlers once this connection has
             // left the run.
             settleDeferredOn(record.identity);
+            var order = groupDeclarations[record.name + '\n' + record.base] || [];
+            for (var g = 0; g < order.length; g++) {
+              var member = order[g];
+              if (member === record.identity) continue;
+              settleDeferredOn(member);
+              var memberEntry = subscriptions[member];
+              if (memberEntry
+                && pendingCallsOn(member, record) === 0) {
+                memberEntry.live = false;
+                if (memberEntry.handlers.length === 0) {
+                  delete subscriptions[member];
+                }
+              }
+            }
           }
           for (var j = 0; j < record.identities.length; j++) {
             var after = subscriptions[record.identities[j]];
