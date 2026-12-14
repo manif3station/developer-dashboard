@@ -1013,42 +1013,113 @@ sub _block_cards {
     return %card_for;
 }
 
-# A present block's card is judged in full: its own style, its
-# head (the state text and the head style, with the state span
-# answering for its specified colour), and its field - the
-# element kind, the field value the specification names (the
-# input's live value, serialised into the rendered document by
-# the driver), and the field style, with the TITLE field's
-# style exception applied.
-#
-# Held for Ryan's ruling, staged with evidence, not encoded:
-# the card's margin_bottom (the product separates cards
-# through the stack's inner margin, not a card margin); the
-# monospace stack (the design's "Consolas, monospace" against
-# the product's Menlo-first stack, for the head name and the
-# field); the field line_height (undeclared on the product's
-# fields); and the STASH field's style, rows and placeholder
-# (the built field is an overlay editor - the visible text is
-# the overlay, the textarea its hidden input layer, and it
-# carries neither a rows nor a placeholder attribute).
+# A font stack judged by the families it carries (Ryan's
+# ruling on the monospace stack): the judgement fails only
+# when a family the design names is absent from the page's
+# stack, so the product's Menlo-first stack, which carries the
+# design's Consolas, conforms.
+sub _check_family_membership {
+    my ( $region, $node, $label, $expected ) = @_;
+    return if !$node || !defined $expected;
+    my $actual = _effective( $node, 'font-family' );
+    if ( !defined $actual ) {
+        _difference( $region, "$label font-family", $expected, undef );
+        return;
+    }
+    my %carried = map { $_ => 1 }
+      map { my $f = lc $_; $f =~ s/^\s+|\s+$//g; $f =~ s/^["']|["']$//g; $f }
+      split /,/, $actual;
+    my @missing =
+      grep { !$carried{$_} }
+      map { my $f = lc $_; $f =~ s/^\s+|\s+$//g; $f =~ s/^["']|["']$//g; $f }
+      split /,/, $expected;
+    _difference( $region, "$label font-family", $expected, $actual ) if @missing;
+    return;
+}
+
+# A line height judged by measurement (Ryan's ruling): the
+# computed value as a ratio to the element's own computed font
+# size, against the design's ratio, under a tolerance of 0.1.
+# A line height the page nowhere declares is not measurable
+# from the document and is not judged, either way.
+sub _check_line_height {
+    my ( $region, $node, $label, $expected ) = @_;
+    return if !$node || !defined $expected;
+    my $lh = _effective( $node, 'line-height' );
+    return if !defined $lh || $lh eq 'normal';
+    my $ratio;
+    if ( $lh =~ /^([\d.]+)px$/ ) {
+        my $lh_px = $1;
+        my $fs    = _effective( $node, 'font-size' );
+        return if !defined $fs || $fs !~ /^([\d.]+)px$/ || $1 == 0;
+        $ratio = $lh_px / $1;
+    }
+    elsif ( $lh =~ /^[\d.]+$/ ) { $ratio = $lh + 0 }
+    else                        { return }
+    return if abs( $ratio - $expected ) <= 0.1;
+    _difference( $region, "$label line-height",
+        "$expected", sprintf( '%.2f', $ratio ) );
+    return;
+}
+
+# The card's separation (Ryan's ruling): the design's
+# margin_bottom is judged on the margin that provides the
+# effective separation - the card's own where it declares one,
+# otherwise the inner stack's. Where neither declares one the
+# entry is not counted.
+sub _check_card_separation {
+    my ( $card, $label, $expected ) = @_;
+    my $actual = _effective( $card, 'margin-bottom' );
+    if ( !defined $actual ) {
+        my ($stack) =
+          grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-stack\b/ } _walk($card);
+        $actual = _effective( $stack, 'margin-bottom' ) if $stack;
+    }
+    return if !defined $actual;
+    _difference( 'centre_column', "$label card margin-bottom", $expected, $actual )
+      if _norm_value($actual) ne _norm_value($expected);
+    return;
+}
+
+# A present block's card is judged in full: its own style and
+# the separation that stands for its margin_bottom, its head
+# (the state text and the head style, the state span's colour,
+# and the name span's font judged by the families it carries),
+# and its field - the element kind, the field value the
+# specification names (the input's live value, serialised into
+# the rendered document by the driver), and the field style.
+# The TITLE field is the element the reader sees and takes its
+# style exception; the STASH field is an overlay editor, so
+# its field is judged on its visible surface - the overlay's
+# style, its measured line height, and, at the empty state,
+# whether the design's placeholder text stands on that
+# surface. The rows entry describes the mock's empty-field
+# box; the built editor's height follows its content, so rows
+# is not encoded as a number.
 sub _check_present_block {
     my ( $found, $block, $spec ) = @_;
     my $label = "block $block->{name} (present)";
     my %card_style = %{ $spec->{block_style} };
-    delete $card_style{margin_bottom};
+    my $margin_bottom = delete $card_style{margin_bottom};
     _check_style_hash( 'centre_column', $found, "$label card", \%card_style );
+    _check_card_separation( $found, $label, $margin_bottom )
+      if defined $margin_bottom;
     my ($head_el) = grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-label\b/ }
       _walk($found);
     if ( !$head_el ) {
         _difference( 'centre_column', "$label head", 'a block head', undef );
     }
     else {
+        my ($name_el) =
+          grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-name\b/ } _walk($head_el);
         my ($state_el) =
           grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-state\b/ } _walk($head_el);
         _check_text( 'centre_column', "$label head state", $state_el, $block->{head_state_text} );
         my %head_style = %{ $spec->{block_head_style} };
         delete @head_style{qw(name_font_family state_color)};
         _check_style_hash( 'centre_column', $head_el, "$label head", \%head_style );
+        _check_family_membership( 'centre_column', $name_el, "$label head name",
+            $spec->{block_head_style}{name_font_family} );
         _check_prop( 'centre_column', $state_el, "$label head state", 'color',
             $spec->{block_head_style}{state_color} )
           if $state_el;
@@ -1068,15 +1139,45 @@ sub _check_present_block {
         _difference( 'centre_column', "$label field value", $block->{field}{value}, $actual )
           if !defined $actual || $actual ne $block->{field}{value};
     }
-    # The field style is judged where the field element is the
-    # field the reader sees (the TITLE input); the STASH
-    # overlay editor's style is held for the ruling above.
     if ( $block->{name} eq 'TITLE' ) {
         my %field_style = %{ $spec->{block_field_style} };
         $field_style{$_} = $spec->{title_field_style_exception}{$_}
           for keys %{ $spec->{title_field_style_exception} // {} };
-        delete @field_style{qw(line_height font_family)};
+        my $line_height = delete $field_style{line_height};
         _check_style_hash( 'centre_column', $field_el, "$label field", \%field_style );
+        _check_line_height( 'centre_column', $field_el, "$label field", $line_height );
+    }
+    else {
+        # The overlay editor: the visible surface is the
+        # overlay element; the textarea is its input layer.
+        my ($overlay) = grep {
+            my %classes = map { $_ => 1 } split /\s+/, $_->{attrs}{class} // '';
+            $classes{'editor-overlay'}
+        } _walk($found);
+        if ( !$overlay ) {
+            _difference( 'centre_column', "$label field", 'a visible field surface', undef );
+            return;
+        }
+        my %field_style = %{ $spec->{block_field_style} };
+        my $line_height = delete $field_style{line_height};
+        my $font        = delete $field_style{font_family};
+        # The design's border 0 is the absence of a border; the
+        # overlay declares none and shows none (the card carries
+        # the border), so the entry is satisfied by absence and
+        # is not judged as a declared value here.
+        delete $field_style{border};
+        _check_style_hash( 'centre_column', $overlay, "$label field", \%field_style );
+        _check_family_membership( 'centre_column', $overlay, "$label field", $font );
+        _check_line_height( 'centre_column', $overlay, "$label field", $line_height );
+        if ( defined $block->{field}{placeholder} ) {
+            my $content = _text_of($field_el);
+            if ( $content =~ /^\s*[A-Z][A-Z0-9]*:\s*$/ ) {
+                _difference( 'centre_column', "$label field empty state",
+                    'the placeholder text "' . $block->{field}{placeholder} . '" on the field',
+                    'no placeholder text on the field' )
+                  if index( _text_of($overlay), $block->{field}{placeholder} ) < 0;
+            }
+        }
     }
     return;
 }
