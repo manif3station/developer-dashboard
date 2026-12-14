@@ -1534,6 +1534,30 @@ subtest 'the present blocks are judged on the rendered page' => sub {
         'the present head state text is compared' );
 };
 
+subtest 'the card order and extra cards are judged' => sub {
+    # Staged at the checker's boundary (the region order pin's
+    # shape): a centre whose cards stand out of order with an
+    # extra CODE2 card. The eval keeps the pin a clean failure
+    # while the check does not exist yet.
+    my $fragment = '<div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">HEAD</span></div></div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">TITLE</span></div></div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">CODE2</span></div></div>'
+      . '</div>';
+    my $centre = _parse_dom($fragment);
+    @DIFFERENCES = ();
+    eval { _check_card_order( $centre, $spec->{regions}{centre_column} ) };
+    ok( ( grep { /^centre_column: card order/ } @DIFFERENCES ),
+        'a reordered card set with an extra card is named' );
+    SKIP: {
+        skip 'the script-executing read is not staged in this run', 1
+          if !defined $rendered_html;
+        my ($real_diffs) = _conformance_differences( $html, $rendered_html );
+        ok( !( grep { /^centre_column: card order/ } @$real_diffs ),
+            'the built page carries the cards in the specified order' );
+    }
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
