@@ -119,6 +119,13 @@ sub _rules {
         if ( $prelude =~ /^\@media\s+(.*)$/s ) {
             push @rules, @{ _rules( $body, [ @$conditions, $1 ] ) };
         }
+        elsif ( $prelude =~ /^\@supports\s+(.*)$/s ) {
+            # A supports block recurses on the same footing
+            # as a media block, its condition carried tagged
+            # so admission can evaluate it as a supports
+            # condition (PR 367, item FF3).
+            push @rules, @{ _rules( $body, [ @$conditions, '@supports ' . $1 ] ) };
+        }
         else {
             my ( $decl, $important ) = _parse_declarations($body);
             push @rules, [ $prelude, $decl, $conditions, $important ];
@@ -237,6 +244,9 @@ sub _note_declaration {
 sub _condition_admits_screen {
     my ($condition) = @_;
     return 1 unless defined $condition;
+    if ( $condition =~ /^\@supports\s+(.*)$/s ) {
+        return _supports_holds($1) ? 1 : 0;
+    }
     for my $query ( split /,/, $condition ) {
         my $negated = $query =~ /^\s*not\b/i ? 1 : 0;
         my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
@@ -270,6 +280,9 @@ sub _width_leaf_holds {
     if ( $inner =~ /^\s*(min|max)-width\s*:\s*($num)px\s*$/i ) {
         return lc $1 eq 'max' ? ( 1280 <= $2 ? 1 : 0 ) : ( 1280 >= $2 ? 1 : 0 );
     }
+    if ( $inner =~ /^\s*width\s*:\s*($num)px\s*$/i ) {
+        return 1280 == $1 ? 1 : 0;
+    }
     if ( $inner =~ /^\s*($num)px\s*(<=|<)\s*width\s*(<=|<)\s*($num)px\s*$/i ) {
         return ( _cmp( $1, $2, 1280 ) && _cmp( 1280, $3, $4 ) ) ? 1 : 0;
     }
@@ -291,8 +304,27 @@ sub _width_leaf_holds {
 # the connectors around it, a not before a term negates that
 # term alone, widths may be fractional, and within a level and
 # binds its terms before or joins them.
+# Whether an @supports condition holds for the engine this
+# check judges against: the expression machinery of the
+# media evaluator with a supports leaf - a declaration test
+# (property: value) holds, since the engine the page is
+# judged in supports the properties such tests name; a
+# function test this checker cannot evaluate does not.
+sub _supports_holds {
+    my ($condition) = @_;
+    return _feature_expr_holds( $condition, \&_supports_leaf_holds );
+}
+
+sub _supports_leaf_holds {
+    my ($inner) = @_;
+    return 1 if $inner =~ /^\s*[a-z-][a-z0-9-]*\s*:\s*\S/is;
+    return 0 if $inner =~ /^\s*(?:selector|font-tech|font-format)\s*\(/i;
+    return undef;
+}
+
 sub _feature_expr_holds {
-    my ($expr) = @_;
+    my ( $expr, $leaf ) = @_;
+    $leaf = $leaf || \&_width_leaf_holds;
     my @items;
     my @conns;
     my $rest   = $expr;
@@ -314,8 +346,8 @@ sub _feature_expr_holds {
                 $i++;
             }
             my $inner = substr( $rest, 1, $i - 1 );
-            my $leaf  = _width_leaf_holds($inner);
-            my $holds = defined $leaf ? $leaf : _feature_expr_holds($inner);
+            my $leaf_v = $leaf->($inner);
+            my $holds = defined $leaf_v ? $leaf_v : _feature_expr_holds( $inner, $leaf );
             push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
             $negate = 0;
             $rest   = substr( $rest, $i + 1 );
@@ -696,12 +728,18 @@ is( $ws_decl->{'min-height'} // '', '640px',
 # Requirement 4: the panel boxes' effective line-height - the
 # element's own declaration where it stands, else the panel's.
 
-my $box_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
 for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
     my $element = _served_element( $page_html, $box->[1] );
+    # The chain is derived for each box from its own place
+    # in the page: a wrapper standing on one box alone is
+    # invisible to a chain borrowed from the other
+    # (PR 367, item FF5).
+    my $box_chain = _ancestor_chain( $page_html, $box->[1] );
     my $lh = _box_line_height( $top_rules, $element, $box_chain );
     is( $lh // '', '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
+
+my $box_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
 
 # The box resolution itself, judged on synthetic sheets (PR 367,
 # CodeRabbit round 4, items U10 and U11): a rule counts for the
@@ -1221,6 +1259,59 @@ my $own_source = do {
 my ($box_sub) = $own_source =~ /(sub _decl_for_box \{.*?\n\})/s;
 ok( $box_sub =~ /inline => \{\}/ && $box_sub =~ /inline_important => \{\}/,
     'the string path initialises both inline keys on the element it builds' );
+
+# Review 6337241672, items FF3 to FF5: @supports blocks
+# recurse, the exact-width condition is recognised, and
+# the ancestor chain is derived per box.
+my $supports_basic = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_basic->{'line-height'}, '2',
+    'a rule inside an applicable @supports block stands in the cascade' );
+my $supports_and = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid) and (aspect-ratio: 1/1) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_and->{'line-height'}, '2',
+    'an @supports condition joined by and applies when every test holds' );
+my $supports_not = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports not (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_not->{'line-height'}, '1.5',
+    'a negated @supports condition keeps its block out' );
+my $supports_nested = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media screen { @supports (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_nested->{'line-height'}, '2',
+    'an @supports block nested in a media block carries both conditions' );
+my $exact_width = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width: 1280px) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $exact_width->{'line-height'}, '2',
+    'an exact-width media condition matching the check width applies' );
+my $exact_width_off = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width: 1024px) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $exact_width_off->{'line-height'}, '1.5',
+    'an exact-width media condition away from the check width stays out' );
+my $wrapped_html = '<aside class="editor-guide">'
+  . '<p class="editor-guide-check">x</p>'
+  . '<div class="special"><p class="editor-guide-alert">x</p></div></aside>';
+my $wrapped_rules = _rules(
+    '.editor-guide { line-height: 1.5; } .special .editor-guide-alert { line-height: 2; }' );
+my $alert_own_chain = _box_line_height( $wrapped_rules,
+    _served_element( $wrapped_html, 'editor-guide-alert' ),
+    _ancestor_chain( $wrapped_html, 'editor-guide-alert' ) );
+is( $alert_own_chain, '2',
+    'a wrapper standing on the alert alone governs it through its own chain' );
+my ($loop_span) = $own_source =~ /(for my \$box \(.*?editor-guide-alert.*?^})/ms;
+ok( $loop_span && $loop_span =~ /_ancestor_chain\(\s*\$page_html,\s*\$box->\[1\]\s*\)/,
+    'the panel judgement derives the ancestor chain per box inside its loop' );
 
 done_testing();
 
