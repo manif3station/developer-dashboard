@@ -2519,6 +2519,26 @@ subtest 'text runs and display: contents stand as the browser lays them out' => 
         'text split only by a comment is one anonymous item, not two' );
 };
 
+subtest 'negated selectors, resolved card borders and list typography are honoured' => sub {
+    my $negated = $html;
+    $negated =~ s/(<\/style>)/.editor-rail:not(.editor-rail) { background: #000000; }\n$1/;
+    my ($neg_diffs) = _conformance_differences($negated);
+    ok( !( grep { /^left_rail: rail background/ } @$neg_diffs ),
+        'a rule negated off the rail never applies to it' );
+
+    my $edgeless = $html;
+    $edgeless =~ s/(<\/style>)/.editor-block-missing { border-top-style: none; }\n$1/;
+    my ($edge_diffs) = _conformance_differences($edgeless);
+    ok( ( grep { /\(missing\) border/ } @$edge_diffs ),
+        'a missing card edge removed by a longhand is named' );
+
+    my $listed = $html;
+    $listed =~ s/(<\/style>)/.editor-guide li { color: red; }\n$1/;
+    my ($list_diffs) = _conformance_differences($listed);
+    ok( ( grep { /^right_guidance_panel: list item color/ } @$list_diffs ),
+        'the guidance list item colour is judged against the design' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
