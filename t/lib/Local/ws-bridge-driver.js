@@ -3008,7 +3008,13 @@ async function runcmdMain() {
     spySent = [];
     const lib = loadLibrary(SpyWS, HTTP_PAGE);
     lib.connect({ url });
-    await sleep(800);
+    // The one-turn sequence is staged only once the
+    // socket is open: a leave sent while CONNECTING is
+    // dropped and never replayed, so staging it early
+    // would exercise nothing.
+    const socketOpen = await rcWaitFor(
+      () => currentSocket && currentSocket.readyState === 1,
+      10000);
     const tmp = process.env.TMPDIR || '/tmp';
     const r1 = tmp + '/d2-slow7-release-1';
     try { fs.unlinkSync(r1); } catch (err) {}
@@ -3026,7 +3032,7 @@ async function runcmdMain() {
     await sleep(2000);
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     const settled = await rcAwait(call.rec, call.done, 12000);
-    obs({ check: 'runcmd_two_stale_leaves', settled,
+    obs({ check: 'runcmd_two_stale_leaves', socketOpen, settled,
       rejected: call.rec.rejected,
       output: call.rec.resolved
         ? rcSegments(call.rec.resolved) : null });
@@ -3057,10 +3063,19 @@ async function runcmdMain() {
     const bStood = await stood(s2);
     lib.unsubscribe(B);
     await sleep(400);
+    // C shares B's channel marker: clear it, so the
+    // stood reading that follows is C's own start.
+    try { fs.unlinkSync(s2); } catch (err) {}
     lib.subscribe(C, () => {});
     const cStood = await stood(s2);
+    // Clear A's marker and wait for the restarted
+    // producer's own: its creation is what resolves
+    // the executable, so the marker proves the server
+    // processed the resubscription before anything is
+    // removed, while the gated run holds its output.
+    try { fs.unlinkSync(s1); } catch (err) {}
     lib.resubscribe(A);
-    await sleep(1500);
+    const aRestarted = await stood(s1);
     const slow7Path = process.argv[14];
     try { fs.copyFileSync(slow7Path, slow7Path + '.cr21bak'); } catch (err) {}
     try { fs.unlinkSync(slow7Path); } catch (err) {}
@@ -3072,7 +3087,7 @@ async function runcmdMain() {
       (x) => /^(Subscription|Send) refused:/.test(x)).length;
     try { fs.copyFileSync(slow7Path + '.cr21bak', slow7Path); } catch (err) {}
     obs({ check: 'runcmd_succeeded_leave_refusal',
-      bStood, cStood, settled,
+      bStood, cStood, aRestarted, settled,
       rejected: call.rec.rejected, pageRefusals });
     lib.close();
   }

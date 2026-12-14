@@ -1134,6 +1134,7 @@ SKIP: {
 
     subtest 'two stale leaves: both refusals are consumed, the joined call stands' => sub {
         my $cell = $obs->{runcmd_two_stale_leaves} || {};
+        ok( $cell->{socketOpen}, 'the socket was open before the sequence' );
         ok( $cell->{settled}, 'the joined call settles' );
         ok( !$cell->{rejected}, 'the joined call is not rejected' );
         ok( _segments_match( $cell->{output}, 'start', 'slow end' ),
@@ -1144,6 +1145,8 @@ SKIP: {
         my $cell = $obs->{runcmd_succeeded_leave_refusal} || {};
         ok( $cell->{bStood}, 'the replacement stood' );
         ok( $cell->{cStood}, 'the third declaration stood' );
+        ok( $cell->{aRestarted},
+            'the restarted producer was created before the removal' );
         ok( $cell->{settled}, 'the later call settles' );
         is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
             'refused', 'the later call rejects as refused' );
