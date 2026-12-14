@@ -117,7 +117,7 @@ __END__
 
 =head1 NAME
 
-t/1130-issue370-rail-purpose-lines.t - pins for the three rail purpose lines that teach their sections
+t/1131-issue370-rail-purpose-lines.t - pins for the three rail purpose lines that teach their sections
 
 =head1 PURPOSE
 
@@ -147,7 +147,7 @@ markup changes.
 Run it with prove from the repository root, with the built
 library on the include path:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1130-issue370-rail-purpose-lines.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1131-issue370-rail-purpose-lines.t
 
 The file boots the web application against a fixture home,
 serves the blank editor, and asserts against the served
