@@ -129,11 +129,10 @@ sub _rules {
 # captures run. A comma list admits when any of its queries
 # does. A query holds when its medium fits the screen (a named
 # medium other than screen or all fails it, no named medium
-# leaves it to the features) and its width features hold at
-# 1280 - features joined by and must all hold, and the groups
-# or joins need only one; a leading not negates the whole
-# query, features included, so not-screen-and-a-failing-feature
-# applies.
+# leaves it to the features) and its width-feature expression
+# holds at 1280, parentheses grouping as written; a leading
+# not negates the whole query, features included, so
+# not-screen-and-a-failing-feature applies.
 sub _condition_admits_screen {
     my ($condition) = @_;
     return 1 unless defined $condition;
@@ -142,34 +141,66 @@ sub _condition_admits_screen {
         my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
         my $base    = 1;
         $base = 0 if ( $media{print} || $media{speech} ) && !$media{screen} && !$media{all};
-        my @features;
-        while ( $query =~ /\(\s*(min|max)-width\s*:\s*([0-9]+)px\s*\)/gi ) {
-            my ( $kind, $px ) = ( lc $1, $2 );
-            push @features,
-                [ $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 ),
-                  $-[0], $+[0] ];
-        }
-        if (@features) {
-            my @groups = ( [] );
-            for my $i ( 0 .. $#features ) {
-                if ( $i > 0 ) {
-                    my $between = substr( $query, $features[ $i - 1 ][2],
-                        $features[$i][1] - $features[ $i - 1 ][2] );
-                    push @groups, [] if $between =~ /\bor\b/i;
-                }
-                push @{ $groups[-1] }, $features[$i][0];
-            }
-            my $features_ok = 0;
-            for my $group (@groups) {
-                my $group_ok = 1;
-                $group_ok = 0 if grep { !$_ } @$group;
-                $features_ok = 1 if $group_ok;
-            }
-            $base = 0 unless $features_ok;
+        if ( $query =~ /\(/ ) {
+            my $expr = substr( $query, index( $query, '(' ) );
+            $base = 0 unless _feature_expr_holds($expr);
         }
         return 1 if $negated ? !$base : $base;
     }
     return 0;
+}
+
+# A parenthesised width-feature expression, evaluated at the
+# check's 1280 width with the operators counting at their own
+# depth: a parenthesised group is settled as one term before
+# the connectors around it, and within a level and binds its
+# terms before or joins them.
+sub _feature_expr_holds {
+    my ($expr) = @_;
+    my @items;
+    my @conns;
+    my $rest = $expr;
+    while (1) {
+        $rest =~ s/^\s+//;
+        last unless length $rest;
+        if ( $rest =~ s/^\(\s*(min|max)-width\s*:\s*([0-9]+)px\s*\)//i ) {
+            my ( $kind, $px ) = ( lc $1, $2 );
+            push @items, $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 );
+        }
+        elsif ( substr( $rest, 0, 1 ) eq '(' ) {
+            my $depth = 0;
+            my $i     = 0;
+            while ( $i < length $rest ) {
+                my $ch = substr( $rest, $i, 1 );
+                $depth++ if $ch eq '(';
+                $depth-- if $ch eq ')';
+                last if $depth == 0;
+                $i++;
+            }
+            push @items, _feature_expr_holds( substr( $rest, 1, $i - 1 ) );
+            $rest = substr( $rest, $i + 1 );
+        }
+        elsif ( $rest =~ s/^(and|or)\b//i ) {
+            push @conns, lc $1;
+        }
+        else {
+            $rest =~ s/^\S+//;
+            push @items, 0;
+        }
+    }
+    return 1 unless @items;
+    my $result = 0;
+    my $group  = shift @items;
+    for my $i ( 0 .. $#conns ) {
+        if ( $conns[$i] eq 'or' ) {
+            $result = $result || $group;
+            $group  = $items[$i];
+        }
+        else {
+            $group = $group && $items[$i];
+        }
+    }
+    return ( $result || $group ) ? 1 : 0;
 }
 
 # The element as served for a guidance box class: the p tag
@@ -587,6 +618,22 @@ my $and_chain = _decl_for_box(
     { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
 is( $and_chain->{'line-height'}, '1.5',
     'an and chain still fails whole when one feature fails' );
+
+# The 04:35 pass (PR 367, one item): parentheses group width
+# conditions - the operators count at their own depth, so an
+# or inside parentheses is settled before the and outside it.
+my $nested_or = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media ((min-width: 600px) or (max-width: 900px)) and (min-width: 2000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested_or->{'line-height'}, '1.5',
+    'a parenthesised or settled first: (true or false) and false stays out' );
+my $nested_and = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media ((min-width: 600px) and (max-width: 900px)) or (min-width: 100px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested_and->{'line-height'}, '2',
+    'a parenthesised and settled first: (true and false) or true applies' );
 
 done_testing();
 
