@@ -268,12 +268,16 @@ sub _feature_expr_holds {
 sub _served_element {
     my ( $html, $class ) = @_;
     my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
-    if ( $html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
+    if ( $html =~ /<(p)\b[^>]*?\sclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
         my $tag = $&;
         # The element keeps its complete class list, not only
         # the sought class: a rule naming a further class it
         # carries must be able to match it (PR 367, item AA14).
-        $element->{class} = $1 if $tag =~ /\bclass="([^"]*)"/;
+        # The attribute is read by its whole name, at an
+        # attribute-name boundary as the id reader below: the
+        # tail of a longer name, data-class, is not the class
+        # attribute (PR 367, comment 4915063907).
+        $element->{class} = $1 if $tag =~ /(?:^|\s)class="([^"]*)"/;
         $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
         if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
             my ( $decl, $important ) = _parse_declarations($1);
@@ -291,7 +295,8 @@ my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
 
 # The ancestor chain of the element carrying a class, derived
 # from the served markup: the tag stack standing open at the
-# element's own tag, nearest first, each as { tag, class, id }.
+# element's own tag, nearest first, each as { tag, class, id }
+# with its inline declarations carried beside them.
 sub _ancestor_chain {
     my ( $html, $class ) = @_;
     my @stack;
@@ -302,9 +307,19 @@ sub _ancestor_chain {
             pop @stack;
             next;
         }
-        my %node = ( tag => $tag, class => '', id => '' );
-        $node{class} = $1 if $attrs =~ /\bclass="([^"]*)"/;
+        my %node = ( tag => $tag, class => '', id => '', inline => {}, inline_important => {} );
+        $node{class} = $1 if $attrs =~ /(?:^|\s)class="([^"]*)"/;
         $node{id}    = $1 if $attrs =~ /(?:^|\s)id="([^"]*)"/;
+        # The node carries its inline declarations, parsed by
+        # the file's own declaration parser, so the
+        # inheritance walk resolves a styled ancestor as
+        # written instead of passing it as unstyled
+        # (PR 367, comment 4915063923).
+        if ( $attrs =~ /(?:^|\s)style="([^"]*)"/ ) {
+            my ( $decl, $important ) = _parse_declarations($1);
+            $node{inline}           = $decl;
+            $node{inline_important} = $important;
+        }
         if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
             return [ reverse @stack ];
         }
@@ -901,6 +916,38 @@ my $nearest_styled = _box_line_height(
       { tag => 'body',  class => '',             id => '' },
       { tag => 'html',  class => '',             id => '' } ] );
 is( $nearest_styled, '2', 'inheritance stops at the nearest styled ancestor' );
+
+# The 15:18 pass (PR 367, comments 4915063907 and
+# 4915063923): the class readers take an attribute's name
+# whole, and the ancestor chain carries inline styles.
+my $named_class = _served_element(
+    '<p data-class="example" class="editor-guide-alert extra">x</p>',
+    'editor-guide-alert' );
+is( $named_class->{class}, 'editor-guide-alert extra',
+    'the class reader takes the attribute by its whole name, not the tail of data-class' );
+my $not_sought = _served_element(
+    '<p data-class="editor-guide-check" class="other" id="real-id">x</p>',
+    'editor-guide-check' );
+is( $not_sought->{id}, '',
+    'a sought class named only inside data-class does not claim the tag' );
+my $named_chain = _ancestor_chain(
+    '<div data-class="wrong" class="editor-guide"><p class="editor-guide-check">x</p></div>',
+    'editor-guide-check' );
+is( $named_chain->[0]{class}, 'editor-guide',
+    'the chain class reader takes the attribute by its whole name' );
+my $styled_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 2"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $styled_wrap = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $styled_chain );
+is( $styled_wrap, '2',
+    'an ancestor inline declaration governs before the panel rule' );
+my $styled_beaten = _box_line_height(
+    _rules('div { line-height: 3 !important; } .editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $styled_chain );
+is( $styled_beaten, '3',
+    'an important rule on the wrapper beats its normal inline declaration' );
 
 done_testing();
 
