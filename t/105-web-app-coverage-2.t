@@ -35,6 +35,7 @@ local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
 delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths      = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -179,6 +180,13 @@ $store->save_page(
 # deletion load-bearing wherever the variable is inherited.
 ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
     'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
 
 is( $app->handle( path => '/', query => '', remote_addr => '127.0.0.1', headers => H() )->[0], 200, 'root editor route' );
 
