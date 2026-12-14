@@ -137,7 +137,7 @@ sub _condition_admits_screen {
     my ($condition) = @_;
     return 1 unless defined $condition;
     for my $query ( split /,/, $condition ) {
-        my $negated = $query =~ /\bnot\b/i ? 1 : 0;
+        my $negated = $query =~ /^\s*not\b/i ? 1 : 0;
         my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
         my $base    = 1;
         $base = 0 if ( $media{print} || $media{speech} ) && !$media{screen} && !$media{all};
@@ -153,19 +153,26 @@ sub _condition_admits_screen {
 # A parenthesised width-feature expression, evaluated at the
 # check's 1280 width with the operators counting at their own
 # depth: a parenthesised group is settled as one term before
-# the connectors around it, and within a level and binds its
-# terms before or joins them.
+# the connectors around it, a not before a term negates that
+# term alone, widths may be fractional, and within a level and
+# binds its terms before or joins them.
 sub _feature_expr_holds {
     my ($expr) = @_;
     my @items;
     my @conns;
-    my $rest = $expr;
+    my $rest   = $expr;
+    my $negate = 0;
     while (1) {
         $rest =~ s/^\s+//;
         last unless length $rest;
-        if ( $rest =~ s/^\(\s*(min|max)-width\s*:\s*([0-9]+)px\s*\)//i ) {
+        if ( $rest =~ s/^not\b//i ) {
+            $negate = 1;
+        }
+        elsif ( $rest =~ s/^\(\s*(min|max)-width\s*:\s*([0-9]+(?:\.[0-9]+)?)px\s*\)//i ) {
             my ( $kind, $px ) = ( lc $1, $2 );
-            push @items, $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 );
+            my $holds = $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 );
+            push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
+            $negate = 0;
         }
         elsif ( substr( $rest, 0, 1 ) eq '(' ) {
             my $depth = 0;
@@ -177,8 +184,10 @@ sub _feature_expr_holds {
                 last if $depth == 0;
                 $i++;
             }
-            push @items, _feature_expr_holds( substr( $rest, 1, $i - 1 ) );
-            $rest = substr( $rest, $i + 1 );
+            my $holds = _feature_expr_holds( substr( $rest, 1, $i - 1 ) );
+            push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
+            $negate = 0;
+            $rest   = substr( $rest, $i + 1 );
         }
         elsif ( $rest =~ s/^(and|or)\b//i ) {
             push @conns, lc $1;
@@ -186,6 +195,7 @@ sub _feature_expr_holds {
         else {
             $rest =~ s/^\S+//;
             push @items, 0;
+            $negate = 0;
         }
     }
     return 1 unless @items;
@@ -634,6 +644,35 @@ my $nested_and = _decl_for_box(
     { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
 is( $nested_and->{'line-height'}, '2',
     'a parenthesised and settled first: (true and false) or true applies' );
+
+# The 04:54 pass (PR 367, two items): fractional pixel widths
+# are valid widths, and a not inside a parenthesised group
+# negates at its own depth - only a leading not negates the
+# whole query.
+my $fractional = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 1000.5px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fractional->{'line-height'}, '2',
+    'a fractional min-width of 1000.5px holds at 1280 and its rule applies' );
+my $fractional_max = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (max-width: 1000.5px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fractional_max->{'line-height'}, '1.5',
+    'a fractional max-width of 1000.5px fails at 1280 and its rule stays out' );
+my $inner_not = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (not (min-width: 600px)) or (min-width: 2000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $inner_not->{'line-height'}, '1.5',
+    'a not inside its group negates at its own depth: (not true) or false is false at 1280' );
+my $inner_not_true = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (not (min-width: 2000px)) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $inner_not_true->{'line-height'}, '2',
+    'a grouped not of a failing feature holds: not false applies' );
 
 done_testing();
 
