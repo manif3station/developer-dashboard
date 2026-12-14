@@ -541,15 +541,12 @@
     groupRollbackCount[key] = (groupRollbackCount[key] || 0) + 1;
   }
 
-  // A completed declaration stops standing at its run's
-  // closing line: the identity comes off the group's
-  // order and the latest falls back to the declaration
-  // before it, so a later refusal in the group has no
-  // completed identity to roll back to. Nothing else is
-  // recorded against the identity: if it is declared
-  // again, the declaration is a replacement like any
-  // other, and a call it displaces follows it.
-  function noteDeclarationCompleted(identity) {
+  // A declaration stops standing: the identity comes
+  // off its group's order and the latest pointer falls
+  // back to the declaration before it. A run's closing
+  // line ends its declaration this way, and so does the
+  // page withdrawing the subscription (D2WS.unsubscribe).
+  function withdrawDeclaration(identity) {
     var name = identity.split(':')[2];
     if (!name) return;
     var key = name + '\n' + identityBaseCommand(identity);
@@ -561,6 +558,16 @@
       if (order.length) latestByGroup[key] = order[order.length - 1];
       else delete latestByGroup[key];
     }
+  }
+
+  // A completed declaration stops standing at its run's
+  // closing line, so a later refusal in the group has no
+  // completed identity to roll back to. Nothing else is
+  // recorded against the identity: if it is declared
+  // again, the declaration is a replacement like any
+  // other, and a call it displaces follows it.
+  function noteDeclarationCompleted(identity) {
+    withdrawDeclaration(identity);
   }
 
   // Retirements owed for an entry a call vacated by settling
@@ -774,6 +781,13 @@
       // locally still owes the server its leave.
       sub.unsubscribed = true;
       sendRaw('unsubscribe ' + identity);
+      // The withdrawal ends the identity's standing as a
+      // declaration too: it comes off its group's order,
+      // and the latest pointer falls back to the
+      // declaration before it, so a withdrawn replacement
+      // no longer stands between the group's standing
+      // entry and its resubscribe.
+      if (identity.indexOf('ws:cmd:') === 0) withdrawDeclaration(identity);
     },
     resubscribe: function (identity) {
       identity = canonicalIdentity(identity);
@@ -1127,8 +1141,14 @@
             // early retire above), the unsubscribe call
             // cannot speak for it and the verb goes out
             // verbatim, as the deferred leave's own
-            // fallback sends it.
+            // fallback sends it. An entry the page itself
+            // has already unsubscribed owes no second
+            // leave either, the short-form branch's own
+            // check: the verb went out under the page's
+            // call, and a second one would land on the
+            // run a retry of this identity stands next.
             if (current && current.live) D2WS.unsubscribe(record.identity);
+            else if (current && current.unsubscribed) { /* leave already sent */ }
             else sendRaw('unsubscribe ' + record.identity);
             // The declared identity's last detach settles
             // the retirements tracking it: no frame can
