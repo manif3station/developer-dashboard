@@ -2062,6 +2062,45 @@ subtest 'the driver reports a failed output write' => sub {
     ok( $status != 0, 'a failed stdout write exits nonzero' );
 };
 
+subtest 'the driver serialises an emptied textarea as empty' => sub {
+    plan skip_all => 'the script-executing read is not staged in this run'
+      if !defined $rendered_html;
+    my $page = '<html><body>'
+      . '<div id="instruction-blocks"><div class="editor-block">x</div></div>'
+      . '<textarea id="note">SERVED TEXT</textarea>'
+      . '<script>document.getElementById("note").value = "";</script>'
+      . '</body></html>';
+    my $rendered = _render_page($page);
+    ok( defined $rendered && $rendered !~ /SERVED TEXT/,
+        'a textarea the script empties serialises with no text' );
+};
+
+subtest 'declaration order within a rule and selector backtracking are honoured' => sub {
+    # Within one rule the later declaration wins: padding-left
+    # declared before the shorthand takes the shorthand's left.
+    my $intra = $html;
+    my $done = $intra =~ s/(<\/style>)/.editor-rail { padding-left: 0; padding: 16px 12px; }\n$1/;
+    ok( $done, 'the intra-rule order case is staged' );
+    my ($intra_diffs) = _conformance_differences($intra);
+    ok( !( grep { /^left_rail: rail padding-left/ } @$intra_diffs ),
+        'a longhand declared before its shorthand in one rule takes the shorthand value' );
+    my $intra2 = $html;
+    $intra2 =~ s/(<\/style>)/.editor-rail { padding: 16px 12px; padding-left: 0; }\n$1/;
+    my ($intra2_diffs) = _conformance_differences($intra2);
+    ok( ( grep { /^left_rail: rail padding-left.*'0'/ } @$intra2_diffs ),
+        'a longhand declared after its shorthand in one rule wins' );
+
+    # Backtracking: form > div .editor-block-state matches the
+    # state span through the blocks container, not the nearer
+    # label div, whose parent is not the form.
+    my $back = $html;
+    my $done3 = $back =~ s/\.editor-block-state \{/form > div .editor-block-state {/;
+    ok( $done3, 'the backtracking selector is staged' );
+    my ($back_diffs) = _conformance_differences( $back, $rendered_html );
+    ok( !( grep { /head state color/ } @$back_diffs ),
+        'a selector matching through a farther ancestor is honoured' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
