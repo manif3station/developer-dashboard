@@ -1889,7 +1889,7 @@ subtest 'the held present-block mappings are judged as ruled' => sub {
 
     # The visible surface: the overlay's colour drifts.
     my $colour = $html;
-    my $done4 = $colour =~ s/#e6edf3/#e6edf4/;
+    my $done4 = $colour =~ s/(\.editor-overlay \{[^}]*color: )#66788d/${1}#66788e/s;
     ok( $done4, 'the overlay colour drift is staged' );
     my ($colour_diffs) = _conformance_differences( $colour, $rendered_html );
     ok( ( grep { /^centre_column: block STASH \(present\) field color/ } @$colour_diffs ),
@@ -1898,19 +1898,19 @@ subtest 'the held present-block mappings are judged as ruled' => sub {
     SKIP: {
         skip 'the script-executing read is not staged in this run', 3
           if !defined $rendered_html;
-        # The empty state: the standing page carries no
+        # The empty state: the standing page carries the
         # placeholder text on the field's visible surface, and
-        # the difference stands; with the text present in the
-        # overlay, it does not.
+        # no difference stands; with the placeholder removed
+        # from the rendered overlay, the difference is named.
         my ($standing_diffs) = _conformance_differences( $html, $rendered_html );
-        ok( ( grep { /^centre_column: block STASH \(present\) field empty state/ } @$standing_diffs ),
-            'the empty state without the placeholder text is named' );
-        my $with_text = $rendered_html;
-        my $done5 = $with_text =~ s/(<span class="tok-directive">STASH:<\/span>)/This block is already here and empty. $1/;
-        ok( $done5, 'the placeholder text is staged into the overlay' );
-        my ($with_diffs) = _conformance_differences( $html, $with_text );
-        ok( !( grep { /^centre_column: block STASH \(present\) field empty state/ } @$with_diffs ),
+        ok( !( grep { /^centre_column: block STASH \(present\) field empty state/ } @$standing_diffs ),
             'the empty state carrying the placeholder text is not named' );
+        my $without_text = $rendered_html;
+        my $done5 = $without_text =~ s/<span class="editor-overlay-placeholder">[^<]*<\/span>//;
+        ok( $done5, 'the placeholder is staged out of the overlay' );
+        my ($without_diffs) = _conformance_differences( $html, $without_text );
+        ok( ( grep { /^centre_column: block STASH \(present\) field empty state/ } @$without_diffs ),
+            'the empty state without the placeholder text is named' );
     }
 };
 
