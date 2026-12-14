@@ -2,7 +2,7 @@
 
 Designer's half of the design conformance harness: the checkable properties of the agreed design, specified from the mock so Faye can build the harness against them.
 
-Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock, with one corrected exception: the rail tag texts, corrected under the issue 303 state-word ruling as noted in Region 1. The machine-readable form of the rail specification is spec-issue349-rail.json in this folder.
+Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock, with one corrected exception: the rail tag texts, corrected under the issue 303 state-word ruling as noted in Region 1. The machine-readable form of the rail specification is the left_rail region of spec-issue349-editor-workspace.json in this folder.
 
 This document now covers the whole page, in page order: top bar, left rail, centre column, right guidance panel, and note strip. The machine-readable form of the whole-page specification is spec-issue349-editor-workspace.json in this folder (the earlier rail-only file, spec-issue349-rail.json, is the same rail section on its own). Both forms are published on branch design/issue349-conformance-spec, under design/issue349/, so Faye reads them from origin.
 
