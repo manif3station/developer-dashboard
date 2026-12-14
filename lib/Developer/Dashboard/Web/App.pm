@@ -2021,7 +2021,7 @@ sub _edit_html {
       top: 0;
       left: 0;
       min-width: 100%;
-      color: #66788d;
+      color: #e6edf3;
       background: transparent;
       unicode-bidi: plaintext;
       direction: ltr;
