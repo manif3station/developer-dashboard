@@ -3653,6 +3653,27 @@ subtest 'initial border colours compare, and far rows cost no walk' => sub {
         'a far placed row is sequenced without a row-by-row walk' );
 };
 
+subtest 'a border colour resolving through currentcolor compares resolved' => sub {
+    # Issue 421: on the color property, currentcolor means
+    # inheritance - the note's colour resolves to main's, and
+    # the unset border colour (initial currentcolor) compares
+    # as that resolved colour, not as the literal keyword.
+    my $cc = $html;
+    $cc =~ s/(<\/style>)/main { color: #c9a227; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my ($cc_diffs) = _conformance_differences($cc);
+    ok( !( grep { /^note_strip:.*border/ } @$cc_diffs ),
+        'a currentcolor resolution matching the design names no difference' );
+
+    # The control: the inherited colour differs from the
+    # design, and the difference is named with the resolved
+    # colour.
+    my $cc2 = $html;
+    $cc2 =~ s/(<\/style>)/main { color: #111111; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my ($cc2_diffs) = _conformance_differences($cc2);
+    ok( ( grep { /^note_strip:.*border.*#111111/ } @$cc2_diffs ),
+        'a currentcolor resolution away from the design is named resolved' );
+};
+
 done_testing();
 
 __END__
