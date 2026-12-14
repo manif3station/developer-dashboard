@@ -32,6 +32,7 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 # accessible_name_gaps($html)
@@ -98,6 +99,14 @@ my $edit = $app->handle(
     remote_addr => '127.0.0.1',
     headers     => { host => '127.0.0.1' },
 );
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+
 is( $edit->[0], 200, 'page editor responds 200 for the loopback admin' );
 my $edit_html = drain( $edit->[2] );
 
