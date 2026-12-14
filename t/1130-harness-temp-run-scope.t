@@ -590,6 +590,112 @@ SKIP: {
         File::Spec->catdir( $STAGE, "a\npath" ) );
 }
 
+# Cell 6 - a legacy entry. Entries written before the
+# line-safe format stand in the registry in the raw form:
+# the path unencoded and no scope line. A reader that
+# decodes every value reads a legacy path carrying a %HH
+# sequence as a different directory, so a dead owner's
+# sweep can release that other directory, or drop the
+# entry and lose the real one. The cell stages a legacy
+# entry whose path carries %20, with the directory at the
+# decoded path standing by as an innocent bystander.
+SKIP: {
+    skip 'the holder cases need /proc holder detection', 6 if !-d '/proc';
+    require Digest::MD5;
+    my $dir_l = File::Spec->catdir( $STAGE, 'legacy%20dir' );
+    my $dir_d = File::Spec->catdir( $STAGE, 'legacy dir' );
+    make_path($dir_d);
+    push @leaked_dirs, $dir_l, $dir_d;
+    my $legacy = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'Local::TempSteward::register($dir);',
+        'my $holder = fork();',
+        'die "fork failed: $!" unless defined $holder;',
+        'if ( $holder == 0 ) {',
+        '    open my $fh, ">>", "$dir/held.log" or exit 1;',
+        '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
+        '    sleep 300;',
+        '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
+        'close $rf;',
+        'exit 0;',
+    );
+    my ( $l_pid, $l_rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir_l;
+        ( $l_pid, $l_rdv ) = _spawn_driver( 'legacy', $ROOT_B, $legacy );
+    }
+    my $rl = _driver_results( $l_rdv, 30 );
+    my $holder_l = $rl->{holder};
+    push @child_pids, $holder_l if $holder_l;
+    ok( $rl->{dir} && $rl->{holder_ready} && -d $dir_l && $holder_l
+          && _alive($holder_l),
+        'legacy: the entry stands registered with its holder before the crash' );
+    my $steward_l;
+    _wait_until( 10, sub { $steward_l = _steward_of($l_pid) } );
+    ok( $steward_l,
+        'legacy: the registering run steward is found before the crash is staged' );
+    kill 'KILL', $l_pid;
+    kill 'KILL', $steward_l if $steward_l;
+    _reap($l_pid);
+    my $entry_file = File::Spec->catfile(
+        File::Spec->catdir( $STAGE, 'dd-harness-temp-registry' ),
+        'e-' . Digest::MD5::md5_hex($dir_l) . "-$l_pid" );
+    my $legacy_form = 0;
+    if ( open my $efh, '<', $entry_file ) {
+        local $/;
+        my $content = <$efh> // '';
+        close $efh;
+        my ($pid_line)   = $content =~ /^(pid=.*)$/m;
+        my ($start_line) = $content =~ /^(starttime=.*)$/m;
+        if ( $pid_line && open my $ofh, '>', $entry_file ) {
+            print {$ofh} "path=$dir_l\n";
+            print {$ofh} "$pid_line\n";
+            print {$ofh} "$start_line\n" if $start_line;
+            close $ofh;
+            $legacy_form = 1;
+        }
+    }
+    ok( $legacy_form, 'legacy: the entry is rewritten in the raw pre-format form' );
+    my $register_b6 = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'Local::TempSteward::register($dir);',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'close $rf;',
+        'exit 0;',
+    );
+    my $dir_b6 = File::Spec->catdir( $STAGE, 'b6-next' );
+    my ( $s_pid, $s_rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir_b6;
+        ( $s_pid, $s_rdv ) = _spawn_driver( 'b6-next', $ROOT_B, $register_b6 );
+    }
+    my $rs = _driver_results( $s_rdv, 30 );
+    _reap($s_pid);
+    push @leaked_dirs, $rs->{dir} if $rs->{dir};
+    ok( -d $dir_d,
+        'legacy: the sweep leaves the directory at the decoded path standing' );
+    my $reaped_l = _wait_until( 10, sub { !-d $dir_l } );
+    ok( $reaped_l, 'legacy: the sweep reaps the legacy entry directory itself' );
+    ok( $holder_l && !_alive($holder_l),
+        'legacy: the sweep ends the legacy entry holder' );
+    kill 'KILL', $holder_l if $holder_l && _alive($holder_l);
+}
+
 done_testing;
 
 __END__
@@ -626,7 +732,9 @@ while unscoped entries stay eligible to any sweep, and the
 entry record's own line safety: a working root or a
 registered path carrying a literal newline must round-trip
 whole, or the suite's own next run cannot reap its
-leftover.
+leftover. They also stage an entry in the raw pre-format
+form, whose path a decoding reader must not mistake for
+another directory.
 
 =head1 WHEN TO USE
 
