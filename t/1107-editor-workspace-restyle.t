@@ -382,6 +382,31 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
         'the introduction card stands ahead of the centre block cards' );
 }
 
+# Issue 375: the welcome card closes by helping the user, not by
+# narrating the design. The paragraph's facts stand - on a fresh
+# install the page holds its title and an empty stash, with no
+# content, browser or code sections yet - and its closing sentence
+# is the one the ticket specifies, word for word, with no
+# self-narrating claim about the view standing anywhere in it.
+# The closing-sentence pin is scoped to the welcome paragraph
+# itself (CodeRabbit nitpick on PR 412, adjudicated in): the
+# sentence must follow the facts and end that paragraph, not
+# merely appear somewhere on the fetched page.
+{
+    my $facts =
+        'On a fresh install the blank editor contains only two blocks: '
+      . 'a TITLE block and an empty STASH block. '
+      . 'There is no HTML, HEAD or CODE block yet.';
+    ok( index( $fresh_text, $facts ) >= 0,
+        'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
+    my $sentence =
+      'The missing sections are shown below in place, so you can add them in order.';
+    ok( $fresh =~ /<p>\Q$facts\E \Q$sentence\E<\/p>/,
+        'the welcome paragraph closes with the specified sentence, word for word, at its end' );
+    ok( index( $fresh_text, 'This view shows that starting point honestly' ) < 0,
+        'the welcome card carries no self-narrating claim about the view' );
+}
+
 # The restyle covers the editor on a saved page too.
 my ( $saved_status, $saved ) = _get('/app/workspacepage/edit');
 is( $saved_status, 200, 'the saved page opens in the editor' );
