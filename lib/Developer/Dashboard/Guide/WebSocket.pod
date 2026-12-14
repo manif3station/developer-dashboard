@@ -345,10 +345,14 @@ A page watching a collector's log is the whole pattern:
       document.getElementById('log').textContent += line + '\n';
   });
 
-A page running one command to completion is the other:
+A page running one command to completion is the other. The
+command is one of the setup's own skill commands - the tree
+defines none for this, and the one built-in command,
+C<d2.ws.status>, is subscribe-only and never settles a
+one-shot call:
 
   D2WS.connect();
-  D2WS.runCommand('d2.ws.echo', { timeoutMs: 5000 }).then(
+  D2WS.runCommand('skill.command', { timeoutMs: 5000 }).then(
       function (output) { show(output); },
       function (err) { show(err.kind + ': ' + err.output); });
 
