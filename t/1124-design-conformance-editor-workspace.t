@@ -2687,6 +2687,51 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
         'an extra note paragraph is named' );
 };
 
+subtest 'the note strip is judged only when the specification carries it' => sub {
+    # Issue 374: the note-strip check follows the specification.
+    # It judges the strip only when the specification carries
+    # the region, and reports nothing when the region is absent
+    # by design (the shape issue 368 left on the specification).
+    my $no_strip = $html;
+    my $cut = $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
+    ok( $cut, 'the strip-less page is staged' );
+    ok( $no_strip !~ /<section class="editor-note">/,
+        'the staged page carries no note strip section' );
+
+    # The specification without the region: a deep copy of the
+    # loaded specification with the region deleted and the page
+    # order carrying no strip, as issue 368 left it.
+    my $spec_without = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
+    delete $spec_without->{regions}{note_strip};
+    $spec_without->{page}{region_order} =
+      [ grep { $_ ne 'note_strip' } @{ $spec_without->{page}{region_order} } ];
+
+    # The loaded specification is a file-scope lexical the
+    # checker closes over, and a lexical cannot be localized
+    # from inside a subtest: swap it by assignment and restore
+    # it on every path out.
+    my $loaded_spec = $spec;
+    $spec = $spec_without;
+    my $without_diffs;
+    my $eval_ok = eval { ($without_diffs) = _conformance_differences($no_strip); 1 };
+    $spec = $loaded_spec;
+    ok( $eval_ok, 'the region-less specification run completes' );
+    ok( $eval_ok && !( grep { /^note_strip:/ } @$without_diffs ),
+        'a specification without the region reports no note strip difference' );
+
+    # The specification carrying the region, read against the
+    # same strip-less page: the strip is still reported missing.
+    my ($carried_diffs) = _conformance_differences($no_strip);
+    ok( ( grep { /^note_strip: the note strip/ } @$carried_diffs ),
+        'a specification carrying the region still reports the strip missing' );
+
+    # And with the strip standing on the page, the carried
+    # region judges it present: no note strip difference.
+    my ($present_diffs) = _conformance_differences($html);
+    ok( !( grep { /^note_strip:/ } @$present_diffs ),
+        'the standing strip is judged present under the carried region' );
+};
+
 subtest 'the held present-block mappings are judged as ruled' => sub {
     # The effective separation: the stack's inner margin drifts.
     my $margin = $rendered_html;
