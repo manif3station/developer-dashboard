@@ -442,6 +442,11 @@ sub _selector_compounds {
 sub _compound_matches {
     my ( $node, $compound ) = @_;
     return 0 if $node->{tag} eq '#root';
+    # A negation is evaluated, not stripped: the compound
+    # matches only where its argument does not.
+    while ( $compound =~ s/:not\(([^)]*)\)// ) {
+        return 0 if _compound_matches( $node, $1 );
+    }
     $compound =~ s/:[a-z-]+(\([^)]*\))?//g;    # pseudo-classes: base state
     my $rest = $compound;
     if ( $rest =~ s/^([a-zA-Z][a-zA-Z0-9]*)// ) {
@@ -741,6 +746,17 @@ sub _check_prop {
     return if !defined $expected;
     my $key = $prop;
     $key =~ s/_/-/g;
+    if ( $key eq 'border' ) {
+        # A border is drawn per edge: compare the resolved
+        # components of each edge against the design's parts,
+        # so a longhand that removes or restyles one edge is
+        # seen.
+        my %want = _border_parts($expected);
+        for my $side (qw(top right bottom left)) {
+            _check_border_edge( $region, $node, "$label border-$side", \%want );
+        }
+        return;
+    }
     if ( $key eq 'margin' || $key eq 'padding' ) {
         my %want = _expand_box($expected);
         my $actual_value = _effective( $node, $key );
@@ -809,12 +825,67 @@ my %NOT_STYLE = map { $_ => 1 } qw(element text items applies_to state name
 
 sub _check_style_hash {
     my ( $region, $node, $label, $hash ) = @_;
+    # The border family is judged edge by edge in one pass:
+    # a side entry in the design overrides the shorthand
+    # entry for its edge, exactly as the cascade resolves the
+    # page's own declarations.
+    if ( $hash->{border} || grep { /^border_(?:top|right|bottom|left)$/ } keys %$hash ) {
+        my %base = $hash->{border} ? _border_parts( $hash->{border} ) : ();
+        for my $side (qw(top right bottom left)) {
+            my %want = $hash->{"border_$side"}
+              ? _border_parts( $hash->{"border_$side"} )
+              : %base;
+            next if !%want;
+            _check_border_edge( $region, $node, "$label border-$side", \%want );
+        }
+    }
     for my $key ( sort keys %$hash ) {
         next if $NOT_STYLE{$key};
         next if ref $hash->{$key};
+        next if $key eq 'border' || $key =~ /^border_(?:top|right|bottom|left)$/;
         _check_prop( $region, $node, $label, $key, $hash->{$key} );
     }
     return;
+}
+
+# One edge of a border, compared on its resolved components:
+# an edge whose style is none on both sides draws nothing
+# either way; a drawn edge must match on style, width and
+# colour.
+sub _check_border_edge {
+    my ( $region, $node, $label, $want ) = @_;
+    my $gs = _effective( $node, _border_edge_key( $label, 'style' ) ) // 'none';
+    my $ws = $want->{style} // 'none';
+    my $drawn_want = $ws ne 'none' && $ws ne 'hidden';
+    my $drawn_got  = $gs ne 'none' && $gs ne 'hidden';
+    if ( $drawn_want != $drawn_got || ( $drawn_want && $gs ne $ws ) ) {
+        _difference( $region, $label, _border_phrase($want), "style $gs" );
+        return;
+    }
+    return if !$drawn_want;
+    my $gw = _effective( $node, _border_edge_key( $label, 'width' ) ) // '';
+    if ( ( $want->{width} // '' ) ne $gw ) {
+        _difference( $region, $label, _border_phrase($want), "width $gw" );
+        return;
+    }
+    my $gc = _effective( $node, _border_edge_key( $label, 'color' ) );
+    if ( defined $want->{color} && defined $gc
+        && _norm_value( $want->{color} ) ne _norm_value($gc) ) {
+        _difference( $region, $label, _border_phrase($want), "color $gc" );
+        return;
+    }
+    return;
+}
+
+sub _border_edge_key {
+    my ( $label, $kind ) = @_;
+    my ($side) = $label =~ /border-(top|right|bottom|left)$/;
+    return "border-$side-$kind";
+}
+
+sub _border_phrase {
+    my ($want) = @_;
+    return join ' ', grep { defined } ( $want->{width}, $want->{style}, $want->{color} );
 }
 
 sub _check_text {
@@ -1599,6 +1670,11 @@ sub _check_panel {
             _difference( 'right_guidance_panel', "$label items",
                 join( ', ', @{ $element->{items} } ), join( ', ', @items ) )
               if join( ',', @items ) ne join( ',', @{ $element->{items} } );
+            if ( my $pli = $spec->{text_style}{paragraph_and_list_item} ) {
+                for my $li ( grep { $_->{tag} eq 'li' } @{ $found->{children} } ) {
+                    _check_style_hash( 'right_guidance_panel', $li, 'list item', $pli );
+                }
+            }
             _check_prop( 'right_guidance_panel', $found, $label, 'margin',
                 $spec->{text_style}{list}{margin} );
             _check_prop( 'right_guidance_panel', $found, $label, 'padding_left',
@@ -1611,6 +1687,9 @@ sub _check_panel {
             if ( !$found ) {
                 _difference( 'right_guidance_panel', "$label text", $element->{text}, undef );
                 next;
+            }
+            if ( my $pli = $spec->{text_style}{paragraph_and_list_item} ) {
+                _check_style_hash( 'right_guidance_panel', $found, 'paragraph', $pli );
             }
         }
         push @found_positions, $position->{$found} if $found;
@@ -2529,7 +2608,7 @@ subtest 'negated selectors, resolved card borders and list typography are honour
     my $edgeless = $html;
     $edgeless =~ s/(<\/style>)/.editor-block-missing { border-top-style: none; }\n$1/;
     my ($edge_diffs) = _conformance_differences($edgeless);
-    ok( ( grep { /\(missing\) border/ } @$edge_diffs ),
+    ok( ( grep { /\(missing\) card border/ } @$edge_diffs ),
         'a missing card edge removed by a longhand is named' );
 
     my $listed = $html;
