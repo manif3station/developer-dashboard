@@ -411,14 +411,10 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
         $from = 0 if $from < 0;
         $window = substr( $text, $from, $tab->[-1][2] - $from + 240 );
     }
-    # The design states the labelling point in the note strip,
-    # under "What it keeps" - not in the panel. (Re-pinned to
-    # the design's region under issue 350, 13 Dec 2026.)
-    my ($note) = $body =~ /<section class="editor-note">(.*?)<\/section>/s;
-    $note = defined $note ? $note : '';
-    $note =~ s/<[^>]+>/ /g;
-    ok( $note =~ /blocks labelled from the first line directive/i,
-        'guidance: the note strip states blocks are labelled from the first line directive' );
+    # The labelling pin that read the note strip here was
+    # retired under issue 368 (13 Dec 2026): the strip is
+    # removed by design and the after design carries the
+    # labelling fact nowhere, so the pin's subject is gone.
     ok( $window =~ /never[^.]{0,80}HEAD|HEAD[^.]{0,80}never/is,
         'guidance: the panel states Tab never creates a HEAD block' );
 }

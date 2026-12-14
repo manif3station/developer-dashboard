@@ -17,3 +17,22 @@ window and the picture is cropped to the workspace itself -
 the page as it renders, nothing around it - at 1280 x 1839,
 under the rule that a documentation screenshot is focused on
 the surface it documents.
+
+Replaced again at the issue 368 build 73ae431e6
+(test/issue368-proposal-commentary-removal, "Issue 368: the
+proposal commentary comes off the shipped page"), under the
+rule that a design-carrying pull request is documented with
+a screenshot of the working branch as built, never the
+design mock:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,709 bytes - the page as it now
+  stands: no proposal note strip, no Self-contained section
+  in the guidance panel, the HEAD alert in its new words and
+  the panel closing on the purpose line and example each
+  section in the rail carries.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.
