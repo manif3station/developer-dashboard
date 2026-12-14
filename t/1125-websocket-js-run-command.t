@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 59 if !$NODE || !$started;
+    skip 'node is not available', 61 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1042,6 +1042,30 @@ SKIP: {
         ok( _segments_match( $cell->{retrySegments}, 'start', 'slow end' ),
             'the retry completes on its run' );
         ok($cell->{bSettled}, 'the other-argument call completes');
+    };
+
+    subtest 'withdrawn replacement: resubscribe of the standing entry sends both verbs' => sub {
+        my $cell = $obs->{runcmd_withdrawn_replacement_resubscribe} || {};
+        ok($cell->{aStood}, 'the standing entry run stood');
+        ok(!$cell->{bStood}, 'the withdrawn replacement never stood');
+        ok($cell->{aEmitted}, 'the standing entry emitted to its end');
+        is_deeply( $cell->{resubVerbs},
+            [ 'unsubscribe ws:cmd:rz:runfix.slow7?wait1 a',
+              'subscribe ws:cmd:rz:runfix.slow7?wait1 a' ],
+            'resubscribe sends the leave and the subscription for the standing entry' );
+    };
+
+    subtest 'unsubscribed named call alone: no second leave and the retry is not refused' => sub {
+        my $cell = $obs->{runcmd_unsubscribed_named_retry} || {};
+        ok($cell->{aStood}, 'the named call run stood');
+        ok($cell->{aSettled}, 'the named call settles on its cancellation');
+        is($cell->{leavesForA}, 1,
+            'exactly one leave goes out for the unsubscribed named call');
+        ok($cell->{retryStood}, 'the retry run stood');
+        ok($cell->{retrySettled}, 'the retry settles');
+        ok(!$cell->{retryRejected}, 'the retry is not refused');
+        ok( _segments_match( $cell->{retrySegments}, 'start', 'slow end' ),
+            'the retry completes on its run' );
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {
