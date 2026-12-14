@@ -1431,6 +1431,15 @@ subtest 'the rail checks the entry display and text decoration, and counts its c
         'extra direct content in the rail is named' );
 };
 
+subtest 'the missing block head background is compared' => sub {
+    my $mutated = $html;
+    my $done = $mutated =~ s/#e3eefb/#e3eefc/;
+    ok( $done, 'the missing head background drift is staged' );
+    my ($diffs) = _conformance_differences($mutated);
+    ok( ( grep { /^centre_column: block HEAD \(missing\) head background/ } @$diffs ),
+        'the missing block head background is named when it drifts' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
