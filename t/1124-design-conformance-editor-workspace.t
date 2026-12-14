@@ -3576,6 +3576,25 @@ subtest 'unset follows inheritance, and placed rows run past the item count' => 
         'placed regions beyond the item count keep their rows' );
 };
 
+subtest 'initial border colours compare, and far rows cost no walk' => sub {
+    # HH4: an unset border colour resolves to currentcolor and
+    # is compared, not skipped.
+    my $hh4 = $html;
+    $hh4 =~ s/(<\/style>)/main { border-top-color: red; } .editor-note { border-top-color: unset; }\n$1/;
+    my ($hh4_diffs) = _conformance_differences($hh4);
+    ok( ( grep { /^note_strip:.*border/ } @$hh4_diffs ),
+        'an unset border colour is compared as currentcolor' );
+
+    # HH5: a region placed at a far row is sequenced without
+    # walking every row up to it.
+    my $hh5 = $html;
+    $hh5 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 1000000000; }\n$1/;
+    my $started = time();
+    my ($hh5_diffs) = _conformance_differences($hh5);
+    ok( !( grep { /^page: visible region order/ } @$hh5_diffs ) && time() - $started < 30,
+        'a far placed row is sequenced without a row-by-row walk' );
+};
+
 done_testing();
 
 __END__
