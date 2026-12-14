@@ -124,26 +124,44 @@ sub _rules {
     return \@rules;
 }
 
-# Whether one media condition admits the screen: a comma list
-# admits when any of its queries does; a query names its medium
-# (screen, print, all) or carries features only, which confine
-# nothing by medium; a negated query admits the screen only
-# when it negates some other medium.
+# Whether one media condition admits the screen this check
+# judges - the wide screen rendering, 1280 wide as the
+# captures run. A comma list admits when any of its queries
+# does. A query holds when its medium fits the screen (a named
+# medium other than screen or all fails it, no named medium
+# leaves it to the features) and every width feature holds at
+# 1280; a leading not negates the whole query, features
+# included, so not-screen-and-a-failing-feature applies.
 sub _condition_admits_screen {
     my ($condition) = @_;
     return 1 unless defined $condition;
     for my $query ( split /,/, $condition ) {
         my $negated = $query =~ /\bnot\b/i ? 1 : 0;
         my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
-        next if !%media && $negated;
-        if ($negated) {
-            return 1 unless $media{screen} || $media{all};
+        my $base    = 1;
+        $base = 0 if ( $media{print} || $media{speech} ) && !$media{screen} && !$media{all};
+        while ( $query =~ /\(\s*(min|max)-width\s*:\s*([0-9]+)px\s*\)/gi ) {
+            my ( $kind, $px ) = ( lc $1, $2 );
+            $base = 0 if $kind eq 'max' && 1280 > $px;
+            $base = 0 if $kind eq 'min' && 1280 < $px;
         }
-        else {
-            return 1 if !%media || $media{screen} || $media{all};
-        }
+        return 1 if $negated ? !$base : $base;
     }
     return 0;
+}
+
+# The element as served for a guidance box class: the p tag
+# carrying the class in the page, with the ID from its own id
+# attribute where it stands - an attribute merely ending in
+# -id, such as data-id, is not the element's ID.
+sub _served_element {
+    my ( $html, $class ) = @_;
+    my $element = { tag => 'p', class => $class, id => '' };
+    if ( $html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
+        my $tag = $&;
+        $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
+    }
+    return $element;
 }
 
 # The declarations of every rule whose selector list names the
@@ -381,11 +399,7 @@ my $box_chain = [
     { tag => 'body',  class => '' },
 ];
 for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
-    my $element = { tag => 'p', class => $box->[1], id => '' };
-    if ( $page_html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$box->[1]\E\b[^"]*"[^>]*>/ ) {
-        my $tag = $&;
-        $element->{id} = $1 if $tag =~ /\bid="([^"]*)"/;
-    }
+    my $element = _served_element( $page_html, $box->[1] );
     my $lh = _box_line_height( $top_rules, $element, $box_chain );
     is( $lh // '', '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
@@ -505,6 +519,30 @@ my $screen_block = _decl_for_box(
     { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
 is( $screen_block->{'line-height'}, '1.5',
     'a screen block is admitted to the screen check' );
+
+# Delta pass (PR 367, CodeRabbit 04:07, two items): a negated
+# query is the negation of its whole query, features included;
+# and the served element's ID is the id attribute, never a
+# data-id.
+my $negated_feature = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen and (max-width: 0px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $negated_feature->{'line-height'}, '2',
+    'a not-screen query whose width feature fails on the wide screen applies there' );
+my $negated_plain = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen and (min-width: 1px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $negated_plain->{'line-height'}, '1.5',
+    'a not-screen query whose whole query holds on the wide screen stays out' );
+my $data_id = _served_element(
+    '<p class="editor-guide-check" data-id="not-the-id">x</p>', 'editor-guide-check' );
+is( $data_id->{id}, '', 'a data-id attribute is not read as the element ID' );
+my $real_id = _served_element(
+    '<p data-id="not-the-id" class="editor-guide-check" id="starting-check">x</p>',
+    'editor-guide-check' );
+is( $real_id->{id}, 'starting-check', 'the id attribute is read where it stands among the others' );
 
 done_testing();
 
