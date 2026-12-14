@@ -2879,9 +2879,11 @@ async function runcmdMain() {
     if (currentSocket) currentSocket.close();
     lib.subscribe(B, () => {});
     lib.unsubscribe(B);
-    try { fs.unlinkSync(s1); } catch (err) {}
     await sleep(6000);
-    const aRestood = await stood(s1);
+    // The replay is judged by the output itself: a
+    // resubscription inside the server's grace rejoins
+    // the standing run, which never rewrites its start
+    // marker, so the marker cannot carry this reading.
     const framesBefore = framesA.length;
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     const closingRe = /^Command '.*' finished - stream ended$/;
@@ -2895,7 +2897,7 @@ async function runcmdMain() {
     const newFrames = framesA.slice(framesBefore);
     const closingSeen = newFrames.some((x) => closingRe.test(x));
     obs({ check: 'runcmd_unsent_replacement_withdrawn',
-      bStood, aStood, aRestood, closingSeen,
+      bStood, aStood, closingSeen,
       aSegments: rcSegments(newFrames.filter(
         (x) => !closingRe.test(x)).join('\n')) });
     lib.close();

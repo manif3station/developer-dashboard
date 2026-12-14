@@ -1107,10 +1107,8 @@ SKIP: {
         my $cell = $obs->{runcmd_unsent_replacement_withdrawn} || {};
         ok( $cell->{bStood}, 'the earlier replacement stood' );
         ok( $cell->{aStood}, 'the standing entry stood before the drop' );
-        ok( $cell->{aRestood},
-            'the standing entry replays on the reconnect' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
-            'the replayed entry receives its run output' );
+            'the standing entry replays on the reconnect and receives its run output' );
         ok( $cell->{closingSeen},
             'the closing frame arrives for the replayed run' );
     };
