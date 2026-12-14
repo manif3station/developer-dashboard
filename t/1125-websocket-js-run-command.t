@@ -976,9 +976,8 @@ SKIP: {
         ok($cell->{bStood}, 'the watched run stood');
         ok($cell->{refusedSeen}, 'the timer declaration is refused');
         ok($cell->{aSettled}, 'the call settles on the watched run');
-        is_deeply($cell->{aSegments},
-            ['start', 'slow end'],
-            'the call completes on the watched run to its end');
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the call completes on the watched run to its end' );
     };
 
     subtest 'short-form cancellation with other arguments pending: the call leaves at once' => sub {
