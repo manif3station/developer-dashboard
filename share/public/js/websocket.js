@@ -331,11 +331,29 @@
   // an already-replaced spelling consults, and it sets every
   // pending one-shot call in the group watching it.
   var latestByGroup = {};
+  var groupDeclarations = {};
 
   function declareReplacement(identity) {
     var name = identity.split(':')[2];
     var base = identityBaseCommand(identity);
-    latestByGroup[name + '\n' + base] = identity;
+    var key = name + '\n' + base;
+    // Declarations stand in order for a group, and a
+    // declaration is the birth or rebirth of a
+    // subscription - a verb sent for an entry that was
+    // not live - never the re-send of a standing one:
+    // the socket-open replay and a resubscribe of a live
+    // entry register nothing (their callers do not call
+    // this at all). A re-declared spelling takes the top
+    // of the order again; a refused declaration is
+    // rolled back off it (noteDeclarationRefused), so
+    // the latest standing declaration is always the one
+    // the server kept.
+    var order = groupDeclarations[key]
+      || (groupDeclarations[key] = []);
+    var at = order.indexOf(identity);
+    if (at >= 0) order.splice(at, 1);
+    order.push(identity);
+    latestByGroup[key] = identity;
     for (var i = 0; i < pendingRunCalls.length; i++) {
       var rec = pendingRunCalls[i];
       if (rec.name !== name || rec.base !== base) continue;
@@ -355,6 +373,22 @@
       if (identityBaseCommand(de.vacated) !== base) continue;
       addDeferredTrack(de, identity);
     }
+  }
+
+  // A refused declaration never stood: if it is the
+  // group's latest, the latest falls back to the
+  // declaration before it, so a watch on that earlier
+  // replacement can still promote and a later call
+  // consults the identity the server actually kept.
+  function noteDeclarationRefused(identity) {
+    var name = identity.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(identity);
+    if (latestByGroup[key] !== identity) return;
+    var order = groupDeclarations[key] || [];
+    var at = order.indexOf(identity);
+    if (at >= 0) order.splice(at, 1);
+    if (order.length) latestByGroup[key] = order[order.length - 1];
   }
 
   // Retirements owed for an entry a call vacated by settling
@@ -411,6 +445,7 @@
       if (!frame || typeof frame.raw !== 'string') return;
       if (/^(Subscription|Send) refused:/.test(frame.raw)) {
         removeDeferredTrack(entry, declared);
+        noteDeclarationRefused(declared);
         if (!Object.keys(entry.tracks).length) {
           var rebased = spellingRebasedSince(entry.vacated, entry.seq);
           removeDeferred(entry);
@@ -474,7 +509,19 @@
     for (var i = 0; i < deferredRetirements.length; i++) {
       if (deferredRetirements[i].vacated === vacated) return;
     }
-    if (pendingCallsOn(vacated, null) === 0) D2WS.unsubscribe(vacated);
+    if (pendingCallsOn(vacated, null) !== 0) return;
+    var sub = subscriptions[vacated];
+    if (sub && sub.live) {
+      D2WS.unsubscribe(vacated);
+      return;
+    }
+    // The entry was retired locally before the refusal
+    // landed, so the unsubscribe call above cannot speak
+    // for it - but the refusal means the server never
+    // moved this connection, and the leave is still owed
+    // at the wire whatever the local entry's state.
+    sendRaw('unsubscribe ' + vacated);
+    if (sub) sub.live = false;
   }
 
   function openSocket() {
@@ -490,13 +537,7 @@
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
       Object.keys(subscriptions).forEach(function (identity) {
-        if (subscriptions[identity].live) {
-          ws.send(identity);
-          if (identity.indexOf('ws:cmd:') === 0) {
-            markSpelling(identity, 'rebased');
-            declareReplacement(identity);
-          }
-        }
+        if (subscriptions[identity].live) ws.send(identity);
       });
     };
     ws.onmessage = function (event) { route(event.data); };
@@ -546,11 +587,32 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
+      // A live entry whose spelling a later declaration
+      // in its group has superseded is left untouched:
+      // the connection holds the replacement run under
+      // this identity, and the re-send churn - an
+      // unsubscribe that resolves to the held run, then
+      // a subscribe that replaces it - would terminate
+      // the replacement's producer. A reconnect replays
+      // live entries on open, which is the re-send a
+      // standing subscription ever needs.
+      if (sub.live && identity.indexOf('ws:cmd:') === 0) {
+        var groupKey = identity.split(':')[2] + '\n'
+          + identityBaseCommand(identity);
+        if (latestByGroup[groupKey]
+          && latestByGroup[groupKey] !== identity) {
+          if (!socket || socket.readyState !== 1) openSocket();
+          return;
+        }
+      }
+      var wasLive = sub.live;
       if (sub.live) sendRaw('unsubscribe ' + identity);
       sub.live = true;
       if (socket && socket.readyState === 1) socket.send(identity);
       else openSocket();
-      if (identity.indexOf('ws:cmd:') === 0) {
+      // Reviving a lapsed subscription is a declaration;
+      // re-sending a standing one is not.
+      if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
         markSpelling(identity, 'rebased');
         declareReplacement(identity);
       }
@@ -698,6 +760,18 @@
             // removal still reaches it.
             if (record.watches.indexOf(watch) < 0) return;
             if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+              dropWatch(watch);
+              noteDeclarationRefused(newIdentity);
+              return;
+            }
+            // A watch superseded by a later declaration
+            // before its frame arrived is spent without
+            // promoting: the run it names has been
+            // replaced, and its closing line travels under
+            // the latest identity, where the live watch
+            // carries this call.
+            if (latestByGroup[record.name + '\n' + record.base]
+              !== newIdentity) {
               dropWatch(watch);
               return;
             }
