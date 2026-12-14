@@ -167,13 +167,17 @@ verified again at every later step of the ending, so a process that merely
 inherited a recycled pid is never touched, at the first signal or at any
 that follows, and neither are that process's children or its group; where the
 verification cannot be read, nothing is signalled on a guess and the record
-is left exactly as it stands. Where the process listing cannot be read
-before the ending begins, nothing is signalled at all: the records are
-left standing and their trees with them. Where a later listing fails,
-after the first TERM has gone out, the ending stops where it stands: no
-further signal is sent and the records are retained for a stop that can
-judge them - which does not mean their trees still stand, since the TERM
-already delivered may already have ended them. Either way, the stop
+is left exactly as it stands. Where a cleanup pass cannot read the
+process listing before it begins, that pass sends no signal and removes
+no record: it returns with the records, and the trees they name, exactly
+as they stand. Where a later listing fails, after that pass's first TERM
+has gone out, the pass stops where it stands: no further signal is sent
+and the records are retained - which does not mean their trees still
+stand, since the TERM already delivered may already have ended them. The
+limit is the pass, not the stop: the recorded ending runs from both ends
+of the serve and from the control side, a pass that can read the listing
+proceeds over the records in the ordinary way, and the stop's other
+endings signal on their own evidence either way. Either way, the stop
 still reports itself done. The record arm is a POSIX shape: on Windows no spawn record is written
 and no recorded ending runs, so a Windows stop signals the managed worker
 processes it finds, and no saved-Ajax descendant is verified or ended through
