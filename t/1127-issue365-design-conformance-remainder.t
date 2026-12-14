@@ -175,7 +175,7 @@ sub _font_line_height {
     for my $i ( 0 .. $#tokens ) {
         my ( $text, $quoted ) = @{ $tokens[$i] };
         next if $quoted;
-        if ( $text =~ /^(?:\d+(?:\.\d+)?(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vh|vw|vmin|vmax|%)
+        if ( $text =~ /^(?:(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vh|vw|vmin|vmax|%)
                         |xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)
                        (?:\/(.+))?$/x ) {
             ( $size_at, $lh ) = ( $i, $1 );
@@ -1163,6 +1163,25 @@ my $whole_value = _box_line_height(
         'editor-guide-check' ) );
 is( $whole_value, '1.5',
     'whole-value font inherit still resolves through the walk' );
+
+# Comment 4916116128: a font size may stand as a
+# leading-dot decimal.
+my $dot_size = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: .875rem/1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $dot_size, '1.5',
+    'a leading-dot decimal size yields its slash component' );
+my $zero_size = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 0.875rem/1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $zero_size, '1.5',
+    'the leading-zero form of the same size yields the same component' );
 
 done_testing();
 
