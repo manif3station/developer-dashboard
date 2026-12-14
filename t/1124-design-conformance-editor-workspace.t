@@ -1584,6 +1584,23 @@ subtest 'the card order and extra cards are judged' => sub {
     }
 };
 
+subtest 'the panel counts its elements and the note strip counts its paragraphs' => sub {
+    my $extra = $html;
+    my $done = $extra =~ s{</aside>}{<p>An extra panel paragraph.</p></aside>};
+    ok( $done, 'the extra panel element is staged' );
+    my ($panel_diffs) = _conformance_differences($extra);
+    ok( ( grep { /^right_guidance_panel: element count/ } @$panel_diffs ),
+        'an extra panel element is named' );
+
+    my $tail = substr( $spec->{regions}{note_strip}{paragraphs}[2]{text}, -20 );
+    my $extra_note = $html;
+    my $done2 = $extra_note =~ s/\Q$tail\E<\/p>/$tail<\/p><p>An extra note paragraph.<\/p>/;
+    ok( $done2, 'the extra note paragraph is staged' );
+    my ($note_diffs) = _conformance_differences($extra_note);
+    ok( ( grep { /^note_strip: paragraph count/ } @$note_diffs ),
+        'an extra note paragraph is named' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
