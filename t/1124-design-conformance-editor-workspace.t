@@ -554,6 +554,16 @@ sub _computed {
             my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $order,
                 $rule->{pos}{$prop} // 0, $rule->{decl}{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
+            # Border declarations also compete as their
+            # per-edge components, with the shorthand's
+            # initial values for omitted parts, so a later
+            # shorthand resets an earlier side exactly as the
+            # cascade orders them.
+            for my $comp ( _border_components( $prop, $rule->{decl}{$prop} ) ) {
+                my ( $cprop, $cval ) = @$comp;
+                my $ccand = [ @$cand[ 0 .. 6 ], $cval ];
+                $won{$cprop} = $ccand if _tuple_beats( $ccand, $won{$cprop} );
+            }
         }
     }
     if ( $node->{attrs}{style} ) {
@@ -1223,25 +1233,49 @@ sub _check_line_height {
 # effective separation - the card's own where it declares one,
 # otherwise the inner stack's. Where neither declares one the
 # entry is not counted.
-# A border shows on an edge when that edge's resolved style
+# The per-edge components a border-family declaration
+# contributes to the cascade: the border shorthand sets all
+# four edges, a side shorthand one edge, the axis shorthands
+# expand by the box pattern; omitted shorthand parts take
+# their initial values (width medium, style none), so a
+# reset competes on equal footing with what it resets.
+sub _border_components {
+    my ( $prop, $value ) = @_;
+    my @out;
+    if ( $prop eq 'border' || $prop =~ /^border-(?:top|right|bottom|left)$/ ) {
+        my %parts = _border_parts($value);
+        $parts{width} //= 'medium';
+        $parts{style} //= 'none';
+        $parts{color} //= 'currentcolor';
+        my @sides = $prop eq 'border' ? qw(top right bottom left) : ( substr( $prop, 7 ) );
+        for my $side (@sides) {
+            push @out, [ "border-$side-width", $parts{width} ],
+              [ "border-$side-style", $parts{style} ],
+              [ "border-$side-color", $parts{color} ];
+        }
+    }
+    elsif ( $prop =~ /^border-(width|style|color)$/ ) {
+        my $kind  = $1;
+        my %sides = _expand_box($value);
+        for my $side ( keys %sides ) {
+            push @out, [ "border-$side-$kind", $sides{$side} ];
+        }
+    }
+    return @out;
+}
+
+# A border shows on an edge when that edge's cascaded style
 # is a drawn one and its width is not zero; a colour alone
-# draws nothing, because the style defaults to none. Width
-# and style resolve per edge through the side longhands, the
-# axis shorthands and the border shorthand, in that order.
-# Returns a description of the first visible edge, or undef.
+# draws nothing, because the style stands at its initial
+# none. Returns a description of the first visible edge, or
+# undef.
 sub _visible_border_edge {
     my ($node) = @_;
-    my %axis_width  = _expand_box( _effective( $node, 'border-width' ) // '' );
-    my %axis_style  = _expand_box( _effective( $node, 'border-style' ) // '' );
-    my %shorthand   = _border_parts( _effective( $node, 'border' ) // '' );
     for my $side (qw(top right bottom left)) {
-        my %side_parts = _border_parts( _effective( $node, "border-$side" ) // '' );
-        my $width = _effective( $node, "border-$side-width" )
-          // $side_parts{width} // $axis_width{$side} // $shorthand{width};
-        my $style = _effective( $node, "border-$side-style" )
-          // $side_parts{style} // $axis_style{$side} // $shorthand{style};
+        my $style = _effective( $node, "border-$side-style" );
         next if !defined $style;
         next if $style eq 'none' || $style eq 'hidden';
+        my $width = _effective( $node, "border-$side-width" );
         next if defined $width && ( $width eq '0' || $width eq '0px' );
         return "border-$side: " . ( defined $width ? "$width " : '' ) . $style;
     }
@@ -1636,6 +1670,13 @@ sub _check_grid_columns {
     my @placed;
     for my $i ( 0 .. $#children ) {
         my $style = _computed( $children[$i] );
+        # A child that does not participate - display: none, or
+        # taken out of flow - occupies no grid cell, stands
+        # outside the sequence, and carries no placement to
+        # name.
+        next if ( $style->{display} // '' ) eq 'none';
+        next if ( $style->{position} // '' ) eq 'absolute'
+          || ( $style->{position} // '' ) eq 'fixed';
         _difference( 'layout', 'grid placement',
             'placement by order and markup position',
             'an explicit grid placement the checker does not resolve' )
@@ -1643,12 +1684,6 @@ sub _check_grid_columns {
           || $style->{'grid-column-start'} || $style->{'grid-column-end'}
           || $style->{'grid-row-start'} || $style->{'grid-row-end'}
           || $style->{'grid-area'};
-        # A child that does not participate - display: none, or
-        # taken out of flow - occupies no grid cell and stands
-        # outside the sequence.
-        next if ( $style->{display} // '' ) eq 'none';
-        next if ( $style->{position} // '' ) eq 'absolute'
-          || ( $style->{position} // '' ) eq 'fixed';
         my $ord = $style->{order};
         $ord = 0 if !defined $ord || $ord !~ /^[+-]?\d+$/;
         push @placed, [ $ord + 0, $i, $children[$i] ];
@@ -1660,7 +1695,11 @@ sub _check_grid_columns {
         my $want = $rspec->{$name}{placement}{column};
         next if !defined $want;
         my ($holder) = grep { _contains( $_, $node ) } @sequence;
-        next if !$holder;
+        if ( !$holder ) {
+            _difference( $name, 'grid column', "column $want",
+                'no participating grid item' );
+            next;
+        }
         my $index = 0;
         $index++ while $index < @sequence && $sequence[$index] != $holder;
         _difference( $name, 'grid column', "column $want", 'column ' . ( $index + 1 ) )
@@ -2303,20 +2342,24 @@ subtest 'the render capture path is derived by suffix, and a launch failure is a
     isnt( _capture_path('C:\Temp\abc\driver.err'), _capture_path('C:\Temp\def\driver.err'),
         'two Windows render directories derive different capture paths' );
     my $node = _find_node();
-    plan skip_all => 'node is not staged for this pin' if !$node;
-    my $dir = tempdir( CLEANUP => 1 );
-    my $fake_node = File::Spec->catfile( $dir, 'node.exe' );
-    _write_page( $fake_node, 'this is not an executable' )
-      or die 'cannot stage the fake node';
-    my $page = File::Spec->catfile( $dir, 'page.html' );
-    _write_page( $page, '<html></html>' ) or die 'cannot stage the page';
-    my $err = File::Spec->catfile( $dir, 'driver.err' );
-    my ( $out, $status, $timed_out ) = _run_render( $fake_node, $RENDER_DRIVER, $page, $err, 5 );
-    ok( !$timed_out && !defined $status,
-        'a node that cannot be launched reports a staging failure, not an exception' );
-    my $err_text = '';
-    if ( open my $efh, '<', $err ) { local $/; $err_text = <$efh> // ''; }
-    ok( length $err_text, 'the launch error is carried into the render diagnostic' );
+  SKIP: {
+        # Only the launch half needs node; the path assertions
+        # above always report their own result.
+        skip 'node is not staged for this pin', 2 if !$node;
+        my $dir = tempdir( CLEANUP => 1 );
+        my $fake_node = File::Spec->catfile( $dir, 'node.exe' );
+        _write_page( $fake_node, 'this is not an executable' )
+          or die 'cannot stage the fake node';
+        my $page = File::Spec->catfile( $dir, 'page.html' );
+        _write_page( $page, '<html></html>' ) or die 'cannot stage the page';
+        my $err = File::Spec->catfile( $dir, 'driver.err' );
+        my ( $out, $status, $timed_out ) = _run_render( $fake_node, $RENDER_DRIVER, $page, $err, 5 );
+        ok( !$timed_out && !defined $status,
+            'a node that cannot be launched reports a staging failure, not an exception' );
+        my $err_text = '';
+        if ( open my $efh, '<', $err ) { local $/; $err_text = <$efh> // ''; }
+        ok( length $err_text, 'the launch error is carried into the render diagnostic' );
+    }
 };
 
 subtest 'declaration position never outranks a later rule' => sub {
