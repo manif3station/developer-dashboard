@@ -29,6 +29,15 @@
 # whose target carries .bat inside the MSWin32 guard block, in either
 # of the two constructions the fixtures use (write_file, or open with
 # a write mode).
+#
+# And it judges the destination operand, not the whole statement
+# (second CodeRabbit Minor on PR 405, also accepted on Amara's
+# staging): t/149's twin open carries "$path.bat" again in its own
+# or die diagnostic, so a statement-wide match passed with the
+# destination changed to the extensionless "$path" - again proved by
+# a mutation run. The matchers below therefore capture only the
+# destination operand of each construction: write_file's first
+# argument, and the operand after open's write mode.
 
 use strict;
 use warnings;
@@ -64,10 +73,13 @@ sub sub_body {
 
 # Purpose: judge whether a builder's source carries an executable .bat
 # twin write under its MSWin32 guard, with comment lines stripped first
-# so the words around the write cannot satisfy the pin on their own.
+# so the words around the write cannot satisfy the pin on their own,
+# and only the write's destination operand judged, so a .bat named in
+# the body text or in an or die diagnostic cannot satisfy it either.
 # Input: the builder's source text.
-# Output: true when a write_file or an open-for-write whose target
-# carries .bat stands inside the guard's block, false otherwise.
+# Output: true when a write_file whose first argument carries .bat, or
+# an open-for-write whose filename operand carries .bat, stands inside
+# the guard's block; false otherwise.
 sub executable_twin_write {
     my ($scope) = @_;
 
@@ -91,9 +103,13 @@ sub executable_twin_write {
     return 0 if !defined $end;
 
     my $block = substr( $code, $open, $end - $open );
-    return 1 if $block =~ /write_file\s*\([^;]*\.bat/s;
-    return 1 if $block =~ /open\s+[^;]*?'>'\s*,[^;]*\.bat/s;
-    return 1 if $block =~ /open\s+[^;]*?\.bat[^;]*?'>'/s;
+
+    if ( $block =~ /write_file\s*\(\s*([^,]+),/s ) {
+        return 1 if $1 =~ /\.bat/;
+    }
+    if ( $block =~ /open\s+[^,;]+,\s*'>'\s*,\s*("[^"]*"|'[^']*'|\$[\w\{\}]+)/s ) {
+        return 1 if $1 =~ /\.bat/;
+    }
     return 0;
 }
 
