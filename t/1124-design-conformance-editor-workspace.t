@@ -2688,10 +2688,12 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
 };
 
 subtest 'the note strip is judged only when the specification carries it' => sub {
-    # Issue 374: the note-strip check follows the specification.
-    # It judges the strip only when the specification carries
-    # the region, and reports nothing when the region is absent
-    # by design (the shape issue 368 left on the specification).
+    # Issue 374, as re-scoped: the note-strip check follows the
+    # specification. It judges the strip only when the
+    # specification carries the region - reporting it absent
+    # from the page when the region is specified - and reports
+    # nothing when the region is not specified, which is the
+    # specification's shape as corrected under this ticket.
     my $no_strip = $html;
     my $cut = $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
     ok( $cut, 'the strip-less page is staged' );
@@ -2700,7 +2702,7 @@ subtest 'the note strip is judged only when the specification carries it' => sub
 
     # The specification without the region: a deep copy of the
     # loaded specification with the region deleted and the page
-    # order carrying no strip, as issue 368 left it.
+    # order carrying no strip, the corrected shape.
     my $spec_without = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
     delete $spec_without->{regions}{note_strip};
     $spec_without->{page}{region_order} =
@@ -3718,7 +3720,7 @@ beside it and leaves its comparison as a filed artefact.
 
 A difference line, as the first run printed them:
 
-  top_bar: buttons - design says '2 (Preview, Save page)', page has '0'
+  top_bar: buttons - design says '1 (Save page)', page has '2 (Play, Save page)'
 
 Differences are grouped by region - page, layout, top_bar,
 left_rail, centre_column, right_guidance_panel, note_strip - and
