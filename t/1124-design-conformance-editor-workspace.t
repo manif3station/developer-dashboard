@@ -167,6 +167,16 @@ my $LAST_RENDER_STATUS;
 
 sub _last_render_status { return $LAST_RENDER_STATUS }
 
+# The capture path is the error path with a suffix, never a
+# rewritten basename: a basename rewrite can collapse two
+# different directories' captures onto one relative name (the
+# Windows path shape), and the native launcher appends, so a
+# later render would read an earlier render's bytes.
+sub _capture_path {
+    my ($err_file) = @_;
+    return $err_file . '.out';
+}
+
 sub _node_path {
     my $modules = $ENV{DD_JSDOM_NODE_MODULES};
     if ( !$modules ) {
@@ -196,16 +206,24 @@ sub _node_path {
 sub _run_render {
     my ( $node, $driver, $page_file, $err_file, $deadline, $stdout_file ) = @_;
     $deadline //= 30;
-    my $capture = $stdout_file;
-    if ( !$capture ) {
-        ( my $out_file = $err_file ) =~ s/[^\/.]+(\.[^\/.]*)?$/out/;
-        $out_file = $err_file . '.out' if $out_file eq $err_file;
-        $capture = $out_file;
+    my $capture = $stdout_file // _capture_path($err_file);
+    # A launch that cannot start throws from the native layer
+    # rather than returning a false pid: catch it and carry
+    # the error into the error file, so the render reports the
+    # named staging failure instead of dying mid-test.
+    my $pid = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $node, $driver, $page_file ],
+            { stdout => $capture, stderr => $err_file, process_group => 1 } );
+    };
+    if ( !$pid ) {
+        my $launch_error = $@ || 'the launch returned no process';
+        if ( open my $efh, '>', $err_file ) {
+            print {$efh} "the render could not be launched: $launch_error";
+            close $efh;
+        }
+        return ( undef, undef, 0 );
     }
-    my $pid = Developer::Dashboard::GoRoutine::spawn(
-        [ $node, $driver, $page_file ],
-        { stdout => $capture, stderr => $err_file, process_group => 1 } );
-    return ( undef, undef, 0 ) if !$pid || $pid < 0;
     my $expiry = time() + $deadline;
     while ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
         if ( time() >= $expiry ) {
@@ -509,7 +527,9 @@ sub _is_state_rule {
 sub _tuple_beats {
     my ( $cand, $cur ) = @_;
     return 1 if !$cur;
-    for my $i ( 0 .. 5 ) {
+    # Every field but the value: importance, inline, the three
+    # specificity counts, rule order, declaration position.
+    for my $i ( 0 .. 6 ) {
         return 1 if $cand->[$i] > $cur->[$i];
         return 0 if $cand->[$i] < $cur->[$i];
     }
@@ -527,25 +547,25 @@ sub _computed {
         next if !_selector_matches( $node, $rule->{selector} );
         my @spec = _specificity( $rule->{selector} );
         for my $prop ( keys %{ $rule->{decl} } ) {
-            # The rank carries the rule order and, within it,
-            # the declaration's own position, so two
-            # declarations in one rule keep their written order.
-            my $rank = $order * 1000 + ( $rule->{pos}{$prop} // 0 );
-            my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $rank,
-                $rule->{decl}{$prop} ];
+            # Rule order and the declaration's position within
+            # its rule are separate fields: packed into one
+            # number, a long enough rule would outrank a later
+            # rule outright.
+            my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $order,
+                $rule->{pos}{$prop} // 0, $rule->{decl}{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
         }
     }
     if ( $node->{attrs}{style} ) {
         my ( $inline, $iimp, $ipos ) = _parse_declarations( $node->{attrs}{style} );
         for my $prop ( keys %$inline ) {
-            my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, $ipos->{$prop} // 0,
+            my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, 0, $ipos->{$prop} // 0,
                 $inline->{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
         }
     }
     _resolve_shorthand_winners( \%won );
-    my %style = map { $_ => $won{$_}[6] } keys %won;
+    my %style = map { $_ => $won{$_}[7] } keys %won;
     return \%style;
 }
 
@@ -562,8 +582,8 @@ sub _resolve_shorthand_winners {
             my $long = "$box-$side";
             my @cands;
             if ( $won->{$box} ) {
-                my %sides = _expand_box( $won->{$box}[6] );
-                push @cands, [ @{ $won->{$box} }[ 0 .. 5 ], $sides{$side} ]
+                my %sides = _expand_box( $won->{$box}[7] );
+                push @cands, [ @{ $won->{$box} }[ 0 .. 6 ], $sides{$side} ]
                   if defined $sides{$side};
             }
             push @cands, $won->{$long} if $won->{$long};
@@ -578,10 +598,10 @@ sub _resolve_shorthand_winners {
     if ( $won->{background} && $won->{'background-color'} ) {
         my $bg_wins = _tuple_beats( $won->{background}, $won->{'background-color'} );
         my $winner  = $bg_wins ? $won->{background} : $won->{'background-color'};
-        my $colour  = $bg_wins ? _colour_of( $winner->[6] ) : $winner->[6];
+        my $colour  = $bg_wins ? _colour_of( $winner->[7] ) : $winner->[7];
         if ( defined $colour ) {
-            $won->{background}[6]         = $colour;
-            $won->{'background-color'}[6] = $colour;
+            $won->{background}[7]         = $colour;
+            $won->{'background-color'}[7] = $colour;
         }
     }
     return;
@@ -1203,6 +1223,31 @@ sub _check_line_height {
 # effective separation - the card's own where it declares one,
 # otherwise the inner stack's. Where neither declares one the
 # entry is not counted.
+# A border shows on an edge when that edge's resolved style
+# is a drawn one and its width is not zero; a colour alone
+# draws nothing, because the style defaults to none. Width
+# and style resolve per edge through the side longhands, the
+# axis shorthands and the border shorthand, in that order.
+# Returns a description of the first visible edge, or undef.
+sub _visible_border_edge {
+    my ($node) = @_;
+    my %axis_width  = _expand_box( _effective( $node, 'border-width' ) // '' );
+    my %axis_style  = _expand_box( _effective( $node, 'border-style' ) // '' );
+    my %shorthand   = _border_parts( _effective( $node, 'border' ) // '' );
+    for my $side (qw(top right bottom left)) {
+        my %side_parts = _border_parts( _effective( $node, "border-$side" ) // '' );
+        my $width = _effective( $node, "border-$side-width" )
+          // $side_parts{width} // $axis_width{$side} // $shorthand{width};
+        my $style = _effective( $node, "border-$side-style" )
+          // $side_parts{style} // $axis_style{$side} // $shorthand{style};
+        next if !defined $style;
+        next if $style eq 'none' || $style eq 'hidden';
+        next if defined $width && ( $width eq '0' || $width eq '0px' );
+        return "border-$side: " . ( defined $width ? "$width " : '' ) . $style;
+    }
+    return undef;
+}
+
 sub _check_card_separation {
     my ( $card, $label, $expected ) = @_;
     my $actual = _effective( $card, 'margin-bottom' );
@@ -1303,16 +1348,10 @@ sub _check_present_block {
         # declared border that would show is a departure and is
         # named.
         delete $field_style{border};
-        my $overlay_border = _effective( $overlay, 'border' );
-        if ( defined $overlay_border ) {
-            my %bp = _border_parts($overlay_border);
-            _difference( 'centre_column', "$label field border",
-                $spec->{block_field_style}{border}, $overlay_border )
-              if ( $bp{style} // '' ) ne 'none'
-              && ( $bp{style} // '' ) ne 'hidden'
-              && ( $bp{width} // '' ) ne '0'
-              && ( $bp{width} // '' ) ne '0px';
-        }
+        my $visible_edge = _visible_border_edge($overlay);
+        _difference( 'centre_column', "$label field border",
+            $spec->{block_field_style}{border}, $visible_edge )
+          if defined $visible_edge;
         _check_style_hash( 'centre_column', $overlay, "$label field", \%field_style );
         _check_family_membership( 'centre_column', $overlay, "$label field", $font );
         _check_line_height( 'centre_column', $overlay, "$label field", $line_height );
@@ -1600,9 +1639,18 @@ sub _check_grid_columns {
         _difference( 'layout', 'grid placement',
             'placement by order and markup position',
             'an explicit grid placement the checker does not resolve' )
-          if $style->{'grid-column'} || $style->{'grid-row'};
+          if $style->{'grid-column'} || $style->{'grid-row'}
+          || $style->{'grid-column-start'} || $style->{'grid-column-end'}
+          || $style->{'grid-row-start'} || $style->{'grid-row-end'}
+          || $style->{'grid-area'};
+        # A child that does not participate - display: none, or
+        # taken out of flow - occupies no grid cell and stands
+        # outside the sequence.
+        next if ( $style->{display} // '' ) eq 'none';
+        next if ( $style->{position} // '' ) eq 'absolute'
+          || ( $style->{position} // '' ) eq 'fixed';
         my $ord = $style->{order};
-        $ord = 0 if !defined $ord || $ord !~ /^-?\d+$/;
+        $ord = 0 if !defined $ord || $ord !~ /^[+-]?\d+$/;
         push @placed, [ $ord + 0, $i, $children[$i] ];
     }
     my @sequence = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @placed;
@@ -2166,6 +2214,11 @@ subtest 'the driver serialises an emptied textarea as empty' => sub {
     my $rendered = _render_page($page);
     ok( defined $rendered && $rendered !~ /SERVED TEXT/,
         'a textarea the script empties serialises with no text' );
+    my ($note_content) = defined $rendered
+      ? $rendered =~ /<textarea[^>]*id="note"[^>]*>(.*?)<\/textarea>/s
+      : ();
+    ok( defined $note_content && $note_content eq '',
+        'the emptied textarea itself stands in the rendered page, empty' );
 };
 
 subtest 'declaration order within a rule and selector backtracking are honoured' => sub {
