@@ -315,9 +315,29 @@ sub _supports_holds {
     return _feature_expr_holds( $condition, \&_supports_leaf_holds );
 }
 
+# The display keywords a supports test may name: support is
+# for the property and value pair, so a display test holds
+# only when every keyword of its value stands in the table
+# (PR 367, comment 4918545874).
+my %DISPLAY_KEYWORD = map { $_ => 1 } qw(
+  block inline run-in flow flow-root list-item contents none
+  inline-block inline-table inline-flex inline-grid
+  flex grid ruby table
+  table-row-group table-header-group table-footer-group
+  table-row table-cell table-column-group table-column
+  table-caption ruby-base ruby-text ruby-base-container
+  ruby-text-container
+);
+
 sub _supports_leaf_holds {
     my ($inner) = @_;
-    return 1 if $inner =~ /^\s*[a-z-][a-z0-9-]*\s*:\s*\S/is;
+    if ( $inner =~ /^\s*([a-z-][a-z0-9-]*)\s*:\s*(\S.*?)\s*$/is ) {
+        my ( $property, $value ) = ( lc $1, lc $2 );
+        if ( $property eq 'display' ) {
+            return ( grep { !$DISPLAY_KEYWORD{$_} } split /\s+/, $value ) ? 0 : 1;
+        }
+        return 1;
+    }
     return 0 if $inner =~ /^\s*(?:selector|font-tech|font-format)\s*\(/i;
     return undef;
 }
@@ -1312,6 +1332,21 @@ is( $alert_own_chain, '2',
 my ($loop_span) = $own_source =~ /(for my \$box \(.*?editor-guide-alert.*?^})/ms;
 ok( $loop_span && $loop_span =~ /_ancestor_chain\(\s*\$page_html,\s*\$box->\[1\]\s*\)/,
     'the panel judgement derives the ancestor chain per box inside its loop' );
+
+# Comment 4918545874: a supports test is a property and
+# value pair, not declaration-shaped text.
+my $unsupported_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: definitely-not-a-display) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $unsupported_value->{'line-height'}, '1.5',
+    'an unsupported display value keeps the @supports block out' );
+my $flex_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: flex) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $flex_value->{'line-height'}, '2',
+    'a further keyword from the display table stands admitted' );
 
 done_testing();
 
