@@ -202,6 +202,31 @@ select( undef, undef, undef, 3.0 );
 print "slow end\n";
 PERL
 
+# slow9 gates on two channels like slow7 and prints its
+# argument list, and is owned by the refused-declaration
+# staging, which removes its executable, then restores it
+# from a copy the driver keeps, within the one cell.
+_write_cmd( 'slow9', <<'PERL' );
+use File::Spec ();
+if ( @ARGV && $ARGV[0] =~ /\Await([12])\z/ ) {
+    my $ch  = $1;
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, "d2-slow9-started-$ch" )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, "d2-slow9-release-$ch" );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
+}
+print 'start ' . time() . "\n";
+my $marker = @ARGV ? join( ' ', @ARGV ) : 'none';
+print "slow9 $marker\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
 # slow8 is a gated copy owned by the round-7 deferred-leave
 # staging, which removes its executable mid-cell; it signals
 # and holds on its own pair of files, like slow6.
@@ -297,11 +322,13 @@ sub _run_driver {
         $paths->skill_root('runfix'), 'cli', 'slow6' );
     my $slow8_path = File::Spec->catfile(
         $paths->skill_root('runfix'), 'cli', 'slow8' );
+    my $slow9_path = File::Spec->catfile(
+        $paths->skill_root('runfix'), 'cli', 'slow9' );
     my $cmd = join ' ',
       map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
       ( $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
         $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path,
-        $slow8_path );
+        $slow8_path, $slow9_path );
     my $out = `$cmd 2>/dev/null`;
     my %obs;
     return \%obs if !defined $out;
@@ -340,7 +367,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 42 if !$NODE || !$started;
+    skip 'node is not available', 43 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -883,6 +910,26 @@ SKIP: {
             'connection', 'the call rejects as connection' );
         ok( !$cell->{unsubscribeSent},
             'no unsubscribe for the call identity is sent during the close' );
+    };
+
+    subtest 'refused sole declaration: the group ends with no latest standing' => sub {
+        my $cell = $obs->{runcmd_refused_sole_declaration} || {};
+        ok( $cell->{removed}, 'the fixture is removed before the only declaration' );
+        ok( $cell->{aSettled}, 'the only declaration settles' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'refused', 'the only declaration rejects as refused' );
+        ok( $cell->{restored}, 'the fixture is restored for the later calls' );
+        ok( $cell->{bStood}, 'the second call run stood' );
+        ok( $cell->{a2Stood}, 'the revived refused identity run stood' );
+        ok( !$cell->{bSettledEarly},
+            'the second call does not settle on the revived refused run' );
+        ok( $cell->{a2Settled}, 'the revived call settles on its own run' );
+        ok( _segments_match( $cell->{a2Segments}, 'start', 'slow9 wait1 a', 'slow end' ),
+            'the revived call completes on its own run' );
+        ok( $cell->{bSettled}, 'the second call settles on its own release' );
+        ok( !$cell->{bRejected}, 'the second call does not reject' );
+        ok( _segments_match( $cell->{bSegments}, 'start', 'slow9 wait2 x', 'slow end' ),
+            'the second call completes on its own run, named by its arguments' );
     };
 }
 

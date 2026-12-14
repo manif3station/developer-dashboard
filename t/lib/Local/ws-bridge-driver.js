@@ -1725,6 +1725,76 @@ async function runcmdMain() {
       aRejected: a.rec.rejected,
     });
   }
+
+  // A group whose only declaration is refused ends with no
+  // latest standing: the declaration is registered before
+  // its outcome is known, and a refusal withdraws the watch
+  // a joining call placed on it - but the group's latest
+  // pointer is the declaration itself, and nothing clears
+  // it, so a later call in the group joins by the refused
+  // identity and watches it. Staged with the fixture
+  // removed for the first call and restored for the rest:
+  // the second call is made, the refused identity is
+  // subscribed again and its run released first, and the
+  // second call must not settle on that run - it completes
+  // on its own run when its own gate opens, its output
+  // named by its own arguments.
+  {
+    const lib = freshLib();
+    const slow9Fixture = process.argv[13] || '';
+    const tmp = process.env.TMPDIR || '/tmp';
+    const started1 = tmp + '/d2-slow9-started-1';
+    const release1 = tmp + '/d2-slow9-release-1';
+    const started2 = tmp + '/d2-slow9-started-2';
+    const release2 = tmp + '/d2-slow9-release-2';
+    for (const f of [started1, release1, started2, release2]) {
+      try { fs.unlinkSync(f); } catch (err) {}
+    }
+    const stood = async (file) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(file);
+    };
+    let removed = false;
+    let restored = false;
+    if (slow9Fixture) {
+      try { fs.copyFileSync(slow9Fixture, slow9Fixture + '.bak'); } catch (err) {}
+      try { fs.unlinkSync(slow9Fixture); } catch (err) {}
+      removed = !fs.existsSync(slow9Fixture);
+    }
+    const a = rcSettle(lib.runCommand('runfix.slow9 wait1 a', { identity: 'd7' }));
+    const aSettled = await rcAwait(a.rec, a.done, 12000);
+    if (slow9Fixture && removed) {
+      try {
+        fs.copyFileSync(slow9Fixture + '.bak', slow9Fixture);
+        fs.chmodSync(slow9Fixture, 0o755);
+        restored = fs.existsSync(slow9Fixture);
+      } catch (err) {}
+    }
+    const b = rcSettle(lib.runCommand('runfix.slow9 wait2 x', { identity: 'd7' }));
+    const bStood = await stood(started2);
+    try { fs.unlinkSync(started2); } catch (err) {}
+    const a2 = rcSettle(lib.runCommand('runfix.slow9 wait1 a', { identity: 'd7' }));
+    const a2Stood = await stood(started1);
+    try { fs.writeFileSync(release1, ''); } catch (err) {}
+    const bSettledEarly = await rcAwait(b.rec, b.done, 6000);
+    const a2Settled = await rcAwait(a2.rec, a2.done, 12000);
+    try { fs.writeFileSync(release2, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({
+      check: 'runcmd_refused_sole_declaration',
+      removed, restored, aSettled, bStood, a2Stood,
+      bSettledEarly, a2Settled, bSettled,
+      aRejected: a.rec.rejected,
+      bRejected: b.rec.rejected,
+      a2Segments: rcSegments(a2.rec.resolved),
+      bSegments: rcSegments(b.rec.resolved),
+    });
+    lib.close();
+  }
 }
 
 (async () => {
