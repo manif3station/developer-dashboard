@@ -3270,6 +3270,175 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     _kill_pairs( [ $p_pair, $q_pair ] );
 }
 
+# The composed round's product pins (CodeRabbit
+# review 6333737492, the surviving findings staged
+# against the composed tree): four behaviours the
+# composed product still owes, each pinned ahead of
+# its fix.
+
+package D2WebEndProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _terminate_recorded_ajax_trees {
+    my $self = shift;
+    $self->{_probe_escape}
+      = ( $SIG{TERM} && ref $SIG{TERM} eq 'CODE' ) ? 1 : 0;
+    return 1;
+}
+
+sub _stop_websocket_companion { return 1; }
+
+package D2RecordRereadProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _proc_tree_rows {
+    my $self = shift;
+    $self->{_probe_listings} = ( $self->{_probe_listings} || 0 ) + 1;
+    if ( $self->{_probe_listings} == 2 && $self->{_probe_record_b} ) {
+        my $rec = delete $self->{_probe_record_b};
+        if ( open my $rf, '>', $rec->{file} ) {
+            print {$rf} $rec->{text};
+            close $rf;
+        }
+    }
+    return $self->SUPER::_proc_tree_rows;
+}
+
+package main;
+
+{
+    # Finding 4915494862: the companion branch of the
+    # web end installs its signal escape before the
+    # tree termination; the no-companion branch runs
+    # the same termination with no escape installed,
+    # so a TERM landing inside it takes the default
+    # disposition instead of the graceful shutdown.
+    my $nc = bless {}, 'D2WebEndProbe';
+    $nc->_stop_companion_before_web_end;
+    ok( $nc->{_probe_escape},
+        'web end escape: the no-companion branch runs the tree termination under the signal escape' );
+    my $wc = bless { websocket_server => 1 }, 'D2WebEndProbe';
+    $wc->_stop_companion_before_web_end;
+    ok( $wc->{_probe_escape},
+        'web end escape: the companion branch runs under the signal escape (control)' );
+}
+
+{
+    # Finding 4915494921: the tree termination reads
+    # the record directory once at entry. A record
+    # published after entry - a spawn inside the stop
+    # window - is never acted on by the call, however
+    # long the escalation runs. Worker A ignores TERM
+    # so the escalation runs its full window with the
+    # listing re-read inside it; the probe publishes
+    # record B on the second listing.
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    my $pdir = Developer::Dashboard::FileRegistry->new( paths => $paths )
+      ->ajax_spawn_records_dir;
+    File::Path::make_path($pdir) if !-d $pdir;
+    my $apid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', '$SIG{TERM} = q{IGNORE}; sleep 600;' ],
+        { process_group => 1 } );
+    my $apair = _pair( $apid, 'reread:A' );
+    my $aepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($apid) );
+    my $afile = File::Spec->catfile( $pdir, "$apid.record" );
+    if ( open my $af, '>', $afile ) {
+        print {$af} "pid=$apid\npgid=$apid\nstarttime=$aepoch\nroot=$apid\nsingleton=\n";
+        close $af;
+    }
+    my $bpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $bpair = _pair( $bpid, 'reread:B' );
+    my $bepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($bpid) );
+    my $bfile = File::Spec->catfile( $pdir, "$bpid.record" );
+    my $prm = bless {
+        paths => $paths,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        _probe_record_b => {
+            file => $bfile,
+            text => "pid=$bpid\npgid=$bpid\nstarttime=$bepoch\nroot=$bpid\nsingleton=\n",
+        },
+      },
+      'D2RecordRereadProbe';
+    $prm->_terminate_recorded_ajax_trees;
+    _judge_dead(
+        'record re-read: the tree standing at entry is terminated (control)',
+        [$apair], 10 );
+    _judge_dead(
+        'record re-read: a record published after the termination began is acted on in the same call',
+        [$bpair], 10 );
+    _kill_pairs( [ $apair, $bpair ] );
+    unlink $afile;
+    unlink $bfile;
+}
+
+{
+    # Finding 4915495003: the record state reads a
+    # zombie row as gone with no token comparison, so
+    # a record whose pid was recycled - the zombie
+    # standing there being a later generation that
+    # already exited - is consumed as gone and its
+    # retained pairs are never reached.
+    my $zpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    require Developer::Dashboard::CollectorRunner;
+    my $zepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($zpid) );
+    kill 'KILL', $zpid;
+    Time::HiRes::sleep(0.5);
+    my $zrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $zrows = $zrm->_proc_tree_rows;
+    my ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
+    ok( $zrow && ( $zrow->{state} || q{} ) eq 'Z',
+        'zombie state: the killed worker stands as a zombie in the listing (premise)' );
+    ok( $zrm->_ajax_record_state( $zrows,
+            { pid => $zpid, starttime => $zepoch } ) eq 'gone',
+        'zombie state: a zombie of the recorded generation reads gone (control)' );
+    ok( $zrm->_ajax_record_state( $zrows,
+            { pid => $zpid, starttime => $zepoch + 5000 } ) ne 'gone',
+        'zombie state: a zombie whose token fails the record does not read gone' );
+    eval { Developer::Dashboard::GoRoutine::wait_process($zpid) };
+}
+
+{
+    # Finding 4915494939: on Windows every signal the
+    # product sends runs the forced taskkill, TERM
+    # included, so no Windows tree ever sees the
+    # graceful step. The platform is faked at the
+    # product's own seam and the command is a planted
+    # recorder on the path, so the pin judges the
+    # arguments each signal is sent with.
+    my $tkdir = File::Temp::tempdir( CLEANUP => 1 );
+    my $tklog = File::Spec->catfile( $tkdir, 'taskkill.args' );
+    my $tkbin = File::Spec->catfile( $tkdir, 'taskkill' );
+    if ( open my $tf, '>', $tkbin ) {
+        print {$tf} "#!/bin/sh\necho \"\$@\" >> \"$tklog\"\nexit 0\n";
+        close $tf;
+    }
+    chmod 0755, $tkbin;
+    my $wpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $wpair = _pair( $wpid, 'winsig:target' );
+    my $wrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $ENV{PATH} = "$tkdir:$ENV{PATH}";
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+        $wrm->_send_signal( 'TERM', $wpid );
+        $wrm->_send_signal( 'KILL', $wpid );
+    }
+    my @tklines = split /\n/, ( _slurp($tklog) || q{} );
+    ok( @tklines == 2,
+        'windows signal: both sends reached the taskkill path (premise)' );
+    ok( ( $tklines[0] || q{} ) !~ /\/F/,
+        'windows signal: a TERM is not sent as a forced taskkill' );
+    ok( ( $tklines[1] || q{} ) =~ /\/F/,
+        'windows signal: a KILL is sent as a forced taskkill (control)' );
+    _kill_pairs( [$wpair] );
+}
+
 # The TERM-ignoring producer family under the
 # control-side stop, ahead of the fix for the shape
 # the TERM investigation staged: a producer family
