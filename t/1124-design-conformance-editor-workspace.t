@@ -970,6 +970,16 @@ sub _check_top_bar {
             $spec->{counts}{buttons} . ' (' . join( ', ', @{ $spec->{counts}{button_texts_in_order} } ) . ')',
             scalar(@buttons) . ( @buttons ? ' (' . join( ', ', map { _text_of($_) } @buttons ) . ')' : '' ) );
     }
+    # The buttons' order is its own comparison: the page's
+    # sequence, with the accounted Play control set aside,
+    # against the design's order - so two conforming buttons
+    # standing swapped are named even when the count conforms.
+    my @page_order = map { _text_of($_) } @buttons;
+    my @accounted  = grep { $_ ne 'Play' } @page_order;
+    my @design_order = @{ $spec->{counts}{button_texts_in_order} };
+    _difference( 'top_bar', 'button order',
+        join( ', ', @design_order ), join( ', ', @accounted ) )
+      if join( ',', @accounted ) ne join( ',', @design_order );
     # The specified buttons are checked whether or not the
     # count differs: each is found by its text, so an extra
     # control standing in the bar does not mask them.
@@ -1278,9 +1288,20 @@ sub _check_present_block {
         my $font        = delete $field_style{font_family};
         # The design's border 0 is the absence of a border; the
         # overlay declares none and shows none (the card carries
-        # the border), so the entry is satisfied by absence and
-        # is not judged as a declared value here.
+        # the border), so the entry is satisfied by absence. A
+        # declared border that would show is a departure and is
+        # named.
         delete $field_style{border};
+        my $overlay_border = _effective( $overlay, 'border' );
+        if ( defined $overlay_border ) {
+            my %bp = _border_parts($overlay_border);
+            _difference( 'centre_column', "$label field border",
+                $spec->{block_field_style}{border}, $overlay_border )
+              if ( $bp{style} // '' ) ne 'none'
+              && ( $bp{style} // '' ) ne 'hidden'
+              && ( $bp{width} // '' ) ne '0'
+              && ( $bp{width} // '' ) ne '0px';
+        }
         _check_style_hash( 'centre_column', $overlay, "$label field", \%field_style );
         _check_family_membership( 'centre_column', $overlay, "$label field", $font );
         _check_line_height( 'centre_column', $overlay, "$label field", $line_height );
@@ -1370,17 +1391,28 @@ sub _check_centre_column {
         }
         _check_prop( 'centre_column', $found, "$label card", 'border',     $spec->{missing_block_style}{border} );
         _check_prop( 'centre_column', $found, "$label card", 'background', $spec->{missing_block_style}{background} );
-        _difference( 'centre_column', "$label head",
-            'a block head with background ' . $spec->{missing_block_style}{block_head_background}
-              . ' and the state text "' . $block->{head_state_text} . '"',
-            'no block head in the card' )
-          if !_first_descendant( $found,
+        my $state_found = _first_descendant( $found,
             sub { _text_of( $_[0] ) eq $block->{head_state_text} } );
         my ($head_el) = grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-label\b/ }
           _walk($found);
-        _check_prop( 'centre_column', $head_el, "$label head", 'background',
-            $spec->{missing_block_style}{block_head_background} )
-          if $head_el;
+        if ( !$state_found ) {
+            _difference( 'centre_column', "$label head",
+                'a block head with background ' . $spec->{missing_block_style}{block_head_background}
+                  . ' and the state text "' . $block->{head_state_text} . '"',
+                'no block head in the card' );
+        }
+        elsif ( !$head_el ) {
+            # The state text stands but the head element that
+            # carries the background does not: name it rather
+            # than skipping the background in silence.
+            _difference( 'centre_column', "$label head",
+                'a block head with background ' . $spec->{missing_block_style}{block_head_background},
+                'the state text without a block head element' );
+        }
+        else {
+            _check_prop( 'centre_column', $head_el, "$label head", 'background',
+                $spec->{missing_block_style}{block_head_background} );
+        }
         my ($field_p) = grep { $_->{tag} eq 'p' } _walk($found);
         _check_text( 'centre_column', "$label field text", $field_p, $block->{field}{text} );
     }
@@ -1406,10 +1438,11 @@ sub _check_card_order {
         next if !$classes{'editor-block'};
         my ($name_el) =
           grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-name\b/ } _walk($candidate);
-        next if !$name_el;
-        my $name = _direct_text_of($name_el);
-        next if $name !~ /^[A-Z][A-Z0-9]*$/;
-        push @found, $name;
+        # Every card stands in the sequence: labels come from
+        # the source's directive lines and can carry any shape,
+        # and a card with no label is reported as unlabelled
+        # rather than skipped.
+        push @found, $name_el ? _direct_text_of($name_el) : '(unlabelled)';
     }
     my @want = map { $_->{name} } @{ $spec->{blocks} };
     _difference( 'centre_column', 'card order',
@@ -1544,15 +1577,33 @@ sub _check_grid_columns {
     my $layout = $region->{layout};
     return if !$layout;
     my @children = grep { $_->{tag} ne '#text' } @{ $layout->{children} };
+    # Placement is what the browser lays out, not markup order
+    # alone: the grid items are sequenced by their effective
+    # order value, markup order breaking ties. An explicit
+    # grid-column or grid-row placement is beyond what this
+    # checker resolves, so it is named rather than passed in
+    # silence.
+    my @placed;
+    for my $i ( 0 .. $#children ) {
+        my $style = _computed( $children[$i] );
+        _difference( 'layout', 'grid placement',
+            'placement by order and markup position',
+            'an explicit grid placement the checker does not resolve' )
+          if $style->{'grid-column'} || $style->{'grid-row'};
+        my $ord = $style->{order};
+        $ord = 0 if !defined $ord || $ord !~ /^-?\d+$/;
+        push @placed, [ $ord + 0, $i, $children[$i] ];
+    }
+    my @sequence = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @placed;
     for my $name (qw(left_rail centre_column right_guidance_panel)) {
         my $node = $region->{$name};
         next if !$node;
         my $want = $rspec->{$name}{placement}{column};
         next if !defined $want;
-        my ($holder) = grep { _contains( $_, $node ) } @children;
+        my ($holder) = grep { _contains( $_, $node ) } @sequence;
         next if !$holder;
         my $index = 0;
-        $index++ while $index < @children && $children[$index] != $holder;
+        $index++ while $index < @sequence && $sequence[$index] != $holder;
         _difference( $name, 'grid column', "column $want", 'column ' . ( $index + 1 ) )
           if $index + 1 != $want;
     }
