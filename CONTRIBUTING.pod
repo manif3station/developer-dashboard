@@ -15,16 +15,17 @@ Markdown files are excluded from the distribution.
 One part of the suite is staged outside the repository. The
 design conformance harness (C<t/1124>) runs the served page's
 own scripts before judging it, through Node and jsdom. Have
-C<node> on the PATH and install jsdom into a C<node_modules>
-directory in the repository root: that is the default
-directory the harness checks. Or set the environment
-variable C<DD_JSDOM_NODE_MODULES> to a C<node_modules>
-directory held elsewhere (for example, run C<npm install
-jsdom> in a scratch directory and point the variable at its
-C<node_modules>). jsdom is staged, never
-committed. Without the staging, the harness fails as a named
-staging failure: the render gate does not skip, so stage
-jsdom before running the suite.
+C<node> on the PATH, install jsdom into a C<node_modules>
+directory outside the checkout (for example, run C<npm
+install jsdom> in a scratch directory), and set the
+environment variable C<DD_JSDOM_NODE_MODULES> to that
+C<node_modules> directory's absolute path: that is the
+directory the harness checks. Stage jsdom outside the
+checkout - a C<node_modules> tree inside it leaks into the
+release manifest. jsdom is staged, never committed. Without
+the staging, the harness fails as a named staging failure:
+the render gate does not skip, so stage jsdom before running
+the suite.
 
 =head1 WORKFLOW
 
