@@ -54,6 +54,8 @@
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use IO::Select ();
+use POSIX qw(WNOHANG);
 use Test::More;
 
 use FindBin qw($Bin);
@@ -137,22 +139,91 @@ my $RENDER_DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local',
     'conformance-render-driver.js' );
 
 sub _find_node {
+    # Both executable names are sought, node first: the suite
+    # also runs natively on Windows, where the executable is
+    # node.exe. A candidate must be a regular executable file.
     for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
+        for my $name ( 'node', 'node.exe' ) {
+            my $candidate = File::Spec->catfile( $dir, $name );
+            return $candidate if -f $candidate && -x $candidate;
+        }
     }
     return undef;
 }
 
+# The page write is checked at both ends: a buffered print can
+# report success while the close cannot finish the write, and
+# the driver must never launch on a page file that is not
+# whole.
+sub _write_page {
+    my ( $file, $html ) = @_;
+    open my $fh, '>', $file or return 0;
+    ( print {$fh} $html ) or return 0;
+    close $fh or return 0;
+    return 1;
+}
+
+my $LAST_RENDER_STATUS;
+
+sub _last_render_status { return $LAST_RENDER_STATUS }
+
+# The render runs under a caller-side deadline covering the
+# child's whole life - startup, the page script inside JSDOM
+# construction, polling and output - because the driver's own
+# limit covers only its polling. On timeout the child is
+# terminated and reaped, and the run reports the timeout
+# rather than a status.
+sub _run_render {
+    my ( $node, $driver, $page_file, $err_file, $deadline ) = @_;
+    $deadline //= 30;
+    my $pid = open my $out_fh, '-|';
+    return ( undef, undef, 0 ) if !defined $pid;
+    if ( $pid == 0 ) {
+        open STDERR, '>', $err_file or exit 127;
+        exec $node, $driver, $page_file;
+        exit 127;
+    }
+    my $sel    = IO::Select->new($out_fh);
+    my $out    = '';
+    my $expiry = time() + $deadline;
+    my $timed_out = 0;
+    while (1) {
+        my $remaining = $expiry - time();
+        if ( $remaining <= 0 ) { $timed_out = 1; last }
+        next if !$sel->can_read($remaining);
+        my $buf;
+        my $n = sysread( $out_fh, $buf, 65536 );
+        next if !defined $n;
+        last if $n == 0;
+        $out .= $buf;
+    }
+    if ($timed_out) {
+        kill 'TERM', $pid;
+        my $grace = time() + 2;
+        my $reaped = 0;
+        while ( time() < $grace ) {
+            if ( waitpid( $pid, WNOHANG ) == $pid ) { $reaped = 1; last }
+            select undef, undef, undef, 0.05;
+        }
+        if ( !$reaped ) {
+            kill 'KILL', $pid;
+            waitpid( $pid, 0 );
+        }
+        close $out_fh;
+        return ( undef, undef, 1 );
+    }
+    close $out_fh;
+    return ( $out, $?, 0 );
+}
+
 sub _render_page {
     my ($html) = @_;
+    $LAST_RENDER_STATUS = undef;
     my $node = _find_node();
     return undef if !$node;
     my $dir       = tempdir( CLEANUP => 1 );
     my $page_file = File::Spec->catfile( $dir, 'page.html' );
-    open my $fh, '>', $page_file or return undef;
-    print {$fh} $html;
-    close $fh;
+    return undef if !_write_page( $page_file, $html );
     my $modules = $ENV{DD_JSDOM_NODE_MODULES};
     if ( !$modules ) {
         my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
@@ -161,10 +232,13 @@ sub _render_page {
     }
     local $ENV{NODE_PATH} = $modules if $modules;
     my $err_file = File::Spec->catfile( $dir, 'driver.err' );
-    my $out = `"$node" "$RENDER_DRIVER" "$page_file" 2>"$err_file"`;
-    if ( $? != 0 || !length( $out // '' ) ) {
+    my ( $out, $status, $timed_out ) = _run_render( $node, $RENDER_DRIVER, $page_file, $err_file );
+    $LAST_RENDER_STATUS = $status;
+    if ( $timed_out || !defined $status || $status != 0 || !length( $out // '' ) ) {
         my $err = '';
         if ( open my $efh, '<', $err_file ) { local $/; $err = <$efh> // ''; }
+        $err = 'the render exceeded its 30 second caller deadline'
+          if $timed_out;
         diag("the script-executing read did not produce the rendered page: $err");
         return undef;
     }

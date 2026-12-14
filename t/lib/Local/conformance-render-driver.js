@@ -56,6 +56,10 @@ const document = dom.window.document;
 const deadline = Date.now() + 8000;
 let lastCount = -1;
 let stablePolls = 0;
+// One branch finishes the operation: once the write starts,
+// the deadline branch must not also fire, and once the
+// deadline fires, no write starts.
+let finished = false;
 
 const timer = setInterval(() => {
   const container = document.getElementById('instruction-blocks');
@@ -74,6 +78,8 @@ const timer = setInterval(() => {
   }
   lastCount = count;
   if (built.length > 0 && stablePolls >= 3) {
+    if (finished) { return; }
+    finished = true;
     clearInterval(timer);
     // Serialise the live field values into the document: the
     // page script sets them as properties (input.value), which
@@ -87,10 +93,21 @@ const timer = setInterval(() => {
     });
     const out = '<!DOCTYPE html>\n' + document.documentElement.outerHTML + '\n';
     // Flush before exiting: writes to a pipe are asynchronous
-    // and process.exit can discard a pending large write.
-    process.stdout.write(out, () => process.exit(0));
+    // and process.exit can discard a pending large write. A
+    // failed write is a failure, reported with its own status.
+    process.stdout.write(out, (err) => {
+      if (err) {
+        process.stderr.write(
+          'conformance-render-driver: the rendered page could not be written: '
+          + err.message + '\n');
+        process.exit(5);
+      }
+      process.exit(0);
+    });
   }
   if (Date.now() > deadline) {
+    if (finished) { return; }
+    finished = true;
     clearInterval(timer);
     process.stderr.write(
       'conformance-render-driver: the blocks container never built a block card within 8s\n');
