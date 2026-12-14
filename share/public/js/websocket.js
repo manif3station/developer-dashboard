@@ -947,16 +947,23 @@
       // as a connection failure through the call's own
       // cleanup; the state handlers see nothing of it, so the
       // replay rules for ordinary subscribers are untouched.
+      // The close is marked and the socket detached before
+      // the settles run: a settling call's cleanup leaves its
+      // identity over the wire when a socket stands attached,
+      // and a close owes the server nothing - with the socket
+      // detached, the settles run entirely locally. The
+      // detached socket is closed through its own close()
+      // once the settles are done.
+      closedByUser = true;
+      var ws = socket;
+      socket = null;
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
-      closedByUser = true;
       currentState = null;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      if (socket) {
-        var ws = socket;
-        socket = null;
+      if (ws) {
         try { ws.close(); } catch (err) {}
       }
     }
