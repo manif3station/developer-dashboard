@@ -2583,6 +2583,18 @@ function ddRemovePlaceholder(name) {
   const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
   if (holder) holder.remove();
 }
+// A block is built and first synced while detached, when
+// every height reads zero, so the overlay's growth check
+// cannot run there; syncing again once the block stands in
+// the page lets the editor grow to its overlay before the
+// user sees it.
+function ddSyncBlock(block) {
+  const editor = block.querySelector('.instruction-block-editor');
+  const highlight = block.querySelector('.editor-overlay');
+  if (!editor || !highlight) return;
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
 function ddInsertBlockInOrder(newBlock, name) {
   const rank = ddSectionRank(name);
   const children = Array.prototype.slice.call(ddBlocks.children);
@@ -2592,10 +2604,12 @@ function ddInsertBlockInOrder(newBlock, name) {
     if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
     if (ddSectionRank(childName) > rank) {
       ddBlocks.insertBefore(newBlock, child);
+      ddSyncBlock(newBlock);
       return;
     }
   }
   ddBlocks.appendChild(newBlock);
+  ddSyncBlock(newBlock);
 }
 function ddComposeInstruction() {
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
@@ -2837,6 +2851,7 @@ function ddInsertBlockAfter(currentBlock) {
   } else {
     ddBlocks.appendChild(newBlock);
   }
+  ddSyncBlock(newBlock);
   ddRefreshBlockLabels();
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
