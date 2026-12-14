@@ -137,7 +137,10 @@ The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
 then CODE1 and upward - each with a one-line statement of
 its purpose and its true state on the page being edited:
-present, present and empty, or missing. The CODE entries run
+present, present and empty, or missing. The state is shown
+on a chip in the one standard style, the same for every
+section and every state: no section's chip is singled out,
+HEAD's included. The CODE entries run
 over the CODE sections the page carries; a CODE section the
 page does not have beyond those is not listed as missing.
 

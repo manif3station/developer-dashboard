@@ -58,7 +58,7 @@ Correction, 13 December 2026 - the tag texts above are corrected, and this is th
 ### Two entries with different styling
 
 - TITLE is the active entry: background #2273c2, text colour #fff, and its description colour is #dbeafe instead of the standard #a9bccd.
-- HEAD is the hidden-section entry: its tag background is #c0392b and its tag text colour is #fff, instead of the standard tag background #31465c. This is the discoverability fix made visible - HEAD must stand out in the rail, because Tab never creates it.
+- HEAD's tag wears the standard tag style like every other entry's (issue 369: the earlier hidden-section exception, which coloured HEAD's tag #c0392b, is removed - an absent optional section is a fact, not a fault).
 
 ### What is exact
 
@@ -114,3 +114,5 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
 Whole-page specification complete: all four regions, in both forms, checked against the mock (see the report to Ryan for the check). Published on branch design/issue349-conformance-spec under design/issue349/, for Faye to read from origin.
 
 Update, issue 368 (13 Dec 2026): updated to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock) and carried on branch test/issue368-proposal-commentary-removal under design/issue349/, where the harness reads it in-tree. The note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.
+
+Update, issue 369 (13 Dec 2026): updated to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock). The hidden_section_entry exception is removed: HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.

@@ -2229,10 +2229,6 @@ sub _edit_html {
       background: #31465c;
       color: #fff;
     }
-    .editor-rail-state-alert {
-      background: #c0392b;
-      color: #fff;
-    }
     .editor-rail-purpose {
       display: block;
       font-size: 12px;
@@ -3019,8 +3015,6 @@ sub _editor_rail_html {
         $entry_class .= ' active'
           if defined $first && $name eq $first;
         my $chip_class = 'editor-rail-state';
-        $chip_class .= ' editor-rail-state-alert'
-          if $name eq 'HEAD' && $state eq 'missing';
         my $inner =
             '<span class="editor-rail-name">'
           . $name
