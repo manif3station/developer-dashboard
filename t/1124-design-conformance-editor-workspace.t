@@ -831,10 +831,10 @@ sub _check_style_hash {
     # a side entry in the design overrides the shorthand
     # entry for its edge, exactly as the cascade resolves the
     # page's own declarations.
-    if ( $hash->{border} || grep { /^border_(?:top|right|bottom|left)$/ } keys %$hash ) {
-        my %base = $hash->{border} ? _border_parts( $hash->{border} ) : ();
+    if ( defined $hash->{border} || grep { /^border_(?:top|right|bottom|left)$/ } keys %$hash ) {
+        my %base = defined $hash->{border} ? _border_parts( $hash->{border} ) : ();
         for my $side (qw(top right bottom left)) {
-            my %want = $hash->{"border_$side"}
+            my %want = defined $hash->{"border_$side"}
               ? _border_parts( $hash->{"border_$side"} )
               : %base;
             next if !%want;
@@ -2695,6 +2695,14 @@ subtest 'negated selectors, resolved card borders and list typography are honour
         'the guidance list item colour is judged against the design' );
 };
 
+subtest 'a zero-valued border requirement is still checked' => sub {
+    my $bordered = $html;
+    $bordered =~ s/(<\/style>)/.editor-topbar-actions button { border: 2px solid red; }\n$1/;
+    my ($diffs) = _conformance_differences($bordered);
+    ok( ( grep { /^top_bar: .*border/ } @$diffs ),
+        'a border drawn where the design requires none is named' );
+};
+
 subtest 'the fresh STASH value and the visible region order are judged' => sub {
     my $filled = $rendered_html;
     my $done = $filled =~ s/(<textarea[^>]*>)STASH:\s*(<\/textarea>)/${1}STASH: sample$2/;
@@ -2703,9 +2711,11 @@ subtest 'the fresh STASH value and the visible region order are judged' => sub {
     ok( ( grep { /^centre_column: block STASH \(present\) field value/ } @$filled_diffs ),
         'a non-empty fresh STASH body is named even with the empty presentation standing' );
 
-    my ($standing) = _conformance_differences($html);
-    ok( ( grep { /^page: visible region order/ } @$standing ),
-        'the note strip rendering above the workspace is named at the standing page' );
+    my $wrong = $html;
+    $wrong =~ s/(<\/style>)/.editor-workspace { order: 1; }\n$1/;
+    my ($wrong_diffs) = _conformance_differences($wrong);
+    ok( ( grep { /^page: visible region order/ } @$wrong_diffs ),
+        'a staged wrong visible order is named' );
     my $levelled = $html;
     $levelled =~ s/(<\/style>)/.editor-workspace { order: 0; }\n$1/;
     my ($levelled_diffs) = _conformance_differences($levelled);
