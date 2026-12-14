@@ -1164,6 +1164,32 @@ sub _check_centre_column {
         next if $card_for{ $block->{name} };
         # Already reported above as missing from the page.
     }
+    _check_card_order( $rendered_centre, $spec ) if $rendered_centre;
+    return;
+}
+
+# The cards' order and membership, judged on the rendered
+# centre where every card stands: the names in document order
+# against the specification's block order. An extra card (a
+# CODE2 the design does not carry) breaks the sequence and is
+# named by it.
+sub _check_card_order {
+    my ( $centre, $spec ) = @_;
+    my @found;
+    for my $candidate ( _walk($centre) ) {
+        my %classes = map { $_ => 1 } split /\s+/, $candidate->{attrs}{class} // '';
+        next if !$classes{'editor-block'};
+        my ($name_el) =
+          grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-name\b/ } _walk($candidate);
+        next if !$name_el;
+        my $name = _direct_text_of($name_el);
+        next if $name !~ /^[A-Z][A-Z0-9]*$/;
+        push @found, $name;
+    }
+    my @want = map { $_->{name} } @{ $spec->{blocks} };
+    _difference( 'centre_column', 'card order',
+        join( ', ', @want ), join( ', ', @found ) )
+      if join( ',', @found ) ne join( ',', @want );
     return;
 }
 
