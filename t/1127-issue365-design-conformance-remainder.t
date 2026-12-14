@@ -129,9 +129,11 @@ sub _rules {
 # captures run. A comma list admits when any of its queries
 # does. A query holds when its medium fits the screen (a named
 # medium other than screen or all fails it, no named medium
-# leaves it to the features) and every width feature holds at
-# 1280; a leading not negates the whole query, features
-# included, so not-screen-and-a-failing-feature applies.
+# leaves it to the features) and its width features hold at
+# 1280 - features joined by and must all hold, and the groups
+# or joins need only one; a leading not negates the whole
+# query, features included, so not-screen-and-a-failing-feature
+# applies.
 sub _condition_admits_screen {
     my ($condition) = @_;
     return 1 unless defined $condition;
@@ -140,10 +142,30 @@ sub _condition_admits_screen {
         my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
         my $base    = 1;
         $base = 0 if ( $media{print} || $media{speech} ) && !$media{screen} && !$media{all};
+        my @features;
         while ( $query =~ /\(\s*(min|max)-width\s*:\s*([0-9]+)px\s*\)/gi ) {
             my ( $kind, $px ) = ( lc $1, $2 );
-            $base = 0 if $kind eq 'max' && 1280 > $px;
-            $base = 0 if $kind eq 'min' && 1280 < $px;
+            push @features,
+                [ $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 ),
+                  $-[0], $+[0] ];
+        }
+        if (@features) {
+            my @groups = ( [] );
+            for my $i ( 0 .. $#features ) {
+                if ( $i > 0 ) {
+                    my $between = substr( $query, $features[ $i - 1 ][2],
+                        $features[$i][1] - $features[ $i - 1 ][2] );
+                    push @groups, [] if $between =~ /\bor\b/i;
+                }
+                push @{ $groups[-1] }, $features[$i][0];
+            }
+            my $features_ok = 0;
+            for my $group (@groups) {
+                my $group_ok = 1;
+                $group_ok = 0 if grep { !$_ } @$group;
+                $features_ok = 1 if $group_ok;
+            }
+            $base = 0 unless $features_ok;
         }
         return 1 if $negated ? !$base : $base;
     }
@@ -543,6 +565,28 @@ my $real_id = _served_element(
     '<p data-id="not-the-id" class="editor-guide-check" id="starting-check">x</p>',
     'editor-guide-check' );
 is( $real_id->{id}, 'starting-check', 'the id attribute is read where it stands among the others' );
+
+# The 04:25 pass (PR 367, one item): width features joined by
+# or keep their Boolean shape at the check's width - a true
+# branch carries the query although another branch fails.
+my $or_true_branch = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 600px) or (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $or_true_branch->{'line-height'}, '2',
+    'an or query whose min-width branch holds at 1280 applies although its max-width branch fails' );
+my $or_no_branch = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 2000px) or (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $or_no_branch->{'line-height'}, '1.5',
+    'an or query with no branch holding at 1280 stays out' );
+my $and_chain = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 600px) and (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $and_chain->{'line-height'}, '1.5',
+    'an and chain still fails whole when one feature fails' );
 
 done_testing();
 
