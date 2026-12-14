@@ -361,15 +361,29 @@
   // pending one-shot call in the group watching it.
   var latestByGroup = {};
   var groupDeclarations = {};
-  // Identities whose declaration no longer stands:
-  // refused and rolled back (noteDeclarationRefused), or
-  // completed (noteDeclarationCompleted). Either way the
-  // server kept nothing under the identity, so when it is
-  // declared again the declaration is a birth, not a
-  // replacement: it fans no watch out to the group's
-  // pending calls, and the calls its run displaced stand
-  // their own subscriptions again when it closes.
-  var lapsedDeclarations = {};
+  // Identities whose declaration was refused and rolled
+  // back (noteDeclarationRefused): the server kept nothing
+  // under the identity, so when it is declared again the
+  // declaration is a birth, not a replacement: it fans no
+  // watch out to the group's pending calls, and the calls
+  // its run displaced stand their own subscriptions again
+  // when it closes. A completed identity is not here: its
+  // revival is a replacement like any other (its
+  // completion only took it off the order,
+  // noteDeclarationCompleted).
+  var refusedDeclarations = {};
+  // Groups with a refused declaration outstanding. A
+  // rollback breaks the group's replacement chain:
+  // whether the refused subscription displaced the
+  // standing run before the refusal came back is not
+  // observable from the refusal frame, so while a refused
+  // record stands in a group, a declaration made in it is
+  // a birth for the calls pending in it - it fans no
+  // watch out, and the calls it displaces re-stand when
+  // its run closes. The record is consumed only by the
+  // refused identity's own re-declaration, so the break
+  // lasts exactly as long as the refusal is unanswered.
+  var refusalTaintedGroups = {};
   // Declarations whose run has produced a frame: the
   // declaration stood and the server kept it. A watch
   // superseded by a declaration not yet confirmed is not
@@ -408,9 +422,20 @@
     order.push(identity);
     latestByGroup[key] = identity;
     declarationFrame[identity] = frameSeq;
-    var revival = !!lapsedDeclarations[identity];
-    if (revival) delete lapsedDeclarations[identity];
+    var revival = !!refusedDeclarations[identity];
     if (revival) {
+      delete refusedDeclarations[identity];
+      // The refused record just consumed may have been
+      // the group's last: the chain's break is answered,
+      // and the taint lifts with it.
+      var anyLeft = false;
+      for (var rk in refusedDeclarations) {
+        if (rk.split(':')[2] === name
+          && identityBaseCommand(rk) === base) { anyLeft = true; break; }
+      }
+      if (!anyLeft) delete refusalTaintedGroups[key];
+    }
+    if (revival || refusalTaintedGroups[key]) {
       var displaced = [];
       for (var i = 0; i < pendingRunCalls.length; i++) {
         var rec = pendingRunCalls[i];
@@ -464,8 +489,14 @@
     if (!sub) return;
     var texts = closingTexts(identity);
     var watcher = function (frame) {
+      // The refusal predicate is the router's own: the
+      // server answers a refused subscription with a
+      // 'Subscription refused:' or 'Send refused:' line,
+      // and a predicate testing anything else never fires,
+      // leaving this watcher standing on a run that never
+      // stood.
       var refused = typeof frame.raw === 'string'
-        && frame.raw.indexOf('ws:refused:') === 0;
+        && /^(Subscription|Send) refused:/.test(frame.raw);
       if (!refused && frame.raw !== texts.end && frame.raw !== texts.error) return;
       var at = sub.handlers.indexOf(watcher);
       if (at >= 0) sub.handlers.splice(at, 1);
@@ -483,31 +514,41 @@
     sub.handlers.push(watcher);
   }
 
-  // A refused declaration never stood: if it is the
-  // group's latest, the latest falls back to the
-  // declaration before it, so a watch on that earlier
-  // replacement can still promote and a later call
-  // consults the identity the server actually kept.
+  // A refused declaration never stood: it comes off the
+  // group's order whatever its position - left on, a
+  // later rollback would restore it as latest though the
+  // server refused it. The latest pointer moves only
+  // when the refused declaration was the latest, falling
+  // back to the declaration before it, so a watch on that
+  // earlier replacement can still promote and a later
+  // call consults the identity the server actually kept.
+  // The rollback also breaks the group's replacement
+  // chain until the group drains (declareReplacement).
   function noteDeclarationRefused(identity) {
     var name = identity.split(':')[2];
     if (!name) return;
     var key = name + '\n' + identityBaseCommand(identity);
-    if (latestByGroup[key] !== identity) return;
     var order = groupDeclarations[key] || [];
     var at = order.indexOf(identity);
-    if (at >= 0) order.splice(at, 1);
-    if (order.length) latestByGroup[key] = order[order.length - 1];
-    else delete latestByGroup[key];
-    lapsedDeclarations[identity] = true;
+    if (at < 0) return;
+    var wasLatest = latestByGroup[key] === identity;
+    order.splice(at, 1);
+    if (wasLatest) {
+      if (order.length) latestByGroup[key] = order[order.length - 1];
+      else delete latestByGroup[key];
+    }
+    refusedDeclarations[identity] = true;
+    refusalTaintedGroups[key] = true;
   }
 
   // A completed declaration stops standing at its run's
   // closing line: the identity comes off the group's
   // order and the latest falls back to the declaration
   // before it, so a later refusal in the group has no
-  // completed identity to roll back to, and a revival of
-  // the completed identity is a birth like a refused
-  // one's.
+  // completed identity to roll back to. Nothing else is
+  // recorded against the identity: if it is declared
+  // again, the declaration is a replacement like any
+  // other, and a call it displaces follows it.
   function noteDeclarationCompleted(identity) {
     var name = identity.split(':')[2];
     if (!name) return;
@@ -520,7 +561,6 @@
       if (order.length) latestByGroup[key] = order[order.length - 1];
       else delete latestByGroup[key];
     }
-    lapsedDeclarations[identity] = true;
   }
 
   // Retirements owed for an entry a call vacated by settling
@@ -934,12 +974,34 @@
                 && declarationFrame[superseder] === frameSeq;
               if (!movedDuringThisFrame) {
                 var ownTexts = closingTexts(newIdentity);
-                if ((superseder && confirmedDeclarations[superseder])
-                  || frame.raw === ownTexts.end
-                  || frame.raw === ownTexts.error) {
+                var ownClosing = frame.raw === ownTexts.end
+                  || frame.raw === ownTexts.error;
+                if (superseder && confirmedDeclarations[superseder]) {
+                  // The superseding declaration stood: the
+                  // watch is spent, and the call follows the
+                  // superseder through its own watch on it.
                   dropWatch(watch);
+                  return;
                 }
-                return;
+                if (!ownClosing) {
+                  // The superseding declaration is still
+                  // unconfirmed - it may yet be refused, and
+                  // its rollback restores this identity - so
+                  // the watched run's frames are the call's
+                  // to collect while the outcome is open.
+                  // The watch stands; only the promotion
+                  // waits.
+                  handler(frame);
+                  return;
+                }
+                if (superseder) {
+                  // The watched run closes under a
+                  // declaration whose outcome is still open:
+                  // fall through and promote on the closing
+                  // line - the call settles on the run it
+                  // watched, whatever the open declaration
+                  // comes to.
+                }
               }
             }
             // The promoting watch and every watch declared
@@ -1020,6 +1082,22 @@
           }
           var current = subscriptions[record.identity];
           if (serverEnded) {
+            if (current) current.live = false;
+          } else if (record.identity.indexOf('ws:cmd@') === 0
+            && pendingCallsOn(record.identity, record) === 0) {
+            // A short-form identity is its own server run:
+            // the identity is the command and its arguments
+            // together, different arguments run side by
+            // side, and the named form's replacement never
+            // reaches it. Another call of the group pending
+            // on different arguments therefore does not hold
+            // this call's leave back - the verb names this
+            // call's exact identity and detaches its run
+            // alone, at its own settle. An exact-identity
+            // join still holds the leave back, through the
+            // pending count on the identity itself.
+            if (current && current.live) D2WS.unsubscribe(record.identity);
+            else sendRaw('unsubscribe ' + record.identity);
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
             && pendingInGroup(record) === 0) {
@@ -1136,8 +1214,17 @@
             }, timeoutMs);
           }
         }
-        D2WS.subscribe(identity, handler);
+        // The record registers before the subscription is
+        // made: setup can settle the call synchronously -
+        // a construction throw fires the close state inside
+        // the subscribe - and the cleanup that runs then
+        // must find the record standing to take it out
+        // again. A record pushed after the subscribe would
+        // stand in the registry already settled, and a
+        // later call on the identity would count it as
+        // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
+        D2WS.subscribe(identity, handler);
         // The subscription above declared this call's run at
         // the shared declaration point, which set the calls
         // pending before it watching. What remains is the
@@ -1145,10 +1232,13 @@
         // group has already replaced - its entry still live
         // locally, its run gone - so it watches the group's
         // latest declaration like a call that was pending
-        // when the declaration was made.
-        var latest = latestByGroup[name + '\n' + record.base];
-        if (latest && latest !== identity) {
-          record.watchReplacement(latest);
+        // when the declaration was made. A call the setup
+        // itself settled does none of this work.
+        if (!settled) {
+          var latest = latestByGroup[name + '\n' + record.base];
+          if (latest && latest !== identity) {
+            record.watchReplacement(latest);
+          }
         }
       });
     },
