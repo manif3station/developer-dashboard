@@ -2112,6 +2112,56 @@ subtest 'declaration order within a rule and selector backtracking are honoured'
         'a selector matching through a farther ancestor is honoured' );
 };
 
+subtest 'the top bar button order is judged apart from the count' => sub {
+    my $swapped = $html;
+    my $d1 = $swapped =~ s/<button[^>]*>Play<\/button>//;
+    my $d2 = $swapped =~ s/(<button[^>]*>Preview<\/button>)(<button[^>]*>Save page<\/button>)/$2$1/;
+    ok( $d1 && $d2, 'the button swap is staged' );
+    my ($diffs) = _conformance_differences($swapped);
+    ok( ( grep { /^top_bar: button order/ } @$diffs ),
+        'two design buttons in the wrong order are named' );
+};
+
+subtest 'the STASH overlay border is judged as a declared value' => sub {
+    my $bordered = $html;
+    my $done = $bordered =~ s/(<\/style>)/.editor-overlay { border: 2px solid red; }\n$1/;
+    ok( $done, 'the overlay border is staged' );
+    my ($diffs) = _conformance_differences( $bordered, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$diffs ),
+        'a visible border on the overlay is named' );
+};
+
+subtest 'a missing block head is reported when its element is gone' => sub {
+    my $headless = $html;
+    my $done = $headless =~ s/(data-section="HEAD"><div class=")editor-block-label/$1editor-block-headless/;
+    ok( $done, 'the headless card is staged' );
+    my ($diffs) = _conformance_differences($headless);
+    ok( ( grep { /^centre_column: block HEAD \(missing\) head - / } @$diffs ),
+        'a card whose head element is gone is named' );
+};
+
+subtest 'cards with unexpected labels stand in the card sequence' => sub {
+    my $fragment = '<div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">TITLE</span></div></div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">SECTION 6</span></div></div>'
+      . '<div class="editor-block"><div class="editor-block-label"><span class="editor-block-name">HEAD</span></div></div>'
+      . '</div>';
+    my $centre = _parse_dom($fragment);
+    @DIFFERENCES = ();
+    _check_card_order( $centre, $spec->{regions}{centre_column} );
+    ok( ( grep { /^centre_column: card order.*SECTION 6/ } @DIFFERENCES ),
+        'a card labelled SECTION 6 stands in the sequence and is named' );
+};
+
+subtest 'grid columns follow placement, not only markup order' => sub {
+    my $ordered = $html;
+    my $done = $ordered =~ s/(<\/style>)/.editor-guide { order: -1; }\n$1/;
+    ok( $done, 'the placement override is staged' );
+    my ($diffs) = _conformance_differences($ordered);
+    ok( ( grep { /^right_guidance_panel: grid column/ } @$diffs ),
+        'a region moved by a placement override is named' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
