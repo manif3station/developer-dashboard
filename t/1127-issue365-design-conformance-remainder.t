@@ -272,6 +272,11 @@ sub _served_element {
     return $element;
 }
 
+# The HTML void elements, which never have contents or an end
+# tag; the same list the conformance harness carries.
+my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
+  param source track wbr);
+
 # The ancestor chain of the element carrying a class, derived
 # from the served markup: the tag stack standing open at the
 # element's own tag, nearest first, each as { tag, class, id }.
@@ -293,7 +298,7 @@ sub _ancestor_chain {
         }
         push @stack, \%node
             unless $attrs =~ /\/\s*$/
-            || $tag =~ /^(?:input|br|img|meta|link|hr)$/;
+            || $VOID{$tag};
     }
     return [];
 }
@@ -787,6 +792,23 @@ my $main_scoped = _decl_for_box(
     _served_element( $page_html, 'editor-guide-check' ), $served_chain );
 is( $main_scoped->{'line-height'}, '2',
     'a rule scoped under main matches through the derived chain' );
+
+# Round 8 (PR 367, item Z1): the ancestor stack excludes every
+# HTML void element, mirroring the list the conformance
+# harness carries - a void element never closes, so one left
+# on the stack would pose as the paragraph's parent.
+my $void_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace"><aside class="editor-guide">'
+      . '<wbr><source><col><p class="editor-guide-check">x</p></aside></div></main></body></html>',
+    'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$void_chain ), 'aside,div,main,body,html',
+    'void elements standing open before the paragraph never enter the chain' );
+my $void_chain_two = _ancestor_chain(
+    '<html><body><base><main><div class="editor-workspace"><embed>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div></main></body></html>',
+    'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$void_chain_two ), 'aside,div,main,body,html',
+    'a base and an embed are likewise left out of the chain' );
 
 done_testing();
 
