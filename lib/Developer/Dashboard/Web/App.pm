@@ -2980,8 +2980,14 @@ sub _editor_rail_state_line {
         }
         return 'Already on this page';
     }
+    return 'An icon for the page.'
+      if $name eq 'ICON';
     return 'Browser and search settings - add it here, Tab never creates it'
       if $name eq 'HEAD';
+    return 'A saved link that appears on the page.'
+      if $name eq 'BOOKMARK';
+    return 'A note kept with the page.'
+      if $name eq 'NOTE';
     return 'Not on this page yet - the visible page content'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
