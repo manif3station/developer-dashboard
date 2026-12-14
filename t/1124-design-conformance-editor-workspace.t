@@ -2104,24 +2104,44 @@ subtest 'the render is bounded, its write is checked, and node is found by its p
     }
 };
 
+subtest 'a render whose child closes its output and lives on is bounded' => sub {
+    my $node = _find_node();
+    plan skip_all => 'node is not staged for this pin' if !$node;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $fake = File::Spec->catfile( $dir, 'hanging-driver.js' );
+    _write_page( $fake,
+        "require('fs').writeSync(1, 'ok');\nrequire('fs').closeSync(1);\nsetTimeout(function () {}, 30000);\n" )
+      or die 'cannot stage the hanging driver';
+    my $page = File::Spec->catfile( $dir, 'page.html' );
+    _write_page( $page, '<html></html>' ) or die 'cannot stage the page';
+    my $err = File::Spec->catfile( $dir, 'driver.err' );
+    my $started = time();
+    my ( $out, $status, $timed_out ) = _run_render( $node, $fake, $page, $err, 2 );
+    ok( $timed_out, 'a child that closed its output and lived on is reported as a timeout' );
+    ok( time() - $started < 20, 'the caller is not held for the child lifetime' );
+};
+
 subtest 'the driver reports a failed output write' => sub {
     my $node = _find_node();
-    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
-    if ( !$modules ) {
-        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
-        $modules = $repo_modules if -d File::Spec->catfile( $repo_modules, 'jsdom' );
-    }
+    my $modules = _node_path();
     plan skip_all => 'the render staging is not available for this pin'
       if !$node || !$modules || !-e '/dev/full';
     my $dir = tempdir( CLEANUP => 1 );
     my $page = File::Spec->catfile( $dir, 'page.html' );
-    open my $pfh, '>', $page or die "cannot stage the page: $!";
-    print {$pfh} $html;
-    close $pfh;
+    _write_page( $page, $html ) or die 'cannot stage the page';
     local $ENV{NODE_PATH} = $modules;
-    my $status = system(
-        "\"$node\" \"$RENDER_DRIVER\" \"$page\" > /dev/full 2> /dev/null");
-    ok( $status != 0, 'a failed stdout write exits nonzero' );
+    my $err = File::Spec->catfile( $dir, 'driver.err' );
+    # The same input renders cleanly to a captured output
+    # first, so the probe's failure is the write, not the page.
+    my ( $base_out, $base_status, $base_timed_out ) = _run_render( $node, $RENDER_DRIVER, $page, $err );
+    ok( !$base_timed_out && defined $base_status && $base_status == 0 && length( $base_out // '' ),
+        'the probe input renders cleanly under the bounded run' );
+    my ( $out, $status, $timed_out ) = _run_render( $node, $RENDER_DRIVER, $page, $err, 30, '/dev/full' );
+    ok( !$timed_out && defined $status && $status == ( 5 << 8 ),
+        'a failed stdout write ends in the driver status 5, not any nonzero' );
+    my $err_text = '';
+    if ( open my $efh, '<', $err ) { local $/; $err_text = <$efh> // ''; }
+    like( $err_text, qr/could not be written/, 'the write failure diagnostic is carried' );
 };
 
 subtest 'the driver serialises an emptied textarea as empty' => sub {
