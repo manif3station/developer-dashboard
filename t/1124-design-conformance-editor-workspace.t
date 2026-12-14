@@ -1080,6 +1080,11 @@ sub _check_centre_column {
             'no block head in the card' )
           if !_first_descendant( $found,
             sub { _text_of( $_[0] ) eq $block->{head_state_text} } );
+        my ($head_el) = grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-label\b/ }
+          _walk($found);
+        _check_prop( 'centre_column', $head_el, "$label head", 'background',
+            $spec->{missing_block_style}{block_head_background} )
+          if $head_el;
         my ($field_p) = grep { $_->{tag} eq 'p' } _walk($found);
         _check_text( 'centre_column', "$label field text", $field_p, $block->{field}{text} );
     }
