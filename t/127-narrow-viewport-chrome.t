@@ -37,6 +37,7 @@ local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
 delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 # Families whose glyph coverage includes the keycap bases U+0030-U+0039 and
@@ -145,6 +146,13 @@ my $chrome = $app->_top_chrome_html(
 # deletion load-bearing wherever the variable is inherited.
 ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
     'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's dashboards directory stands in
+# the page lookup path this fixture's store resolves through,
+# so an inherited layer can stand in for content the fixture
+# judges. The setup deletes this variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
 
 like( $chrome, qr/class="dd-top-chrome"/, 'top chrome renders the flex chrome row' );
 like( $chrome, qr/id="status-server"/,    'top chrome renders the host status line that overflowed' );
