@@ -854,13 +854,20 @@ sub _check_top_bar {
         _difference( 'top_bar', 'buttons',
             $spec->{counts}{buttons} . ' (' . join( ', ', @{ $spec->{counts}{button_texts_in_order} } ) . ')',
             scalar(@buttons) . ( @buttons ? ' (' . join( ', ', map { _text_of($_) } @buttons ) . ')' : '' ) );
-        return;
     }
-    for my $i ( 0 .. $#buttons ) {
-        my $want = $elements[ 2 + $i ];
-        _check_text( 'top_bar', "button " . ( $i + 1 ), $buttons[$i], $want->{text} );
-        _check_style_hash( 'top_bar', $buttons[$i], "button " . ( $i + 1 ), $spec->{button_style} );
-        _check_prop( 'top_bar', $buttons[$i], "button " . ( $i + 1 ), 'background', $want->{background} );
+    # The specified buttons are checked whether or not the
+    # count differs: each is found by its text, so an extra
+    # control standing in the bar does not mask them.
+    for my $i ( 0 .. $#{ $spec->{counts}{button_texts_in_order} } ) {
+        my $want  = $elements[ 2 + $i ];
+        my $label = "button " . ( $i + 1 );
+        my ($button) = grep { _text_of($_) eq $want->{text} } @buttons;
+        if ( !$button ) {
+            _difference( 'top_bar', $label, "the $want->{text} button", undef );
+            next;
+        }
+        _check_style_hash( 'top_bar', $button, $label, $spec->{button_style} );
+        _check_prop( 'top_bar', $button, $label, 'background', $want->{background} );
     }
     return;
 }
