@@ -2174,10 +2174,12 @@ async function runcmdMain() {
     const bStood = await stood(started2);
     ctlB.abort();
     const bSettled = await rcAwait(b.rec, b.done, 6000);
+    const leavesAfterFirst = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0).length;
     ctlA.abort();
     const aSettled = await rcAwait(a.rec, a.done, 6000);
-    const groupLeaveSent = spySent.some(
-      (f) => f.indexOf('unsubscribe ') === 0);
+    const leavesAfterLast = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0).length;
     try { fs.writeFileSync(release1, ''); } catch (err) {}
     try { fs.writeFileSync(release2, ''); } catch (err) {}
     await sleep(6000);
@@ -2190,7 +2192,7 @@ async function runcmdMain() {
     obs({
       check: 'runcmd_cancel_replacement_first',
       aStood, bStood, aSettled, bSettled, cVerbSent, cSettled,
-      groupLeaveSent,
+      leavesAfterFirst, leavesAfterLast,
       aRejected: a.rec.rejected,
       bRejected: b.rec.rejected,
       cRejected: c.rec.rejected,
@@ -2240,10 +2242,12 @@ async function runcmdMain() {
     const bStood = await stood(started2);
     ctlA.abort();
     const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const leavesAfterFirst = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0).length;
     ctlB.abort();
     const bSettled = await rcAwait(b.rec, b.done, 6000);
-    const groupLeaveSent = spySent.some(
-      (f) => f.indexOf('unsubscribe ') === 0);
+    const leavesAfterLast = spySent.filter(
+      (f) => f.indexOf('unsubscribe ') === 0).length;
     try { fs.writeFileSync(release1, ''); } catch (err) {}
     try { fs.writeFileSync(release2, ''); } catch (err) {}
     await sleep(6000);
@@ -2256,7 +2260,7 @@ async function runcmdMain() {
     obs({
       check: 'runcmd_cancel_original_first',
       aStood, bStood, aSettled, bSettled, cVerbSent, cSettled,
-      groupLeaveSent,
+      leavesAfterFirst, leavesAfterLast,
       aRejected: a.rec.rejected,
       bRejected: b.rec.rejected,
       cRejected: c.rec.rejected,
@@ -2469,7 +2473,6 @@ async function runcmdMain() {
     const sock = currentSocket;
     sock.holdInbound = true; sock.heldInbound = [];
     try { fs.writeFileSync(r2, ''); } catch (err) {}
-    await sleep(1500);
     let refusedSeen = false;
     if (fix7 && fs.existsSync(fix7)) {
       try { if (!fs.existsSync(fix7 + '.bak')) fs.copyFileSync(fix7, fix7 + '.bak'); } catch (err) {}
@@ -2478,7 +2481,23 @@ async function runcmdMain() {
     lib.subscribe('ws:cmd:p5:runfix.slow7?wait1 c', (f) => {
       if (/^(Subscription|Send) refused:/.test(f.raw)) refusedSeen = true;
     });
-    await sleep(1200);
+    // The order is enforced by the queue, not by a delay.
+    // The declaration is made at once, while the watched
+    // run still has its fixture's three-second post-gate
+    // sleep to run, so the refusal is queued first by
+    // construction; both frames must be in the held queue,
+    // the refusal ahead of the closing frame, before
+    // anything is delivered.
+    const queueOrder = await rcWaitFor(() => {
+      const datas = sock.heldInbound.map((ev) => String(ev.data));
+      const ri = datas.findIndex((d) => d.indexOf('refused') >= 0);
+      const ci = datas.findIndex((d) => d.indexOf(
+        "Command 'runfix.slow7' finished - stream ended") >= 0);
+      return (ri >= 0 && ci >= 0) ? { ri, ci } : null;
+    }, 45000);
+    const refusalQueued = !!(queueOrder && queueOrder.ri >= 0);
+    const bClosingQueued = !!(queueOrder && queueOrder.ci >= 0);
+    const refusalFirst = !!(queueOrder && queueOrder.ri < queueOrder.ci);
     if (fix7 && fs.existsSync(fix7 + '.bak')) {
       try { fs.copyFileSync(fix7 + '.bak', fix7); fs.chmodSync(fix7, 0o755); } catch (err) {}
     }
@@ -2486,7 +2505,8 @@ async function runcmdMain() {
     const aSettled = await rcAwait(a.rec, a.done, 10000);
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     obs({ check: 'runcmd_watch_timer_declaration',
-      aStood, bStood, refusedSeen, aSettled,
+      aStood, bStood, bClosingQueued, refusalQueued, refusalFirst,
+      refusedSeen, aSettled,
       aSegments: rcSegments(a.rec.resolved) });
     lib.close();
   }
@@ -2524,6 +2544,141 @@ async function runcmdMain() {
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     obs({ check: 'runcmd_short_form_other_args_leave',
       aStood, bStood, aSettled, bSettled, leaveSent });
+    lib.close();
+  }
+  // CodeRabbit 4912098200: a refused different replacement
+  // must not taint the group - a later successful
+  // replacement still moves the standing call, which
+  // follows it and settles on its output.
+  {
+    const lib = freshLib();
+    const fix9 = process.argv[13] || '';
+    const restore9 = () => { if (fix9 && !fs.existsSync(fix9) && fs.existsSync(fix9 + '.bak')) {
+      try { fs.copyFileSync(fix9 + '.bak', fix9); fs.chmodSync(fix9, 0o755); } catch (err) {} } };
+    restore9();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow9-started-1', r1 = tmp + '/d2-slow9-release-1';
+    const s2 = tmp + '/d2-slow9-started-2', r2 = tmp + '/d2-slow9-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const a = rcSettle(lib.runCommand('runfix.slow9 wait2 a', { identity: 'q1' }));
+    const aStood = await stood(s2);
+    if (fix9 && fs.existsSync(fix9)) {
+      try { if (!fs.existsSync(fix9 + '.bak')) fs.copyFileSync(fix9, fix9 + '.bak'); } catch (err) {}
+      try { fs.unlinkSync(fix9); } catch (err) {}
+    }
+    const b = rcSettle(lib.runCommand('runfix.slow9 wait1 b', { identity: 'q1' }));
+    const bSettled = await rcAwait(b.rec, b.done, 8000);
+    restore9();
+    const c = rcSettle(lib.runCommand('runfix.slow9 wait1 c', { identity: 'q1' }));
+    const cStood = await stood(s1);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const cSettled = await rcAwait(c.rec, c.done, 15000);
+    await sleep(600);
+    const aSettledEarly = a.rec.settles > 0;
+    const aSegmentsEarly = rcSegments(a.rec.resolved);
+    try { fs.writeFileSync(r2, ''); } catch (err) {}
+    await rcAwait(a.rec, a.done, 12000);
+    obs({ check: 'runcmd_refused_then_successful_replacement',
+      aStood, bSettled, bRejected: b.rec.rejected, cStood, cSettled,
+      aSettledEarly, aSegmentsEarly });
+    lib.close();
+  }
+
+  // CodeRabbit 4912098208: confirmation belongs to the
+  // declaration, not the spelling - a completed spelling's
+  // stale confirmation must not discard a different run's
+  // closing line for a watching call.
+  {
+    const lib = loadLibrary(HoldWS, HTTP_PAGE);
+    lib.connect({ url });
+    const fix9 = process.argv[13] || '';
+    const restore9 = () => { if (fix9 && !fs.existsSync(fix9) && fs.existsSync(fix9 + '.bak')) {
+      try { fs.copyFileSync(fix9 + '.bak', fix9); fs.chmodSync(fix9, 0o755); } catch (err) {} } };
+    restore9();
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow9-started-1', r1 = tmp + '/d2-slow9-release-1';
+    const s2 = tmp + '/d2-slow9-started-2', r2 = tmp + '/d2-slow9-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const c1 = rcSettle(lib.runCommand('runfix.slow9 wait1 c', { identity: 'q2' }));
+    await stood(s1);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const c1Settled = await rcAwait(c1.rec, c1.done, 15000);
+    for (const f of [s1, r1]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const a = rcSettle(lib.runCommand('runfix.slow9 wait2 a', { identity: 'q2' }));
+    const aStood = await stood(s2);
+    const b = rcSettle(lib.runCommand('runfix.slow9 wait1 b', { identity: 'q2' }));
+    const bStood = await stood(s1);
+    const sock = currentSocket;
+    sock.holdInbound = true; sock.heldInbound = [];
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const bClosingQueued = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => String(ev.data).indexOf(
+        "Command 'runfix.slow9' finished - stream ended") >= 0),
+      45000);
+    if (fix9 && fs.existsSync(fix9)) {
+      try { if (!fs.existsSync(fix9 + '.bak')) fs.copyFileSync(fix9, fix9 + '.bak'); } catch (err) {}
+      try { fs.unlinkSync(fix9); } catch (err) {}
+    }
+    const c2 = rcSettle(lib.runCommand('runfix.slow9 wait1 c', { identity: 'q2' }));
+    const refusalQueued = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => String(ev.data).indexOf('refused') >= 0), 20000);
+    restore9();
+    sock.releaseInbound();
+    const bSettled = await rcAwait(b.rec, b.done, 10000);
+    const c2Settled = await rcAwait(c2.rec, c2.done, 6000);
+    const aSettled = await rcAwait(a.rec, a.done, 8000);
+    try { fs.writeFileSync(r2, ''); } catch (err) {}
+    obs({ check: 'runcmd_stale_confirmation_watch',
+      c1Settled, aStood, bStood, bClosingQueued, refusalQueued,
+      bSettled, c2Settled, c2Rejected: c2.rec.rejected, aSettled,
+      aSegments: rcSegments(a.rec.resolved) });
+    lib.close();
+  }
+
+  // CodeRabbit 4912098213: a short-form call the page has
+  // already unsubscribed sends no second leave when it is
+  // cancelled, and its immediate retry is not refused.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const ctlA = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow7 wait1',
+      { identity: 'runfix.slow7', signal: ctlA.signal }));
+    const aStood = await stood(s1);
+    const b = rcSettle(lib.runCommand('runfix.slow7 wait2',
+      { identity: 'runfix.slow7' }));
+    const bStood = await stood(s2);
+    lib.unsubscribe('ws:cmd@runfix.slow7?wait1');
+    await sleep(400);
+    ctlA.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const leavesForA = spySent.filter(
+      (f) => f === 'unsubscribe ws:cmd@runfix.slow7?wait1').length;
+    const retry = rcSettle(lib.runCommand('runfix.slow7 wait1',
+      { identity: 'runfix.slow7' }));
+    const retryStood = await stood(s1);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const retrySettled = await rcAwait(retry.rec, retry.done, 12000);
+    try { fs.writeFileSync(r2, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 12000);
+    obs({ check: 'runcmd_unsubscribed_short_form_retry',
+      aStood, bStood, aSettled, leavesForA, retryStood, retrySettled,
+      retryRejected: retry.rec.rejected,
+      retrySegments: rcSegments(retry.rec.resolved), bSettled });
     lib.close();
   }
 }

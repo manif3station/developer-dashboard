@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 56 if !$NODE || !$started;
+    skip 'node is not available', 59 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -974,6 +974,12 @@ SKIP: {
         my $cell = $obs->{runcmd_watch_timer_declaration} || {};
         ok($cell->{aStood}, 'the call run stood');
         ok($cell->{bStood}, 'the watched run stood');
+        ok($cell->{bClosingQueued},
+            'the watched run closing frame is queued before delivery');
+        ok($cell->{refusalQueued},
+            'the refusal is queued before delivery');
+        ok($cell->{refusalFirst},
+            'the refusal is queued ahead of the closing frame');
         ok($cell->{refusedSeen}, 'the timer declaration is refused');
         ok($cell->{aSettled}, 'the call settles on the watched run');
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
@@ -988,6 +994,54 @@ SKIP: {
         ok($cell->{leaveSent},
             'the cancellation sends the leave for its exact identity');
         ok($cell->{bSettled}, 'the second call completes');
+    };
+
+    subtest 'refused replacement then a successful one: the standing call follows the successful one' => sub {
+        my $cell = $obs->{runcmd_refused_then_successful_replacement} || {};
+        ok($cell->{aStood}, 'the standing call run stood');
+        ok($cell->{bSettled}, 'the different replacement settles');
+        is(($cell->{bRejected} || {})->{kind}, 'refused',
+            'the different replacement is refused');
+        ok($cell->{cStood}, 'the successful replacement run stood');
+        ok($cell->{cSettled}, 'the successful replacement completes');
+        ok($cell->{aSettledEarly},
+            'the standing call settles on the successful replacement without its own release');
+        ok( _segments_match( $cell->{aSegmentsEarly},
+                'start', 'slow9 wait1 c', 'slow end' ),
+            'the standing call completes on the successful replacement output' );
+    };
+
+    subtest 'stale confirmation of a spelling: the watching call is carried by the run it watches' => sub {
+        my $cell = $obs->{runcmd_stale_confirmation_watch} || {};
+        ok($cell->{c1Settled}, 'the first run of the spelling completes');
+        ok($cell->{aStood}, 'the watching call run stood');
+        ok($cell->{bStood}, 'the watched run stood');
+        ok($cell->{bClosingQueued},
+            'the watched run closing frame is queued before the new declaration');
+        ok($cell->{refusalQueued},
+            'the new declaration refusal is queued behind those frames');
+        ok($cell->{bSettled}, 'the watched run settles');
+        is(($cell->{c2Rejected} || {})->{kind}, 'refused',
+            'the new declaration is refused');
+        ok($cell->{aSettled}, 'the watching call settles on the watched run');
+        ok( _segments_match( $cell->{aSegments},
+                'start', 'slow9 wait1 b', 'slow end' ),
+            'the watching call completes on the watched run output' );
+    };
+
+    subtest 'unsubscribed short-form call: no second leave and the retry is not refused' => sub {
+        my $cell = $obs->{runcmd_unsubscribed_short_form_retry} || {};
+        ok($cell->{aStood}, 'the first call run stood');
+        ok($cell->{bStood}, 'the other-argument call run stood');
+        ok($cell->{aSettled}, 'the first call settles on its cancellation');
+        is($cell->{leavesForA}, 1,
+            'exactly one leave goes out for the unsubscribed call');
+        ok($cell->{retryStood}, 'the retry run stood');
+        ok($cell->{retrySettled}, 'the retry settles');
+        ok(!$cell->{retryRejected}, 'the retry is not refused');
+        ok( _segments_match( $cell->{retrySegments}, 'start', 'slow end' ),
+            'the retry completes on its run' );
+        ok($cell->{bSettled}, 'the other-argument call completes');
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {
@@ -1088,8 +1142,10 @@ SKIP: {
         ok( $cell->{aSettled}, 'the original settles on its cancellation' );
         is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
             'cancelled', 'the original rejects as cancelled' );
-        ok( $cell->{groupLeaveSent},
-            'the last cancellation sends the group unsubscribe before the producers are released' );
+        is( $cell->{leavesAfterFirst}, 0,
+            'the first cancellation sends no group leave' );
+        is( $cell->{leavesAfterLast}, 1,
+            'the last cancellation sends exactly one group leave, before the producers are released' );
         ok( $cell->{cVerbSent},
             'the later call sends its subscription for the replacement identity' );
         ok( $cell->{cSettled}, 'the later call settles' );
@@ -1108,8 +1164,10 @@ SKIP: {
         ok( $cell->{bSettled}, 'the replacement settles on its cancellation' );
         is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
             'cancelled', 'the replacement rejects as cancelled' );
-        ok( $cell->{groupLeaveSent},
-            'the last cancellation sends the group unsubscribe before the producers are released' );
+        is( $cell->{leavesAfterFirst}, 0,
+            'the first cancellation sends no group leave' );
+        is( $cell->{leavesAfterLast}, 1,
+            'the last cancellation sends exactly one group leave, before the producers are released' );
         ok( $cell->{cVerbSent},
             'the later call sends its subscription for the replacement identity' );
         ok( $cell->{cSettled}, 'the later call settles' );
