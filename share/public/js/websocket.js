@@ -197,6 +197,14 @@
   }
 
   function deliverRefusal(identity, frame) {
+    // A refusal delivered on an identity rolls its
+    // declaration back at the point of delivery, whoever
+    // declared it: the declaring call's own refusal reaches
+    // no watch or track observer, so without this the
+    // rollback in noteDeclarationRefused would never run
+    // for it and the refused declaration would go on
+    // standing as the group's latest.
+    noteDeclarationRefused(identity);
     deliver(identity, frame);
     var sub = subscriptions[identity];
     if (sub) sub.live = false;
@@ -332,6 +340,14 @@
   // pending one-shot call in the group watching it.
   var latestByGroup = {};
   var groupDeclarations = {};
+  // Identities whose declaration was refused and rolled
+  // back (noteDeclarationRefused). The rollback is the
+  // record that the server kept nothing under the identity,
+  // so when it is declared again the declaration is a
+  // birth, not a replacement: it fans no watch out to the
+  // group's pending calls, and the calls its run displaced
+  // stand their own subscriptions again when it closes.
+  var refusedDeclarations = {};
 
   function declareReplacement(identity) {
     var name = identity.split(':')[2];
@@ -354,12 +370,26 @@
     if (at >= 0) order.splice(at, 1);
     order.push(identity);
     latestByGroup[key] = identity;
-    for (var i = 0; i < pendingRunCalls.length; i++) {
-      var rec = pendingRunCalls[i];
-      if (rec.name !== name || rec.base !== base) continue;
-      if (rec.identity === identity) continue;
-      if (rec.identity.indexOf('ws:cmd@') === 0) continue;
-      rec.watchReplacement(identity);
+    var revival = !!refusedDeclarations[identity];
+    if (revival) delete refusedDeclarations[identity];
+    if (revival) {
+      var displaced = [];
+      for (var i = 0; i < pendingRunCalls.length; i++) {
+        var rec = pendingRunCalls[i];
+        if (rec.name !== name || rec.base !== base) continue;
+        if (rec.identity === identity) continue;
+        if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+        displaced.push(rec);
+      }
+      if (displaced.length) watchForRestand(identity, displaced);
+    } else {
+      for (var i = 0; i < pendingRunCalls.length; i++) {
+        var rec = pendingRunCalls[i];
+        if (rec.name !== name || rec.base !== base) continue;
+        if (rec.identity === identity) continue;
+        if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+        rec.watchReplacement(identity);
+      }
     }
     // A deferred retirement in the group is carried onto
     // the new declaration as well: the run it was registered
@@ -373,6 +403,46 @@
       if (identityBaseCommand(de.vacated) !== base) continue;
       addDeferredTrack(de, identity);
     }
+  }
+
+  // The re-send of a subscription verb for an entry
+  // already live, the socket-open replay's own step.
+  function sendSubscriptionVerb(identity) {
+    if (socket && socket.readyState === 1) socket.send(identity);
+    else openSocket();
+  }
+
+  // A revival's run displaces the group's pending calls
+  // server-side all the same - the held subscription is
+  // rewritten to the revived identity and their producers
+  // are terminated - so this watch stands on the revived
+  // identity for its closing line: when the run closes,
+  // each displaced call still pending re-sends its own
+  // subscription and completes on its own run. A refusal
+  // of the revived identity means its run never stood and
+  // displaced nothing, so the watch just ends.
+  function watchForRestand(identity, displaced) {
+    var sub = subscriptions[identity];
+    if (!sub) return;
+    var texts = closingTexts(identity);
+    var watcher = function (frame) {
+      var refused = typeof frame.raw === 'string'
+        && frame.raw.indexOf('ws:refused:') === 0;
+      if (!refused && frame.raw !== texts.end && frame.raw !== texts.error) return;
+      var at = sub.handlers.indexOf(watcher);
+      if (at >= 0) sub.handlers.splice(at, 1);
+      if (!sub.handlers.length && pendingCallsOn(identity, null) === 0) {
+        sub.live = false;
+        delete subscriptions[identity];
+      }
+      if (refused) return;
+      for (var i = 0; i < displaced.length; i++) {
+        var rec = displaced[i];
+        if (pendingRunCalls.indexOf(rec) < 0) continue;
+        sendSubscriptionVerb(rec.identity);
+      }
+    };
+    sub.handlers.push(watcher);
   }
 
   // A refused declaration never stood: if it is the
@@ -389,6 +459,8 @@
     var at = order.indexOf(identity);
     if (at >= 0) order.splice(at, 1);
     if (order.length) latestByGroup[key] = order[order.length - 1];
+    else delete latestByGroup[key];
+    refusedDeclarations[identity] = true;
   }
 
   // Retirements owed for an entry a call vacated by settling
