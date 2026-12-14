@@ -2303,7 +2303,7 @@ sub _edit_html {
     .editor-guide p {
       margin: 0 0 10px;
     }
-    .editor-guide-check {
+    .editor-guide p.editor-guide-check {
       background: #eef6ee;
       border: 1px solid #bcd8bc;
       padding: 10px 12px;
@@ -2319,7 +2319,7 @@ sub _edit_html {
     }
     .editor-guide ol {
       padding-left: 18px;
-      margin: 6px 0 10px;
+      margin: 6px 0;
     }
     .editor-guide li {
       margin: 0;
