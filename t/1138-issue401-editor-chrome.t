@@ -176,6 +176,10 @@ my $home_b    = tempdir( CLEANUP => 1 );
         ok( $edit && $edit->code == 200 && $edit->content =~ /\Q$marker\E/,
             'chrome: the share link opens the editor on the same saved source' );
 
+        my $save_play_count = () = $save->content =~ /id="play-button"/g;
+        is( $save_play_count, 1,
+            'minor: the root save response carries exactly one Play button' );
+
         # Part C: the rendered page's chrome stands as at master.
         my ($play) = $save->content =~ /data-play-url="([^"]*)"/;
         $play = decoded_attr_value($play);
@@ -186,6 +190,71 @@ my $home_b    = tempdir( CLEANUP => 1 );
             'rendered guard: the rendered page still carries the share link' );
     };
     chdir $repo_root or die "Unable to chdir back to $repo_root: $!";
+}
+
+# ------------------------------------------------------------------
+# Part D: the two Minors adjudicated in on PR 411.
+# (1) A root editor page carries exactly one Play button, the
+# wired one: the editor script addresses Play by
+# getElementById('play-button'), so a second button with that
+# id is never wired. (2) On a transient page with token URLs
+# disabled, the chrome advertises no token share href; with
+# tokens allowed, the share link stands.
+# ------------------------------------------------------------------
+sub root_home_page {
+    my $home = Local::WebSocketProbe::make_home();
+    local $ENV{HOME} = $home;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $auth  = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user(
+        username => 'ws-helper',
+        password => 'helper-pass',
+        role     => 'helper',
+    );
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    $sessions->create(
+        username    => 'ws-helper',
+        role        => 'helper',
+        remote_addr => '127.0.0.1',
+    );
+    my $app = Developer::Dashboard::Web::App->new(
+        auth   => $auth,
+        config => $config,
+        pages  => Developer::Dashboard::PageStore->new( paths => $paths ),
+        prompt => Developer::Dashboard::Prompt->new(
+            paths      => $paths,
+            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+        ),
+        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+        sessions => $sessions,
+    );
+    my $response = $app->handle(
+        path        => '/',
+        query       => '',
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1:7890' },
+    );
+    my ( $status, undef, $body ) = $response ? @{$response} : ();
+    return ( $status // 0 ) == 200 ? ( $body // '' ) : '';
+}
+
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+    my $page = root_home_page();
+    my $play_count = () = $page =~ /id="play-button"/g;
+    is( $play_count, 1,
+        'minor: the root home page carries exactly one Play button, the wired one' );
+    my ($share) = $page =~ /<a href="([^"]*)" id="share-url">/;
+    ok( !defined $share || $share !~ /token=/,
+        'minor: with token URLs disabled, the chrome advertises no token share href' );
+}
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
+    my $page = root_home_page();
+    my ($share) = $page =~ /<a href="([^"]*)" id="share-url">/;
+    ok( defined $share && $share =~ /token=/,
+        'minor: with token URLs allowed, the transient page keeps its share link' );
 }
 
 done_testing();
