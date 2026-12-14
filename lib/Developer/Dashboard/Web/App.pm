@@ -3041,7 +3041,7 @@ sub _editor_rail_html {
     }
     return
         '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2>'
-      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p>'
+      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p>'
       . join( '', @entries )
       . '</nav>';
 }
