@@ -340,7 +340,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 41 if !$NODE || !$started;
+    skip 'node is not available', 42 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -873,6 +873,16 @@ SKIP: {
             'refused', 'the replacement call rejects as refused' );
         ok( $cell->{leaveSent},
             'the unsubscribe for the vacated identity is sent when the replacement is refused' );
+    };
+
+    subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {
+        my $cell = $obs->{runcmd_close_sends_no_unsubscribe} || {};
+        ok( $cell->{aStood}, 'the gated run stood' );
+        ok( $cell->{aSettled}, 'the call settles on the close' );
+        is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
+            'connection', 'the call rejects as connection' );
+        ok( !$cell->{unsubscribeSent},
+            'no unsubscribe for the call identity is sent during the close' );
     };
 }
 

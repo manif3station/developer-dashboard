@@ -1685,6 +1685,46 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // An explicit close settles a pending call locally, and
+  // owes the server nothing on the wire: close() settles the
+  // pending calls before it marks the close and detaches
+  // the socket, so a call standing last on its identity has
+  // its cleanup unsubscribe sent mid-close, while the socket
+  // is still open. Judged at the wire with the sent-frame
+  // capture, cleared once the gated run stands so only what
+  // close() itself sends is judged: no unsubscribe frame for
+  // the call's identity, and the call settled as connection.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow6-started';
+    const releaseFile = tmp + '/d2-slow6-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const stood = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(startedFile)) return true;
+        await sleep(120);
+      }
+      return fs.existsSync(startedFile);
+    };
+    const a = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 'c7' }));
+    const aStood = await stood();
+    spySent = [];
+    lib.close();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    const unsubscribeSent = spySent.some(
+      (f) => f === 'unsubscribe ws:cmd:c7:runfix.slow6?wait');
+    obs({
+      check: 'runcmd_close_sends_no_unsubscribe',
+      aStood, aSettled, unsubscribeSent,
+      aRejected: a.rec.rejected,
+    });
+  }
 }
 
 (async () => {
