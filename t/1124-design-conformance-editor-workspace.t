@@ -336,7 +336,7 @@ sub _parse_rules {
         }
         elsif ( $prelude ne '' && $prelude !~ /^@/ ) {
             my ( $decl, $imp, $dpos ) = _parse_declarations($inner);
-            for my $selector ( split /,/, $prelude ) {
+            for my $selector ( _split_selector_list($prelude) ) {
                 $selector =~ s/^\s+|\s+$//g;
                 next if $selector eq '' || $selector =~ /::/;
                 push @rules,
@@ -366,7 +366,7 @@ sub _parse_dom {
             last;
         }
         _add_text( $stack[-1], substr( $html, $pos, $lt - $pos ) ) if $lt > $pos;
-        my $gt = index( $html, '>', $lt );
+        my $gt = _tag_end( $html, $lt );
         last if $gt < 0;
         my $tag_text = substr( $html, $lt + 1, $gt - $lt - 1 );
         $pos = $gt + 1;
@@ -621,17 +621,87 @@ sub _tuple_beats {
 # contributes its direction and wrap longhands at its own
 # cascade position, so a later shorthand overrides an earlier
 # longhand exactly as the browser resolves it.
+sub _split_selector_list {
+    my ($prelude) = @_;
+    my @parts;
+    my $depth = 0;
+    my $quote;
+    my $current = '';
+    for my $ch ( split //, $prelude ) {
+        if ( defined $quote ) {
+            $current .= $ch;
+            $quote = undef if $ch eq $quote;
+            next;
+        }
+        if ( $ch eq '"' || $ch eq "'" ) { $quote = $ch; $current .= $ch; next; }
+        if ( $ch eq '[' ) { $depth++; $current .= $ch; next; }
+        if ( $ch eq ']' ) { $depth-- if $depth > 0; $current .= $ch; next; }
+        if ( $ch eq ',' && $depth == 0 ) { push @parts, $current; $current = ''; next; }
+        $current .= $ch;
+    }
+    push @parts, $current;
+    return @parts;
+}
+
 sub _expand_declaration {
     my ( $prop, $value ) = @_;
     return _border_components( $prop, $value ) if $prop =~ /^border/;
     if ( $prop eq 'flex-flow' ) {
-        my ( $direction, $wrap ) = split /\s+/, _norm_value( $value // '' );
-        my @out;
-        push @out, [ 'flex-direction', $direction ] if defined $direction && $direction ne '';
-        push @out, [ 'flex-wrap', $wrap ] if defined $wrap && $wrap ne '';
-        return @out;
+        # The two longhands are identified by token type, in
+        # either order; an omitted component takes its initial,
+        # which is what the shorthand resets it to.
+        my ( $direction, $wrap );
+        for my $token ( split /\s+/, _norm_value( $value // '' ) ) {
+            next if $token eq '';
+            if ( $token =~ /^(?:row|row-reverse|column|column-reverse)$/ ) { $direction = $token; }
+            elsif ( $token =~ /^(?:nowrap|wrap|wrap-reverse)$/ ) { $wrap = $token; }
+        }
+        return (
+            [ 'flex-direction', $direction // 'row' ],
+            [ 'flex-wrap',      $wrap      // 'nowrap' ],
+        );
+    }
+    if ( $prop eq 'font' ) {
+        return _font_components( _norm_value( $value // '' ) );
     }
     return ();
+}
+
+sub _font_components {
+    my ($value) = @_;
+    # Tokenise keeping quoted family names whole.
+    my @tokens;
+    my $rest = $value;
+    while ( length $rest ) {
+        $rest =~ s/^\s+//;
+        last if $rest eq '';
+        if ( $rest =~ /^("[^"]*"|'[^']*')/ ) { push @tokens, $1; $rest = substr( $rest, length $1 ); }
+        elsif ( $rest =~ /^(\S+)/ ) { push @tokens, $1; $rest = substr( $rest, length $1 ); }
+        else { last; }
+    }
+    my $size_at;
+    for my $i ( 0 .. $#tokens ) {
+        if ( $tokens[$i] =~ /^(?:\d+(?:\.\d+)?(?:px|pt|pc|em|rem|ex|ch|vw|vh|%)|xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)(?:\/|$)/ ) {
+            $size_at = $i;
+            last;
+        }
+    }
+    return () if !defined $size_at;
+    my ( $style, $weight ) = ( 'normal', 'normal' );
+    for my $token ( @tokens[ 0 .. $size_at - 1 ] ) {
+        my $t = lc $token;
+        if ( $t eq 'italic' || $t eq 'oblique' ) { $style = $t; }
+        elsif ( $t eq 'bold' || $t eq 'bolder' || $t eq 'lighter' || $t =~ /^[1-9]00$/ ) { $weight = $t; }
+    }
+    my ( $size, $line_height ) = split m{/}, $tokens[$size_at], 2;
+    my $family = join ' ', @tokens[ $size_at + 1 .. $#tokens ];
+    return (
+        [ 'font-style',  $style ],
+        [ 'font-weight', $weight ],
+        [ 'font-size',   $size ],
+        [ 'line-height', $line_height // 'normal' ],
+        [ 'font-family', $family ],
+    );
 }
 
 sub _computed {
@@ -1224,6 +1294,18 @@ sub _check_layout {
         map  { $_->{media} =~ /max-width:\s*([0-9.]+)px/g, $_->{media} =~ /min-width:\s*([0-9.]+)px/g }
         grep { defined $_->{media} } @MEDIA_RULES
     );
+    # The cascade is constant between boundaries, so one
+    # interior point per interval stands for the whole
+    # interval; the boundaries alone would let a lapsed rule
+    # hide in the gap.
+    my @bounds = sort { $b <=> $a } grep { $_ <= 900 } @widths;
+    my @interior;
+    for my $i ( 0 .. $#bounds - 1 ) {
+        my ( $a, $b ) = @bounds[ $i, $i + 1 ];
+        push @interior, int( ( $a + $b ) / 2 ) if $a - $b > 1;
+    }
+    push @interior, int( $bounds[-1] / 2 ) if @bounds && $bounds[-1] > 1;
+    push @widths, @interior;
     for my $width ( sort { $b <=> $a } grep { $_ <= 900 } @widths ) {
         my @media = _rules_at_width($width);
         my $media_style = _computed( $layout, \@media );
@@ -1245,8 +1327,33 @@ sub _check_layout {
                     'the region is hidden (display: none)' );
             }
         }
+        _check_responsive_placement( $layout, $width, \@media );
     }
     return;
+}
+
+sub _check_responsive_placement {
+    my ( $layout, $width, $rules ) = @_;
+    my @saved = @RULES;
+    @RULES = @$rules;
+    for my $item ( _grid_items($layout) ) {
+        next if ref $item ne 'HASH';
+        my $computed = _computed($item);
+        my $display  = $computed->{display};
+        next if defined $display && $display eq 'none';
+        my $position = $computed->{position};
+        next if defined $position && $position =~ /^(?:absolute|fixed)$/;
+        my $column = $computed->{'grid-column'};
+        next if !defined $column;
+        my ($start) = split m{/}, $column;
+        $start =~ s/^\s+|\s+$//g;
+        next if $start !~ /^\d+$/ || $start < 2;
+        my $name = $item->{tag};
+        $name .= '#' . $item->{attrs}{id} if $item->{attrs}{id};
+        _difference( 'layout', "responsive placement at ${width}px",
+            'every item in the single track', "$name in column $start" );
+    }
+    @RULES = @saved;
 }
 
 sub _check_top_bar {
@@ -1622,6 +1729,10 @@ sub _check_present_block {
           if !defined $actual || $actual ne $block->{field}{value};
     }
     if ( $block->{name} eq 'TITLE' ) {
+        my $field_display = _computed($field_el)->{display};
+        _difference( 'centre_column', "$label field",
+            'a field surface that generates a box', "display: $field_display - no box" )
+          if defined $field_display && $field_display =~ /^(?:none|contents)$/;
         my %field_style = %{ $spec->{block_field_style} };
         $field_style{$_} = $spec->{title_field_style_exception}{$_}
           for keys %{ $spec->{title_field_style_exception} // {} };
@@ -1640,6 +1751,10 @@ sub _check_present_block {
             _difference( 'centre_column', "$label field", 'a visible field surface', undef );
             return;
         }
+        my $overlay_display = _computed($overlay)->{display};
+        _difference( 'centre_column', "$label field",
+            'a field surface that generates a box', "display: $overlay_display - no box" )
+          if defined $overlay_display && $overlay_display =~ /^(?:none|contents)$/;
         my %field_style = %{ $spec->{block_field_style} };
         my $line_height = delete $field_style{line_height};
         my $font        = delete $field_style{font_family};
@@ -2093,7 +2208,7 @@ sub _check_page {
         # the visual top-to-bottom order is the reverse of the
         # sorted sequence.
         my ($main) = grep { $_->{tag} eq 'main' } _walk( $region->{body} );
-        my $direction = $main ? ( _computed($main)->{'flex-direction'} // 'column' ) : 'column';
+        my $direction = $main ? ( _computed($main)->{'flex-direction'} // 'row' ) : 'row';
         if ( $direction =~ /^row/ ) {
             _difference( 'page', 'visible region order',
                 join( ', ', @expected ),
@@ -2156,11 +2271,36 @@ sub _tag_attrs {
     return %attrs;
 }
 
+sub _tag_end {
+    my ( $html, $lt ) = @_;
+    my $quote;
+    for ( my $i = $lt + 1; $i < length $html; $i++ ) {
+        my $ch = substr( $html, $i, 1 );
+        if ( defined $quote ) {
+            $quote = undef if $ch eq $quote;
+            next;
+        }
+        if ( $ch eq '"' || $ch eq "'" ) { $quote = $ch; next; }
+        return $i if $ch eq '>';
+    }
+    return -1;
+}
+
+sub _body_parts {
+    my ($html) = @_;
+    my $lt = index( lc $html, '<body' );
+    return ( undef, '' ) if $lt < 0;
+    my $gt = _tag_end( $html, $lt );
+    return ( undef, '' ) if $gt < 0;
+    my $tag = substr( $html, $lt, $gt - $lt + 1 );
+    my $close = rindex( lc $html, '</body>' );
+    my $inner = $close > $gt ? substr( $html, $gt + 1, $close - $gt - 1 ) : '';
+    return ( $tag, $inner );
+}
+
 sub _identify_regions_from_html {
     my ($html) = @_;
-    my ($body_tag) = $html =~ /(<body[^>]*>)/s;
-    my ($body_html) = $html =~ /<body[^>]*>(.*)<\/body>/s;
-    $body_html //= '';
+    my ( $body_tag, $body_html ) = _body_parts($html);
     $body_html =~ s/<script\b.*?<\/script>//gs;
     my $root = _parse_dom($body_html);
     my %body_attrs = $body_tag ? _tag_attrs($body_tag) : ();
@@ -2201,9 +2341,7 @@ sub _conformance_differences {
         @RENDERED_RULES       = grep { !defined $_->{media} } _parse_rules( $rstyle // '' );
         @RENDERED_MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $rstyle // '' );
     }
-    my ($body_tag) = $html =~ /(<body[^>]*>)/s;
-    my ($body_html) = $html =~ /<body[^>]*>(.*)<\/body>/s;
-    $body_html //= '';
+    my ( $body_tag, $body_html ) = _body_parts($html);
     $body_html =~ s/<script\b.*?<\/script>//gs;
     my $root = _parse_dom($body_html);
     my %body_attrs = $body_tag ? _tag_attrs($body_tag) : ();
