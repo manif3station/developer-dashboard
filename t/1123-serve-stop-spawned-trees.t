@@ -1,0 +1,4867 @@
+use strict;
+use warnings;
+
+# Issue 343 pins, child-process modes. This file re-executes
+# itself as its own drivers, the t/1103 shape: a websocket
+# driver that holds a subscription against the real serve, an
+# HTTP driver that holds an Ajax request open, and a plain
+# sleeper for decoys. The modes run before Test::More is
+# loaded and exit before the pin body begins.
+$SIG{PIPE} = 'IGNORE';
+
+sub _env { my ($k) = @_; return defined $ENV{$k} ? $ENV{$k} : q{} }
+
+if ( _env('DD1123_CHILD') eq 'wsdrive' ) {
+    require FindBin;
+    require File::Spec;
+    my $tlib = File::Spec->catdir( $FindBin::Bin, 'lib' );
+    require lib;
+    lib->import($tlib);
+    require Local::WebSocketProbe;
+    require Developer::Dashboard::FileRegistry;
+    my $home     = _env('DD1123_HOME');
+    my $port     = _env('DD1123_PORT');
+    my $identity = _env('DD1123_IDENTITY');
+    my $census   = _env('DD1123_CENSUS');
+    my $user     = _env('DD1123_USER') || 'ws-helper';
+    my $hold     = _env('DD1123_HOLD') || 600;
+    my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    eval { $auth->add_user( username => $user, password => 'ws-helper-password' ) };
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => $user, remote_addr => '127.0.0.1' );
+    my $cookie   = 'dashboard_session=' . $session->{session_id};
+    # The companion binds its port after the serve's web
+    # port answers, and under load the gap runs to minutes;
+    # the handshake is retried inside the driver until the
+    # companion accepts, so a section's staging never races
+    # the companion's start.
+    my ( $sock, $status );
+    my $hs_deadline = time() + ( $hold > 300 ? 280 : $hold - 10 );
+    while (1) {
+        ( $sock, $status ) = Local::WebSocketProbe::ws_handshake( $port, cookie => $cookie );
+        last if $sock && $status =~ /101/;
+        if ( time() >= $hs_deadline ) {
+            print STDERR "wsdrive: handshake failed: " . ( defined $status ? $status : 'no socket' ) . "\n";
+            exit 2;
+        }
+        sleep 2;
+    }
+    Local::WebSocketProbe::ws_send_text( $sock, $identity );
+    open my $cf, '>', $census or exit 3;
+    $cf->autoflush(1);
+    my %seen;
+    my $frames   = 0;
+    my $deadline = time() + $hold;
+    while ( time() < $deadline ) {
+        my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 1 );
+        if ( !defined $opcode ) {
+            # A read timeout and a closed socket both come
+            # back from the probe as an empty result, and
+            # only the close ends the hold: treating a
+            # one-second scheduling pause as the close
+            # would detach a live subscription and turn its
+            # producer into a no-listener one before the
+            # form under judgement ever runs. A one-byte
+            # peek tells them apart - it returns 0 at end
+            # of file and would-block on a live socket.
+            my $peek = q{};
+            my $n = recv( $sock, $peek, 1, 2 );
+            last if defined $n && $n == 0;
+            next;
+        }
+        next if $opcode != 1 || !defined $payload;
+        $frames++;
+        if ( $frames == 1 ) {
+            my $s = substr( $payload, 0, 90 );
+            $s =~ s/\n/ /g;
+            print {$cf} "frame1: $s\n";
+        }
+        if ( $payload =~ /Subscription refused/ && !$seen{refused}++ ) {
+            my $s = substr( $payload, 0, 90 );
+            $s =~ s/\n/ /g;
+            print {$cf} "refused: $s\n";
+        }
+        if ( $payload =~ /"identity"\s*:\s*"([^"]+)"/ && $1 ne $identity ) { next; }
+        if ( $payload =~ /tree tick parent=(\d+) child=(\d+)/ && !$seen{$1}++ ) {
+            print {$cf} "family $1 $2\n";
+        }
+        if ( $payload =~ /short tick parent=(\d+)/ && !$seen{$1}++ ) {
+            print {$cf} "family $1 $1\n";
+        }
+    }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'foreign-ear' ) {
+    # A same-user listener that is not the dashboard: a
+    # plain socket under a foreign title, counting the
+    # signals it receives in a file (the foreign-listener
+    # cell of issue 384).
+    my $fp = _env('DD1123_PORT') or exit 2;
+    $0 = 'foreign-service';
+    require IO::Socket::INET;
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => _env('DD1123_ADDR') || '127.0.0.1',
+        LocalPort => $fp, Proto => 'tcp',
+        Listen => 5, ReuseAddr => 0 );
+    exit 3 if !$listener;
+    my $count_file = _env('DD1123_COUNT') or exit 2;
+    $SIG{TERM} = sub {
+        if ( open my $cf, '>>', $count_file ) { print {$cf} "TERM\n"; close $cf; }
+    };
+    if ( open my $rf, '>', _env('DD1123_READY') ) { print {$rf} "ready\n"; close $rf; }
+    while (1) { sleep 5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'httpdrive' ) {
+    require IO::Socket::INET;
+    my $url = _env('DD1123_URL');
+    my $out = _env('DD1123_OUT');
+    my ( $host, $port, $path ) = $url =~ m{^http://([^:/]+):(\d+)(/.*)$};
+    exit 2 if !$host;
+    my $sock = IO::Socket::INET->new( PeerHost => $host, PeerPort => $port, Proto => 'tcp', Timeout => 30 );
+    exit 3 if !$sock;
+    $sock->autoflush(1);
+    print {$sock} "GET $path HTTP/1.1\r\nHost: $host:$port\r\nConnection: close\r\n\r\n";
+    open my $of, '>', $out or exit 4;
+    $of->autoflush(1);
+    my $buf;
+    while (1) {
+        my $n = sysread( $sock, $buf, 4096 );
+        last if !defined $n || $n == 0;
+        print {$of} $buf;
+    }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'fakemaster' ) {
+    my $fm_port = _env('DD1123_PORT') or exit 2;
+    $0 = "d2 web: 127.0.0.1:$fm_port";
+    require IO::Socket::INET;
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => $fm_port, Proto => 'tcp',
+        Listen => 5, ReuseAddr => 0 );
+    exit 3 if !$listener;
+    my $count_file = _env('DD1123_COUNT') or exit 2;
+    $SIG{TERM} = sub {
+        if ( open my $cf, '>>', $count_file ) { print {$cf} "TERM\n"; close $cf; }
+    };
+    if ( open my $rf, '>', _env('DD1123_READY') ) { print {$rf} "ready\n"; close $rf; }
+    while (1) { sleep 5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'sleeper' ) {
+    $0 = _env('DD1123_TITLE') if _env('DD1123_TITLE');
+    my $hold = _env('DD1123_HOLD') || 600;
+    my $end  = time() + $hold;
+    while ( time() < $end ) { select undef, undef, undef, 0.5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'ajaxstaged' ) {
+    # The token-source staging driver: builds the web
+    # app on its fixture home in this process with every
+    # procfs root the token path may consult pointed at
+    # an empty directory, then serves one saved-Ajax
+    # request in-process. The request's worker is
+    # spawned from this process and its spawn record is
+    # written from this process, under the staged root;
+    # the driver then stands until the parent kills it,
+    # leaving the recorded tree standing for the
+    # cash-out half of the cell.
+    my $home  = _env('DD1123_HOME');
+    my $root  = _env('DD1123_PROCFS_ROOT');
+    my $apath = _env('DD1123_AJAX');
+    $ENV{HOME} = $home;
+    if ( my $tz = _env('DD1123_TZ') ) {
+        # The zone-shifted token staging: this process,
+        # and the ps it consults for the token, run under
+        # the shifted zone from before the app is built.
+        $ENV{TZ} = $tz;
+        require POSIX;
+        POSIX::tzset();
+    }
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::ActionRunner;
+    require Developer::Dashboard::ProcessSupervision;
+    $Developer::Dashboard::CollectorRunner::PROCFS_ROOT   = $root;
+    $Developer::Dashboard::RuntimeManager::PROCFS_ROOT     = $root;
+    $Developer::Dashboard::ActionRunner::PROCFS_ROOT       = $root;
+    $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $root;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageStore;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::Web::App;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $config =
+      Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $auth =
+      Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+    eval { $auth->add_user( username => 'ajax-helper', password => 'ajax-helper-password' ) };
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => 'ajax-helper', remote_addr => '127.0.0.1' );
+    my $cookie   = 'dashboard_session=' . $session->{session_id};
+    my $app      = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        sessions => $sessions,
+    );
+    my $r = $app->handle(
+        path        => "/ajax/$apath",
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1', cookie => $cookie },
+    );
+    if ( ref $r eq 'ARRAY' && ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE' ) {
+        $r->[2]{stream}->( sub { } );
+    }
+    my $end = time() + 600;
+    while ( time() < $end ) { select undef, undef, undef, 0.5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
+    # The token-lookup-throw staging driver. A throwing
+    # lookup cannot be staged inside a whole request:
+    # the spawn's open3 peaks at seven free descriptors
+    # and holds two, while the fallback's capture throws
+    # only at three free or fewer, so no single limit
+    # lets the spawn succeed and the lookup fail; and
+    # the temporary-directory route is closed because
+    # the temp-file machinery validates its directory
+    # and falls back to a sound one. The throw is
+    # therefore staged at the seam the finding names -
+    # the record call in the serving process, the
+    # failed-listing cell's in-process precedent - with
+    # the descriptor limit set for the lookup alone,
+    # and a whole request served beside it as the
+    # guard that this driver streams and ends its
+    # worker normally. The driver builds the web app on
+    # its fixture home with the procfs roots pointed at
+    # an empty directory, so the token lookup takes the
+    # ps fallback; serves one saved-Ajax request; then
+    # spawns a standing worker of its own, lowers its
+    # descriptor limit to two above its open count, and
+    # calls the record seam on that worker, recording
+    # whether the call returned or threw.
+    my $home  = _env('DD1123_HOME');
+    my $root  = _env('DD1123_PROCFS_ROOT');
+    my $apath = _env('DD1123_AJAX');
+    my $out   = _env('DD1123_OUT');
+    $ENV{HOME} = $home;
+    require File::Spec;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::ActionRunner;
+    require Developer::Dashboard::ProcessSupervision;
+    $Developer::Dashboard::CollectorRunner::PROCFS_ROOT   = $root;
+    $Developer::Dashboard::RuntimeManager::PROCFS_ROOT     = $root;
+    $Developer::Dashboard::ActionRunner::PROCFS_ROOT       = $root;
+    $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $root;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageStore;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::Web::App;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $config =
+      Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $auth =
+      Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+    eval { $auth->add_user( username => 'ajax-helper', password => 'ajax-helper-password' ) };
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session  = $sessions->create( username => 'ajax-helper', remote_addr => '127.0.0.1' );
+    my $cookie   = 'dashboard_session=' . $session->{session_id};
+    my $app      = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        sessions => $sessions,
+    );
+    my $body = '';
+    my $status = 0;
+    my $error = eval {
+        my $r = $app->handle(
+            path        => "/ajax/$apath",
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1', cookie => $cookie },
+        );
+        $status = ( ref $r eq 'ARRAY' && $r->[0] ) ? $r->[0] : 0;
+        if ( ref $r eq 'ARRAY' && ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE' ) {
+            $r->[2]{stream}->( sub { $body .= $_[0] if defined $_[0]; } );
+        }
+        elsif ( ref $r eq 'ARRAY' && ref $r->[2] eq 'ARRAY' ) {
+            $body .= $_ for grep { defined } @{ $r->[2] };
+        }
+        1;
+    } ? '' : ( $@ || 'unknown error' );
+    chomp $error;
+    my ($worker) = $apath =~ /^(.*)\.pl\z/;
+    my $census = File::Spec->catfile( $home, 'census', "$worker.txt" );
+    my $wpid;
+    if ( open my $cf, '<', $census ) {
+        while ( my $line = <$cf> ) { $wpid = $1 if $line =~ /^[A-Z] (\d+)$/; }
+        close $cf;
+    }
+    my $standing = 0;
+    if ($wpid) {
+        if ( open my $sf, '<', "/proc/$wpid/stat" ) {
+            my $stat = do { local $/; <$sf> };
+            close $sf;
+            if ( defined $stat ) {
+                my $rp = rindex( $stat, ')' );
+                my @f = $rp >= 0 ? split( ' ', substr( $stat, $rp + 2 ) ) : ();
+                $standing = 1 if @f && $f[0] ne 'Z';
+            }
+        }
+    }
+    # The seam staging: a standing worker of this
+    # driver's own, the descriptor limit lowered to two
+    # above the open count so the fallback's capture
+    # throws, and the record call made on the worker.
+    my $record_died  = 'no';
+    my $record_error = '';
+    my $limit_set    = 'no';
+    {
+        require Developer::Dashboard::GoRoutine;
+        my $sw = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'sleep 600;' ], { process_group => 1 } );
+        if ($sw) {
+            Time::HiRes::sleep(0.5);
+            my @fds = glob("/proc/$$/fd/*");
+            my $limit = scalar(@fds) + 2;
+            # setrlimit by number: 160 on x86-64, 164 on
+            # ARM64 - the wrong number selects another call
+            # and the limit silently never lands (CodeRabbit
+            # finding 4909684048). The lowered limit is read
+            # back from /proc/self/limits and reported in
+            # the out file, so the parent judges the staging
+            # itself, not the intention.
+            require Config;
+            my $setrlimit_nr = $Config::Config{archname} =~ /aarch64|arm64/ ? 164 : 160;
+            syscall( $setrlimit_nr, 7, pack( 'Q< Q<', $limit, $limit ) );
+            if ( open my $lf, '<', '/proc/self/limits' ) {
+                while ( my $line = <$lf> ) {
+                    if ( $line =~ /^Max open files\s+(\d+)\s/ ) {
+                        $limit_set = ( $1 == $limit ) ? 'yes' : 'no';
+                    }
+                }
+                close $lf;
+            }
+            require Developer::Dashboard::PageRuntime;
+            my $pr = bless { paths => $paths }, 'Developer::Dashboard::PageRuntime';
+            my $ok = eval {
+                $pr->_record_saved_ajax_spawn(
+                    pid           => $sw,
+                    process_group => $sw,
+                    singleton     => '',
+                );
+                1;
+            };
+            if ( !$ok ) {
+                $record_died  = 'yes';
+                $record_error = $@ || 'unknown error';
+                chomp $record_error;
+            }
+            kill 'KILL', $sw;
+            Developer::Dashboard::GoRoutine::wait_process($sw);
+        }
+    }
+    if ( open my $of, '>', $out ) {
+        print {$of} "status=$status\n";
+        print {$of} "error=" . ( $error =~ /\S/ ? 'yes' : 'no' ) . "\n";
+        print {$of} "error_text=$error\n";
+        print {$of} "worker=" . ( $wpid || 'none' ) . "\n";
+        print {$of} "worker_standing=" . ( $standing ? 'yes' : 'no' ) . "\n";
+        print {$of} "record_died=$record_died\n";
+        print {$of} "limit_set=$limit_set\n";
+        print {$of} "record_error=$record_error\n";
+        print {$of} "body=$body\n";
+        close $of;
+    }
+    my $end = time() + 600;
+    while ( time() < $end ) { select undef, undef, undef, 0.5; }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
+    # The recycled-pid cell's table hand: waits out
+    # its delay, then copies the prepared payload's
+    # per-pid stat files over the staged process-table
+    # root the cash-out is reading, so the table the
+    # later passes read is the recycled world.
+    my $from  = _env('DD1123_SWAP_FROM');
+    my $to    = _env('DD1123_SWAP_TO');
+    my $delay = _env('DD1123_DELAY') || 2;
+    select undef, undef, undef, $delay;
+    if ( opendir my $dh, $from ) {
+        for my $entry ( readdir $dh ) {
+            next if $entry !~ /^\d+\z/;
+            my $sfile = File::Spec->catfile( $from, $entry, 'stat' );
+            my $ddir  = File::Spec->catdir( $to, $entry );
+            make_path($ddir);
+            if ( open my $sf, '<', $sfile ) {
+                my $text = do { local $/; <$sf> };
+                close $sf;
+                if ( open my $df, '>', File::Spec->catfile( $ddir, 'stat' ) ) {
+                    print {$df} $text;
+                    close $df;
+                }
+            }
+        }
+        closedir $dh;
+    }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'watchpair' ) {
+    # The wait-loop admission cell's death clock:
+    # waits for the start file the parent writes at
+    # the cash-out's start, then polls the two given
+    # pids and records the elapsed second at which
+    # each is first seen dead, so the parent can
+    # judge which step of the escalation felled each.
+    require Time::HiRes;
+    my $wpid_c = _env('DD1123_WATCH_C');
+    my $wpid_d = _env('DD1123_WATCH_D');
+    my $wout   = _env('DD1123_WATCH_OUT');
+    my $wstart = _env('DD1123_WATCH_START');
+    my $wguard = time() + 180;
+    while ( !-e $wstart && time() < $wguard ) {
+        select undef, undef, undef, 0.1;
+    }
+    my $t0 = 0;
+    if ( open my $sf, '<', $wstart ) {
+        my $line = <$sf>;
+        close $sf;
+        $t0 = $line + 0 if defined $line;
+    }
+    my %seen;
+    my $walive = sub {
+        my ($pid) = @_;
+        open my $fh, '<', "/proc/$pid/stat" or return 0;
+        my $s = do { local $/; <$fh> };
+        close $fh;
+        return 0 if !defined $s;
+        my $i = rindex( $s, ')' );
+        return 0 if $i < 0;
+        my @f = split ' ', substr( $s, $i + 2 );
+        return $f[0] ne 'Z' ? 1 : 0;
+    };
+    my $wend = Time::HiRes::time() + 60;
+    while ( Time::HiRes::time() < $wend && keys %seen < 2 ) {
+        for my $wpair ( [ C => $wpid_c ], [ D => $wpid_d ] ) {
+            next if $seen{ $wpair->[0] } || !$wpair->[1];
+            if ( !$walive->( $wpair->[1] ) ) {
+                $seen{ $wpair->[0] } = 1;
+                if ( open my $of, '>>', $wout ) {
+                    printf {$of} "%s %.2f\n", $wpair->[0],
+                      Time::HiRes::time() - $t0;
+                    close $of;
+                }
+            }
+        }
+        select undef, undef, undef, 0.1;
+    }
+    exit 0;
+}
+
+use File::Path qw(make_path);
+use File::Spec;
+use FindBin qw($Bin);
+use Test::More;
+use Config ();
+plan skip_all => 'the stop and restart census cells are staged on Linux in this file; the other platforms carry their own cells in their own chains'
+  if $^O ne 'linux';
+plan skip_all => 'this perl is built without interpreter threads'
+  if !$Config::Config{useithreads};
+use Time::HiRes ();
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process terminate_process);
+
+# Issue 343 pins: on every stop and restart form, everything
+# the serve spawned terminates with it, and a restart starts
+# clean. The census behind these pins (102 staged cases,
+# Faye's staging, accepted on the ticket) found the serve's
+# own processes terminating on every form and every spawned
+# set surviving every form: an ordinary Ajax call's tree and
+# a live subscription's producer tree alike stand outside
+# every set the stop path enumerates today.
+#
+# The ruled shape the pins judge, from the ticket: at the web
+# end, the web child's signal handler stops the companion
+# first, so the serve loop unwinds through its teardown over
+# every live producer before the process writes state and
+# exits, on the natural endings as well; a second signal
+# during the teardown takes the immediate exit; the control
+# side waits for the web pid's exit against a ten-second
+# teardown bound before any kill. At the Ajax end, the spawn
+# writes a record (pid, process group, start token) the
+# control process reads; at stop, each recorded pid is
+# start-token-validated before anything is signalled, then
+# TERM to the worker's process group, the interval, the
+# group KILL, and beside it the validated descendants census
+# for the descendants that left the group. The title and
+# marker scans stay as finders for unrecorded workers.
+#
+# Every survival cell is judged by pid and start token, so a
+# recycled pid counts as dead. Every form section stages the
+# full standing set against one real serve, through the real
+# CLI, exactly as the census staged it.
+
+my $REPO = File::Spec->catdir( $Bin, '..' );
+$REPO = File::Spec->rel2abs($REPO);
+my $PERL = $Config::Config{perlpath} || $^X;
+
+sub _write {
+    my ( $path, $content ) = @_;
+    open my $fh, '>', $path or die "cannot write $path: $!";
+    print {$fh} $content;
+    close $fh;
+    return 1;
+}
+
+# The fixture Ajax handlers and websocket skills, written
+# into a fixture home. Each handler records its tree's pids,
+# one line per process, in the home's census directory, in
+# the shapes the census staged.
+my %AJAX_BODY;
+$AJAX_BODY{'tree.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    my $g = fork(); die if !defined $g;',
+    '    if ($g == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/tree.txt" or die $!; print {$fh} "C $$\\n"; close $fh; sleep 600; exit 0; }',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/tree.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/tree.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "tree standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'leaf.pl'} = join( "\n",
+    'open my $fh, \'>>\', "$ENV{HOME}/census/leaf.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "leaf standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'two.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/two.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/two.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "two standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'deep.pl'} = join( "\n",
+    'my $depth = 6;',
+    'for my $i (1 .. $depth) {',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/deep.txt" or die $!; print {$fh} "L$i $$\\n"; close $fh;',
+    '    last if $i == $depth;',
+    '    my $c = fork(); die if !defined $c;',
+    '    if ($c) { sleep 600; exit 0; }',
+    '}',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'wide.pl'} = join( "\n",
+    'for my $i (1 .. 8) {',
+    '    my $c = fork(); die if !defined $c;',
+    '    if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/wide.txt" or die $!; print {$fh} "K$i $$\\n"; close $fh; sleep 600; exit 0; }',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/wide.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "wide standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'stubborn-root.pl'} = join( "\n",
+    '$SIG{TERM} = \'IGNORE\';',
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-root.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-root.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "stubborn root standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'stubborn-child.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { $SIG{TERM} = \'IGNORE\'; open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-child.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-child.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "stubborn child standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'escapee.pl'} = join( "\n",
+    'use POSIX qw(setpgid);',
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgid(0, 0);',
+    '    my $g = fork(); die if !defined $g;',
+    '    if ($g == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/escapee.txt" or die $!; print {$fh} "C $$\\n"; close $fh; sleep 600; exit 0; }',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/escapee.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escapee.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escapee standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'daemon.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    my $g = fork(); die if !defined $g;',
+    '    if ($g) { exit 0; }',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/daemon.txt" or die $!; print {$fh} "C $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/daemon.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "daemon standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'orphan.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    my $g = fork(); die if !defined $g;',
+    '    if ($g == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/orphan.txt" or die $!; print {$fh} "C $$\\n"; close $fh; sleep 600; exit 0; }',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/orphan.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'print "orphan root leaving\\n";',
+    'exit 0;',
+    '' );
+$AJAX_BODY{'detached.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/detached.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'print "detached child left, request done\\n";',
+    'exit 0;',
+    '' );
+$AJAX_BODY{'slowterm.pl'} = join( "\n",
+    '$SIG{TERM} = sub { sleep 3; exit 0 };',
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/slowterm.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/slowterm.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "slowterm standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'escslow.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) { setpgrp(0, 0); $SIG{TERM} = sub { sleep 120; exit 0 }; open my $fh, \'>>\', "$ENV{HOME}/census/escslow.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escslow.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escslow standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'escord.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgrp(0, 0);',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/escord.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    delete $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON};',
+    '    exec { $^X } $^X, \'-e\', \'sleep 600;\' or exit 1;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escord.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escord standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'escnl.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgrp(0, 0);',
+    '    my $nm = "esc\\nnl";',
+    '    require Config; my $prctl_nr = $Config::Config{archname} =~ /aarch64|arm64/ ? 167 : 157;',
+    '    syscall($prctl_nr, 15, $nm);',
+    '    my $back = q{}; if ( open my $cf2, q{<}, q{/proc/self/comm} ) { local $/; $back = <$cf2>; close $cf2; }',
+    '    exit 3 if !defined $back || $back ne "esc\\nnl\\n";',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/escnl.txt" or die $!; print {$fh} "B $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/escnl.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "escnl standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'recyc.pl'} = join( "\n",
+    'my $c = fork(); die if !defined $c;',
+    'if ($c == 0) {',
+    '    setpgrp(0, 0);',
+    '    $SIG{TERM} = q{IGNORE};',
+    '    open my $fh, \'>>\', "$ENV{HOME}/census/recyc.txt" or die $!; print {$fh} "D $$\\n"; close $fh;',
+    '    sleep 600; exit 0;',
+    '}',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/recyc.txt" or die $!; print {$fh} "W $$\\n"; close $fh;',
+    'print "recyc standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'leaflet.pl'} = join( "\n",
+    'open my $fh, \'>>\', "$ENV{HOME}/census/leaflet.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "leaflet streamed\\n";',
+    'sleep 3;',
+    'exit 0;',
+    '' );
+$AJAX_BODY{'spawn-late.pl'} = join( "\n",
+    '$SIG{TERM} = sub { my $c = fork(); if (defined $c && $c == 0) { $SIG{TERM} = \'DEFAULT\'; open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; } };',
+    'open my $fh, \'>>\', "$ENV{HOME}/census/spawn-late.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
+    'print "late root standing\\n";',
+    'sleep 600;',
+    '' );
+$AJAX_BODY{'single.pl'} = $AJAX_BODY{'tree.pl'};
+$AJAX_BODY{'single.pl'} =~ s/census\/tree\.txt/census\/single.txt/g;
+
+my %WSK_BODY;
+my $WSK_TICKS = join( "\n",
+    'my $child = fork();',
+    'die "fork failed" if !defined $child;',
+    'if ($child == 0) { open STDOUT, \'>\', \'/dev/null\' or exit 1; open STDERR, \'>\', \'/dev/null\' or exit 1; while (1) { sleep 1; } exit 0; }',
+    'my $n = 0;',
+    'while (1) { $n++; print "tree tick parent=$$ child=$child n=$n\\n"; select undef, undef, undef, 0.4; }',
+    '' );
+$WSK_BODY{wsstub} = join( "\n",
+    '$SIG{TERM} = \'IGNORE\';',
+    'my $child = fork();',
+    'die "fork failed" if !defined $child;',
+    'if ($child == 0) { open STDOUT, \'>\', \'/dev/null\' or exit 1; open STDERR, \'>\', \'/dev/null\' or exit 1; while (1) { sleep 1; } exit 0; }',
+    'my $n = 0;',
+    'while (1) { $n++; print "tree tick parent=$$ child=$child n=$n\\n"; select undef, undef, undef, 0.4; }',
+    '' );
+$WSK_BODY{wsk1} = $WSK_TICKS;
+$WSK_BODY{wsk2} = $WSK_TICKS;
+$WSK_BODY{wsk3} = $WSK_TICKS;
+$WSK_BODY{wsk4} = $WSK_TICKS;
+$WSK_BODY{wsk5} = join( "\n",
+    'my $child = fork();',
+    'die "fork failed" if !defined $child;',
+    'if ($child == 0) {',
+    '    my $g = fork();',
+    '    if (defined $g && $g == 0) { open STDOUT, \'>\', \'/dev/null\' or exit 1; open STDERR, \'>\', \'/dev/null\' or exit 1; while (1) { sleep 1; } exit 0; }',
+    '    open STDOUT, \'>\', \'/dev/null\' or exit 1; open STDERR, \'>\', \'/dev/null\' or exit 1;',
+    '    while (1) { sleep 1; }',
+    '    exit 0;',
+    '}',
+    'my $n = 0;',
+    'while (1) { $n++; print "tree tick parent=$$ child=$child n=$n\\n"; select undef, undef, undef, 0.4; }',
+    '' );
+
+sub _write_fixtures {
+    my ($home) = @_;
+    my $ajax_dir = File::Spec->catdir( $home, '.developer-dashboard', 'dashboards', 'ajax' );
+    make_path($ajax_dir);
+    make_path( File::Spec->catdir( $home, 'census' ) );
+    make_path( File::Spec->catdir( $home, 'wscratch' ) );
+    for my $file ( sort keys %AJAX_BODY ) {
+        _write( File::Spec->catfile( $ajax_dir, $file ),
+            "use strict;\nuse warnings;\n" . $AJAX_BODY{$file} );
+    }
+    for my $skill ( sort keys %WSK_BODY ) {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', $skill, 'cli' );
+        make_path($dir);
+        _write( File::Spec->catfile( $dir, '..', 'SKILL.md' ), "# $skill\n" );
+        my $cli = File::Spec->catfile( $dir, 'parent' );
+        _write( $cli, "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n" . $WSK_BODY{$skill} );
+        chmod 0755, $cli;
+    }
+    return 1;
+}
+
+
+
+# ----------------------------------------------------------------
+# Parent helpers
+# ----------------------------------------------------------------
+
+my @known_pairs;
+END {
+    for my $p (@known_pairs) {
+        eval { kill 'KILL', $p->[0] } if _alive( $p->[0], $p->[1] );
+    }
+}
+
+# Every process this file spawns or adopts is remembered
+# as a pid and start-token pair at first observation, and
+# the END cleanup signals only identities that still
+# verify: a fixture process that exited and whose pid was
+# recycled is never signalled in its replacement's place.
+sub _note_pid {
+    my ($pid) = @_;
+    return $pid if !$pid;
+    my $token = _start_token($pid);
+    push @known_pairs, [ $pid, $token ] if defined $token;
+    return $pid;
+}
+
+sub _family_program {
+    return <<'EOF';
+use strict;
+use warnings;
+use IO::Socket::INET;
+my ( $port, $wsport, $countbase, $ready ) = @ARGV;
+$0 = 'foreign-family';
+my $s1 = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port, Proto => 'tcp',
+    Listen => 5, ReuseAddr => 0 ) or exit 3;
+my $s2 = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $wsport, Proto => 'tcp',
+    Listen => 5, ReuseAddr => 0 ) or exit 3;
+my $arm = sub {
+    $SIG{TERM} = sub {
+        if ( open my $cf, '>>', "$countbase-$$" ) {
+            print {$cf} "TERM\n";
+            close $cf;
+        }
+    };
+};
+$arm->();
+for ( 1 .. 2 ) {
+    my $kid = fork
+      ();
+    exit 4 if !defined $kid;
+    if ( $kid == 0 ) {
+        $arm->();
+        if ( open my $rf, '>', "$ready.kid-$$" ) {
+            print {$rf} "ready\n";
+            close $rf;
+        }
+        sleep 600;
+        exit 0;
+    }
+}
+if ( open my $rf, '>', $ready ) { print {$rf} "ready\n"; close $rf; }
+sleep 600;
+exit 0;
+EOF
+}
+
+sub _worker_program {
+    return <<'PERLEOF';
+use strict;
+use warnings;
+use POSIX ();
+my ($out) = @ARGV;
+my $kid = fork
+  ();
+exit 4 if !defined $kid;
+if ( $kid == 0 ) {
+    POSIX::setsid();
+    if ( open my $of, '>', $out ) {
+        print {$of} "$$\n";
+        close $of;
+    }
+    sleep 600;
+    exit 0;
+}
+sleep 600;
+exit 0;
+PERLEOF
+}
+
+sub _start_token {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return undef if !$stat;
+    my $rp = rindex( $stat, ')' );
+    return undef if $rp < 0;
+    my @f = split ' ', substr( $stat, $rp + 2 );
+    return $f[19];
+}
+
+sub _alive {
+    my ( $pid, $token ) = @_;
+    return 0 if !$pid;
+    open my $fh, '<', "/proc/$pid/stat" or return 0;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return 0 if !$stat;
+    my $rp = rindex( $stat, ')' );
+    return 0 if $rp < 0;
+    my @f = split ' ', substr( $stat, $rp + 2 );
+    # A zombie is a dead process: it keeps its stat and
+    # its start token until its parent reaps it, and a
+    # serve spawned by this file is this process's own
+    # child, so an exited master would otherwise read as
+    # standing for as long as the file runs.
+    return 0 if $f[0] eq 'Z';
+    return 0 if !defined $f[19];
+    return 1 if !defined $token;
+    return $f[19] eq $token ? 1 : 0;
+}
+
+sub _pair {
+    my ( $pid, $name ) = @_;
+    my $token = _start_token($pid);
+    push @known_pairs, [ $pid, $token ] if defined $token;
+    return [ $pid, $token, $name ];
+}
+
+sub _wait_dead {
+    my ( $pairs, $bound ) = @_;
+    my $deadline = time() + $bound;
+    while ( time() < $deadline ) {
+        my @alive = grep { _alive( $_->[0], $_->[1] ) } @$pairs;
+        return if !@alive;
+        Time::HiRes::sleep(0.25);
+    }
+    return;
+}
+
+sub _judge_dead {
+    my ( $label, $pairs, $bound ) = @_;
+    _wait_dead( $pairs, $bound || 10 );
+    my @alive = grep { _alive( $_->[0], $_->[1] ) } @$pairs;
+    ok( !@alive, $label )
+      or diag( 'still standing: ' . join( ', ', map { $_->[2] . ' (pid ' . $_->[0] . ')' } @alive ) );
+    return !@alive;
+}
+
+sub _judge_alive {
+    my ( $label, $pairs ) = @_;
+    my @gone = grep { !_alive( $_->[0], $_->[1] ) } @$pairs;
+    ok( !@gone, $label )
+      or diag( 'missing: ' . join( ', ', map { $_->[2] . ' (pid ' . $_->[0] . ')' } @gone ) );
+    return !@gone;
+}
+
+sub _perl5lib {
+    my @dirs;
+    for my $d ( File::Spec->catdir( $REPO, 'lib' ),
+        File::Spec->catdir( $REPO, 'blib', 'lib' ),
+        File::Spec->catdir( $REPO, 'blib', 'arch' ),
+        File::Spec->catdir( $REPO, 'local', 'lib', 'perl5' ) )
+    {
+        push @dirs, $d if -d $d;
+    }
+    push @dirs, split( /:/, $ENV{PERL5LIB} || q{} );
+    return join( ':', @dirs );
+}
+
+sub _child_env {
+    my ( $home, %extra ) = @_;
+    return {
+        HOME     => $home,
+        PERL5LIB => _perl5lib(),
+        PATH     => $ENV{PATH} || '/usr/bin:/bin',
+        %extra,
+    };
+}
+
+sub _spawn_cli {
+    my ( $home, $log, @args ) = @_;
+    my $pid = spawn(
+        [ $PERL, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+          '-I' . File::Spec->catdir( $REPO, 'blib', 'lib' ),
+          '-I' . File::Spec->catdir( $REPO, 'blib', 'arch' ),
+          File::Spec->catfile( $REPO, 'bin', 'd2' ), @args ],
+        { env => _child_env($home), stdout => $log, stderr => $log, process_group => 1 }
+    );
+    _note_pid($pid);
+    return $pid;
+}
+
+sub _spawn_self {
+    my ( $home, $log, %mode_env ) = @_;
+    my $pid = spawn(
+        [ $PERL, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+          '-I' . File::Spec->catdir( $REPO, 'blib', 'lib' ),
+          '-I' . File::Spec->catdir( $REPO, 'blib', 'arch' ),
+          File::Spec->rel2abs( File::Spec->catfile( $Bin, '1123-serve-stop-spawned-trees.t' ) ) ],
+        { env => _child_env( $home, %mode_env ), stdout => $log, stderr => $log, process_group => 1 }
+    );
+    _note_pid($pid);
+    return $pid;
+}
+
+sub _await_exit {
+    my ( $pid, $bound ) = @_;
+    my $deadline = time() + $bound;
+    while ( time() < $deadline ) {
+        return 1 if process_exited($pid);
+        Time::HiRes::sleep(0.25);
+    }
+    return process_exited($pid) ? 1 : 0;
+}
+
+sub _run_form {
+    my ( $home, $tag, @args ) = @_;
+    my $log = File::Spec->catfile( $home, 'wscratch', "form-$tag.log" );
+    my $pid = _spawn_cli( $home, $log, @args );
+    my $done = _await_exit( $pid, 180 );
+    my $status;
+    if ($done) {
+        # The exit status is part of the form's evidence: a
+        # CLI form that returns having rejected the request
+        # is not the same event as one that carried it out,
+        # so the status is reaped and returned beside the
+        # completion flag for callers that judge the form.
+        $status = eval { wait_process($pid) };
+    }
+    else {
+        eval { terminate_process( $pid, 'KILL' ) };
+        diag("form @args did not return inside 180 seconds");
+    }
+    return wantarray ? ( $done, $status ) : $done;
+}
+
+sub _http_status {
+    my ($port) = @_;
+    require IO::Socket::INET;
+    require IO::Select;
+    my $sock = IO::Socket::INET->new(
+        PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 3 );
+    return 0 if !$sock;
+    $sock->autoflush(1);
+    print {$sock} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
+    # The socket timeout covers the connect only, so the
+    # status line is read under its own deadline: a peer
+    # that accepts and stays silent must not block the
+    # readiness polls past the bound their callers set.
+    my $sel      = IO::Select->new($sock);
+    my $deadline = time() + 3;
+    my $line     = q{};
+    while ( $line !~ /\n/ ) {
+        my $remain = $deadline - time();
+        last if $remain <= 0;
+        last if !$sel->can_read($remain);
+        my $buf;
+        my $n = sysread( $sock, $buf, 1024 );
+        last if !defined $n || $n == 0;
+        $line .= $buf;
+    }
+    close $sock;
+    return $line =~ /200/ ? 1 : 0;
+}
+
+sub _await_http {
+    my ( $port, $bound ) = @_;
+    my $deadline = time() + $bound;
+    while ( time() < $deadline ) {
+        return 1 if _http_status($port);
+        Time::HiRes::sleep(0.5);
+    }
+    return 0;
+}
+
+sub _masters {
+    my %found;
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        open my $fh, '<', "$dir/cmdline" or next;
+        my $cmd = <$fh>;
+        close $fh;
+        next if !$cmd;
+        $cmd =~ s/\0/ /g;
+        if ( $cmd =~ /^starman master/ ) {
+            my ($pid) = $dir =~ m{/(\d+)$};
+            $found{$pid} = 1;
+        }
+    }
+    return \%found;
+}
+
+sub _children_of {
+    my ($ppid) = @_;
+    my @kids;
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        push @kids, $1 if $f[1] == $ppid && $dir =~ m{/(\d+)$};
+    }
+    return @kids;
+}
+
+# The pids holding a listening socket on a port, read from
+# /proc: the table gives the socket inodes of every listener,
+# and the descriptor scan gives their owners. This is the
+# listener identity the issue 384 pins judge by - a serve's
+# staging is only its own when these pids are its own.
+sub _listener_pids {
+    my ($port) = @_;
+    my %inode;
+    for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
+        open my $fh, '<', $table or next;
+        while ( my $line = <$fh> ) {
+            my @f = split ' ', $line;
+            next if @f < 10 || $f[3] ne '0A';
+            my ($p) = $f[1] =~ /:([0-9A-Fa-f]+)$/;
+            next if !defined $p || hex($p) != $port;
+            $inode{ $f[9] } = 1 if defined $f[9];
+        }
+        close $fh;
+    }
+    return () if !%inode;
+    my %pids;
+    for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
+        my $target = readlink $fd;
+        next if !defined $target;
+        next if $target !~ /\Asocket:\[(\d+)\]\z/;
+        my $ino = $1;
+        next if !$inode{$ino};
+        next if $fd !~ m{/proc/(\d+)/fd/};
+        $pids{$1} = 1;
+    }
+    # Returned as an array variable, never a bare sort: a sort
+    # in scalar context is undef, and the boolean call sites
+    # would read every holder list as empty.
+    my @out = sort { $a <=> $b } keys %pids;
+    return @out;
+}
+
+# Ends whatever this run's earlier sections left holding the
+# two serve ports, so an issue 384 cell's own stop is the only
+# stop under judgement in it. A staging step, not a judgement:
+# in the fixed world nothing stands and it does nothing.
+# Waits out a port's TIME_WAIT entries on the kernel table.
+# A bind with ReuseAddr 0 fails for the whole TIME_WAIT with
+# no listener standing (issue 251, on Owen's controlled
+# experiment), so a premise that takes a bind on a port this
+# file reuses across sections first waits until the table
+# holds no TIME_WAIT for the port: the premise then measures
+# a genuinely free port, not the kernel's timer.
+sub _await_port_timewait_clear {
+    my ( $port, $bound ) = @_;
+    my $deadline = time() + ( $bound || 90 );
+    while (1) {
+        my $waiting = 0;
+        for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
+            open my $fh, '<', $table or next;
+            while ( my $line = <$fh> ) {
+                my @f = split ' ', $line;
+                next if @f < 4 || $f[3] ne '06';
+                my ($p) = $f[1] =~ /:([0-9A-Fa-f]+)$/;
+                next if !defined $p || hex($p) != $port;
+                $waiting = 1;
+                last;
+            }
+            close $fh;
+            last if $waiting;
+        }
+        return 1 if !$waiting;
+        return 0 if time() >= $deadline;
+        Time::HiRes::sleep(0.5);
+    }
+}
+
+sub _fixture_owned {
+    my ($pid) = @_;
+    my %known = map { ( $_->[0] => 1 ) } @known_pairs;
+    my $cur = $pid;
+    for ( 1 .. 8 ) {
+        return 1 if $known{$cur};
+        my $parent = _ppid_of($cur);
+        return 0 if !$parent || $parent == $cur;
+        $cur = $parent;
+    }
+    return 0;
+}
+
+sub _clear_port_holders {
+    my ( $p1, $p2 ) = @_;
+    my @pids = ( _listener_pids($p1), _listener_pids($p2) );
+    return 1 if !@pids;
+    # Only fixture-owned holders are signalled - a pid
+    # this run noted, or a descendant of one (CodeRabbit
+    # finding 4910254195). An unrecognized holder is left
+    # standing and named; the calling cell's premises
+    # then fail on the held port, which is the honest
+    # outcome, rather than a foreign process being killed
+    # by a test's housekeeping.
+    my @own     = grep { _fixture_owned($_) } @pids;
+    my @foreign = grep { !_fixture_owned($_) } @pids;
+    diag("clearing leftover port holders before the port cell: @own") if @own;
+    diag("leaving unrecognized port holders standing: @foreign") if @foreign;
+    return 0 if @foreign;
+    kill 'KILL', @own;
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        return 1 if !_listener_pids($p1) && !_listener_pids($p2);
+        Time::HiRes::sleep(0.25);
+    }
+    return !_listener_pids($p1) && !_listener_pids($p2);
+}
+
+sub _ppid_of {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return undef if !$stat;
+    my $rp = rindex( $stat, ')' );
+    return undef if $rp < 0;
+    my @f = split ' ', substr( $stat, $rp + 2 );
+    return $f[1];
+}
+
+sub _cmdline_of {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/cmdline" or return q{};
+    my $cmd = <$fh>;
+    close $fh;
+    return q{} if !$cmd;
+    $cmd =~ s/\0/ /g;
+    return $cmd;
+}
+
+sub _collectors {
+    my ($home) = @_;
+    my @found;
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        open my $fh, '<', "$dir/cmdline" or next;
+        my $cmd = <$fh>;
+        close $fh;
+        next if !$cmd;
+        $cmd =~ s/\0/ /g;
+        next if $cmd !~ /^d2 collector/;
+        if ($home) {
+            open my $ef, '<', "$dir/environ" or next;
+            my $env = do { local $/; <$ef> };
+            close $ef;
+            next if !$env;
+            $env =~ s/\0/\n/g;
+            next if $env !~ /^HOME=\Q$home\E$/m;
+        }
+        my ($pid) = $dir =~ m{/(\d+)$};
+        push @found, $pid;
+    }
+    return @found;
+}
+
+sub _start_serve {
+    my ( $home, $port, $workers, $tag, %opts ) = @_;
+    my $before = _masters();
+    my $log = File::Spec->catfile( $home, 'wscratch', "serve-$tag.log" );
+    my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
+    push @args, '--foreground' if $opts{foreground};
+    my $cli = _spawn_cli( $home, $log, @args );
+    my $ready = _await_http( $port, 120 );
+    my $master;
+    if ($ready) {
+        # Identification polls briefly: the process-table
+        # scan and the serve's own state record settle at
+        # different moments, and either can lag the HTTP
+        # readiness by seconds under load. Another master
+        # starting anywhere on the box inside the window
+        # must not be adopted as this serve's, and descent
+        # from the CLI process cannot settle it - a
+        # detached serve is reparented away from its CLI
+        # before identification runs.
+        my $deadline = time() + 30;
+        while ( !defined $master && time() < $deadline ) {
+            my $after = _masters();
+            my @new = grep { !$before->{$_} } keys %$after;
+            my %held = map { ( $_ => 1 ) } _listener_pids($port);
+            my @own = grep { $held{$_} } @new;
+            # The candidate must also be tied to this
+            # launch (CodeRabbit finding 4909684058's
+            # round, 4910254163): the CLI process itself
+            # (the foreground form), its child while it
+            # stands, or the master this home's own state
+            # record corroborates - the record is written
+            # by the serve this CLI launched, into the
+            # home only that serve uses, and survives the
+            # detached serve's reparenting. A foreign
+            # master that binds the port inside the window
+            # meets none of the three.
+            my $state0 = _web_state($home);
+            my @tied = grep {
+                my $cand = $_;
+                $cand == $cli
+                  || ( _ppid_of($cand) || 0 ) == $cli
+                  || ( $state0 && $state0->{pid} && $state0->{port}
+                    && $state0->{port} == $port
+                    && $state0->{pid} == $cand )
+            } @own;
+            if ( @tied == 1 ) { $master = $tied[0]; last; }
+            # The serve's own record: the pid the fixture
+            # home's web state names IS the serve's master
+            # - the state writer records the master pid
+            # itself - and the state is this home's, keyed
+            # to its own runtime, with its port the port
+            # this serve was started on. Accept the
+            # recorded pid itself when it stands among the
+            # new masters or holds this port; its parent is
+            # not the master, and after the CLI exits that
+            # parent can be the init process (CodeRabbit
+            # finding 4911214255).
+            my $state = _web_state($home);
+            if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
+                my $spid = $state->{pid};
+                if ( grep { $_ == $spid } @new ) { $master = $spid; last; }
+                if ( $held{$spid} && _alive( $spid, _start_token($spid) ) ) {
+                    $master = $spid;
+                    last;
+                }
+            }
+            Time::HiRes::sleep(0.5);
+        }
+        if ( defined $master ) {
+            _note_pid($master);
+        }
+        else {
+            # Identification failed: the serve is stopped
+            # again through its own CLI form rather than
+            # left standing to answer the next section's
+            # readiness on the shared port, and the staging
+            # is reported not ready.
+            diag("serve $tag: master identification unverifiable inside 30 seconds");
+            _run_form( $home, "$tag-ident-stop", 'stop' );
+            $ready = 0;
+        }
+    }
+    return ( $ready, $master, $cli );
+}
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return q{};
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return $text || q{};
+}
+
+sub _web_state {
+    my ($home) = @_;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::JSON;
+    my $paths = eval { Developer::Dashboard::PathRegistry->new( home => $home ) };
+    return undef if !$paths;
+    my $file = File::Spec->catfile( $paths->state_root, 'web.json' );
+    open my $fh, '<', $file or return undef;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my $state = eval { Developer::Dashboard::JSON::json_decode( $text || q{} ) };
+    return ( $state && ref $state eq 'HASH' ) ? $state : undef;
+}
+
+sub _descendants_of {
+    my ($root) = @_;
+    my %seen;
+    my @queue = ($root);
+    while (@queue) {
+        my $p = shift @queue;
+        for my $kid ( _children_of($p) ) {
+            next if $seen{$kid}++;
+            push @queue, $kid;
+        }
+    }
+    return \%seen;
+}
+
+sub _census_pairs {
+    my ( $home, $case ) = @_;
+    my $file = File::Spec->catfile( $home, 'census', "$case.txt" );
+    my @pairs;
+    if ( open my $fh, '<', $file ) {
+        while ( my $line = <$fh> ) {
+            if ( $line =~ /^(\S+) (\d+)\s*$/ ) {
+                push @pairs, _pair( $2, "$case:$1" );
+            }
+        }
+        close $fh;
+    }
+    return \@pairs;
+}
+
+sub _await_census {
+    my ( $home, $case, $want, $bound ) = @_;
+    my $deadline = time() + ( $bound || 30 );
+    while ( time() < $deadline ) {
+        my $pairs = _census_pairs( $home, $case );
+        return $pairs if @$pairs >= $want;
+        Time::HiRes::sleep(0.25);
+    }
+    return _census_pairs( $home, $case );
+}
+
+sub _drive_ajax {
+    my ( $home, $port, $file, $query, $case, $want ) = @_;
+    # The handlers write to one census file per case for
+    # the whole run, so a drive reads only the pids that
+    # are new since its own snapshot: pairs from an earlier
+    # section are dead or another section's, and judging
+    # them would judge the wrong set.
+    my $prior = _census_pairs( $home, $case );
+    my %seen = map { $_->[0] => 1 } @$prior;
+    my $out = File::Spec->catfile( $home, 'wscratch', "ajax-$case.out" );
+    my $log = File::Spec->catfile( $home, 'wscratch', "ajax-$case.log" );
+    my $url = "http://127.0.0.1:$port/ajax/$file" . ( $query ? "?$query" : q{} );
+    my $pid = _spawn_self( $home, $log,
+        DD1123_CHILD => 'httpdrive', DD1123_URL => $url, DD1123_OUT => $out );
+    my $pairs    = [];
+    my $deadline = time() + 60;
+    while ( time() < $deadline ) {
+        my $all = _census_pairs( $home, $case );
+        $pairs = [ grep { !$seen{ $_->[0] } } @$all ];
+        last if @$pairs >= $want;
+        Time::HiRes::sleep(0.25);
+    }
+    return ( $pid, $pairs );
+}
+
+sub _ws_pairs {
+    my ( $file, $case ) = @_;
+    my @pairs;
+    if ( open my $fh, '<', $file ) {
+        while ( my $line = <$fh> ) {
+            if ( $line =~ /^family (\d+) (\d+)/ ) {
+                push @pairs, _pair( $1, "$case:P" ), _pair( $2, "$case:C" );
+            }
+        }
+        close $fh;
+    }
+    return \@pairs;
+}
+
+sub _drive_ws {
+    my ( $home, $wsport, $identity, $case, $user, $tag ) = @_;
+    # The driver's census file is named for the section as
+    # well as the case, so one section's family lines can
+    # never satisfy another section's staging.
+    my $name   = $tag ? "$tag-$case" : $case;
+    my $census = File::Spec->catfile( $home, 'wscratch', "ws-$name.txt" );
+    my $log    = File::Spec->catfile( $home, 'wscratch', "ws-$name.log" );
+    my $pid    = _spawn_self(
+        $home, $log,
+        DD1123_CHILD    => 'wsdrive',
+        DD1123_HOME     => $home,
+        DD1123_PORT     => $wsport,
+        DD1123_IDENTITY => $identity,
+        DD1123_CENSUS   => $census,
+        DD1123_USER     => $user || 'ws-helper',
+        DD1123_HOLD     => 900,
+    );
+    my $deadline = time() + 150;
+    my $pairs    = [];
+    while ( time() < $deadline ) {
+        $pairs = _ws_pairs( $census, $case );
+        last if @$pairs >= 2;
+        Time::HiRes::sleep(0.25);
+    }
+    return ( $pid, $pairs, $census );
+}
+
+sub _stop_quietly {
+    my ($home) = @_;
+    _run_form( $home, 'cleanup', 'stop' );
+    return 1;
+}
+
+# The companion warm-up: a throwaway status subscription
+# driven until its first frame lands, so every section
+# stages against a companion that is already streaming -
+# the condition the census staged under. The serve's own
+# readiness is its web port; the companion binds its port
+# after that, and under load the gap runs to minutes, so
+# the driver retries its handshake from inside and the
+# warm-up waits for the one driver's first frame.
+my $warmup_seq = 0;
+
+sub _await_companion {
+    my ( $home, $wsport ) = @_;
+    # Every warm-up invocation gets its own census path:
+    # a shared one lets a later warm-up read the previous
+    # driver's first-frame line as its own readiness and
+    # kill the new driver before it has even connected.
+    $warmup_seq++;
+    my $census = File::Spec->catfile( $home, 'wscratch', "ws-warmup-$warmup_seq.txt" );
+    my $log    = File::Spec->catfile( $home, 'wscratch', "ws-warmup-$warmup_seq.log" );
+    my $pid    = _spawn_self(
+        $home, $log,
+        DD1123_CHILD    => 'wsdrive',
+        DD1123_HOME     => $home,
+        DD1123_PORT     => $wsport,
+        DD1123_IDENTITY => 'ws:cmd@d2.ws.status',
+        DD1123_CENSUS   => $census,
+        DD1123_USER     => 'warmup',
+        DD1123_HOLD     => 900,
+    );
+    # The wait is bounded and it speaks while it waits.
+    # The proof harness kills a file after 180 seconds
+    # without output, and the companion's start can lag
+    # minutes behind the serve's staging (the driver's own
+    # handshake retry runs to 280 seconds for exactly that
+    # reason), so a silent wait of any length near the lag
+    # either trips the harness on a healthy run or fails
+    # the premise on a slow one - proof 664 hung the first
+    # way, and this file's first cured run failed the
+    # second way at a flat 120 seconds. The shape that
+    # holds both: the poll runs in slices under a 240
+    # second bound (inside the driver's retry horizon, so
+    # the driver is still trying when the wait gives up),
+    # and each slice prints a heartbeat, so the harness
+    # sees a live file making a live wait, never silence.
+    my $frame;
+    my $waited = 0;
+    while ( $waited < 240 ) {
+        $frame = _await_frame1( $census, 20 );
+        last if defined $frame;
+        $waited += 20;
+        diag("warm-up: the status frame has not arrived after $waited seconds; the driver is still retrying")
+          if $waited < 240;
+    }
+    eval { kill 'KILL', $pid };
+    if ( !defined $frame ) {
+        # The driver's log is the evidence for why no
+        # frame arrived: it is named and carried into the
+        # failure output, so the stall reports itself
+        # instead of repeating as a hang.
+        diag("the warm-up driver produced no frame within the bound; its log stands at $log");
+        if ( open my $lfh, '<', $log ) {
+            my @lines = <$lfh>;
+            close $lfh;
+            diag("warm-up driver log line: $_") for @lines;
+        }
+        else {
+            diag("the warm-up driver log could not be read: $!");
+        }
+    }
+    return defined $frame ? 1 : 0;
+}
+
+sub _kill_pairs {
+    my ($pairs) = @_;
+    for my $p (@$pairs) {
+        kill 'KILL', $p->[0] if _alive( $p->[0], $p->[1] );
+    }
+    return 1;
+}
+
+# ----------------------------------------------------------------
+# The form sections: the full standing set against one serve,
+# judged after one form, exactly as the census staged it.
+# ----------------------------------------------------------------
+
+my @AJAX_SET = (
+    [ 'tree.pl',          q{}, 'tree',          3 ],
+    [ 'leaf.pl',          q{}, 'leaf',          1 ],
+    [ 'two.pl',           q{}, 'two',           2 ],
+    [ 'deep.pl',          q{}, 'deep',          6 ],
+    [ 'wide.pl',          q{}, 'wide',          9 ],
+    [ 'stubborn-root.pl', q{}, 'stubborn-root', 2 ],
+    [ 'stubborn-child.pl', q{}, 'stubborn-child', 2 ],
+    [ 'escapee.pl',       q{}, 'escapee',       3 ],
+    [ 'daemon.pl',        q{}, 'daemon',        2 ],
+    [ 'orphan.pl',        q{}, 'orphan',        2 ],
+    [ 'detached.pl',      q{}, 'detached',      1 ],
+    [ 'slowterm.pl',      q{}, 'slowterm',      2 ],
+);
+
+sub _form_section {
+    my (%a) = @_;
+    my ( $home, $port, $wsport ) = @a{ 'home', 'port', 'wsport' };
+    my $tag = $a{tag};
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 14, $tag );
+    ok( $ready, "$tag: the serve starts" );
+    return if !$ready;
+    ok( _await_companion( $home, $wsport ),
+        "$tag: the companion answered the warm-up subscription" );
+    my @workers = $master ? _children_of($master) : ();
+    my $serve_pairs = [
+        ( $master ? _pair( $master, "$tag:master" ) : () ),
+        map { _pair( $_, "$tag:worker" ) } @workers
+    ];
+    my $collector_pairs = [ map { _pair( $_, "$tag:collector" ) } _collectors($home) ];
+
+    if ( $a{pre} ) { $a{pre}->( $home, $port, $wsport, $master ); }
+
+    my %case_pairs;
+    my @drivers;
+    for my $row (@AJAX_SET) {
+        my ( $file, $query, $case, $want ) = @$row;
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, $file, $query, $case, $want );
+        push @drivers, $dpid;
+        $case_pairs{$case} = $pairs;
+        ok( @$pairs >= $want, "$tag: the $case Ajax set is staged" )
+          or diag( "staged " . scalar(@$pairs) . " of $want pids for $case" );
+    }
+    {
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'single.pl',
+            "singleton=cs-$tag", 'single', 3 );
+        push @drivers, $dpid;
+        $case_pairs{single} = $pairs;
+        ok( @$pairs >= 3, "$tag: the singleton Ajax set is staged" );
+    }
+    my %ws_case;
+    for my $spec ( [ 'wsk1', 'fam1', 'u1' ], [ 'wsk3', 'prod3', 'u3' ], [ 'wsk4', 'prod4', 'u4' ] ) {
+        my ( $skill, $case, $user ) = @$spec;
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, "ws:cmd\@$skill.parent", $case, $user, $tag );
+        push @drivers, $dpid;
+        $ws_case{$case} = $pairs;
+        ok( @$pairs >= 2, "$tag: the $case producer family is staged" );
+    }
+    {
+        my ( $d1, $pairs, $census ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk2.parent', 'shared', 'u2a', $tag );
+        my ( $d2, $pairs2 ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk2.parent', 'shared2', 'u2b', $tag );
+        push @drivers, $d1, $d2;
+        $ws_case{shared} = $pairs;
+        ok( @$pairs >= 2, "$tag: the shared producer family is staged" );
+        # The second subscription is the cell's premise,
+        # not a bystander: both drivers must report the
+        # SAME producer family before the form judges it,
+        # or a refused or separately-spawned second
+        # subscription would pass unseen.
+        my ($root1) = map { $_->[0] } grep { $_->[2] =~ /:P$/ } @$pairs;
+        my ($root2) = map { $_->[0] } grep { $_->[2] =~ /:P$/ } @$pairs2;
+        ok( defined $root1 && defined $root2 && $root1 == $root2,
+            "$tag: both subscriptions report the same producer family" );
+    }
+    {
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk5.parent', 'gen5', 'u5', $tag );
+        push @drivers, $dpid;
+        my @all = @$pairs;
+        if ( @$pairs >= 2 ) {
+            my @gc;
+            my $dl = time() + 15;
+            while ( time() < $dl ) {
+                @gc = _children_of( $pairs->[1][0] );
+                last if @gc;
+                Time::HiRes::sleep(0.25);
+            }
+            push @all, map { _pair( $_, 'gen5:G' ) } @gc;
+        }
+        $ws_case{gen5} = \@all;
+        ok( @all >= 3, "$tag: the three-generation producer family is staged" );
+    }
+
+    my $fresh_pairs;
+    if ( $a{fresh} ) {
+        my $before = _census_pairs( $home, 'leaf' );
+        my %seen = map { $_->[0] => 1 } @$before;
+        _drive_ajax( $home, $port, 'leaf.pl', q{}, 'leaf', 1 );
+        Time::HiRes::sleep(1);
+        my $after = _census_pairs( $home, 'leaf' );
+        $fresh_pairs = [ grep { !$seen{ $_->[0] } } @$after ];
+        ok( @$fresh_pairs >= 1, "$tag: a fresh leaf is staged by the drive" );
+    }
+
+    my $extra = $a{extra} ? $a{extra}->( $home, $port, $wsport ) : undef;
+
+    _judge_alive( "$tag: the collector loops stand before $a{label}", $collector_pairs );
+    _run_form( $home, $tag, @{ $a{args} } );
+    if ( $a{restart} ) {
+        my $back = _await_http( $port, 60 );
+        ok( $back, "$tag: the restarted serve answers" );
+    }
+
+    my @all_dead = (
+        ( map { @{ $case_pairs{$_} } } keys %case_pairs ),
+        ( map { @{ $ws_case{$_} } } keys %ws_case ),
+        @{ $fresh_pairs || [] },
+    );
+    _wait_dead( \@all_dead, 10 );
+    for my $case ( sort keys %case_pairs ) {
+        _judge_dead( "$tag: the $case Ajax set is terminated by $a{label}",
+            $case_pairs{$case}, 0 );
+    }
+    for my $case ( sort keys %ws_case ) {
+        _judge_dead( "$tag: the $case producer family is terminated by $a{label}",
+            $ws_case{$case}, 0 );
+    }
+    if ($fresh_pairs) {
+        _judge_dead( "$tag: a one-second-old Ajax process is terminated by $a{label}",
+            $fresh_pairs, 0 );
+    }
+    _judge_dead( "$tag: the serve's own processes are terminated by $a{label}",
+        $serve_pairs, 10 );
+    if ( $a{web} ) {
+        _judge_alive( "$tag: the collectors stand untouched by $a{label}", $collector_pairs );
+    }
+    else {
+        _judge_dead( "$tag: the collector loops are terminated by $a{label}",
+            $collector_pairs, 10 );
+    }
+    if ($extra) { $extra->(); }
+    if ( $a{post} ) { $a{post}->( $home, $port, $wsport ); }
+
+    for my $dpid (@drivers) { eval { kill 'KILL', $dpid }; }
+    _kill_pairs( \@all_dead );
+    _kill_pairs($serve_pairs) if !$a{restart};
+    _stop_quietly($home) if _http_status($port);
+    return 1;
+}
+
+# ----------------------------------------------------------------
+# Main body
+# ----------------------------------------------------------------
+
+$WSK_BODY{wsk6} = $WSK_TICKS;
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+_write_fixtures($home);
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $port   = Local::WebSocketProbe::free_port();
+my $wsport = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $wsport } );
+
+sub _descendants {
+    my ($root) = @_;
+    my %seen;
+    my @queue = ($root);
+    while (@queue) {
+        my $p = shift @queue;
+        next if $seen{$p}++;
+        push @queue, _children_of($p);
+    }
+    delete $seen{$root};
+    return \%seen;
+}
+
+my $raw_seq = 0;
+
+sub _spawn_ws_raw {
+    my ( $h, $wp, $identity, $case, $user ) = @_;
+    # Per-invocation census paths, as in _await_companion:
+    # a case name repeats across sections, and a later
+    # driver must never be judged on an earlier one's
+    # lines.
+    $raw_seq++;
+    my $census = File::Spec->catfile( $h, 'wscratch', "ws-$case-$raw_seq.txt" );
+    my $log    = File::Spec->catfile( $h, 'wscratch', "ws-$case-$raw_seq.log" );
+    my $pid    = _spawn_self(
+        $h, $log,
+        DD1123_CHILD    => 'wsdrive',
+        DD1123_HOME     => $h,
+        DD1123_PORT     => $wp,
+        DD1123_IDENTITY => $identity,
+        DD1123_CENSUS   => $census,
+        DD1123_USER     => $user,
+        DD1123_HOLD     => 900,
+    );
+    return ( $pid, $census );
+}
+
+sub _await_frame1 {
+    my ( $census, $bound ) = @_;
+    my $deadline = time() + ( $bound || 40 );
+    while ( time() < $deadline ) {
+        if ( open my $fh, '<', $census ) {
+            while ( my $line = <$fh> ) {
+                if ( $line =~ /^frame1: (.*)$/ ) { close $fh; return $1; }
+            }
+            close $fh;
+        }
+        Time::HiRes::sleep(0.25);
+    }
+    return undef;
+}
+
+# The bystander runtime: a second home with its own serve,
+# standing across the first form section. It is created in
+# this process, not in a child: a fixture home is registered
+# with the harness steward against its creator's life, so a
+# home made by a short-lived child would be released when
+# that child exits, before the parent ever serves from it.
+my $by_port = Local::WebSocketProbe::free_port();
+my $by_home = Local::WebSocketProbe::make_home();
+_write_fixtures($by_home);
+# The bystander home is deliberately NOT configured in
+# this process: the paths registry is a per-process
+# singleton bound to the first home it reads, so a second
+# paths_and_config here would return the first home's
+# paths and a config write meant for the bystander would
+# land in the first home's file - including its websocket
+# port, which the first home's serve and drivers would
+# then disagree on. The bystander needs no websocket
+# staging, so its companion keeps the port its own init
+# gave it.
+my $by_pairs;
+if ($by_home) {
+    my ( $ready, $bymaster, $bycli ) = _start_serve( $by_home, $by_port, 2, 'bystander' );
+    # The bystander serve is left to settle before the
+    # first form section starts its own serve: two serves
+    # booting their workers at the same moment starve each
+    # other on a small box, and the companion of a starved
+    # serve answers its first handshake minutes late, which
+    # is a staging artefact, not the behaviour under pin.
+    Time::HiRes::sleep(20) if $ready;
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $by_home, $by_port, 'tree.pl', q{}, 'tree', 3 );
+        $by_pairs = $pairs;
+        _judge_alive( 'bystander: the other runtime\'s Ajax tree stands before this home\'s forms',
+            $by_pairs );
+    }
+}
+
+my $premise = sub {
+    my ( $h, $p, $wp, $master ) = @_;
+    my $before = _descendants($master);
+    my ( $d1, $c1 ) = _spawn_ws_raw( $h, $wp, 'ws:cmd@d2.ws.status', 'prem-status', 'pu1' );
+    my ( $d2, $c2 ) = _spawn_ws_raw( $h, $wp, 'ws:collectors', 'prem-collectors', 'pu2' );
+    my $frame1 = _await_frame1($c1);
+    my $frame2 = _await_frame1($c2);
+    ok( defined $frame1 && defined $frame2,
+        'premise: both internal subscriptions are answered' );
+    Time::HiRes::sleep(2);
+    my $after = _descendants($master);
+    my @new = grep { !$before->{$_} } keys %$after;
+    ok( !@new, 'premise: the internal status and collectors producers spawn no process' )
+      or diag( 'new descendants: ' . join( ', ', @new ) );
+    my $refused;
+    for my $attempt ( 1, 2 ) {
+        my ( $d3, $c3 ) = _spawn_ws_raw( $h, $wp, 'ws:cmd@nosuch.parent',
+            "prem-nosuch$attempt", "pu3$attempt" );
+        my $deadline = time() + 20;
+        while ( time() < $deadline && !$refused ) {
+            if ( open my $fh, '<', $c3 ) {
+                while ( my $line = <$fh> ) { $refused = $1 if $line =~ /^refused: (.*)$/; }
+                close $fh;
+            }
+            Time::HiRes::sleep(0.25) if !$refused;
+        }
+        eval { kill 'KILL', $d3 };
+        last if $refused;
+    }
+    ok( defined $refused,
+        'premise: an unknown command subscription is refused and spawns nothing' );
+    eval { kill 'KILL', $d1, $d2 };
+    return 1;
+};
+
+my $bystander_post = sub {
+    _judge_alive( 'bystander: the other runtime\'s Ajax tree stands untouched through this home\'s stop',
+        $by_pairs ) if $by_pairs;
+    ok( _http_status($by_port), 'bystander: the other runtime\'s serve still answers' );
+    return 1;
+};
+
+_form_section(
+    home => $home, port => $port, wsport => $wsport,
+    tag => 'stop', label => 'd2 stop', args => ['stop'],
+    restart => 0, web => 0, fresh => 1, pre => $premise, post => $bystander_post,
+);
+if ($by_home) {
+    _stop_quietly($by_home);
+    _kill_pairs($by_pairs) if $by_pairs;
+}
+
+# After the stop: a restart with nothing running starts
+# clean, and that serve carries the grace and stale-record
+# cells.
+{
+    my $done = _run_form( $home, 'a2-restart', 'restart',
+        '--host', '127.0.0.1', '--port', $port, '--workers', 14 );
+    ok( $done && _await_http( $port, 60 ),
+        'a restart with nothing running starts a clean serve' );
+    ok( _await_companion( $home, $wsport ),
+        'grace: the companion answered the warm-up subscription' );
+    my ( $dpid, $pairs ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent', 'grace', 'gu1', 'grace' );
+    ok( @$pairs >= 2, 'grace: the producer family is staged' );
+    my $grace_t0 = time();
+    eval { kill 'KILL', $dpid };
+    Time::HiRes::sleep(5);
+    # The cell's claim is that the STOP, not the grace,
+    # terminates the family, so the family is re-asserted
+    # alive immediately before the form and the whole
+    # judgement is bounded inside the thirty-second
+    # no-listener grace: a stop that returns after the
+    # grace has expired proves nothing, and the cell says
+    # so instead of passing on the idle cleanup's work.
+    _judge_alive( 'grace: the producer family still stands immediately before the stop', $pairs );
+    _run_form( $home, 'a2-stop', 'stop' );
+    ok( time() - $grace_t0 < 30,
+        'grace: the stop completed inside the no-listener grace window' );
+    my $grace_left = 30 - ( time() - $grace_t0 );
+    _judge_dead( 'a producer inside its no-listener grace is terminated by d2 stop, not left to the grace',
+        $pairs, $grace_left > 1 ? $grace_left : 1 );
+}
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'stale' );
+    ok( $ready, 'stale record: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        _kill_pairs($pairs);
+        Time::HiRes::sleep(1);
+        my $decoy_log = File::Spec->catfile( $home, 'wscratch', 'decoy.log' );
+        my $decoy = _spawn_self( $home, $decoy_log,
+            DD1123_CHILD => 'sleeper', DD1123_HOLD => 300, DD1123_TITLE => 'd2 ajax: decoy' );
+        my $decoy_pair = _pair( $decoy, 'stale:decoy' );
+        _run_form( $home, 'stale-stop', 'stop' );
+        _judge_alive( 'a standing decoy is not signalled by a stop acting on a stale spawn record',
+            [$decoy_pair] );
+        eval { kill 'KILL', $decoy };
+    }
+}
+
+my $orphan_pairs;
+my $restart_extra = sub {
+    my ( $h, $p, $wp ) = @_;
+    my ( $dpid, $pairs ) = _drive_ws( $h, $wp, 'ws:cmd@wsk6.parent', 'orphanfam', 'ou1', 'restartx' );
+    $orphan_pairs = $pairs;
+    return sub {
+        _judge_dead( 'restart: the subscription family is terminated by the restart itself, never orphaned to the new serve',
+            $orphan_pairs, 0 );
+    };
+};
+my $restart_post = sub {
+    my ( $h, $p, $wp ) = @_;
+    # Exactly one new leaf is requested and the drive's
+    # own new pairs are the identity judged afterwards:
+    # asking for the historical count plus one could
+    # never be satisfied by one leaf and burned the
+    # drive's whole bound on every run, and re-reading
+    # the census afterwards could hand the alive
+    # judgement an empty list to pass on.
+    my ( undef, $leaf_pair ) = _drive_ajax( $h, $p, 'leaf.pl', q{}, 'leaf', 1 );
+    ok( @$leaf_pair == 1, 'collector scope: the leaf process is staged' );
+    my $col_pairs = [ map { _pair( $_, 'scope:collector' ) } _collectors($h) ];
+    _judge_alive( 'collector scope: the collector loops stand before the collector stop',
+        $col_pairs );
+    _run_form( $h, 'b-collector-stop', 'collector', 'stop' );
+    _judge_dead( 'collector scope: d2 collector stop terminates the collectors', $col_pairs, 10 );
+    _judge_alive( 'collector scope: the web serve\'s Ajax process stands untouched', $leaf_pair );
+    ok( _http_status($p), 'collector scope: the web serve still answers' );
+    _kill_pairs($leaf_pair);
+    if ($orphan_pairs) {
+        Time::HiRes::sleep(40);
+        _judge_dead( 'restart: forty seconds on, past the grace and a margin, the restarted-away family stays terminated',
+            $orphan_pairs, 0 );
+    }
+    return 1;
+};
+
+_form_section(
+    home => $home, port => $port, wsport => $wsport,
+    tag => 'restart', label => 'd2 restart',
+    args => [ 'restart', '--host', '127.0.0.1', '--port', $port, '--workers', 14 ],
+    restart => 1, web => 0, fresh => 1, extra => $restart_extra, post => $restart_post,
+);
+
+my $stopweb_post = sub {
+    my ( $h, $p, $wp ) = @_;
+    my $decoy_log = File::Spec->catfile( $h, 'wscratch', 'decoy2.log' );
+    my $decoy = _spawn_self( $h, $decoy_log, DD1123_CHILD => 'sleeper', DD1123_HOLD => 300 );
+    my $decoy_pair = _pair( $decoy, 'noop:decoy' );
+    my ( $done, $status ) = _run_form( $h, 'c-stopweb-again', 'stop', 'web' );
+    ok( $done && defined $status && $status == 0,
+        'a second d2 stop web returns as a clean no-op' );
+    _judge_alive( 'a second d2 stop web signals nothing', [$decoy_pair] );
+    eval { kill 'KILL', $decoy };
+    return 1;
+};
+
+_form_section(
+    home => $home, port => $port, wsport => $wsport,
+    tag => 'stopweb', label => 'd2 stop web', args => [ 'stop', 'web' ],
+    restart => 0, web => 1, post => $stopweb_post,
+);
+
+_form_section(
+    home => $home, port => $port, wsport => $wsport,
+    tag => 'restartweb', label => 'd2 restart web',
+    args => [ 'restart', 'web', '--host', '127.0.0.1', '--port', $port, '--workers', 14 ],
+    restart => 1, web => 1,
+);
+
+# A stop issued during a restart.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'overlap' );
+    ok( $ready, 'overlap: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        # A stubborn tree stands beside the judged one so
+        # the restart's own stop phase has a kill ladder
+        # to climb and stays pending for a measurable
+        # window: a bare sleep before issuing the stop
+        # proved nothing, since a restart that completed
+        # inside it leaves the stop running against the
+        # replacement serve and the old tree's death is
+        # then the restart's own work, not the overlap's.
+        my ( undef, $stub_pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
+        my $rlog = File::Spec->catfile( $home, 'wscratch', 'overlap-restart.log' );
+        my $rpid = _spawn_cli( $home, $rlog, 'restart',
+            '--host', '127.0.0.1', '--port', $port, '--workers', 4 );
+        Time::HiRes::sleep(0.5);
+        ok( !process_exited($rpid),
+            'overlap: the restart is still in flight when the stop is issued' );
+        _run_form( $home, 'overlap-stop', 'stop' );
+        _await_exit( $rpid, 60 );
+        _judge_dead( 'a stop issued during a restart still terminates the Ajax tree',
+            $pairs, 10 );
+        _stop_quietly($home) if _http_status($port);
+        _kill_pairs($pairs);
+        _kill_pairs($stub_pairs);
+    }
+}
+
+# A tree whose child is born inside the stop window:
+# the root acknowledges readiness with its census line
+# first, and the child is created by the root's own TERM
+# handler, so the birth is caused by the stop itself and
+# cannot be missed by it. The earlier shape - a child
+# forked on a timer - could be pre-empted by the stop
+# killing the root before the fork, leaving an empty
+# census for the death judgement to pass on.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'late' );
+    ok( $ready, 'late child: the serve staged' );
+    if ($ready) {
+        my $out = File::Spec->catfile( $home, 'wscratch', 'ajax-late.out' );
+        my $log = File::Spec->catfile( $home, 'wscratch', 'ajax-late.log' );
+        my $dpid = _spawn_self( $home, $log,
+            DD1123_CHILD => 'httpdrive',
+            DD1123_URL   => "http://127.0.0.1:$port/ajax/spawn-late.pl",
+            DD1123_OUT   => $out );
+        my $root_pairs = _await_census( $home, 'spawn-late', 1, 30 );
+        ok( @$root_pairs >= 1, 'late child: the root acknowledges readiness before the stop' );
+        _run_form( $home, 'late-stop', 'stop' );
+        my $pairs = _await_census( $home, 'spawn-late', 2, 30 );
+        ok( @$pairs >= 2, 'late child: the child was born inside the stop window' );
+        _judge_dead( 'a child born inside the stop window is terminated with its root',
+            $pairs, 10 );
+        _kill_pairs($pairs);
+    }
+}
+
+# The natural endings: a direct signal to a foreground
+# serve's master, where no control side runs - arm one's
+# handler path alone.
+for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
+    my ( $sig, $tag ) = @$sig_spec;
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, "fg-$tag", foreground => 1 );
+    ok( $ready && $master, "fg-$tag: the foreground serve staged" );
+    if ( $ready && $master ) {
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+        my ( $wdpid, $wfam ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent',
+            "fg$tag", "fu-$tag", "fg-$tag" );
+        ok( @$wfam >= 2, "fg-$tag: the producer family is staged" );
+        my $master_pair = _pair( $master, "fg-$tag:master" );
+        kill $sig, $master;
+        _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
+        _judge_dead( "a direct $sig terminates the Ajax tree through the serve's own teardown",
+            $pairs, 10 );
+        _judge_dead( "a direct $sig terminates the producer family through the serve's own teardown",
+            $wfam, 10 );
+        _kill_pairs($pairs);
+        _kill_pairs($wfam);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
+# The second signal: the cell judges only the serve's
+# immediate exit. The trees' survival on a direct second
+# signal is the documented cost of the escape hatch,
+# recorded on the ticket and in this file's POD: requiring
+# the teardown on the very path that exists for a wedged
+# teardown would defeat it.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'fg-second', foreground => 1 );
+    ok( $ready && $master, 'second signal: the foreground serve staged' );
+    if ( $ready && $master ) {
+        # The staged tree is a stubborn one, whose root
+        # ignores TERM: the web-end cash-out then polls
+        # its full TERM window before the KILL step, so
+        # the teardown is measurably still pending one
+        # second into the first signal. With an ordinary
+        # tree the teardown can complete inside the sleep
+        # and the second signal is never sent at all,
+        # leaving the escape hatch it exists to judge
+        # unexercised and unrecorded.
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
+        my $master_pair = _pair( $master, 'fg-second:master' );
+        kill 'TERM', $master;
+        Time::HiRes::sleep(1);
+        ok( _alive( $master, $master_pair->[1] ),
+            'second signal: the teardown is still pending one second into the first signal' );
+        kill 'TERM', $master if _alive( $master, $master_pair->[1] );
+        _judge_dead( 'a second signal during the teardown takes the immediate exit',
+            [$master_pair], 5 );
+        diag('the tree on the second-signal path is not judged: its survival there is the documented cost of the escape hatch');
+        _kill_pairs($pairs);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
+# The singleton re-engagement, ruled in as the spawn
+# record's own discipline: a fresh drive of a name whose
+# recorded worker fails start-token validation respawns.
+# Staged as the census staged it - the recorded worker is
+# killed out of band, and the same name is driven again.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'reengage' );
+    ok( $ready, 're-engagement: the serve staged' );
+    if ($ready) {
+        ok( _await_companion( $home, $wsport ),
+            're-engagement: the companion answered the warm-up subscription' );
+        my $prior = _census_pairs( $home, 'single' );
+        my %prior = map { $_->[0] => 1 } @$prior;
+        my $out1 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage1.out' );
+        my $log1 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage1.log' );
+        my $d1 = _spawn_self( $home, $log1,
+            DD1123_CHILD => 'httpdrive',
+            DD1123_URL   => "http://127.0.0.1:$port/ajax/single.pl?singleton=cs-reengage",
+            DD1123_OUT   => $out1 );
+        my $set1 = [];
+        {
+            my $deadline = time() + 40;
+            while ( time() < $deadline ) {
+                my $all = _census_pairs( $home, 'single' );
+                $set1 = [ grep { !$prior{ $_->[0] } } @$all ];
+                last if @$set1 >= 3;
+                Time::HiRes::sleep(0.25);
+            }
+        }
+        ok( @$set1 >= 3, 're-engagement: the singleton tree is staged' );
+        my ($root) = grep { $_->[2] eq 'single:A' } @$set1;
+        ok( $root, 're-engagement: the singleton root is identified' );
+        if ($root) {
+            # The recorded worker is the titled process the
+            # serve spawned for the name: it runs the file
+            # itself, so the census's first line is the
+            # worker's own pid, and it is the worker's
+            # death the record must survive.
+            my $target = $root;
+            if ( _cmdline_of( $root->[0] ) !~ /^d2 ajax:/ ) {
+                my $worker = _ppid_of( $root->[0] );
+                if ( $worker && _cmdline_of($worker) =~ /^d2 ajax:/ ) {
+                    $target = [ $worker, _start_token($worker), 'single:W' ];
+                }
+            }
+            kill 'KILL', $target->[0] if _alive( $target->[0], $target->[1] );
+            Time::HiRes::sleep(1);
+            _judge_dead( 're-engagement: the recorded worker is dead before the re-drive',
+                [$target], 5 );
+            require Developer::Dashboard::PathRegistry;
+            my $re_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $re_record = File::Spec->catfile( $re_paths->state_root, 'ajax-spawns',
+                "$target->[0].record" );
+            ok( -f $re_record,
+                're-engagement: the spawn record stands after the worker is killed' );
+            # The baseline for the re-drive is the whole
+            # census as it stands immediately before the
+            # second request - the earlier sections' rows
+            # included. Filtering against only the first
+            # drive's own set let those historical rows
+            # satisfy the count before the re-drive had
+            # spawned anything.
+            my $base_all = _census_pairs( $home, 'single' );
+            my %base = map { $_->[0] => 1 } @$base_all;
+            my $out2 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage2.out' );
+            my $log2 = File::Spec->catfile( $home, 'wscratch', 'ajax-reengage2.log' );
+            my $d2 = _spawn_self( $home, $log2,
+                DD1123_CHILD => 'httpdrive',
+                DD1123_URL   => "http://127.0.0.1:$port/ajax/single.pl?singleton=cs-reengage",
+                DD1123_OUT   => $out2 );
+            my $deadline = time() + 30;
+            my @new;
+            while ( time() < $deadline ) {
+                my $all = _census_pairs( $home, 'single' );
+                @new = grep { !$base{ $_->[0] } } @$all;
+                last if @new >= 3;
+                Time::HiRes::sleep(0.25);
+            }
+            ok( @new >= 3,
+                'a fresh drive of a singleton name whose recorded worker is gone respawns its worker' )
+              or diag( 'new pids after the re-drive: ' . scalar(@new) );
+            _kill_pairs( \@new );
+        }
+        _stop_quietly($home);
+        _kill_pairs($set1);
+    }
+}
+
+# The cross-generation singleton shape, ruled in as one
+# more cell on the delivery adjudication: the first serve
+# spawns the singleton, its recorded worker is killed out
+# of band, the first serve ends with the record
+# unnoticed, and a second serve on the same home drives
+# the same name. The spawn record's discipline is judged
+# across the generation boundary.
+#
+# The record is staged stale in fact, not in name: the
+# worker and its whole tree are killed out of band, and
+# the first serve is then ended hard, with a KILL, so no
+# stop path runs and nothing cashes the record out - the
+# earlier shape stopped the first serve normally, and
+# that stop consumed the record, leaving the second
+# drive facing no stale record at all. The record's
+# survival is asserted before the second serve starts
+# and again immediately before its drive. Staged this
+# way at master the shape respawns, as do the
+# kill-after-boot and adopt-then-kill orderings tried
+# against it, so the cell stands as the guard for that
+# discipline; the census staging's one stall observation
+# did not reproduce under any of them.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'xgen1' );
+    ok( $ready, 'cross-generation: the first serve staged' );
+    if ($ready) {
+        ok( _await_companion( $home, $wsport ),
+            'cross-generation: the companion answered the warm-up subscription' );
+        my ( undef, $set1 ) = _drive_ajax( $home, $port, 'single.pl',
+            'singleton=cs-xgen', 'single', 3 );
+        ok( @$set1 >= 3, 'cross-generation: the first serve singleton tree is staged' );
+        my ($root) = grep { $_->[2] eq 'single:A' } @$set1;
+        ok( $root, 'cross-generation: the singleton root is identified' );
+        if ($root) {
+            # The recorded worker runs the file itself: the
+            # census's first line is the worker's own pid
+            # and it carries the ajax title; the spawn
+            # record is filed under that pid.
+            ok( _cmdline_of( $root->[0] ) =~ /^d2 ajax:/,
+                'cross-generation: the recorded worker is identified' )
+              or diag( 'file process cmdline: ' . _cmdline_of( $root->[0] ) );
+            my $worker_pair = $root;
+            require Developer::Dashboard::PathRegistry;
+            my $xg_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $record_file = File::Spec->catfile( $xg_paths->state_root, 'ajax-spawns',
+                "$worker_pair->[0].record" );
+            ok( defined $record_file && -f $record_file,
+                'cross-generation: the spawn record stands under the first serve' );
+            # The worker and its whole tree die out of band:
+            # the worker is the set's own first line.
+            _kill_pairs($set1);
+            Time::HiRes::sleep(1);
+            # The first serve ends hard: its descendants
+            # are gathered first so nothing of it lingers,
+            # then the master takes a KILL and no stop
+            # path runs on the record.
+            my $desc = _descendants_of($master);
+            my @desc_pairs = map { [ $_, _start_token($_), 'xgen:desc' ] } keys %$desc;
+            kill 'KILL', $master if _alive( $master, _start_token($master) );
+            _kill_pairs( \@desc_pairs );
+            _await_exit( $cli, 10 );
+            ok( defined $record_file && -f $record_file,
+                'cross-generation: the stale record survives the first serve ending unnoticed' );
+            my $port2 = Local::WebSocketProbe::free_port();
+            my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port2, 4, 'xgen2' );
+            ok( $ready2, 'cross-generation: the second serve staged' );
+            if ($ready2) {
+                ok( defined $record_file && -f $record_file,
+                    'cross-generation: the stale record stands immediately before the second drive' );
+                my ( undef, $set2 ) = _drive_ajax( $home, $port2, 'single.pl',
+                    'singleton=cs-xgen', 'single', 3 );
+                ok( @$set2 >= 3,
+                    'cross-generation: a name whose recorded worker died under a previous serve respawns under the next' )
+                  or diag( 'new pids under the second serve: ' . scalar(@$set2) );
+                _kill_pairs($set2);
+            }
+            _stop_quietly($home) if _http_status($port2);
+        }
+        _kill_pairs($set1);
+    }
+}
+
+# The token-source cell, from Q's finding on the record
+# arm: the record's start token was read from the Linux
+# process table only, so where that source is absent the
+# arm wrote no record and was silently inactive. The
+# adjudicated fix routes the token through the
+# collector's portable creation-epoch source - the
+# source that reads the process table through its
+# configurable root and falls back to the start time ps
+# reports where the table does not exist - honouring
+# that root, and the record keeps its starttime field
+# carrying the epoch. The cell stages the primary
+# source absent by pointing every procfs root at an
+# empty directory for the process that serves the Ajax
+# request, on its own fixture home so the record
+# directory holds only this drive's records. As the
+# branch stands, the token path reads the literal
+# process table and is deaf to the staging: a record is
+# written, but its starttime is the raw start-time
+# ticks, which the token judgement below exposes. On
+# the fix the same staging must produce a record whose
+# starttime is the worker's creation epoch from the
+# fallback, and that record must still validate at a
+# cash-out run with the root standing at its real
+# place.
+{
+    my $tk_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($tk_home);
+    my $tk_port = Local::WebSocketProbe::free_port();
+    my $empty   = File::Spec->catdir( $tk_home, 'wscratch', 'empty-procfs' );
+    make_path($empty);
+    my $log = File::Spec->catfile( $tk_home, 'wscratch', 'ajaxstaged.log' );
+    my $driver = _spawn_self( $tk_home, $log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $tk_home,
+        DD1123_PROCFS_ROOT => $empty,
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $tk_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'token source: the staged Ajax tree stands' );
+    require Developer::Dashboard::PathRegistry;
+    my $tk_paths = Developer::Dashboard::PathRegistry->new( home => $tk_home );
+    my $dir = File::Spec->catdir( $tk_paths->state_root, 'ajax-spawns' );
+    my @records;
+    if ( opendir my $dh, $dir ) {
+        @records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @records == 1,
+        'token source: a spawn record is written for the staged worker with the primary source absent' )
+      or diag( 'records standing: ' . scalar(@records) );
+    my %rec;
+    if ( @records == 1 ) {
+        my $file = File::Spec->catfile( $dir, $records[0] );
+        if ( open my $fh, '<', $file ) {
+            while ( my $line = <$fh> ) {
+                chomp $line;
+                $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|root|singleton)=(.*)\z/;
+            }
+            close $fh;
+        }
+    }
+    my $epoch;
+    if ( $rec{pid} ) {
+        require Developer::Dashboard::CollectorRunner;
+        my $oracle = bless {}, 'Developer::Dashboard::CollectorRunner';
+        local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $empty;
+        $epoch = $oracle->_process_creation_epoch_posix( $rec{pid} );
+    }
+    ok( defined $rec{starttime}
+          && $rec{starttime} =~ /\A\d+\z/
+          && defined $epoch
+          && $rec{starttime} eq int($epoch),
+        'token source: the record starttime is the standing worker creation epoch from the portable source' )
+      or diag( 'record starttime: '
+          . ( defined $rec{starttime} ? $rec{starttime} : 'none' )
+          . '; portable creation epoch: '
+          . ( defined $epoch ? $epoch : 'none' ) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    _judge_alive( 'token source: the staged tree survives its spawner', $pairs );
+    my ( $ready, $master, $cli ) = _start_serve( $tk_home, $tk_port, 2, 'token' );
+    ok( $ready, 'token source: the cash-out serve staged' );
+    if ($ready) {
+        _run_form( $tk_home, 'token-stop', 'stop' );
+        _judge_dead( 'token source: the recorded tree is terminated at the cash-out',
+            $pairs, 30 );
+        _stop_quietly($tk_home) if _http_status($tk_port);
+    }
+    _kill_pairs($pairs);
+}
+
+# The failed-listing cell, from the blocking concern on
+# the token delta: the cash-out's no-table guard covers
+# the root's absence, but a root that stands while its
+# stat cannot be read, or carries no boot-time line,
+# yields an empty listing the cash-out cannot tell from
+# a true one. Against that empty listing every record
+# classifies as gone, the group signal goes out
+# unvalidated, and the record is consumed - the outcome
+# the boundary exists to prevent. The cell stages a
+# recorded tree standing, then drives the cash-out
+# in-process under a staged root whose stat carries no
+# boot-time line (the unreadable-stat shape follows the
+# same path: no boot time can be established, so the
+# listing comes back empty), and judges that nothing is
+# signalled and no record is consumed. The in-process
+# drive is the same staging the token cell uses for the
+# write side: the root is a package variable with no
+# external hook, so it cannot be staged for a separate
+# CLI process.
+{
+    my $fl_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($fl_home);
+    my $fl_log = File::Spec->catfile( $fl_home, 'wscratch', 'ajaxstaged-fl.log' );
+    my $driver = _spawn_self( $fl_home, $fl_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $fl_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $fl_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'failed listing: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $fl_paths = Developer::Dashboard::PathRegistry->new( home => $fl_home );
+    my $dir = File::Spec->catdir( $fl_paths->state_root, 'ajax-spawns' );
+    my @records;
+    if ( opendir my $dh, $dir ) {
+        @records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @records == 1, 'failed listing: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@records) );
+    my $record_file = @records == 1 ? File::Spec->catfile( $dir, $records[0] ) : undef;
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $badroot = File::Spec->catdir( $fl_home, 'wscratch', 'bad-procfs' );
+    make_path($badroot);
+    _write( File::Spec->catfile( $badroot, 'stat' ),
+        "cpu  1 0 1 1 0 0 0 0 0 0\nintr 0\nctxt 0\nprocesses 1\nprocs_running 1\n" );
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $fl_paths );
+    my $rm = bless { files => $files }, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $badroot;
+        $rm->_terminate_recorded_ajax_trees;
+    }
+    # A signal the cash-out did send needs its moment to
+    # land before survival is judged: the cash-out's own
+    # wait reads the same failed listing and returns at
+    # once, so judging immediately would read a signalled
+    # tree as standing.
+    Time::HiRes::sleep(3);
+    _judge_alive( 'failed listing: nothing is signalled against a listing that failed',
+        $pairs );
+    ok( defined $record_file && -f $record_file,
+        'failed listing: no record is consumed against a listing that failed' );
+    _kill_pairs($pairs);
+}
+
+# The escapee-plus-slow-exit cell, from CodeRabbit
+# finding 4903465775, accepted on staged evidence: the
+# cash-out's standing check and KILL gate read only the
+# fresh process walks, never the pid and start-token
+# pairs the initial census retained. A child that moves
+# itself into its own process group at birth and then
+# survives the TERM on a slow exit - its handler sleeps
+# two minutes, far past every window in the cash-out -
+# reparents to init when the root dies at the TERM step,
+# and from that moment no fresh walk rooted at the
+# worker, its group or its children can reach it: the
+# standing check turns false, the KILL step is skipped,
+# and the record is unlinked while the child runs. The
+# cell stages exactly that combination through a real
+# serve and a real stop, and judges the child terminated
+# at the KILL step from the retained pair, and the
+# record consumed only when nothing of its set stands.
+{
+    my $es_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($es_home);
+    my $es_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
+    ok( $ready, 'escapee plus slow exit: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $es_home, $es_port, 'escslow.pl', q{}, 'escslow', 2 );
+        ok( @$pairs >= 2, 'escapee plus slow exit: the escaped child set is staged' );
+        my ($root_pair)  = grep { $_->[2] eq 'escslow:A' } @$pairs;
+        my ($child_pair) = grep { $_->[2] eq 'escslow:B' } @$pairs;
+        require Developer::Dashboard::PathRegistry;
+        my $es_paths = Developer::Dashboard::PathRegistry->new( home => $es_home );
+        my $record_file = $root_pair
+          ? File::Spec->catfile( $es_paths->state_root, 'ajax-spawns',
+            "$root_pair->[0].record" )
+          : undef;
+        my $record_seen = 0;
+        if ( defined $record_file ) {
+            my $rdl = time() + 15;
+            while ( time() < $rdl ) {
+                if ( -f $record_file ) { $record_seen = 1; last; }
+                Time::HiRes::sleep(0.25);
+            }
+        }
+        ok( $record_seen,
+            'escapee plus slow exit: the spawn record stands before the stop' );
+        my $es_started = time();
+        _run_form( $es_home, 'escslow-stop', 'stop' );
+        _judge_dead( 'escapee plus slow exit: the root dies at the TERM step',
+            $root_pair ? [$root_pair] : [], 10 );
+        my $es_left = 30 - ( time() - $es_started );
+        $es_left = 1 if $es_left < 1;
+        _judge_dead(
+            'escapee plus slow exit: the child that escaped the group and outlasts the TERM window is terminated at the KILL step',
+            $child_pair ? [$child_pair] : [], $es_left );
+        my $child_alive = $child_pair && _alive( $child_pair->[0], $child_pair->[1] );
+        ok( $child_alive
+              ? ( defined $record_file && -f $record_file )
+              : ( defined $record_file && !-f $record_file ),
+            'escapee plus slow exit: the record is consumed only when nothing of its set stands'
+        );
+        _kill_pairs($pairs);
+        _stop_quietly($es_home) if _http_status($es_port);
+    }
+}
+
+# The companion-start-failure cell, adjudicated accepted
+# on staged evidence: the web process registers its
+# companion teardown as the server's close hook only
+# after the companion has started, so when the
+# companion's start throws - here its port is occupied
+# before the serve starts - the hook is never
+# registered, and a signal-driven close of a foreground
+# serve runs no teardown at all: the recorded saved-page
+# trees the web-end sequence exists to terminate are
+# left standing. The cell occupies the companion's port,
+# starts a foreground serve, stages a recorded tree over
+# the web side (which never needed the companion), sends
+# the master a direct TERM, and judges the recorded
+# trees terminated by the close.
+{
+    require IO::Socket::INET;
+    _await_port_timewait_clear($wsport);
+    my $ear = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => $wsport, Proto => 'tcp',
+        Listen => 5, ReuseAddr => 0 );
+    ok( $ear, 'companion-start failure: the companion port is occupied before the serve starts' );
+    if ($ear) {
+        my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
+        ok( $ready && $master, 'companion-start failure: the foreground serve staged' );
+        if ( $ready && $master ) {
+            my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
+            ok( @$pairs >= 3, 'companion-start failure: the recorded Ajax tree is staged' );
+            my $master_pair = _pair( $master, 'compfail:master' );
+            kill 'TERM', $master;
+            _judge_dead( 'companion-start failure: a direct TERM ends the foreground serve',
+                [$master_pair], 15 );
+            _judge_dead(
+                'companion-start failure: the recorded saved-page trees are terminated by the close even though the companion never started',
+                $pairs, 30 );
+            _kill_pairs($pairs);
+            _stop_quietly($home) if _http_status($port);
+        }
+        close $ear;
+    }
+}
+
+# The duplicate-TERM cell, adjudicated accepted on
+# staged evidence: one stop can reach the same master by
+# three sends in sequence - the saved pid, the listener
+# list for the serve's port, and the title-pattern send
+# - and nothing dedupes them, so the master is delivered
+# the TERM once per route. The cell stages a fixture
+# master that satisfies all three routes at once: it
+# stands under the web process title, listens on the
+# serve's port, and is the pid the fixture home's web
+# state records; its TERM handler counts each delivery
+# in a file and it otherwise stands until the stop's
+# kill ladder ends it. One stop must deliver exactly one
+# TERM.
+{
+    my $fm_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($fm_home);
+    my $fm_port = Local::WebSocketProbe::free_port();
+    my $count_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-count.txt' );
+    my $ready_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-ready.txt' );
+    my $fm_log     = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster.log' );
+    my $fm_pid     = _spawn_self( $fm_home, $fm_log,
+        DD1123_CHILD => 'fakemaster',
+        DD1123_PORT  => $fm_port,
+        DD1123_COUNT => $count_file,
+        DD1123_READY => $ready_file );
+    my $fm_ready = 0;
+    {
+        my $dl = time() + 30;
+        while ( time() < $dl ) {
+            if ( -f $ready_file ) { $fm_ready = 1; last; }
+            Time::HiRes::sleep(0.25);
+        }
+    }
+    ok( $fm_ready, 'duplicate TERM: the fixture master stands listening under the web title' );
+    if ($fm_ready) {
+        require Developer::Dashboard::PathRegistry;
+        require Developer::Dashboard::JSON;
+        my $fm_paths = Developer::Dashboard::PathRegistry->new( home => $fm_home );
+        make_path( $fm_paths->state_root );
+        _write(
+            File::Spec->catfile( $fm_paths->state_root, 'web.json' ),
+            Developer::Dashboard::JSON::json_encode(
+                { pid => $fm_pid + 0, port => $fm_port + 0, host => '127.0.0.1' } ) );
+        _run_form( $fm_home, 'dupterm-stop', 'stop' );
+        my $deliveries = 0;
+        if ( open my $cf, '<', $count_file ) { $deliveries++ while <$cf>; close $cf; }
+        is( $deliveries, 1,
+            'duplicate TERM: one stop delivers exactly one TERM to the master across the saved pid, the listener list and the title-pattern send' )
+          or diag("TERM deliveries recorded: $deliveries");
+    }
+    eval { kill 'KILL', $fm_pid };
+}
+
+# The zone-shifted token cell, ahead of the fix for
+# CodeRabbit finding 4903789157 on PageRuntime: with the
+# primary source absent, the token comes from the ps
+# fallback, whose lstart the reader parses as UTC while
+# ps prints it in the local zone - so a spawn under a
+# shifted zone writes a token off by exactly the zone
+# offset, and at a cash-out whose rows come from the
+# primary source the record classifies recycled and the
+# tree is left standing. The cell stages the token
+# write under a zone thirteen hours east, through the
+# token cell's own driver with a zone added, and judges
+# the recorded tree terminated at a cash-out run with
+# the root and the zone in their real places.
+{
+    my $zn_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($zn_home);
+    my $zn_empty = File::Spec->catdir( $zn_home, 'wscratch', 'empty-procfs' );
+    make_path($zn_empty);
+    my $zn_log = File::Spec->catfile( $zn_home, 'wscratch', 'ajaxstaged-zn.log' );
+    my $driver = _spawn_self( $zn_home, $zn_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $zn_home,
+        DD1123_PROCFS_ROOT => $zn_empty,
+        DD1123_AJAX        => 'tree.pl',
+        DD1123_TZ          => 'Pacific/Auckland' );
+    my $pairs = _await_census( $zn_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'zone token: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $zn_paths = Developer::Dashboard::PathRegistry->new( home => $zn_home );
+    my $zn_dir = File::Spec->catdir( $zn_paths->state_root, 'ajax-spawns' );
+    my @zn_records;
+    if ( opendir my $dh, $zn_dir ) {
+        @zn_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @zn_records == 1, 'zone token: a spawn record is written for the staged worker' )
+      or diag( 'records standing: ' . scalar(@zn_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    _judge_alive( 'zone token: the staged tree survives its spawner', $pairs );
+    my $zn_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $zn_home, $zn_port, 2, 'zone' );
+    ok( $ready, 'zone token: the cash-out serve staged' );
+    if ($ready) {
+        _run_form( $zn_home, 'zone-stop', 'stop' );
+        _judge_dead( 'zone token: the recorded tree is terminated at the cash-out',
+            $pairs, 30 );
+        _stop_quietly($zn_home) if _http_status($zn_port);
+    }
+    _kill_pairs($pairs);
+}
+
+# The boot-time-shift cell, ahead of the fix for
+# CodeRabbit finding 4903789162 on PageRuntime: a
+# record's token and a stop's rows both ride on the
+# boot time - the token from the portable source, the
+# rows from the process table's own stat - so a boot
+# time that shifts between the spawn and the stop (a
+# settimeofday moves it, as the finding's kernel note
+# records) shifts every row's start by the same amount
+# and the record classifies recycled against its own
+# standing worker. The cell stages a recorded tree
+# under the real root, then drives the cash-out
+# in-process under a staged root whose stat carries a
+# boot time one hour later, its per-pid stats copied
+# from the real table, and judges the recorded tree
+# validated and terminated. The in-process drive is
+# the failed-listing cell's staging: the root is a
+# package variable with no external hook.
+{
+    my $bt_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($bt_home);
+    my $bt_log = File::Spec->catfile( $bt_home, 'wscratch', 'ajaxstaged-bt.log' );
+    my $driver = _spawn_self( $bt_home, $bt_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $bt_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'tree.pl' );
+    my $pairs = _await_census( $bt_home, 'tree', 3, 90 );
+    ok( @$pairs >= 3, 'boot-time shift: the recorded tree is staged' );
+    require Developer::Dashboard::PathRegistry;
+    my $bt_paths = Developer::Dashboard::PathRegistry->new( home => $bt_home );
+    my $bt_dir = File::Spec->catdir( $bt_paths->state_root, 'ajax-spawns' );
+    my @bt_records;
+    if ( opendir my $dh, $bt_dir ) {
+        @bt_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @bt_records == 1, 'boot-time shift: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@bt_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $sroot = File::Spec->catdir( $bt_home, 'wscratch', 'shifted-procfs' );
+    make_path($sroot);
+    my $boot_text = '';
+    if ( open my $bf, '<', '/proc/stat' ) {
+        $boot_text = do { local $/; <$bf> };
+        close $bf;
+    }
+    $boot_text =~ s/^btime (\d+)$/ 'btime ' . ( $1 + 3600 ) /me;
+    _write( File::Spec->catfile( $sroot, 'stat' ), $boot_text );
+    for my $pair (@$pairs) {
+        my $pdir = File::Spec->catdir( $sroot, $pair->[0] );
+        make_path($pdir);
+        my $stat_text = '';
+        if ( open my $sf, '<', "/proc/$pair->[0]/stat" ) {
+            $stat_text = do { local $/; <$sf> };
+            close $sf;
+        }
+        _write( File::Spec->catfile( $pdir, 'stat' ), $stat_text );
+    }
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $bt_files = Developer::Dashboard::FileRegistry->new( paths => $bt_paths );
+    my $bt_rm = bless { files => $bt_files }, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
+        $bt_rm->_terminate_recorded_ajax_trees;
+    }
+    _judge_dead( 'boot-time shift: the recorded tree is still validated and terminated',
+        $pairs, 10 );
+    _kill_pairs($pairs);
+}
+
+# The token-lookup-throw cell, ahead of the fix for
+# CodeRabbit finding 4903789164 on PageRuntime: the
+# record's token lookup runs outside the record
+# write's protection, so a lookup that throws kills
+# the request after the spawn and before the
+# streaming, and the worker is left to no one's
+# cleanup. The throw cannot be staged inside a whole
+# request - the spawn's open3 peaks at seven free
+# descriptors and holds two, while the fallback's
+# capture throws only at three free or fewer, and the
+# temp-file machinery validates its directory and
+# falls back to a sound one - so the cell stages it
+# at the record seam in the driver process, with the
+# descriptor limit set for the lookup alone, and
+# judges that the call returns normally; a whole
+# request served in the same driver stands as the
+# guard that the driver streams and ends its worker
+# normally, so the seam's red cannot be read as the
+# driver's own failure.
+{
+    my $th_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($th_home);
+    my $th_empty = File::Spec->catdir( $th_home, 'wscratch', 'empty-procfs' );
+    make_path($th_empty);
+    my $th_out = File::Spec->catfile( $th_home, 'wscratch', 'ajaxthrow.out' );
+    my $th_log = File::Spec->catfile( $th_home, 'wscratch', 'ajaxthrow.log' );
+    my $driver = _spawn_self( $th_home, $th_log,
+        DD1123_CHILD       => 'ajaxthrow',
+        DD1123_HOME        => $th_home,
+        DD1123_PROCFS_ROOT => $th_empty,
+        DD1123_AJAX        => 'leaflet.pl',
+        DD1123_OUT         => $th_out );
+    my %th;
+    {
+        my $dl = time() + 90;
+        while ( time() < $dl ) {
+            if ( -f $th_out && open my $of, '<', $th_out ) {
+                while ( my $line = <$of> ) {
+                    chomp $line;
+                    $th{$1} = $2 if $line =~ /^(status|error|worker|worker_standing|record_died|limit_set|body)=(.*)$/;
+                }
+                close $of;
+                last if defined $th{record_died};
+            }
+            Time::HiRes::sleep(0.25);
+        }
+    }
+    ok( defined $th{worker}, 'token lookup throw: the staged driver ran' )
+      or diag( 'driver log: ' . $th_log );
+    ok( ( $th{status} || 0 ) == 200 && ( $th{error} || 'yes' ) eq 'no'
+          && ( $th{body} || '' ) =~ /leaflet streamed/
+          && ( $th{worker_standing} || 'yes' ) eq 'no',
+        'token lookup throw: the guard request streams and its worker terminates normally in this driver' )
+      or diag( 'status: ' . ( $th{status} || 'none' ) . ', error: ' . ( $th{error} || 'none' )
+          . ', worker standing: ' . ( $th{worker_standing} || 'none' ) );
+    ok( ( $th{limit_set} || 'no' ) eq 'yes',
+        'token lookup throw: the descriptor limit was lowered as staged' );
+    ok( ( $th{record_died} || 'yes' ) eq 'no',
+        'token lookup throw: a token lookup that throws does not escape the record call' )
+      or diag( 'the record call threw under descriptor exhaustion staged for the lookup' );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+}
+
+# Issue 384, the spawn-record sweep: a record that
+# carries retained pairs is the only link to a child an
+# earlier stop retained, and PageRuntime's spawn sweep -
+# run at every record call - reads only the worker's pid,
+# group and start time, so a record whose worker and
+# group are gone is unlinked with its pairs unread
+# (CodeRabbit finding 4909683972). The block stages such
+# a record by hand: a dead worker, its group gone, and a
+# pair naming a live child standing in its own group. A
+# fresh record call runs the sweep; the staged record
+# must survive it.
+{
+    require Developer::Dashboard::GoRoutine;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageRuntime;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $dir   = $files->ajax_spawn_records_dir;
+    make_path($dir) if !-d $dir;
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rpair = _pair( $rpid, 'sweep:retained' );
+    my $repoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($rpid) );
+    my $wpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'exit 0;' ], { process_group => 1 } );
+    my $wepoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($wpid) );
+    Developer::Dashboard::GoRoutine::wait_process($wpid);
+    my $recfile = File::Spec->catfile( $dir, "$wpid.record" );
+    if ( open my $rf, '>', $recfile ) {
+        print {$rf} "pid=$wpid\npgid=$wpid\nstarttime=$wepoch\nroot=$wpid\nsingleton=\npair=$rpid:$repoch\n";
+        close $rf;
+    }
+    my $wpid2 = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'exit 0;' ], { process_group => 1 } );
+    my $wepoch2 = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($wpid2) );
+    Developer::Dashboard::GoRoutine::wait_process($wpid2);
+    my $controlfile = File::Spec->catfile( $dir, "$wpid2.record" );
+    if ( open my $cf2, '>', $controlfile ) {
+        print {$cf2} "pid=$wpid2\npgid=$wpid2\nstarttime=$wepoch2\nroot=$wpid2\nsingleton=\n";
+        close $cf2;
+    }
+    my $spid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $pr = bless { paths => $paths }, 'Developer::Dashboard::PageRuntime';
+    my $ok_call = eval {
+        $pr->_record_saved_ajax_spawn(
+            pid => $spid, process_group => $spid, singleton => '' );
+        1;
+    };
+    ok( $ok_call, 'spawn-record sweep: the fresh record call returns' );
+    ok( !-e $controlfile,
+        'spawn-record sweep: a record without retained pairs is swept by the same call' );
+    ok( -e $recfile,
+        'spawn-record sweep: a record carrying retained pairs survives the spawn sweep' );
+    ok( _alive( $rpair->[0], $rpair->[1] ),
+        'spawn-record sweep: the retained child still stands' );
+    unlink $recfile;
+    unlink $controlfile;
+    _kill_pairs( [ $rpair, _pair( $spid, 'sweep:fresh' ) ] );
+}
+
+# Issue 384, the recycled record: when the record pass's
+# first scan finds the recorded worker's pid recycled,
+# the record is unlinked at once, pair lines and all,
+# before the retained-only path - which signals retained
+# pairs under their own tokens for exactly this state -
+# can reach it (CodeRabbit finding 4909684032). The
+# block stages the state directly: a live unrelated
+# process holding the recorded pid under a different
+# token, and a pair naming a live retained child under
+# its true token. The record pass must signal the child,
+# and must not touch the unrelated process.
+{
+    require Developer::Dashboard::GoRoutine;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $dir   = $files->ajax_spawn_records_dir;
+    make_path($dir) if !-d $dir;
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rpair = _pair( $rpid, 'recycled:retained' );
+    my $repoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($rpid) );
+    my $upid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $upair  = _pair( $upid, 'recycled:unrelated' );
+    my $uepoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($upid) );
+    my $recfile = File::Spec->catfile( $dir, "$upid.record" );
+    if ( open my $rf, '>', $recfile ) {
+        my $bogus = $uepoch + 100000;
+        print {$rf} "pid=$upid\npgid=$upid\nstarttime=$bogus\nroot=$upid\nsingleton=\npair=$rpid:$repoch\n";
+        close $rf;
+    }
+    my $rm = bless { files => $files }, 'Developer::Dashboard::RuntimeManager';
+    my $ok_call = eval { $rm->_terminate_recorded_ajax_trees; 1 };
+    ok( $ok_call, 'recycled record: the record pass returns' );
+    _judge_dead( 'recycled record: the retained child is signalled under its own token',
+        [ $rpair ], 20 );
+    ok( _alive( $upair->[0], $upair->[1] ),
+        'recycled record: the unrelated process holding the recycled pid is not signalled' );
+    unlink $recfile;
+    _kill_pairs( [ $rpair, $upair ] );
+}
+
+# The legacy-ordering cell, ahead of the fix for
+# CodeRabbit finding 4903789167 on RuntimeManager: a
+# CLI stop's own sweeps can signal a recorded worker
+# before any recorded census has run - the control
+# side holds no companion, so its first census is the
+# cash-out at the very end of its stop, and the web
+# process's own census waits behind its companion
+# teardown - and a worker killed in that window takes
+# the only links to its out-of-group child with it:
+# the child reparents, matches no group and carries
+# no marker, and every later census walks past it.
+# The cell stages a singleton worker with an
+# out-of-group child that re-execs itself
+# marker-less, holds a live producer family open
+# beside it, stops through the real CLI form, and
+# judges the child terminated. The recorded limit of
+# this staging, measured on this platform: the sweep
+# does not in fact select the titled worker here -
+# once the worker takes its title, its spawn-time
+# environment markers no longer read back from its
+# process entry, and the finder's title scan passes
+# over a worker whose markers do not read - so the
+# worker falls only to a cash-out, whose census
+# still finds the child through it. The race the
+# finding names is therefore judged by this cell as
+# a guard on its outcome - the recorded tree's
+# out-of-group child terminated by the control-form
+# stop - and by the finding's own staged evidence
+# for the ordering itself. The sharper staging was
+# also attempted, by the route of ending the web
+# first: a serve's master and workers killed hard
+# with the recorded worker, its out-of-group child
+# and the spawn record all standing, then the
+# control stop run against that state - the worker
+# and the child died together inside the stop's
+# first second, felled by the control stop's own
+# cash-out census through the still-standing
+# worker, and the record was consumed; the sweep
+# still did not select the worker. Both routes
+# measure the same wall, so the guard stands.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'escord' );
+    ok( $ready, 'legacy ordering: the serve staged' );
+    if ($ready) {
+        ok( _await_companion( $home, $wsport ),
+            'legacy ordering: the companion answered the warm-up subscription' );
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'escord.pl',
+            'singleton=cs-escord', 'escord', 2 );
+        ok( @$pairs >= 2, 'legacy ordering: the singleton worker and its out-of-group child are staged' );
+        my ( $wdpid, $fam ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent',
+            'ordfam', 'uo1', 'escord' );
+        ok( @$fam >= 2, 'legacy ordering: the producer family is staged' );
+        my ($child_pair) = grep { $_->[2] eq 'escord:B' } @$pairs;
+        _run_form( $home, 'escord-stop', 'stop' );
+        _judge_dead( 'legacy ordering: the out-of-group child is terminated by the stop',
+            $child_pair ? [$child_pair] : [], 30 );
+        _judge_dead( 'legacy ordering: the recorded worker is terminated by the stop',
+            $pairs, 10 );
+        _judge_dead( 'legacy ordering: the producer family is terminated by the stop',
+            $fam, 10 );
+        _kill_pairs($pairs);
+        _kill_pairs($fam);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
+# The newline-census cell, ahead of the fix for
+# CodeRabbit finding 4903789174 on RuntimeManager: the
+# process table's read takes the first line of a
+# process's stat, and a process name carrying a
+# newline ends that line before the name's closing
+# parenthesis, so the row is dropped whole - a child
+# in its own group, reachable only through the census,
+# is invisible to every walk the cash-out makes. The
+# cell stages a recorded tree whose out-of-group
+# child renames itself with a newline, stops through
+# the real CLI form, and judges the child terminated.
+# The file's own stat readers read the whole stat for
+# the same reason; with a first-line read the cell
+# could not judge its own child.
+{
+    my $nl_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($nl_home);
+    my $nl_port = Local::WebSocketProbe::free_port();
+    my ( $ready, $master, $cli ) = _start_serve( $nl_home, $nl_port, 2, 'escnl' );
+    ok( $ready, 'newline census: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ajax( $nl_home, $nl_port, 'escnl.pl', q{}, 'escnl', 2 );
+        ok( @$pairs >= 2, 'newline census: the tree and its renamed child are staged' );
+        my ($child_pair) = grep { $_->[2] eq 'escnl:B' } @$pairs;
+        _run_form( $nl_home, 'escnl-stop', 'stop' );
+        _judge_dead( 'newline census: the child with a newline in its name is terminated by the stop',
+            $child_pair ? [$child_pair] : [], 30 );
+        _judge_dead( 'newline census: the recorded worker is terminated by the stop',
+            $pairs, 10 );
+        _kill_pairs($pairs);
+        _stop_quietly($nl_home) if _http_status($nl_port);
+    }
+}
+
+# The recycled-pid cell, ahead of the fix for the
+# review body's additional finding on the record
+# cash-out: the passes after the first re-census and
+# signal on pids alone, without revalidating the
+# record's token, so a worker pid recycled inside
+# the signal window admits the replacement's
+# children as roots by the parent rule, and the
+# record's group id can be signalled into a group
+# that no longer belongs to the tree. A real
+# recycling cannot be forced on this platform - the
+# next-pid control is read-only here and the pid
+# space is far too large to cycle - so the cell
+# stages the cash-out in-process against the
+# configurable process-table root, on the
+# failed-listing cell's precedent: a recorded tree
+# staged under the real root, the cash-out driven
+# under a staged root that first copies the real
+# table for the recorded pids, and a helper that
+# rewrites the staged root inside the signal window
+# so the worker's pid stands there under an
+# unrelated process's own start token, with that
+# process's child presented as the recycled pid's
+# descendant. The worker itself exits at the first
+# pass's signal, which was validated and is not
+# judged; the cell judges the unrelated child and
+# the unrelated process never signalled, and a
+# validated out-of-group descendant of the real
+# tree still signalled in the same cash-out.
+{
+    my $rc_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($rc_home);
+    my $rc_log = File::Spec->catfile( $rc_home, 'wscratch', 'ajaxstaged-rc.log' );
+    my $driver = _spawn_self( $rc_home, $rc_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $rc_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'recyc.pl' );
+    my $pairs = _await_census( $rc_home, 'recyc', 2, 90 );
+    ok( @$pairs >= 2, 'recycled pid: the recorded tree is staged' );
+    my ($w_pair) = grep { $_->[2] eq 'recyc:W' } @$pairs;
+    my ($d_pair) = grep { $_->[2] eq 'recyc:D' } @$pairs;
+    require Developer::Dashboard::PathRegistry;
+    my $rc_paths = Developer::Dashboard::PathRegistry->new( home => $rc_home );
+    my $rc_dir = File::Spec->catdir( $rc_paths->state_root, 'ajax-spawns' );
+    my @rc_records;
+    if ( opendir my $dh, $rc_dir ) {
+        @rc_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @rc_records == 1, 'recycled pid: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@rc_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $u_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $c_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $u_pair = [ $u_pid, _start_token($u_pid), 'recyc:U' ];
+    my $c_pair = [ $c_pid, _start_token($c_pid), 'recyc:C' ];
+    ok( $u_pair->[1] && $c_pair->[1],
+        'recycled pid: the unrelated process and its child are staged' );
+    my $sroot = File::Spec->catdir( $rc_home, 'wscratch', 'recyc-procfs' );
+    make_path($sroot);
+    my $boot_text = '';
+    if ( open my $bf, '<', '/proc/stat' ) {
+        $boot_text = do { local $/; <$bf> };
+        close $bf;
+    }
+    _write( File::Spec->catfile( $sroot, 'stat' ), $boot_text );
+    my %real_stat;
+    for my $pid ( $w_pair->[0], $d_pair->[0], $u_pid, $c_pid ) {
+        if ( open my $sf, '<', "/proc/$pid/stat" ) {
+            $real_stat{$pid} = do { local $/; <$sf> };
+            close $sf;
+        }
+    }
+    for my $pair ( $w_pair, $d_pair ) {
+        my $pdir = File::Spec->catdir( $sroot, $pair->[0] );
+        make_path($pdir);
+        _write( File::Spec->catfile( $pdir, 'stat' ), $real_stat{ $pair->[0] } );
+    }
+    my $payload = File::Spec->catdir( $rc_home, 'wscratch', 'recyc-payload' );
+    {
+        my $wdir = File::Spec->catdir( $payload, $w_pair->[0] );
+        make_path($wdir);
+        my $wstat = $real_stat{$u_pid};
+        $wstat =~ s/^\d+/$w_pair->[0]/;
+        _write( File::Spec->catfile( $wdir, 'stat' ), $wstat );
+        my $cdir = File::Spec->catdir( $payload, $c_pid );
+        make_path($cdir);
+        my $cstat = $real_stat{$c_pid};
+        my $rp = rindex( $cstat, ')' );
+        my @f = split ' ', substr( $cstat, $rp + 2 );
+        $f[1] = $w_pair->[0];
+        $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
+        _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
+    }
+    my $swap_log = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper.log' );
+    my $helper = _spawn_self( $rc_home, $swap_log,
+        DD1123_CHILD     => 'recyclehelper',
+        DD1123_SWAP_FROM => $payload,
+        DD1123_SWAP_TO   => $sroot,
+        DD1123_DELAY     => 2 );
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
+    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
+        $rc_rm->_terminate_recorded_ajax_trees;
+    }
+    _await_exit( $helper, 15 );
+    _judge_alive( 'recycled pid: the child presented under the recycled pid is not signalled',
+        [$c_pair], 5 );
+    _judge_alive( 'recycled pid: the unrelated process is not signalled',
+        [$u_pair], 5 );
+    _judge_dead( 'recycled pid: the validated out-of-group descendant is still signalled',
+        $d_pair ? [$d_pair] : [], 10 );
+    _kill_pairs( [ $w_pair, $d_pair ] );
+    _kill_pairs( [ $u_pair, $c_pair ] );
+}
+
+# The wait loop's own admission, judged by timing,
+# ahead of the fix for the same finding's first
+# clause: inside the cash-out's five-second window
+# the re-walk admits fresh roots and targets and
+# TERMs them on admission, by pid alone - so a pid
+# presented to the re-walk under a recycled identity
+# is signalled at the TERM step, long before the
+# KILL step the revalidation belongs to. The cell
+# stages the recycled cell's world (a recorded tree
+# under a staged root, the table swapped inside the
+# window so the worker's pid stands under an
+# unrelated token with that process's child
+# presented as its descendant) and adds a death
+# clock: a watcher records when the presented child
+# dies and when the validated TERM-ignoring
+# descendant dies, the descendant's death marking
+# the KILL step. A child felled well before that
+# mark was felled at the TERM step, on admission.
+{
+    my $rc_home = Local::WebSocketProbe::make_home();
+    _write_fixtures($rc_home);
+    my $rc_log = File::Spec->catfile( $rc_home, 'wscratch', 'ajaxstaged-rc7.log' );
+    my $driver = _spawn_self( $rc_home, $rc_log,
+        DD1123_CHILD       => 'ajaxstaged',
+        DD1123_HOME        => $rc_home,
+        DD1123_PROCFS_ROOT => '/proc',
+        DD1123_AJAX        => 'recyc.pl' );
+    my $pairs = _await_census( $rc_home, 'recyc', 2, 90 );
+    ok( @$pairs >= 2, 'wait-loop admission: the recorded tree is staged' );
+    my ($w_pair) = grep { $_->[2] eq 'recyc:W' } @$pairs;
+    my ($d_pair) = grep { $_->[2] eq 'recyc:D' } @$pairs;
+    require Developer::Dashboard::PathRegistry;
+    my $rc_paths = Developer::Dashboard::PathRegistry->new( home => $rc_home );
+    my $rc_dir = File::Spec->catdir( $rc_paths->state_root, 'ajax-spawns' );
+    my @rc_records;
+    if ( opendir my $dh, $rc_dir ) {
+        @rc_records = grep {/^\d+\.record\z/} readdir $dh;
+        closedir $dh;
+    }
+    ok( @rc_records == 1, 'wait-loop admission: the spawn record stands before the cash-out' )
+      or diag( 'records standing: ' . scalar(@rc_records) );
+    kill 'KILL', $driver;
+    _await_exit( $driver, 15 );
+    my $u_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $c_pid = Developer::Dashboard::GoRoutine::spawn( [ $PERL, '-e', 'sleep 600;' ], {} );
+    my $u_pair = [ $u_pid, _start_token($u_pid), 'recyc:U' ];
+    my $c_pair = [ $c_pid, _start_token($c_pid), 'recyc:C' ];
+    ok( $u_pair->[1] && $c_pair->[1],
+        'wait-loop admission: the unrelated process and its child are staged' );
+    my $sroot = File::Spec->catdir( $rc_home, 'wscratch', 'recyc7-procfs' );
+    make_path($sroot);
+    my $boot_text = '';
+    if ( open my $bf, '<', '/proc/stat' ) {
+        $boot_text = do { local $/; <$bf> };
+        close $bf;
+    }
+    _write( File::Spec->catfile( $sroot, 'stat' ), $boot_text );
+    my %real_stat;
+    for my $pid ( $w_pair->[0], $d_pair->[0], $u_pid, $c_pid ) {
+        if ( open my $sf, '<', "/proc/$pid/stat" ) {
+            $real_stat{$pid} = do { local $/; <$sf> };
+            close $sf;
+        }
+    }
+    for my $pair ( $w_pair, $d_pair ) {
+        my $pdir = File::Spec->catdir( $sroot, $pair->[0] );
+        make_path($pdir);
+        _write( File::Spec->catfile( $pdir, 'stat' ), $real_stat{ $pair->[0] } );
+    }
+    my $payload = File::Spec->catdir( $rc_home, 'wscratch', 'recyc7-payload' );
+    {
+        my $wdir = File::Spec->catdir( $payload, $w_pair->[0] );
+        make_path($wdir);
+        my $wstat = $real_stat{$u_pid};
+        $wstat =~ s/^\d+/$w_pair->[0]/;
+        _write( File::Spec->catfile( $wdir, 'stat' ), $wstat );
+        my $cdir = File::Spec->catdir( $payload, $c_pid );
+        make_path($cdir);
+        my $cstat = $real_stat{$c_pid};
+        my $rp = rindex( $cstat, ')' );
+        my @f = split ' ', substr( $cstat, $rp + 2 );
+        $f[1] = $w_pair->[0];
+        $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
+        _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
+    }
+    my $swap_log = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
+    my $helper = _spawn_self( $rc_home, $swap_log,
+        DD1123_CHILD     => 'recyclehelper',
+        DD1123_SWAP_FROM => $payload,
+        DD1123_SWAP_TO   => $sroot,
+        DD1123_DELAY     => 2 );
+    my $watch_out = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.out' );
+    my $watch_start = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.start' );
+    my $watch_log = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.log' );
+    my $watcher = _spawn_self( $rc_home, $watch_log,
+        DD1123_CHILD       => 'watchpair',
+        DD1123_WATCH_C     => $c_pid,
+        DD1123_WATCH_D     => $d_pair ? $d_pair->[0] : 0,
+        DD1123_WATCH_OUT   => $watch_out,
+        DD1123_WATCH_START => $watch_start );
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    require Time::HiRes;
+    my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
+    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    _write( $watch_start, sprintf( "%.3f\n", Time::HiRes::time() ) );
+    {
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
+        $rc_rm->_terminate_recorded_ajax_trees;
+    }
+    _await_exit( $helper, 15 );
+    _await_exit( $watcher, 30 );
+    my %death;
+    if ( open my $wf, '<', $watch_out ) {
+        while ( my $line = <$wf> ) {
+            $death{$1} = $2 + 0 if $line =~ /^([CD]) ([0-9.]+)/;
+        }
+        close $wf;
+    }
+    ok( defined $death{D},
+        'wait-loop admission: the validated descendant was felled, marking the KILL step' )
+      or diag( 'death clock: ' . join( ', ', map { "$_=$death{$_}" } keys %death ) );
+    my $mark = defined $death{D} ? $death{D} : 5.0;
+    ok( !defined $death{C} || $death{C} >= $mark - 1,
+        'wait-loop admission: the presented child is not felled at the TERM step, before the KILL step' )
+      or diag( "death clock: C at $death{C}s against the KILL mark at ${mark}s" );
+    _judge_alive( 'wait-loop admission: the unrelated process is not signalled',
+        [$u_pair] );
+    _kill_pairs( [ $w_pair, $d_pair ] );
+    _kill_pairs( [ $u_pair, $c_pair ] );
+}
+
+# The signal step's own revalidation, at unit level,
+# ahead of the fix for the same review finding in its
+# precise form: _signal_ajax_record checks its
+# retained pairs against the listing it is given, but
+# the target pairs passed in from an earlier census
+# are signalled by pid alone, with no token check
+# against that final listing - so a target admitted
+# for a process that has since died, its pid now held
+# by an unrelated process, takes the signal meant for
+# the dead one. The function takes its listing as an
+# argument, so the cell stages exactly that: two live
+# processes admitted as targets under one token, and
+# a final listing in which the first pid stands
+# under a different token (the pid recycled inside
+# the window) and the second still stands under the
+# admitted token. The cell judges the recycled pid's
+# holder never signalled, and the still-validated
+# target signalled in the same call.
+{
+    require Developer::Dashboard::RuntimeManager;
+    my $p_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $q_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $p_pair = [ $p_pid, _start_token($p_pid), 'signal:P' ];
+    my $q_pair = [ $q_pid, _start_token($q_pid), 'signal:Q' ];
+    ok( $p_pair->[1] && $q_pair->[1],
+        'signal revalidation: the two target processes are staged' );
+    my $admitted = $q_pair->[1];
+    my $rows = [
+        { pid => $p_pid, ppid => 1, pgid => $p_pid, state => 'S',
+          started => $p_pair->[1] },
+        { pid => $q_pid, ppid => 1, pgid => $q_pid, state => 'S',
+          started => $admitted },
+    ];
+    my $rec = { pid => 999998, pgid => 999999, starttime => $admitted - 100 };
+    my $targets = [ [ $p_pid, $admitted - 100 ], [ $q_pid, $admitted ] ];
+    my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    $rm->_signal_ajax_record( $rows, $rec, $targets, 'KILL', getpgrp() );
+
+    # A signal in flight needs its window before a
+    # survival judgement means anything: without the
+    # settle, the judgement can read a process the
+    # signal has already claimed but not yet felled,
+    # and pass on a death already delivered.
+    sleep 2;
+    _judge_alive(
+        'signal revalidation: a target pid recycled inside the window is not signalled on its old token',
+        [$p_pair] );
+    _judge_dead(
+        'signal revalidation: a target still standing under its admitted token is signalled',
+        [$q_pair], 5 );
+    _kill_pairs( [ $p_pair, $q_pair ] );
+}
+
+# The TERM-ignoring producer family under the
+# control-side stop, ahead of the fix for the shape
+# the TERM investigation staged: a producer family
+# whose parent ignores TERM, with a child on the
+# default disposition, subscribed live against a
+# detached serve. The cooperative families in the
+# form sections die on the stop; this cell judges
+# the same outcome for a family no TERM can fell,
+# whose only road down is the companion teardown's
+# escalation running inside the web process's own
+# ending. The child is judged on its own first: a
+# landed TERM fells it at once, so its survival past
+# the form's return shows no step of the escalation
+# reached the family at all. The counterweight cell
+# below it sends the serve master a direct TERM and
+# judges the same family terminated - green on both
+# sides of the fix, so the pair localises the defect
+# to the control-side route.
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 2, 'termstop' );
+    ok( $ready, 'term-ignoring family: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport,
+            'ws:cmd@wsstub.parent', 'termstop', 'uterm', 'termstop' );
+        ok( @$pairs >= 2, 'term-ignoring family: the producer family is staged' );
+        _run_form( $home, 'termstop-stop', 'stop' );
+        _judge_dead(
+            'term-ignoring family: the default-TERM child is terminated by the control-side stop',
+            [ $pairs->[1] ], 30 );
+        _judge_dead(
+            'term-ignoring family: the TERM-ignoring parent is terminated by the control-side stop',
+            [ $pairs->[0] ], 30 );
+        _kill_pairs($pairs);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+{
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 2, 'termsig' );
+    ok( $ready, 'term-ignoring family, direct signal: the serve staged' );
+    if ($ready) {
+        my ( $dpid, $pairs ) = _drive_ws( $home, $wsport,
+            'ws:cmd@wsstub.parent', 'termsig', 'uterm2', 'termsig' );
+        ok( @$pairs >= 2,
+            'term-ignoring family, direct signal: the producer family is staged' );
+        my $master_pair = [ $master, _start_token($master) ];
+        kill 'TERM', $master;
+        _judge_dead(
+            'term-ignoring family, direct signal: the family is terminated through the serve ending',
+            $pairs, 30 );
+        _judge_dead(
+            'term-ignoring family, direct signal: the serve master is terminated',
+            [$master_pair], 15 );
+        _kill_pairs($pairs);
+        _stop_quietly($home) if _http_status($port);
+    }
+}
+
+# Issue 384, cell one: the worker survival. A serve stopped
+# by the immediate-exit path - a first TERM whose teardown is
+# cut short by a second TERM - must leave no process of that
+# serve holding either of its listening ports. Staged on the
+# second-signal shape, with a spawned tree live so the
+# teardown is genuinely in flight when the second signal
+# cuts it - an idle teardown finishes inside the first
+# signal and takes the workers with it, as the file's own
+# runs show - and the ports judged directly: the recorded
+# worker set dead, and no listener standing on the web port
+# or the realtime port once the master is gone.
+{
+    _clear_port_holders($port, $wsport);
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'ports1', foreground => 1 );
+    ok( $ready, 'port survival: the serve staged' );
+    if ($ready) {
+        ok( _await_companion( $home, $wsport ),
+            'port survival: the companion answered the warm-up subscription' );
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
+        ok( @$pairs >= 2, 'port survival: the stubborn tree is live before the stop' );
+        my @worker_pairs = map { _pair( $_, "ports1:worker:$_" ) } _children_of($master);
+        my $master_pair = _pair( $master, 'ports1:master' );
+        kill 'TERM', $master;
+        Time::HiRes::sleep(1);
+        my $second_sent = 0;
+        if ( _alive( $master, $master_pair->[1] ) ) { kill 'TERM', $master; $second_sent = 1; }
+        ok( $second_sent, 'port survival: the second signal interrupts the teardown' );
+        _judge_dead( 'port survival: the master takes the immediate exit',
+            [$master_pair], 5 );
+        ok( !_listener_pids($port),
+            'port survival: no process of the stopped serve holds the web port' );
+        ok( !_listener_pids($wsport),
+            'port survival: no process of the stopped serve holds the realtime port' );
+        _judge_dead( 'port survival: the serve workers are terminated with the master',
+            \@worker_pairs, 10 );
+        _kill_pairs($pairs);
+        _kill_pairs( \@worker_pairs );
+    }
+}
+
+# Issue 384, cell two: the false staging. A previous serve's
+# workers are left holding both ports with their master gone
+# - the survival staged directly, by a hard kill of the
+# master alone - and a second serve is started on the same
+# ports. The first serve is a foreground serve, the shape
+# whose workers inherit both listeners from the master; a
+# background serve's realtime listener is the master's alone
+# and dies with it, which is not the survival under pin. Its
+# staging counts only if the ports' holders are its own
+# processes; reporting staged on the survivors' answers,
+# with the realtime port never its own, is the defect this
+# cell pins.
+{
+    _clear_port_holders($port, $wsport);
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'ports2', foreground => 1 );
+    ok( $ready, 'false staging: the first serve staged' );
+    if ($ready) {
+        my @s1_pairs;
+        my $settle = time() + 10;
+        while (1) {
+            @s1_pairs = map { _pair( $_, "ports2:worker:$_" ) } _children_of($master);
+            last if @s1_pairs && _listener_pids($port) && _listener_pids($wsport);
+            last if time() >= $settle;
+            Time::HiRes::sleep(0.25);
+        }
+        diag( 'false staging premise legs: children=' . scalar(@s1_pairs)
+              . ' web holders=' . scalar( _listener_pids($port) )
+              . ' realtime holders=' . scalar( _listener_pids($wsport) ) )
+          if !( @s1_pairs && _listener_pids($port) && _listener_pids($wsport) );
+        ok( @s1_pairs && _listener_pids($port) && _listener_pids($wsport),
+            'false staging: the first serve workers hold both ports' );
+        my $master_pair = _pair( $master, 'ports2:master' );
+        kill 'KILL', $master;
+        _judge_dead( 'false staging: the first serve master is gone',
+            [$master_pair], 5 );
+        my $held = 0;
+        my $hold_window = time() + 3;
+        while ( time() < $hold_window ) {
+            if ( _listener_pids($port) && _listener_pids($wsport) ) { $held = 1; last; }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $held,
+            'false staging: the workers still hold both ports with the master gone' );
+        # The second serve's staging is judged on its own
+        # outcome, not on inference (the adjudicated
+        # correction of this probe): an HTTP answer can come
+        # from the survivors, and the state record's parent
+        # hop can adopt an unrelated supervisor, so neither
+        # settles whose staging it was. The serve CLI's own
+        # exit is its staging verdict - a loud failure on
+        # held ports, or a clean return when it staged - and
+        # where the CLI is still resident, the state it wrote
+        # is read against the masters its own launch raised.
+        my $before2 = _masters();
+        my $log2 = File::Spec->catfile( $home, 'wscratch', 'serve-ports2b.log' );
+        my $cli2 = _spawn_cli( $home, $log2, 'serve', '--host', '127.0.0.1',
+            '--port', $port, '--workers', 4 );
+        my $exited = _await_exit( $cli2, 60 );
+        my $status = $exited ? eval { wait_process($cli2) } : undef;
+        my $after2 = _masters();
+        my @new2 = grep { !$before2->{$_} } keys %$after2;
+        my $claims_staged
+          = ( $exited && defined $status && $status == 0 ) ? 1 : 0;
+        if ( !$exited ) {
+            my $state = _web_state($home);
+            if ( $state && $state->{pid} ) {
+                my $parent = _ppid_of( $state->{pid} );
+                $claims_staged = 1
+                  if $parent && grep { $_ == $parent } @new2;
+            }
+        }
+        my %family;
+        for my $m (@new2) {
+            $family{$m} = 1;
+            $family{$_} = 1 for _children_of($m);
+        }
+        my $foreign = grep { !$family{$_} }
+          ( _listener_pids($port), _listener_pids($wsport) );
+        ok( !( $claims_staged && $foreign ),
+            'false staging: a serve started on held ports does not report staged on the survivors answers' );
+        if ( $claims_staged && !$foreign ) {
+            ok( _await_companion( $home, $wsport ),
+                'false staging: the second serve companion answered the warm-up subscription' );
+        }
+        else {
+            ok( $exited && defined $status && $status != 0,
+                'false staging: the second serve staging fails loudly on the held ports' );
+        }
+        _kill_pairs( \@s1_pairs );
+        _stop_quietly($home) if $claims_staged && !$foreign;
+        _clear_port_holders($port, $wsport);
+    }
+}
+
+# Issue 384, cell three: the acceptance sequence whole.
+# Serve, immediate-exit stop, second serve on the same ports:
+# the second serve's own workers hold both ports and its
+# realtime warm-up is answered by its own companion - the
+# ownership judged before the warm-up is attempted, so a
+# false staging fails on the ownership line at once rather
+# than at the end of a long wait.
+{
+    _clear_port_holders($port, $wsport);
+    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'ports3', foreground => 1 );
+    ok( $ready, 'acceptance sequence: the first serve staged' );
+    if ($ready) {
+        ok( _await_companion( $home, $wsport ),
+            'acceptance sequence: the first serve companion answered the warm-up subscription' );
+        my ( $dpid3, $pairs3 ) = _drive_ajax( $home, $port, 'stubborn-root.pl', q{}, 'stubborn-root', 2 );
+        ok( @$pairs3 >= 2, 'acceptance sequence: the stubborn tree is live before the stop' );
+        my $master_pair = _pair( $master, 'ports3:master' );
+        kill 'TERM', $master;
+        Time::HiRes::sleep(1);
+        my $second_sent3 = 0;
+        if ( _alive( $master, $master_pair->[1] ) ) { kill 'TERM', $master; $second_sent3 = 1; }
+        ok( $second_sent3, 'acceptance sequence: the second signal interrupts the teardown' );
+        _judge_dead( 'acceptance sequence: the first serve takes the immediate exit',
+            [$master_pair], 5 );
+        my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port, 4, 'ports3b' );
+        ok( $ready2, 'acceptance sequence: the second serve staged' );
+        my %family;
+        if ( defined $master2 ) {
+            $family{$master2} = 1;
+            $family{$_} = 1 for _children_of($master2);
+        }
+        my @holders = ( _listener_pids($port), _listener_pids($wsport) );
+        my $own = @holders && !grep { !$family{$_} } @holders;
+        ok( $own,
+            'acceptance sequence: the second serve own workers hold both ports' );
+        ok( $own && _await_companion( $home, $wsport ),
+            'acceptance sequence: the second serve warm-up is answered by its own companion' );
+        _kill_pairs($pairs3);
+        _stop_quietly($home) if $ready2;
+        _clear_port_holders($port, $wsport);
+    }
+}
+
+# Issue 384, cell four: the stop inside the staging window.
+# A stop fired while the serve is still staging - its first
+# generation's master standing, its staging not yet complete
+# - kills that generation and reports success, and the
+# serve's restart loop stages a second generation behind
+# the stop that survives holding both ports. The pin fires
+# the stop inside the window, judged as a premise on the
+# window's own markers (a new master standing, the serve's
+# state not yet naming this port as staged), and judges the
+# settled outcome: whichever generations the stop and the
+# loop between them produced, no process of this serve is
+# left standing on either port.
+{
+    _clear_port_holders($port, $wsport);
+    my $before = _masters();
+    my $log = File::Spec->catfile( $home, 'wscratch', 'serve-ports4.log' );
+    my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
+        '--port', $port, '--workers', 4, '--foreground' );
+    my $in_window = 0;
+    my $window_deadline = time() + 20;
+    while ( time() < $window_deadline ) {
+        my $after = _masters();
+        my @new = grep { !$before->{$_} } keys %$after;
+        my $state = _web_state($home);
+        my $staged = $state && $state->{pid} && $state->{port}
+          && $state->{port} == $port;
+        if ( @new && !$staged ) { $in_window = 1; last; }
+        last if $staged;
+        Time::HiRes::sleep(0.05);
+    }
+    ok( $in_window,
+        'staging window: the stop is fired while the first generation is still staging' );
+    my ( $done, $status ) = _run_form( $home, 'ports4-stop', 'stop' );
+    ok( $done && defined $status && $status == 0,
+        'staging window: the stop reports success' );
+    my $gen2_seen = 0;
+    my $settle_deadline = time() + 45;
+    while ( time() < $settle_deadline ) {
+        my $now = _masters();
+        my @new = grep { !$before->{$_} } keys %$now;
+        $gen2_seen = 1
+          if @new || _listener_pids($port) || _listener_pids($wsport);
+        Time::HiRes::sleep(0.5);
+    }
+    diag('staging window: a generation stood on the ports after the stop')
+      if $gen2_seen;
+    ok( !_listener_pids($port),
+        'staging window: no generation of the stopped serve holds the web port' );
+    ok( !_listener_pids($wsport),
+        'staging window: no generation of the stopped serve holds the realtime port' );
+    my $after = _masters();
+    my @standing = grep { !$before->{$_} } keys %$after;
+    ok( !@standing, 'staging window: no serve generation is left standing' );
+    _stop_quietly($home);
+    _kill_pairs( [ _pair( $cli, 'ports4:cli' ) ] );
+    _clear_port_holders($port, $wsport);
+}
+
+
+# Issue 384, third CodeRabbit round, finding 4911214128:
+# without procfs rows the foreign-listener read behind
+# the realtime staging check returns an empty list, so
+# the check can never fire on such a host. The cell
+# judges the read directly with the procfs root pointed
+# at an empty directory: a listener that is no relation
+# of the staged child must still be detected, by the
+# fallback the platform offers.
+{
+    my $eport = Local::WebSocketProbe::free_port();
+    my $elog  = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.log' );
+    my $eready = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.ready' );
+    my $epid  = _spawn_self( $home, $elog,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $eport,
+        DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'noprocs-count.txt' ),
+        DD1123_READY => $eready );
+    my $erpair = _pair( $epid, 'noprocs:ear' );
+    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $spid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my @foreign;
+    {
+        my $empty = File::Temp::tempdir( CLEANUP => 1 );
+        local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $empty;
+        @foreign = $rm->_foreign_listener_pids( $spid, $epid );
+    }
+    ok( ( grep { $_ == $epid } @foreign ),
+        'no procfs: a foreign listener is still detected for the realtime staging check' );
+    _kill_pairs( [ $erpair, _pair( $spid, 'noprocs:staged' ) ] );
+}
+
+# Issue 384, third CodeRabbit round, finding 4911214097:
+# a retained descendant is validated by the creation
+# epoch its pair line carries, and the epoch rides on
+# the boot time: a boot time that shifts between the
+# census and a later sweep makes a standing descendant
+# read as gone, and the record is deleted under it. The
+# cell stages a worker with an out-of-group child, has
+# the product census publish the pair, kills the
+# worker, and sweeps under a procfs whose boot time is
+# an hour later.
+{
+    require Developer::Dashboard::FileRegistry;
+    my $dir = Developer::Dashboard::FileRegistry->new( paths => $paths )
+      ->ajax_spawn_records_dir;
+    File::Path::make_path($dir);
+    my $out  = File::Spec->catfile( $home, 'wscratch', 'shifted-out.txt' );
+    my $wlog = File::Spec->catfile( $home, 'wscratch', 'shifted-parent.log' );
+    unlink $out;
+    # The worker is a fixture program staged in the home:
+    # it forks its retained child into its own session
+    # and stands, so the worker's own process group holds
+    # the worker alone.
+    my $wprog = File::Spec->catfile( $home, 'wscratch', 'shifted-worker.pl' );
+    if ( open my $pf, '>', $wprog ) {
+        print {$pf} _worker_program();
+        close $pf;
+    }
+    my $wpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, $wprog, $out ],
+        { env => _child_env($home), stdout => $wlog, stderr => $wlog,
+          process_group => 1 } );
+    _note_pid($wpid);
+    my $cpid;
+    for ( 1 .. 100 ) {
+        if ( -e $out ) { $cpid = _slurp($out); $cpid =~ s/\s+//g; last if $cpid; }
+        Time::HiRes::sleep(0.2);
+    }
+    ok( $cpid && _alive( $cpid, _start_token($cpid) ),
+        'shifted boot: the retained child stands' );
+    my $wepoch = int( Developer::Dashboard::CollectorRunner
+        ->_process_creation_epoch_posix($wpid) );
+    my $recfile = File::Spec->catfile( $dir, "$wpid.record" );
+    if ( open my $rf, '>', $recfile ) {
+        print {$rf} "pid=$wpid\npgid=$wpid\nstarttime=$wepoch\nroot=$wpid\nsingleton=\n";
+        close $rf;
+    }
+    my $rm = bless { paths => $paths,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ) },
+      'Developer::Dashboard::RuntimeManager';
+    eval { $rm->_census_recorded_ajax_trees };
+    ok( ( _slurp($recfile) =~ /^pair=$cpid:/m ),
+        'shifted boot: the census publishes the retained pair' );
+    kill 'TERM', $wpid;
+    eval { Developer::Dashboard::GoRoutine::wait_process($wpid) };
+    _judge_dead( 'shifted boot: the worker exits',
+        [ _pair( $wpid, 'shifted:worker' ) ], 10 );
+    my $fpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $fakeproc = File::Temp::tempdir( CLEANUP => 1 );
+    my $btime;
+    if ( open my $sf, '<', '/proc/stat' ) {
+        while ( my $line = <$sf> ) {
+            if ( $line =~ /^btime (\d+)/ ) { $btime = $1; last; }
+        }
+        close $sf;
+    }
+    if ( open my $bf, '>', File::Spec->catfile( $fakeproc, 'stat' ) ) {
+        print {$bf} "btime " . ( $btime + 3600 ) . "\n";
+        close $bf;
+    }
+    for my $pid ( $cpid, $fpid ) {
+        my $pdir = File::Spec->catdir( $fakeproc, $pid );
+        File::Path::make_path($pdir);
+        if ( open my $in, '<', "/proc/$pid/stat" ) {
+            my $stat = do { local $/; <$in> };
+            close $in;
+            if ( open my $of, '>', File::Spec->catfile( $pdir, 'stat' ) ) {
+                print {$of} $stat;
+                close $of;
+            }
+        }
+    }
+    # A stale control record with no retained pairs,
+    # staged so the same call must sweep it: the
+    # survival judgement below is only worth anything
+    # if the sweep demonstrably ran under the shifted
+    # boot time (CodeRabbit finding 4912607836).
+    my $dpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $depoch = int( Developer::Dashboard::CollectorRunner
+        ->_process_creation_epoch_posix($dpid) );
+    kill 'KILL', $dpid;
+    eval { Developer::Dashboard::GoRoutine::wait_process($dpid) };
+    my $ctlfile = File::Spec->catfile( $dir, "$dpid.record" );
+    my $ctl_written = 0;
+    if ( open my $cf, '>', $ctlfile ) {
+        print {$cf} "pid=$dpid\npgid=$dpid\nstarttime=$depoch\nroot=$dpid\nsingleton=\n";
+        $ctl_written = close $cf ? 1 : 0;
+    }
+    ok( $ctl_written,
+        'shifted boot: the stale control record stands written before the sweep (premise)' );
+    my $survived;
+    {
+        local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $fakeproc;
+        my $pr = bless { paths => $paths }, 'Developer::Dashboard::PageRuntime';
+        eval {
+            $pr->_record_saved_ajax_spawn(
+                pid => $fpid, process_group => $fpid, singleton => '' );
+        };
+        $survived = -e $recfile ? 1 : 0;
+    }
+    ok( !-e $ctlfile,
+        'shifted boot: the same call sweeps a stale control record under the shifted boot time' );
+    ok( $survived,
+        'shifted boot: the record carrying the retained pair survives a sweep under a shifted boot time' );
+    unlink $recfile;
+    _kill_pairs( [ _pair( $cpid, 'shifted:retained' ), _pair( $fpid, 'shifted:fresh' ) ] );
+}
+
+# Issue 384, third CodeRabbit round, finding 4911214087:
+# spawn records are keyed by pid alone, so when a new
+# worker reuses a dead worker's pid, its fresh record
+# is written over the old generation's file and the
+# retained pairs that file carried are lost. The cell
+# stages the old generation's record under a live
+# sleeper's pid with an earlier start time, then makes
+# the product's own record call for that pid.
+{
+    require Developer::Dashboard::FileRegistry;
+    my $dir = Developer::Dashboard::FileRegistry->new( paths => $paths )
+      ->ajax_spawn_records_dir;
+    File::Path::make_path($dir);
+    my $spid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $sepoch = int( Developer::Dashboard::CollectorRunner
+        ->_process_creation_epoch_posix($spid) );
+    my $repoch = int( Developer::Dashboard::CollectorRunner
+        ->_process_creation_epoch_posix($rpid) );
+    my $recfile = File::Spec->catfile( $dir, "$spid.record" );
+    if ( open my $rf, '>', $recfile ) {
+        print {$rf} "pid=$spid\npgid=$spid\nstarttime=" . ( $sepoch - 100000 )
+          . "\nroot=$spid\nsingleton=\npair=$rpid:$repoch\n";
+        close $rf;
+    }
+    # The retained child's own start token, captured
+    # before the write (CodeRabbit finding 4916516888):
+    # a pair stored under any other ticks would be
+    # rejected at cash-out, so the assertion may not
+    # accept an arbitrary suffix.
+    my $rticks = _start_token($rpid);
+    my $pr = bless { paths => $paths }, 'Developer::Dashboard::PageRuntime';
+    eval {
+        $pr->_record_saved_ajax_spawn(
+            pid => $spid, process_group => $spid, singleton => '' );
+    };
+    my $kept = 0;
+    my $committed = 0;
+    for my $f ( glob( File::Spec->catfile( $dir, '*.record' ) ) ) {
+        my $text = _slurp($f);
+        if ( $text =~ /^pair=$rpid:$repoch(?::$rticks)?$/m ) { $kept = 1; }
+        if ( $text =~ /^pid=$spid$/m && $text =~ /^starttime=$sepoch$/m ) {
+            $committed = 1;
+        }
+    }
+    ok( $committed,
+        'pid reuse: the current generation record was committed by the same call' );
+    ok( $kept,
+        'pid reuse: the earlier generation record keeps its retained pair when the pid is reused' );
+    _kill_pairs( [ _pair( $spid, 'reuse:current' ), _pair( $rpid, 'reuse:retained' ) ] );
+}
+
+
+# A scripted subclass for the late watch's admission
+# discipline (finding 4912894325): the listener list and
+# the proof read are scripted poll by poll, and every
+# signal the watch sends is captured, so the watch's own
+# bookkeeping is what is judged.
+package D2LateWatchProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _runtime_poll_interval { return 0.01 }
+sub _listener_pids_for_port {
+    my ( $self, $port ) = @_;
+    $self->{_probe_poll}++;
+    return @{ $self->{_probe_listeners} || [] };
+}
+sub _proven_serve_listeners {
+    my ( $self, $port, $listeners ) = @_;
+    if ( my $script = $self->{_probe_proof_script} ) {
+        return () if !$script->( $self->{_probe_poll} || 0 );
+    }
+    return @{$listeners};
+}
+sub _web_start_processes_for_port {
+    my ( $self, $port ) = @_;
+    if ( my $script = $self->{_probe_starters_script} ) {
+        return $script->( $self->{_probe_poll} || 0 );
+    }
+    return ();
+}
+sub _proc_tree_rows {
+    my ($self) = @_;
+    my $script = $self->{_probe_rows} or return [];
+    return $script->( $self->{_probe_poll} || 0 );
+}
+sub _pid_is_running { return 1 }
+sub _reap_child_processes { return 1 }
+sub _send_signal {
+    my ( $self, $sig, @pids ) = @_;
+    push @{ $self->{_probe_signals} },
+      [ $sig, $self->{_probe_poll} || 0, @pids ];
+    return 1;
+}
+
+package main;
+
+# The fifth round's unit and fixture pins: the starter
+# matcher's anchoring and option forms, the companion
+# bind record's publication, the census target's ticks,
+# and the late watch's admission.
+{
+    Local::WebSocketProbe::set_web_config( $config, { port => $port } );
+    my $mm = bless { paths => $paths, config => $config,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ) },
+      'Developer::Dashboard::RuntimeManager';
+    my @sleepers;
+    my %matched;
+    my $titled = 1;
+    for my $title (
+        'vim d2 serve', "d2 serve --port=$port",
+        "d2 serve --port $port", 'd2 serve' )
+    {
+        my $spid = Developer::Dashboard::GoRoutine::spawn(
+            [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
+            { process_group => 1 } );
+        push @sleepers, _pair( $spid, "matcher:$title" );
+        # Each fixture must publish its command line
+        # before it is judged (CodeRabbit finding
+        # 4915493017): read against the Perl launcher's
+        # own line, the editor's negative would pass
+        # without the editor ever being staged.
+        my $dl = time() + 5;
+        my $seen_title = 0;
+        while ( time() < $dl ) {
+            # The launcher's arguments carry the title
+            # from exec, so a substring match can pass
+            # before the child assigns $0 (CodeRabbit
+            # finding 4916516900): readiness is the whole
+            # command line equalling the title, allowing
+            # only the trailing padding the rewrite
+            # leaves behind.
+            my $cmd = _cmdline_of($spid);
+            $cmd =~ s/\s+$//;
+            if ( $cmd eq $title ) {
+                $seen_title = 1;
+                last;
+            }
+            Time::HiRes::sleep(0.1);
+        }
+        $titled = 0 if !$seen_title;
+        my @found = map { $_->{pid} }
+          $mm->_web_start_processes_for_port($port);
+        $matched{$title} = ( grep { $_ == $spid } @found ) ? 1 : 0;
+    }
+    ok( $titled,
+        'starter matcher: every fixture published its command line (premise)' );
+    ok( $matched{'d2 serve'},
+        'starter matcher: a plain serve on the configured port is a starter (premise)' );
+    ok( $matched{"d2 serve --port $port"},
+        'starter matcher: the space form of the port option is a starter (premise)' );
+    ok( !$matched{'vim d2 serve'},
+        'starter matcher: an editor command line carrying the serve words is not a starter' );
+    ok( $matched{"d2 serve --port=$port"},
+        'starter matcher: the equals form of the port option is a starter' );
+
+    # The effective port (CodeRabbit finding
+    # 4915492876): the CLI's option resolution takes the
+    # LAST of a repeated option, so a starter naming two
+    # ports is a starter for the second, not the first.
+    my $other = $port + 7;
+    my $rtitle = "d2 serve --port $other --port $port";
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $rtitle ],
+        { process_group => 1 } );
+    push @sleepers, _pair( $rpid, 'matcher:repeated' );
+    my $rdl = time() + 5;
+    my $rseen = 0;
+    while ( time() < $rdl ) {
+        my $cmd = _cmdline_of($rpid);
+        $cmd =~ s/\s+$//;
+        if ( $cmd eq $rtitle ) {
+            $rseen = 1;
+            last;
+        }
+        Time::HiRes::sleep(0.1);
+    }
+    ok( $rseen,
+        'starter matcher: the repeated-port fixture published its command line (premise)' );
+    my @found_last = map { $_->{pid} }
+      $mm->_web_start_processes_for_port($port);
+    ok( ( grep { $_ == $rpid } @found_last ),
+        'starter matcher: a repeated port option is a starter for its last value' );
+    my @found_first = map { $_->{pid} }
+      $mm->_web_start_processes_for_port($other);
+    ok( !( grep { $_ == $rpid } @found_first ),
+        'starter matcher: a repeated port option is not a starter for its first value' );
+    _kill_pairs( \@sleepers );
+
+    # The companion bind record (finding 4912894275):
+    # publishable, the record reads back; unpublishable,
+    # the staging read must still not report success.
+    my $files0 = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $bm = bless { files => $files0 },
+      'Developer::Dashboard::RuntimeManager';
+    my $sidecar = $bm->_companion_bind_failure_file;
+    $bm->_record_companion_bind_failure( $wsport );
+    ok( $bm->_companion_bind_failure_for($wsport),
+        'bind record: a published companion bind failure reads back (premise)' );
+    unlink $sidecar;
+    unlink "$sidecar.fallback";
+    mkdir $sidecar;
+    $bm->_record_companion_bind_failure( $wsport );
+    ok( $bm->_companion_bind_failure_for($wsport)
+          && -f "$sidecar.fallback",
+        'bind record: with the primary path blocked the record publishes on the fallback path' );
+    rmdir $sidecar;
+    unlink "$sidecar.fallback";
+
+    # Failure to publish at all (CodeRabbit finding
+    # 4915493031): with both paths blocked, a background
+    # start whose companion cannot bind must fail its
+    # staging, not report a serve standing with no
+    # companion - the staging has no word, and a start
+    # that reads as staged on silence is the original
+    # finding's shape in its remaining residue.
+    mkdir $sidecar;
+    mkdir "$sidecar.fallback";
+    ok( -d $sidecar && -d "$sidecar.fallback",
+        'bind record: both publication paths stand blocked by directories (premise)' );
+    _clear_port_holders( $port, $wsport );
+    _await_port_timewait_clear($wsport);
+    ok( !_listener_pids($port),
+        'bind record: the web port stands clear before the unpublishable start (premise)' );
+    my $bcount = File::Spec->catfile( $home, 'wscratch', 'bindblocked-count.txt' );
+    my $bready = File::Spec->catfile( $home, 'wscratch', 'bindblocked-ready.txt' );
+    my $belog  = File::Spec->catfile( $home, 'wscratch', 'bindblocked-ear.log' );
+    my $bepid  = _spawn_self( $home, $belog,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $wsport,
+        DD1123_COUNT => $bcount,     DD1123_READY => $bready );
+    my $bready_ok = 0;
+    my $bdl       = time() + 20;
+    while ( time() < $bdl ) {
+        if ( -e $bready ) { $bready_ok = 1; last; }
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $bready_ok && _listener_pids($wsport),
+        'bind record: the realtime port is occupied before the unpublishable start (premise)' );
+    if ($bready_ok) {
+        my $blog = File::Spec->catfile( $home, 'wscratch', 'serve-bindblocked.log' );
+        my $bcli = _spawn_cli( $home, $blog, 'serve', '--host', '127.0.0.1',
+            '--port', $port, '--workers', 2 );
+        my $bpair   = _pair( $bcli, 'bindblocked:cli' );
+        my $bexited = _await_exit( $bcli, 120 );
+        my $bstatus = $bexited ? eval { wait_process($bcli) } : undef;
+        ok( $bexited && defined $bstatus && $bstatus != 0,
+            'bind record: with both publication paths blocked the start does not report staged' );
+        my $blogtext = _slurp($blog) || '';
+        ok( $blogtext =~ /realtime port $wsport/,
+            'bind record: the failed start names the realtime port in its staging failure (evidence)' );
+        _kill_pairs( [$bpair] ) if !$bexited;
+        _stop_quietly($home) if _listener_pids($port);
+        _kill_pairs( [ _pair( $bepid, 'bindblocked:ear' ) ] );
+        _clear_port_holders( $port, $wsport );
+    }
+    rmdir "$sidecar.fallback";
+    rmdir $sidecar;
+
+    # The wildcard host (CodeRabbit finding
+    # 4918258357): the residue reading above filters
+    # the realtime listeners by the configured host,
+    # and a listener bound to a specific address is
+    # read as not contending a different specific
+    # address. But where the configured host is the
+    # wildcard, a specific-address listener DOES
+    # contend it: the wildcard bind fails while any
+    # listener stands on the port. The cell stages
+    # that shape with both record paths blocked - a
+    # wildcard-configured start, a foreign listener on
+    # 127.0.0.1 holding the realtime port - and the
+    # start must fail its staging, not report a serve
+    # standing with no companion.
+    mkdir $sidecar;
+    mkdir "$sidecar.fallback";
+    ok( -d $sidecar && -d "$sidecar.fallback",
+        'wildcard residue: both publication paths stand blocked by directories (premise)' );
+    _clear_port_holders( $port, $wsport );
+    _await_port_timewait_clear($wsport);
+    ok( !_listener_pids($port),
+        'wildcard residue: the web port stands clear before the start (premise)' );
+    my $wcount = File::Spec->catfile( $home, 'wscratch', 'wildcard-count.txt' );
+    my $wready = File::Spec->catfile( $home, 'wscratch', 'wildcard-ready.txt' );
+    my $welog  = File::Spec->catfile( $home, 'wscratch', 'wildcard-ear.log' );
+    my $wepid  = _spawn_self( $home, $welog,
+        DD1123_CHILD => 'foreign-ear', DD1123_ADDR => '127.0.0.1',
+        DD1123_PORT => $wsport, DD1123_COUNT => $wcount,
+        DD1123_READY => $wready );
+    my $wready_ok = 0;
+    my $wdl       = time() + 20;
+    while ( time() < $wdl ) {
+        if ( -e $wready ) { $wready_ok = 1; last; }
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $wready_ok && _listener_pids($wsport),
+        'wildcard residue: a specific-address listener holds the realtime port (premise)' );
+    if ($wready_ok) {
+        my $wlog = File::Spec->catfile( $home, 'wscratch', 'serve-wildcard.log' );
+        my $wcli = _spawn_cli( $home, $wlog, 'serve', '--host', '0.0.0.0',
+            '--port', $port, '--workers', 2 );
+        my $wpair2  = _pair( $wcli, 'wildcard:cli' );
+        my $wexited = _await_exit( $wcli, 120 );
+        my $wstatus = $wexited ? eval { wait_process($wcli) } : undef;
+        ok( $wexited && defined $wstatus && $wstatus != 0,
+            'wildcard residue: a wildcard start whose companion is blocked by a specific-address listener does not report staged' );
+        my $wlogtext = _slurp($wlog) || '';
+        ok( $wlogtext =~ /realtime port $wsport/,
+            'wildcard residue: the failed start names the realtime port in its staging failure (evidence)' );
+        _kill_pairs( [$wpair2] ) if !$wexited;
+        _stop_quietly($home) if _listener_pids($port);
+        _kill_pairs( [ _pair( $wepid, 'wildcard:ear' ) ] );
+        _clear_port_holders( $port, $wsport );
+    }
+    rmdir "$sidecar.fallback";
+    rmdir $sidecar;
+
+    # The census target's ticks (finding 4912894340): a
+    # target admitted under one generation's ticks must
+    # take no signal when the pid stands under another
+    # generation with the same epoch second.
+    my $tslp = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    my $tpair = _pair( $tslp, 'ticks:target' );
+    my $rows = $mm->_proc_tree_rows;
+    my ($trow) = grep { $_->{pid} == $tslp } @$rows;
+    my $wpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    kill 'KILL', $wpid;
+    eval { Developer::Dashboard::GoRoutine::wait_process($wpid) };
+    my $trec = {
+        pid => $wpid, pgid => $wpid, file => 'ticks.record',
+        roots => {}, targets => [], stored_pairs => [],
+        _pair_ticks => { $tslp => ( $trow->{ticks} || 0 ) + 999999 },
+    };
+    $mm->_signal_ajax_record( $rows, $trec,
+        [ [ $tslp, $trow->{started}, ( $trow->{ticks} || 0 ) + 999999 ] ],
+        'KILL', getpgrp() );
+    # A delivered KILL needs a moment to land on a
+    # loaded box: the survival judgement waits out a
+    # short window before it reads the target's state.
+    for ( 1 .. 20 ) {
+        last if !_alive( $tslp, $tpair->[1] );
+        Time::HiRes::sleep(0.1);
+    }
+    ok( _alive( $tslp, $tpair->[1] ),
+        'census target: a target standing under different start ticks takes no signal' );
+
+    # The positive control (CodeRabbit finding
+    # 4915493054): a target whose ticks MATCH its row
+    # must take the signal - a guard that refused every
+    # ticked target would pass the mismatch case above.
+    my $mslp = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    my $mpair = _pair( $mslp, 'ticks:match' );
+    my $mrows = $mm->_proc_tree_rows;
+    my ($mrow) = grep { $_->{pid} == $mslp } @$mrows;
+    $mm->_signal_ajax_record( $mrows, $trec,
+        [ [ $mslp, $mrow->{started}, $mrow->{ticks} ] ],
+        'KILL', getpgrp() );
+    _judge_dead(
+        'census target: a target standing under matching start ticks takes the signal (control)',
+        [$mpair], 5 );
+    _kill_pairs( [$tpair] );
+
+    # The census merge's emission (CodeRabbit finding
+    # 4915492925): the write merges the current file's
+    # retained pairs over the writer's, but the pairs
+    # actually emitted come from roots, targets and
+    # stored pairs in that order, deduplicated by pid -
+    # so a newer retained pair for a pid the writer
+    # holds as an older target is merged in and then
+    # discarded at emission. The emitted line for the
+    # pid must be the newer pair.
+    my $xpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    kill 'KILL', $xpid;
+    eval { Developer::Dashboard::GoRoutine::wait_process($xpid) };
+    my $wpid2 = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    kill 'KILL', $wpid2;
+    eval { Developer::Dashboard::GoRoutine::wait_process($wpid2) };
+    my $mdir = $files0->ajax_spawn_records_dir;
+    my $mfile = File::Spec->catfile( $mdir, "$wpid2.record" );
+    my $mepoch = 1700000000;
+    if ( open my $mf, '>', $mfile ) {
+        print {$mf} "pid=$wpid2\npgid=$wpid2\nstarttime=$mepoch\n"
+          . "pair=$xpid:1700005000:555001\n";
+        close $mf;
+    }
+    my $mrec = {
+        pid => $wpid2, pgid => $wpid2, starttime => $mepoch,
+        file => $mfile, roots => {},
+        targets => [ [ $xpid, 1700001000, 555000 ] ],
+        stored_pairs => [], _pair_ticks => {},
+    };
+    my $mwrote = $mm->_write_ajax_spawn_record($mrec);
+    ok( $mwrote,
+        'census merge: the writer reports the record published (premise)' );
+    my $mtext = _slurp($mfile) || '';
+    my @mpairs = grep { /^pair=$xpid:/ } split /\n/, $mtext;
+    ok( @mpairs == 1 && $mpairs[0] eq 'pair=' . $xpid . ':1700005000:555001',
+        'census merge: the emitted pair for a pid is the newer retained pair, not the older target' );
+    unlink $mfile;
+
+    # The selector's ordering (CodeRabbit finding
+    # 4916794787): newness reads the epoch first and the
+    # ticks only within an epoch, but the epoch is
+    # boot-carried - a backward clock adjustment can
+    # give a newer generation a lower epoch than an
+    # older one while its ticks run higher. Where both
+    # pairs carry ticks, the higher ticks are the newer
+    # generation, and the pair retained must be that
+    # one, or a later stop rejects the standing process
+    # on the older pair's ticks.
+    my $xfile = File::Spec->catfile( $mdir, "$wpid2.record" );
+    my $xwritten = 0;
+    if ( open my $xf, '>', $xfile ) {
+        print {$xf} "pid=$wpid2\npgid=$wpid2\nstarttime=$mepoch\n"
+          . "pair=$xpid:1700009002:100\n";
+        $xwritten = close $xf ? 1 : 0;
+    }
+    ok( $xwritten
+          && ( _slurp($xfile) || '' ) =~ /^pair=$xpid:1700009002:100$/m,
+        'census selector: the conflicting stored pair stands written before the crossed write (premise)' );
+    my $xrec = {
+        pid => $wpid2, pgid => $wpid2, starttime => $mepoch,
+        file => $xfile, roots => {},
+        targets => [ [ $xpid, 1700009001, 150 ] ],
+        stored_pairs => [], _pair_ticks => {},
+    };
+    my $xwrote = $mm->_write_ajax_spawn_record($xrec);
+    ok( $xwrote,
+        'census selector: the writer reports the crossed record published (premise)' );
+    my $xtext = _slurp($xfile) || '';
+    my @xpairs = grep { /^pair=$xpid:/ } split /\n/, $xtext;
+    ok( @xpairs == 1 && $xpairs[0] eq 'pair=' . $xpid . ':1700009001:150',
+        'census selector: where both pairs carry ticks the higher ticks win over the higher epoch' );
+    unlink $xfile;
+
+    # The pair-ticks map (CodeRabbit finding
+    # 4915492936): a target tuple carrying no ticks of
+    # its own is validated through the record's
+    # _pair_ticks map, which a later census rewrites -
+    # so a tuple admitted for one generation can be
+    # validated against a replacement's ticks written
+    # into the map since. Stage a standing sleeper as
+    # the replacement: its epoch does not match the
+    # tuple's, but the map carries its ticks.
+    my $rslp  = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 120;' ], { process_group => 1 } );
+    my $rpair = _pair( $rslp, 'pairticks:replacement' );
+    my $rrows = $mm->_proc_tree_rows;
+    my ($rrow) = grep { $_->{pid} == $rslp } @$rrows;
+    my $grec = {
+        pid => $wpid2, pgid => $wpid2, file => 'pairticks.record',
+        roots => {}, targets => [], stored_pairs => [],
+        _pair_ticks => { $rslp => $rrow->{ticks} },
+    };
+    $mm->_signal_ajax_record( $rrows, $grec,
+        [ [ $rslp, $rrow->{started} + 500000 ] ],
+        'KILL', getpgrp() );
+    for ( 1 .. 20 ) {
+        last if !_alive( $rslp, $rpair->[1] );
+        Time::HiRes::sleep(0.1);
+    }
+    ok( _alive( $rslp, $rpair->[1] ),
+        'census guard: a target whose epoch fails takes no signal on a later census ticks entry' );
+    _kill_pairs( [$rpair] );
+
+    # The late watch's admission (finding 4912894325):
+    # a listener proven in one poll and replaced, under
+    # the same pid, by a process the fresh proof rejects
+    # must take no KILL from the watch's history.
+    # The watch judged by generation (CodeRabbit
+    # findings 4912894325, 4915492892, 4915492907 and
+    # 4915492996): the probe presents process rows poll
+    # by poll, so a generation can be held standing, a
+    # replacement can arrive under the same pid, and a
+    # census can lose the pid's ticks mid-watch - the
+    # shapes the first probe never presented.
+    my $wp = 999999;
+    my $wrow = sub {
+        my ($ticks) = @_;
+        return [ { pid => $wp, ppid => 1, pgid => $wp, state => 'S',
+            started => 1700000000, ticks => $ticks } ];
+    };
+    my $wfake = sub {
+        my ($rows_script, $seed) = @_;
+        return bless { paths => $paths, config => $config,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+            _probe_listeners => [$wp], _probe_rows => $rows_script },
+          'D2LateWatchProbe';
+    };
+    # Control: one generation standing throughout takes
+    # one TERM and then its KILL when the window runs
+    # out - the escalation itself works.
+    my $fa = $wfake->( sub { $wrow->(111111) } );
+    $fa->_stop_web_late_generations( $port, [], 0 );
+    my @fa_term = grep { $_->[0] eq 'TERM' } @{ $fa->{_probe_signals} || [] };
+    my @fa_kill = grep { $_->[0] eq 'KILL' } @{ $fa->{_probe_signals} || [] };
+    ok( @fa_term == 1 && @fa_kill >= 1,
+        'late watch generations: a standing generation takes one TERM and then its KILL (control)' );
+    # The seed: the main stop TERMed a generation that
+    # has since been replaced under the same pid. The
+    # replacement is proven on its own rows from the
+    # first poll; it must take its own TERM first and
+    # its KILL only after its own window, never the
+    # inherited overdue mark.
+    my $fb = $wfake->( sub { $wrow->(222222) } );
+    $fb->_stop_web_late_generations( $port, [ [ $wp, 111111 ] ], 0 );
+    my @fb_term = grep { $_->[0] eq 'TERM' } @{ $fb->{_probe_signals} || [] };
+    my @fb_kill = grep { $_->[0] eq 'KILL' } @{ $fb->{_probe_signals} || [] };
+    ok( @fb_term >= 1 && @fb_kill >= 1
+          && $fb_kill[0][1] >= $fb_term[0][1] + 20,
+        'late watch generations: a replacement under a seeded pid takes its own TERM before any KILL' );
+    # The matching-generation control (CodeRabbit
+    # finding 4917512565): the same seed against rows
+    # carrying the seeded generation's own ticks. The
+    # main stop's TERM already stands for that
+    # generation, so the watch sends no second TERM -
+    # an implementation that ignored every seed would
+    # send one - while the generation still takes its
+    # KILL when the window runs out. Together with the
+    # replacement case above, which a pid-only seed
+    # fails, the pair closes the seed in both
+    # directions.
+    my $ff = $wfake->( sub { $wrow->(111111) } );
+    $ff->_stop_web_late_generations( $port, [ [ $wp, 111111 ] ], 0 );
+    my @ff_term = grep { $_->[0] eq 'TERM' } @{ $ff->{_probe_signals} || [] };
+    my @ff_kill = grep { $_->[0] eq 'KILL' } @{ $ff->{_probe_signals} || [] };
+    ok( !@ff_term && @ff_kill >= 1,
+        'late watch generations: a seed naming the standing generation suppresses its second TERM (control)' );
+    # The flapping census: the pid's ticks vanish from
+    # the rows mid-watch while the generation stands.
+    # The same generation must not take a second TERM
+    # under a degraded key.
+    my $fc = $wfake->(
+        sub { my ($poll) = @_; return $poll <= 5 ? $wrow->(111111) : [] } );
+    $fc->_stop_web_late_generations( $port, [], 0 );
+    my @fc_term = grep { $_->[0] eq 'TERM' } @{ $fc->{_probe_signals} || [] };
+    ok( @fc_term == 1,
+        'late watch generations: a census that loses the ticks sends no second TERM to the same generation' );
+    # Proof withdrawn (CodeRabbit finding 4916516949):
+    # the generation is admitted under its first ticks;
+    # then the listing's ticks change and fresh proof
+    # stops arriving. The replacement is re-presented
+    # only through the listener set, where the admission
+    # revalidation must refuse it under the admitted
+    # generation's ticks - without that check the
+    # replacement takes a TERM as a fresh generation.
+    my $fd = bless { paths => $paths, config => $config,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        _probe_listeners => [$wp],
+        _probe_proof_script => sub { $_[0] < 6 },
+        _probe_rows => sub {
+            my ($poll) = @_;
+            return $wrow->( $poll < 6 ? 111111 : 222222 );
+        },
+      },
+      'D2LateWatchProbe';
+    $fd->_stop_web_late_generations( $port, [], 0 );
+    my @fd_term = grep { $_->[0] eq 'TERM' } @{ $fd->{_probe_signals} || [] };
+    my @fd_kill = grep { $_->[0] eq 'KILL' } @{ $fd->{_probe_signals} || [] };
+    ok( @fd_term == 1 && !@fd_kill,
+        'late watch generations: a replacement whose proof is withdrawn takes no signal' );
+    # The renamed successor (CodeRabbit finding
+    # 4916794773, under the admission ruling): a
+    # generation is admitted, then proved gone - the
+    # census empties and proof stops. A successor under
+    # the same pid is first seen in its pre-rename
+    # window, where the starter evidence proves it and
+    # it takes a TERM under its own generation; then
+    # its title changes, the starter evidence stops,
+    # and it presents as a listener only. Admission is
+    # per-generation and ticks are never carried across
+    # generations, so the successor stays presented
+    # under its own ticks and its escalation completes
+    # with its own window's KILL. The watch is called
+    # in transition, so the clear polls in the gap do
+    # not end it before the successor binds.
+    my $fe = bless { paths => $paths, config => $config,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        _probe_listeners => [$wp],
+        _probe_proof_script => sub { $_[0] < 4 },
+        _probe_starters_script => sub {
+            my ($poll) = @_;
+            return () if $poll < 9 || $poll > 11;
+            return ( { pid => $wp, ppid => 1, pgid => $wp,
+                state => 'S', started => 1700000000, ticks => 222222 } );
+        },
+        _probe_rows => sub {
+            my ($poll) = @_;
+            return $poll < 4 ? $wrow->(111111)
+              : $poll < 9 ? []
+              : $wrow->(222222);
+        },
+      },
+      'D2LateWatchProbe';
+    $fe->_stop_web_late_generations( $port, [], 1 );
+    my @fe_term = grep { $_->[0] eq 'TERM' } @{ $fe->{_probe_signals} || [] };
+    my @fe_kill = grep { $_->[0] eq 'KILL' } @{ $fe->{_probe_signals} || [] };
+    ok( @fe_term == 2 && @fe_kill >= 1,
+        'late watch generations: a renamed successor keeps its own admission and takes its own KILL' );
+    # The KILL's timing (CodeRabbit finding 4918129914):
+    # the successor's first KILL may land no earlier
+    # than its own TERM plus the escalation window - a
+    # regression handing it the predecessor's deadline
+    # would satisfy the counts above.
+    my $fe_sterm = @fe_term ? $fe_term[-1][1] : 0;
+    my ($fe_skill) = grep { $_->[1] >= $fe_sterm } @fe_kill;
+    ok( $fe_skill && $fe_skill->[1] >= $fe_sterm + 21,
+        'late watch generations: the successor takes its KILL on its own window, not its predecessor\'s' );
+}
+
+# Issue 384, the realtime-held staging: the realtime
+# port is held by another process before the serve
+# starts and the web port is free. The companion's bind
+# fails in the child with a warning, and a staging that
+# reads only the web port reports success - the serve
+# stands with no companion of its own on the realtime
+# port, the ticket's third requirement failed in its
+# other half (CodeRabbit finding 4909683983). The cell
+# holds the realtime port with the test process's own
+# listener, starts a background serve, and judges the
+# serve's own staging outcome.
+{
+    _clear_port_holders($port, $wsport);
+    _await_port_timewait_clear($wsport);
+    my $ecount = File::Spec->catfile( $home, 'wscratch', 'realtimeheld-count.txt' );
+    my $eready = File::Spec->catfile( $home, 'wscratch', 'realtimeheld-ready.txt' );
+    my $elog   = File::Spec->catfile( $home, 'wscratch', 'realtimeheld-ear.log' );
+    my $epid   = _spawn_self( $home, $elog,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $wsport,
+        DD1123_COUNT => $ecount,     DD1123_READY => $eready );
+    my $ready = 0;
+    my $dl    = time() + 20;
+    while ( time() < $dl ) {
+        if ( -e $eready ) { $ready = 1; last; }
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $ready && _listener_pids($wsport),
+        'realtime-held staging: the realtime port is occupied before the serve starts' );
+    if ($ready) {
+        my $log = File::Spec->catfile( $home, 'wscratch', 'serve-realtimeheld.log' );
+        my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
+            '--port', $port, '--workers', 4 );
+        my $cli_pair = _pair( $cli, 'realtimeheld:cli' );
+        my $exited = _await_exit( $cli, 120 );
+        my $status = $exited ? eval { wait_process($cli) } : undef;
+        ok( $exited && defined $status && $status != 0,
+            'realtime-held staging: the serve does not report staged while its companion cannot take the realtime port' );
+        _kill_pairs( [$cli_pair] ) if !$exited;
+        my $settle = time() + 10;
+        while ( _listener_pids($port) && time() < $settle ) { Time::HiRes::sleep(0.25); }
+        ok( !_listener_pids($port),
+            'realtime-held staging: no serve is left standing on the web port' );
+        _stop_quietly($home) if _listener_pids($port);
+        _kill_pairs( [ _pair( $epid, 'realtimeheld:ear' ) ] );
+        _clear_port_holders($port, $wsport);
+    }
+}
+
+# Issue 384, the residue reading (CodeRabbit finding
+# 4916794763): where the bind record could not be
+# published, the staging reads the port table and
+# calls the start a conflict when every realtime
+# listener is foreign to the child. That shape is
+# also a companion that bound its address, failed its
+# setup, closed its listener and served through as a
+# warning - with a foreign listener standing on
+# another loopback address of the realtime port. The
+# cell stages exactly that: the setup-fail seam in
+# the sessions root, and a foreign ear on 127.0.0.2.
+{
+    _clear_port_holders($port, $wsport);
+    _await_port_timewait_clear($wsport);
+    my $sroot = $paths->sessions_root;
+    File::Path::make_path($sroot);
+    my $seam = File::Spec->catfile( $sroot, 'ws-setup-fail' );
+    my $seam_written = 0;
+    if ( open my $sf, '>', $seam ) {
+        print {$sf} "1\n";
+        $seam_written = close $sf ? 1 : 0;
+    }
+    ok( $seam_written,
+        'residue reading: the setup-fail seam stands written before the start (premise)' );
+    my $acount = File::Spec->catfile( $home, 'wscratch', 'setupfail-count.txt' );
+    my $aready = File::Spec->catfile( $home, 'wscratch', 'setupfail-ready.txt' );
+    my $aelog  = File::Spec->catfile( $home, 'wscratch', 'setupfail-ear.log' );
+    my $apid   = _spawn_self( $home, $aelog,
+        DD1123_CHILD => 'foreign-ear', DD1123_ADDR => '127.0.0.2',
+        DD1123_PORT => $wsport, DD1123_COUNT => $acount,
+        DD1123_READY => $aready );
+    my $aready_ok = 0;
+    my $adl       = time() + 20;
+    while ( time() < $adl ) {
+        if ( -e $aready ) { $aready_ok = 1; last; }
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $aready_ok && _listener_pids($wsport),
+        'residue reading: the foreign listener stands on the second loopback address (premise)' );
+    if ($aready_ok) {
+        my $alog = File::Spec->catfile( $home, 'wscratch', 'serve-setupfail.log' );
+        my $acli = _spawn_cli( $home, $alog, 'serve', '--host', '127.0.0.1',
+            '--port', $port, '--workers', 2 );
+        my $apair   = _pair( $acli, 'setupfail:cli' );
+        my $aexited = _await_exit( $acli, 120 );
+        my $astatus = $aexited ? eval { wait_process($acli) } : undef;
+        ok( $aexited && defined $astatus && $astatus == 0,
+            'residue reading: a serve whose companion failed its setup is not killed as a realtime conflict' );
+        ok( _listener_pids($port),
+            'residue reading: the serve stands on its web port' );
+        # The companion's warning is written by the web
+        # child, whose stderr the start sends to the
+        # dashboard log's stderr sidecar - not to the
+        # CLI's own log, which carries only the CLI's
+        # words. Both are read.
+        my $derr = Developer::Dashboard::FileRegistry->new( paths => $paths )
+          ->dashboard_log . '.stderr';
+        my $alogtext = ( _slurp($derr) || '' ) . ( _slurp($alog) || '' );
+        ok( $alogtext =~ /ws-setup-fail/,
+            'residue reading: the serve log carries the companion setup-failure warning (evidence)' );
+        my @ws_now = _listener_pids($wsport);
+        ok( @ws_now == 1 && $ws_now[0] == $apid,
+            'residue reading: no companion listener stands on the realtime port, only the foreign ear (evidence)' );
+        _kill_pairs( [$apair] ) if !$aexited;
+        _stop_quietly($home) if _listener_pids($port);
+        _kill_pairs( [ _pair( $apid, 'setupfail:ear' ) ] );
+        _clear_port_holders($port, $wsport);
+    }
+    unlink $seam;
+}
+
+# Issue 384, the foreign listener: the configured-port
+# adoption in stop_web takes a port's listeners as the
+# serve's family with no evidence that they belong to
+# the dashboard, and the late watch signals a port's
+# listeners the same way; the build's command-shape
+# matching guards only the in-flight starts (CodeRabbit
+# finding 4909684017). The cell configures this home's
+# web port, stands a same-user listener on it that is
+# not the dashboard - a plain listener under a foreign
+# title, counting the signals it receives - with no
+# serve running, and judges a plain stop against it.
+{
+    Local::WebSocketProbe::set_web_config( $config, { port => $port } );
+    _clear_port_holders($port, $wsport);
+    _await_port_timewait_clear($port);
+    my $fcount = File::Spec->catfile( $home, 'wscratch', 'foreign-count.txt' );
+    my $fready = File::Spec->catfile( $home, 'wscratch', 'foreign-ready.txt' );
+    my $flog   = File::Spec->catfile( $home, 'wscratch', 'foreign.log' );
+    my $fpid   = _spawn_self( $home, $flog,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $port,
+        DD1123_COUNT => $fcount,     DD1123_READY => $fready );
+    my $ready = 0;
+    my $dl    = time() + 20;
+    while ( time() < $dl ) {
+        if ( -e $fready ) { $ready = 1; last; }
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $ready && _listener_pids($port),
+        'foreign listener: the foreign listener stands on the configured port' );
+    if ($ready) {
+        my $fpair = _pair( $fpid, 'foreign:ear' );
+        my ( $done, $status ) = _run_form( $home, 'stop', 'stop' );
+        ok( $done && defined $status && $status == 0,
+            'foreign listener: the stop reports success' );
+        my $terms = 0;
+        if ( open my $cf, '<', $fcount ) {
+            while ( my $line = <$cf> ) { $terms++ if $line =~ /^TERM/; }
+            close $cf;
+        }
+        ok( $terms == 0,
+            'foreign listener: the stop does not signal a listener that is not the dashboard' );
+        ok( _alive( $fpair->[0], $fpair->[1] ),
+            'foreign listener: the foreign listener is left standing' );
+        _kill_pairs( [$fpair] );
+    }
+}
+
+# Issue 384, the background staging window: the stop
+# fired while a background serve is still staging - the
+# form whose start runs through the retry loop, which
+# the foreground staging-window cell cannot reach
+# (CodeRabbit finding 4909684078), and the window in
+# which a stop that reads only the state record finds
+# nothing to stop (finding 4909683988). The stop is
+# synchronized on the start itself: the start's child
+# standing in the process table while the serve's state
+# does not yet name the port as staged. The settled
+# outcome is judged after both processes finish: no
+# generation of the start - first or retried - stands
+# on either port.
+{
+    _clear_port_holders($port, $wsport);
+    my $before = _masters();
+    my $log = File::Spec->catfile( $home, 'wscratch', 'serve-bgwindow.log' );
+    my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
+        '--port', $port, '--workers', 4 );
+    my $in_window = 0;
+    my $window_deadline = time() + 30;
+    while ( time() < $window_deadline ) {
+        # The marker is the web launch itself: a child of
+        # the start CLI running the dashboard core serve
+        # form. A transient process-read child (a ps the
+        # start shells out to) is not the launch and does
+        # not satisfy the premise (CodeRabbit finding
+        # 4910254214).
+        my $launched = 0;
+        my $desc = _descendants($cli);
+        for my $kid ( keys %$desc ) {
+            my $cmd = _cmdline_of($kid);
+            if ( $cmd =~ /(?:_dashboard-core|developer-dashboard|\bd2)\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s|$)/
+                && $cmd =~ /--port $port(?:\s|$)/ ) { $launched = 1; last; }
+        }
+        my $state = _web_state($home);
+        my $staged = $state && $state->{port} && $state->{port} == $port
+          && ( $state->{status} || q{} ) eq 'running';
+        if ( $launched && !$staged ) { $in_window = 1; last; }
+        last if $staged || process_exited($cli);
+        Time::HiRes::sleep(0.05);
+    }
+    ok( $in_window,
+        'background staging window: the stop is fired while the background start is still staging' );
+    my ( $done, $status ) = _run_form( $home, 'stop', 'stop' );
+    ok( $done && defined $status && $status == 0,
+        'background staging window: the stop reports success' );
+    my $cli_done = _await_exit( $cli, 120 );
+    ok( $cli_done, 'background staging window: the start process settled' );
+    _kill_pairs( [ _pair( $cli, 'bgwindow:cli' ) ] ) if !$cli_done;
+    my $settle_deadline = time() + 60;
+    while ( time() < $settle_deadline ) {
+        my $after = _masters();
+        my @new = grep { !$before->{$_} } keys %$after;
+        last if !_listener_pids($port) && !_listener_pids($wsport) && !@new;
+        Time::HiRes::sleep(0.5);
+    }
+    ok( !_listener_pids($port),
+        'background staging window: no generation of the stopped start holds the web port' );
+    ok( !_listener_pids($wsport),
+        'background staging window: no generation of the stopped start holds the realtime port' );
+    my $after = _masters();
+    my @new = grep { !$before->{$_} } keys %$after;
+    ok( !@new, 'background staging window: no serve generation is left standing' );
+    _stop_quietly($home);
+    _clear_port_holders($port, $wsport);
+}
+
+
+# Issue 384, third CodeRabbit round, finding 4911214245:
+# the stop's family proof is structural - a master whose
+# family holds the realtime port proves the whole family,
+# and two co-holders prove each other - so a foreign
+# prefork service holding both configured ports is
+# adopted and signalled with no dashboard identity
+# anywhere. The cell stages such a family (a parent and
+# two children holding both ports, counting their
+# signals) and judges a plain stop against it: the
+# ruling the fix carries is that adoption requires a
+# dashboard identity (the exec marker or the serve
+# title) or a start-token-validated record naming the
+# family; shared ports alone never adopt.
+{
+    Local::WebSocketProbe::set_web_config( $config,
+        { port => $port, websocket_port => $wsport } );
+    _clear_port_holders( $port, $wsport );
+    _await_port_timewait_clear($port);
+    _await_port_timewait_clear($wsport);
+    my $fdir = File::Spec->catdir( $home, 'wscratch', 'family' );
+    File::Path::make_path($fdir);
+    my $fcount = File::Spec->catfile( $fdir, 'count' );
+    my $fready = File::Spec->catfile( $fdir, 'ready' );
+    my $flog   = File::Spec->catfile( $fdir, 'family.log' );
+    # The family is a fixture program staged in the home
+    # (as the Ajax handlers are): it binds both ports,
+    # forks two children that inherit the sockets, and
+    # every member counts its signals into its own file.
+    my $fprog = File::Spec->catfile( $fdir, 'family.pl' );
+    if ( open my $pf, '>', $fprog ) {
+        print {$pf} _family_program();
+        close $pf;
+    }
+    my $fam = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, $fprog, $port, $wsport, $fcount, $fready ],
+        { env => _child_env($home), stdout => $flog, stderr => $flog,
+          process_group => 1 } );
+    _note_pid($fam);
+    my $fpair = _pair( $fam, 'family:parent' );
+    my $stood = 0;
+    for ( 1 .. 100 ) {
+        if ( -e $fready && 2 == grep { -e $_ } glob("$fready.kid-*") ) { $stood = 1; last; }
+        Time::HiRes::sleep(0.2);
+    }
+    ok( $stood, 'foreign family: the family stands' );
+    ok( _listener_pids($port) && _listener_pids($wsport),
+        'foreign family: the family holds both configured ports' );
+    my @kidpids = map { /kid-(\d+)$/ ? $1 : () } glob("$fready.kid-*");
+    my @fampairs = ( $fpair, map { _pair( $_, "family:kid:$_" ) } @kidpids );
+    my ( $done, $status ) = _run_form( $home, 'stopfamily', 'stop' );
+    ok( $done && defined $status && $status == 0,
+        'foreign family: the plain stop reports success' );
+    my $terms = 0;
+    for my $f ( glob("$fcount-*") ) {
+        my $c = _slurp($f);
+        $terms += () = $c =~ /TERM/g;
+    }
+    ok( $terms == 0,
+        'foreign family: the stop signals no member of a family with no dashboard identity' );
+    _judge_alive( 'foreign family: every member of the family is left standing',
+        \@fampairs );
+    _kill_pairs( \@fampairs );
+}
+
+# Issue 384, third CodeRabbit round, finding 4911214115:
+# the realtime staging check scans the port across all
+# addresses while the companion binds the configured
+# host, so a listener on another address of the same
+# port kills a start it does not conflict with. The
+# cell holds the realtime port on 127.0.0.2 only and
+# judges a serve start on 127.0.0.1.
+{
+    _clear_port_holders( $port, $wsport );
+    _await_port_timewait_clear($wsport);
+    my $elog   = File::Spec->catfile( $home, 'wscratch', 'addr-ear.log' );
+    my $eready = File::Spec->catfile( $home, 'wscratch', 'addr-ear.ready' );
+    my $epid   = _spawn_self( $home, $elog,
+        DD1123_CHILD => 'foreign-ear', DD1123_ADDR => '127.0.0.2',
+        DD1123_PORT => $wsport,
+        DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'addr-count.txt' ),
+        DD1123_READY => $eready );
+    my $erpair = _pair( $epid, 'addr:ear' );
+    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    ok( -e $eready, 'other-address realtime: the other-address listener stands' );
+    my $log = File::Spec->catfile( $home, 'wscratch', 'serve-addr.log' );
+    my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
+        '--port', $port, '--workers', 2 );
+    my $exited = _await_exit( $cli, 120 );
+    my $status = $exited ? eval { wait_process($cli) } : undef;
+    ok( $exited && defined $status && $status == 0,
+        'other-address realtime: the serve stages when only another address holds the realtime port' );
+    if ( $exited && defined $status && $status == 0 ) {
+        ok( _await_companion( $home, $wsport ),
+            'other-address realtime: the companion answered the warm-up subscription' );
+        _stop_quietly($home);
+    }
+    else {
+        _kill_pairs( [ _pair( $cli, 'addr:cli' ) ] );
+    }
+    _kill_pairs( [$erpair] );
+}
+
+# Issue 384, third CodeRabbit round, finding 4911214159:
+# a plain d2 serve on the configured default port
+# carries no --port token in its title during the
+# interval before its helper spawns, so the stop's
+# starter scan cannot recognize it, and with no
+# listener yet the stop's late watch can end on its
+# first clear poll - the starter then binds after the
+# stop has reported success. The cell races a stop
+# against plain serves started inside its watch, over
+# several attempts, and judges that no attempt leaves
+# a generation standing on the configured port. The
+# ruling the fix carries is that the scan recognizes a
+# starter matching the serve's own published settings
+# record during that window.
+{
+    Local::WebSocketProbe::set_web_config( $config,
+        { port => $port, websocket_port => $wsport } );
+    my $left      = 0;
+    my $evidenced = 0;
+    for my $try ( 1 .. 6 ) {
+        _clear_port_holders( $port, $wsport );
+        my $before = _masters();
+        my ( $sdone, $sstatus ) = ( 0, undef );
+        my $stoplog = File::Spec->catfile( $home, 'wscratch', "defstop$try.log" );
+        my $stopcli = _spawn_cli( $home, $stoplog, 'stop' );
+        Time::HiRes::sleep(1.0);
+        my $servelog = File::Spec->catfile( $home, 'wscratch', "defserve$try.log" );
+        my $servecli = _spawn_cli( $home, $servelog, 'serve',
+            '--host', '127.0.0.1', '--workers', '2' );
+        # Per-attempt evidence (CodeRabbit finding
+        # 4912607883, redefined after proof 727): the
+        # attempt counts only when the start was in
+        # flight against the stop - its CLI standing at
+        # some sample across the stop's run, so the
+        # stop's scans ran against a live pre-helper
+        # start. Judged only at the stop's exit instant,
+        # the premise measures the two CLIs' relative
+        # lifetimes once the fixed watch outlasts the
+        # start, not the race itself.
+        my $inflight = 0;
+        my $sdeadline = time() + 120;
+        while ( time() < $sdeadline ) {
+            $inflight = 1 if !process_exited($servecli);
+            if ( process_exited($stopcli) ) { $sdone = 1; last; }
+            Time::HiRes::sleep(0.25);
+        }
+        $sstatus = $sdone ? eval { wait_process($stopcli) } : undef;
+        $inflight = 1 if $sdone && !process_exited($servecli);
+        my $evidenced_attempt = $inflight && $sdone
+          && defined $sstatus && $sstatus == 0;
+        $evidenced++ if $evidenced_attempt;
+        # The start must settle within the bound and be
+        # judged on its listeners before any cleanup
+        # runs (CodeRabbit finding 4912607892): a start
+        # still pending at the bound is a failed
+        # attempt, not a clear port.
+        my $deadline = time() + 20;
+        my $settled  = 0;
+        while ( time() < $deadline ) {
+            my $after = _masters();
+            my @new = grep { !$before->{$_} } keys %$after;
+            my %held = map { ( $_ => 1 ) } _listener_pids($port);
+            if ( grep { $held{$_} } @new ) { $left = 1; $settled = 1; last; }
+            if ( process_exited($servecli) && !@new ) {
+                # The CLI's exit settles the attempt only
+                # when nothing of the start survives on
+                # either port (CodeRabbit finding
+                # 4915493076): a worker can outlive its
+                # master on the web port, and a survivor
+                # on the realtime port is a leftover of
+                # the start all the same.
+                my %held_ws = map { ( $_ => 1 ) } _listener_pids($wsport);
+                $left = 1 if %held || %held_ws;
+                $settled = 1;
+                last;
+            }
+            Time::HiRes::sleep(0.25);
+        }
+        if ( $evidenced_attempt && !$settled ) {
+            diag "default-port start window: attempt $try did not settle within its bound";
+            $left = 1;
+        }
+        _stop_quietly($home);
+        _clear_port_holders( $port, $wsport );
+        _await_exit( $servecli, 30 );
+        last if $left;
+    }
+    ok( $evidenced >= 1,
+        'default-port start window: at least one attempt ran with the start in flight against the stop' );
+    ok( !$left,
+        'default-port start window: no start binds after a stop reports success in its pre-helper window' );
+}
+
+# Issue 384, third CodeRabbit round, finding 4911214193:
+# the listener proof's title arm reads a field the
+# process rows never carry, so it is dead: a foreground
+# master whose companion never bound (so no family arm
+# proves it either) is TERMed by the title sweep but
+# dropped from the kill escalation and the late watch,
+# and the stop reports success with the master still
+# holding the web port. The cell stages that shape - a
+# foreground serve with its realtime port held by a
+# foreign listener and a driven tree keeping its
+# teardown busy - and judges the master and the port
+# once the stop web form has reported.
+{
+    _clear_port_holders( $port, $wsport );
+    _await_port_timewait_clear($wsport);
+    my $elog   = File::Spec->catfile( $home, 'wscratch', 'fg-ear.log' );
+    my $eready = File::Spec->catfile( $home, 'wscratch', 'fg-ear.ready' );
+    my $epid   = _spawn_self( $home, $elog,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $wsport,
+        DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'fg-count.txt' ),
+        DD1123_READY => $eready );
+    my $erpair = _pair( $epid, 'fg:ear' );
+    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $ear_ok = -e $eready
+      && ( grep { $_ == $epid } _listener_pids($wsport) );
+    ok( $ear_ok,
+        'foreground escalation: the foreign listener holds the realtime port before the serve starts' );
+    my ( $ready, $master, $cli ) = $ear_ok
+      ? _start_serve( $home, $port, 2, 'fg', foreground => 1 )
+      : ( 0, undef, undef );
+    ok( $ready, 'foreground escalation: the foreground serve staged' )
+      if $ear_ok;
+    if ($ready) {
+        my $mpair = _pair( $master, 'fg:master' );
+        my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'stubborn-root.pl',
+            q{}, 'stubborn-root', 2 );
+        ok( @$pairs >= 2, 'foreground escalation: the stubborn tree is live before the stop' );
+        my ( $done, $status ) = _run_form( $home, 'stopwebfg', 'stop', 'web' );
+        ok( $done && defined $status && $status == 0,
+            'foreground escalation: the stop web form reports success' );
+        ok( !_alive( $master, $mpair->[1] ) && !_listener_pids($port),
+            'foreground escalation: the foreground master is terminated and its port released before the stop reports success' );
+        _kill_pairs($pairs);
+        _stop_quietly($home);
+    }
+    _kill_pairs( [$erpair] );
+    _clear_port_holders( $port, $wsport );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1123-serve-stop-spawned-trees.t - the stop and restart forms terminate everything the serve spawned
+
+=head1 PURPOSE
+
+This file pins the behaviour of issue 343: on every stop and restart form (d2 stop, d2 restart, d2 stop web, d2 restart web, and the natural endings of a foreground serve), every process the serve spawned - the web workers, the Ajax-spawned subprocess trees, the websocket command producers and their descendants - is terminated with the serve, and a restart starts from a clean set with nothing of the old set left running. Each census case behind the ticket closes here on a judged cell, staged the way the census staged it: real serves through the real CLI against a fixture home, trees and producer families held live across the form, and survival judged by pid and start token so a recycled pid counts as terminated.
+
+=head1 WHY IT EXISTS
+
+The investigation behind the ticket staged 102 cases against the product as built and found one uniform gap: the stop and restart forms terminate the serve's own processes (and the collectors, on the plain forms) and nothing else the serve spawned, because no spawned set stands in any set the stop path enumerates - the Ajax spawn is registered nowhere the stop reads, and the websocket producers' teardown belongs to the companion's own shutdown paths, which the control side's stop does not drive. These pins exist so the ruled fix - the shutdown connected to the companion's teardown at the web end, and a validated spawn record with a group-plus-census reach at the Ajax end - is judged on the staged shapes themselves, including the hard ones: descendants that leave the process group, grandchildren daemonised to pid 1 before the form lands, trees whose root or request already ended, producers inside their no-listener grace, and children born inside the stop window. Two limits are recorded with the pins. On the second-signal path, the cell judges only the serve's immediate exit: the trees' survival on a direct second signal is the documented cost of the escape hatch, because requiring the teardown on the very path that exists for a wedged teardown would defeat it. And the spawn record's start-token validation cannot be staged from outside the record's own format - a pid reuse cannot be forced - so its cell judges the observable consequence, that a stop acting on a stale record signals no standing process, while the token-mismatch bite itself belongs to the record mechanism's own coverage. The token's source is pinned separately, by the token-source cell: staged with the primary source absent, the record must carry the standing worker's creation epoch from the collector's portable source in its starttime field, and that record must validate at a cash-out run with the root standing in its real place. The singleton re-engagement shape the census found is pinned here as the spawn record's own discipline, on the ticket's ruling: a fresh drive of a name whose recorded worker fails start-token validation respawns, rather than stalling on the stale record. The same discipline is judged across a serve generation: a name whose worker died under a previous serve, the death unnoticed at that serve's stop, respawns under the next serve that drives it. Six further cells pin the record's edges ahead of their fixes: a token written by the portable source's ps fallback under a shifted time zone must still validate at the stop; a boot time that shifts between the spawn and the stop must not orphan the recorded tree; a token lookup that throws must leave the spawn unharmed, the worker streamed and terminated normally; a stop's own sweeps must not orphan a recorded worker's out-of-group child by signalling the worker before any census has run; a process whose name carries a newline must stand inside the census and be terminated with its tree; and a pid recycled inside the cash-out's signal window must admit neither the replacement process nor its children to the later passes, while a validated descendant of the real tree is still reached in the same cash-out. The signal step's own half of that discipline is pinned at unit level: a target admitted from an earlier census is revalidated against the final listing before it is signalled, judged by the survival of the live process that now holds the pid. The wait window's own admissions are pinned by their timing: a presented child felled before the validated descendant's KILL-step death was signalled at the window's TERM step, on admission, without revalidation. A producer family that ignores TERM is pinned against the control-side stop on the same expectation as the cooperative families, with a direct signal to the serve master as its counterweight, so a failure names the route that bypassed the companion teardown. Three further cells, for issue 384, judge the serve's own ports: a serve stopped by the immediate-exit path must leave no worker holding either of its listening ports, a serve started on ports a previous serve's workers still hold must not report staged on their answers, and the acceptance sequence whole - serve, immediate-exit stop, second serve on the same ports - must show the second serve's own workers holding both ports with its realtime warm-up answered by its own companion, the listener identity read from the process table rather than inferred from the answers. A fourth cell judges the stop fired inside the staging window: it must leave no generation standing on either port, however many generations the serve's restart loop stages behind the stop. Three further cells judge the staging and the stop from the other side: a serve whose realtime port is already held must not report staged on its web port alone; a stop must not signal a listener on the configured port that is not the dashboard's, however it came to stand there; and the staging-window judgement is repeated for the background form, whose start runs through the retry loop, synchronized on the start's own child standing before its state names the port. Two unit-level blocks judge the spawn record's lifecycle: a record carrying retained pairs must survive the spawn sweep that runs at every record call, and a record whose worker's pid has been recycled must still deliver its retained pairs to the record pass's signals, without the unrelated process holding the pid being touched. The third round's cells judge the shapes the composed build left: a foreign prefork family holding both ports, which shared ports alone must never adopt; a realtime listener on another address, which is no conflict; a default-port start inside a stop's watch; a retained descendant under a shifted boot time; a spawn record under a reused pid; a foreign listener read without procfs; and a foreground master the escalation must not drop.
+The fifth round adds the rebuilt lifecycle's own claims:
+a companion bind failure whose record cannot be
+published must still fail the staging read; a starter
+matcher must anchor on the dashboard executable and know
+the port option's equals form; the late watch must key
+its admission and its signal history to a process
+generation, not a bare pid; and a census target carrying
+raw start ticks must be judged on them, not on the
+boot-carried epoch alone.
+
+=head1 WHEN TO USE
+
+Run this file when changing the serve lifecycle: the stop and restart paths in the runtime manager, the web child's signal handling, the websocket companion's teardown, the saved-Ajax spawn and its record, or the CLI's stop and restart forms. It is also the file to extend when a new spawned set is added to the serve: the new set's tree or family belongs in the form sections' standing set.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root in the usual way: prove -Ilib -Iblib/lib -Iblib/arch t/1123-serve-stop-spawned-trees.t. The file builds its own fixture homes, writes its fixture Ajax handlers and websocket skills into them, starts real serves on free ports, drives real subscriptions and Ajax calls with child copies of itself, applies each form through the real CLI, and censuses the staged pids and their start tokens before and after. It is staged on Linux in this file; the other platforms carry their own cells in their own chains. A full run takes several minutes, because each form section starts a real serve.
+
+=head1 WHAT USES IT
+
+Nothing in the product uses this file. The release and merge proofs run it as part of the suite, and the issue 343 branch carries it as the ticket's pin set.
+
+=head1 EXAMPLES
+
+A form section, in outline:
+
+    # the standing set is driven against one serve
+    # the form is applied through the CLI
+    # every staged pid is judged dead by pid and start token
+
+The timing cells keep the census's staged bounds:
+
+    # stop issued four seconds into the request
+    # the child is born at eight seconds
+    # both are judged dead once the stop and its bound complete
+
+The scope guards judge the other direction:
+
+    # a collector-scope stop leaves the web serve and its trees standing
+    # a bystander runtime's serve and tree stand untouched
+
+=cut

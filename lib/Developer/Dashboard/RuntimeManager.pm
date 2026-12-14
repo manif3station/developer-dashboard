@@ -105,7 +105,11 @@ sub start_web {
         local $0 = $self->_web_process_title( $host, $port );
         my $server = $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl );
         $self->_start_websocket_companion;
-        return $server->run;
+        my $result    = eval { $server->run };
+        my $run_error = $@;
+        $self->_stop_companion_before_web_end;
+        die $run_error if $run_error;
+        return $result;
     }
 
     my $running = $self->running_web;
@@ -145,6 +149,27 @@ sub _start_websocket_companion {
     my $started = eval {
         require Developer::Dashboard::WebSocket;
         my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        # Issue 343, arm one: register this process's
+        # companion teardown as the web server's close hook,
+        # so a signal-driven close of the serve - whose
+        # handler exits the process from inside the close -
+        # runs the teardown before the exit, the same stop
+        # the process's other endings run through
+        # _stop_companion_before_web_end. The registration
+        # stands before the companion's start, not after it
+        # (CodeRabbit finding 4903465768, adjudicated
+        # accepted): a companion whose start throws - its
+        # port already held, say - leaves the web process
+        # serving with no companion, and the hook is the
+        # only signal-path entry to the web-end teardown;
+        # registered here, the close still runs it, and the
+        # helper it names covers the companion-never-started
+        # case by design. Registered after the start, a
+        # failed start left the close with no hook at all
+        # and the recorded trees standing.
+        require Developer::Dashboard::Web::StarmanServer;
+        Developer::Dashboard::Web::StarmanServer->set_close_hook(
+            sub { $self->_stop_companion_before_web_end } );
         $server->start;
         $self->{websocket_server} = $server;
         1;
@@ -152,10 +177,114 @@ sub _start_websocket_companion {
     if ( !$started ) {
         my $error = $@ || 'unknown error';
         chomp $error;
+        # Issue 384, third CodeRabbit round, findings
+        # 4911214115 and 4911214128, as ruled: a bind failure
+        # is the one companion failure the staging parent
+        # must learn of, and it learns it from the companion
+        # itself, not from the port table - a listener on
+        # another address of the realtime port is no
+        # conflict, and a listener the table cannot read on
+        # a host without procfs is still a conflict when the
+        # bind says so. The outcome is recorded beside the
+        # web state for the staging poll to read; every
+        # other companion failure stays the warning it has
+        # always been, here and in the foreground form.
+        if ( $error =~ /Unable to bind the websocket listener/ ) {
+            my $ws_port = $self->_configured_websocket_port;
+            $self->_record_companion_bind_failure($ws_port)
+              if defined $ws_port;
+        }
         warn "Dashboard websocket companion did not start: $error\n";
         return 0;
     }
     return 1;
+}
+
+# _companion_bind_failure_file()
+# The file the companion's bind outcome is recorded in for
+# the staging parent, beside the web state file.
+# Input: none.
+# Output: file path, or undef when no file registry is held.
+sub _companion_bind_failure_file {
+    my ($self) = @_;
+    my $files = $self->{files} or return undef;
+    my $state_file = eval { $files->web_state };
+    return undef if !defined $state_file || $state_file eq '';
+    return "$state_file.companion-bind-failure";
+}
+
+# _record_companion_bind_failure($ws_port)
+# Records that this process's realtime companion failed to
+# bind its port, for the staging parent's poll. The record
+# is the staging's only word on the companion's bind: a
+# failure that cannot be published must not read as a
+# success (fifth CodeRabbit round, finding 4912894275), so
+# when the record's own path cannot be written - a
+# directory squatting on it is the staged case - the record
+# is published on the fallback path beside it, and the
+# staging read checks both. A record neither path can take
+# is the named residual: the staging then has no word, as
+# before this record existed. The record carries the
+# writing process's own pid as its attempt identity (sixth
+# CodeRabbit round, finding 4915492840): the cleanup before
+# a spawn cannot stop an overlapping earlier start from
+# publishing its own failure afterwards, and a start must
+# fail only on its own child's word, so the staging read
+# accepts a record only from the child it is staging.
+# Input: realtime port number.
+# Output: true value.
+sub _record_companion_bind_failure {
+    my ( $self, $ws_port ) = @_;
+    my $file = $self->_companion_bind_failure_file;
+    return 1 if !defined $file;
+    for my $path ( $file, "$file.fallback" ) {
+        if ( open my $fh, '>', $path ) {
+            print {$fh} "port=$ws_port\nkind=bind\nattempt=$$\n";
+            CORE::close($fh);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+# _companion_bind_failure_in($file, $ws_port, $attempt)
+# Reports whether one bind-failure record file names a
+# bind failure for one realtime port. Where an attempt pid
+# is given, the record must also carry that attempt's
+# identity: a record from another start, or one too old to
+# carry an identity at all, is not this start's word.
+# Input: file path, realtime port number, and an optional
+# attempt pid.
+# Output: true when the file records the port's failure
+# for the named attempt.
+sub _companion_bind_failure_in {
+    my ( $self, $file, $ws_port, $attempt ) = @_;
+    return 0 if !defined $file || !-f $file;
+    open my $fh, '<', $file or return 0;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return 0 if !defined $text || $text !~ /^port=$ws_port$/m;
+    if ( defined $attempt ) {
+        return ( $text =~ /^attempt=$attempt$/m ) ? 1 : 0;
+    }
+    return 1;
+}
+
+# _companion_bind_failure_for($ws_port, $attempt)
+# Reports whether a companion bind failure stands recorded
+# for one realtime port, on either publication path. Where
+# an attempt pid is given, only that attempt's record
+# counts (finding 4915492840).
+# Input: realtime port number and an optional attempt pid.
+# Output: true when a bind failure is recorded for the
+# port by the named attempt.
+sub _companion_bind_failure_for {
+    my ( $self, $ws_port, $attempt ) = @_;
+    return 0 if !defined $ws_port;
+    my $file = $self->_companion_bind_failure_file;
+    return 0 if !defined $file;
+    return 1 if $self->_companion_bind_failure_in( $file, $ws_port, $attempt );
+    return $self->_companion_bind_failure_in( "$file.fallback", $ws_port, $attempt );
 }
 
 # _stop_websocket_companion()
@@ -175,6 +304,50 @@ sub _stop_websocket_companion {
         chomp $error;
         warn "Dashboard websocket companion did not stop cleanly: $error\n";
     }
+    return 1;
+}
+
+# _stop_companion_before_web_end()
+# Issue 343, arm one: the web process's own ending runs the
+# websocket companion's stop before the process writes its
+# final state and exits, so the serve loop unwinds through
+# its teardown over every live producer instead of the
+# process ending around them and leaving their trees
+# standing. Every ending of a web process that holds the
+# companion comes through here: the signal-driven endings
+# (the server's own signal handling ends the serve, control
+# returns to the caller, and the companion stop runs here
+# before the process goes on to its final state write and
+# exit) and the natural endings alike. A second signal
+# while the teardown runs takes the immediate exit - the
+# escape hatch for a wedged teardown: the handlers installed
+# for the duration of this call write the final state and
+# exit at once, without waiting for the teardown they
+# interrupt. A process holding no companion (the usual case
+# for a control process) passes through untouched.
+# Input: none.
+# Output: true value.
+sub _stop_companion_before_web_end {
+    my ($self) = @_;
+    if ( !$self->{websocket_server} ) {
+        # No companion to stop, but the recorded Ajax trees
+        # (issue 343, record arm) end in this same web-end
+        # sequence: a web process whose companion never
+        # started still holds spawns the stop must reach.
+        $self->_terminate_recorded_ajax_trees;
+        return 1;
+    }
+    my $escape = sub { $self->_shutdown_web('stopped') };
+    local $SIG{TERM} = $escape;
+    local $SIG{INT}  = $escape;
+    local $SIG{HUP}  = $escape;
+    $self->_stop_websocket_companion;
+    # Issue 343, record arm: the recorded Ajax trees end in
+    # the same web-end sequence, under the same escape
+    # handlers, so a direct signal to a foreground serve
+    # terminates them through the serve's own teardown and
+    # not only through a control side's stop.
+    $self->_terminate_recorded_ajax_trees;
     return 1;
 }
 
@@ -204,6 +377,44 @@ sub serve_ssl_backend_foreground {
         internal_port => $port,
     );
     return $server->_run_ssl_backend_process($daemon);
+}
+
+# _terminate_spawned_web_child($pid)
+# Takes down a staging child whose start is being
+# abandoned, with its family: the child can already have
+# entered the server run and forked the serve's workers
+# when the abort lands, and a kill on the child alone
+# leaves those workers orphaned on the serve's ports
+# (issue 384, the realtime-held staging cell, build 721
+# test 346 on the ARM64 leg). The family is read from the
+# process rows; without rows the child alone is taken,
+# which is the reach the abort had.
+# Input: spawned child pid.
+# Output: the child's wait status.
+sub _terminate_spawned_web_child {
+    my ( $self, $pid ) = @_;
+    my @family = ($pid);
+    my $rows   = $self->_proc_tree_rows;
+    if ($rows) {
+        my %children_of;
+        for my $row ( @{$rows} ) {
+            push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+        }
+        my @queue = ($pid);
+        my %seen  = ( $pid => 1 );
+        while (@queue) {
+            my $p = shift @queue;
+            for my $kid ( @{ $children_of{$p} || [] } ) {
+                next if $seen{$kid}++;
+                push @queue, $kid;
+                push @family, $kid;
+            }
+        }
+    }
+    for my $member ( reverse @family ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $member, 'KILL' );
+    }
+    return Developer::Dashboard::GoRoutine::wait_process($pid);
 }
 
 # _start_web_background(%args)
@@ -253,19 +464,102 @@ sub _start_web_background {
         # plain start keeps its full poll budget.
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
         my @listener_pids = $self->_listener_pids_for_port($port);
+        if (@listener_pids) {
+            # Issue 384: a listener that belongs to another serve
+            # means this start can never take the port - the child
+            # it spawned cannot bind what a previous serve's
+            # surviving processes still hold. Adopting one of those
+            # listeners as the serve would report this serve staged
+            # on their answers, so the staging fails loudly here,
+            # as a named failure, instead. The message is worded to
+            # stay outside the restart loop's retryable set: no
+            # retry of the same start can take a held port.
+            my @foreign = $self->_foreign_listener_pids( $pid, @listener_pids );
+            if (@foreign) {
+                $self->_terminate_spawned_web_child($pid);
+                die "Dashboard web service staging failed on $host:$port: the port is held by process(es) "
+                  . join( ', ', @foreign )
+                  . " that are not part of this serve - a previous serve's processes still hold it\n";
+            }
+        }
+        # Issue 384, CodeRabbit finding 4909683983: the web
+        # port is only half the staging verdict. The
+        # companion binds the realtime port inside the child
+        # and its failure there is a warning the child
+        # serves through, so a previous serve's processes
+        # holding only the realtime port would leave this
+        # serve staged on its web port with no companion of
+        # its own - the ticket's staging success means the
+        # serve's own processes hold both of its ports. The
+        # verdict is the companion's own bind outcome,
+        # recorded by the child as it started (third round,
+        # findings 4911214115 and 4911214128, as ruled): the
+        # port table cannot give it, since a listener on
+        # another address of the realtime port is no
+        # conflict and a listener the table cannot read is
+        # still a conflict when the bind says so.
+        my $ws_port = $self->_configured_websocket_port;
+        if ( defined $ws_port && $ws_port != $port
+            && $self->_companion_bind_failure_for( $ws_port, $pid ) )
+        {
+            $self->_terminate_spawned_web_child($pid);
+            die "Dashboard web service staging failed on $host:$port: the realtime port $ws_port could not be bound by this serve's companion - another process holds it\n";
+        }
+        # The record's residue (sixth CodeRabbit round,
+        # finding 4915493031): where the companion's bind
+        # failed and its record could not be published on
+        # either path, the staging has no word from the
+        # child - but the port table can still show the one
+        # shape that proves the companion does not hold its
+        # port: the realtime port standing, on the
+        # companion's own address, with every listener
+        # there foreign to the spawned child, judged once
+        # the web side stands, which is after the
+        # companion's bind attempt by construction. The
+        # address is part of the shape (eighth CodeRabbit
+        # round, finding 4916794763): a companion that
+        # bound its address and then failed a later setup
+        # step closed its listener and continued with a
+        # warning, so a foreign listener on another address
+        # of the port is no conflict and must not fail a
+        # working serve; only a listener contending the
+        # companion's own address could have taken its
+        # bind. A listener of the child's own family among
+        # the contending listeners - its companion among
+        # them - is the companion holding its port, and no
+        # failure is read from the table then (finding
+        # 4911214115's discipline, kept).
+        if ( defined $ws_port && $ws_port != $port && @listener_pids ) {
+            my @ws_listeners = $self->_listener_pids_for_port($ws_port);
+            if (@ws_listeners) {
+                my @contending = $self->_port_listeners_contending(
+                    $ws_port, $self->_configured_web_host, @ws_listeners );
+                if (@contending) {
+                    my @ws_foreign =
+                      $self->_foreign_listener_pids( $pid, @contending );
+                    if ( @ws_foreign == @contending ) {
+                        $self->_terminate_spawned_web_child($pid);
+                        die "Dashboard web service staging failed on $host:$port: the realtime port $ws_port is held by process(es) "
+                          . join( ', ', @ws_foreign )
+                          . " that are not part of this serve - this serve's companion does not hold it\n";
+                    }
+                }
+            }
+        }
         if (@listener_pids && $self->_port_accepting_connections($port)) {
-            my $listener_pid = $listener_pids[0];
-            $listener_pid = $pid if !$listener_pid;
-            # The spawned helper becomes the Starman master in-process, but
-            # every worker also holds the listen socket, so the ss order may
-            # list a worker first. Recording a worker means stop_web only
-            # ever signals that worker directly: the master survives a stop
-            # whenever listener discovery misses it (for example when the
-            # persisted port is stale) and respawns a replacement worker.
-            # Prefer the spawned pid whenever it is one of the listeners:
-            # it is the master, and also our direct child, so it is the pid
-            # stop_web can terminate and reap.
-            $listener_pid = $pid if grep { $_ == $pid } @listener_pids;
+            # The recorded pid is the one stop_web signals first, so it
+            # must be the serve's master: every worker also holds the
+            # listen socket, and an enumeration may list a worker first.
+            # Recording a worker means stop_web only ever signals that
+            # worker directly: the master survives the stop whenever
+            # listener discovery misses it (for example when the
+            # persisted port is stale) and respawns a replacement
+            # worker. _preferred_listener_pid makes the choice
+            # deterministically - the spawned pid when it is itself a
+            # listener (it is the master, and also our direct child, so
+            # it is the pid stop_web can terminate and reap), otherwise
+            # the listener the other listeners were forked from.
+            my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
             my $state = {
                 host         => $host,
                 pid          => $listener_pid,
@@ -333,10 +627,9 @@ sub _start_web_windows_background {
         # accepts, and nothing when netstat sees the listener.
         my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
         if (@listener_pids) {
-            my $listener_pid = $listener_pids[0];
-            # See _start_web_background: prefer the spawned master pid over
-            # a worker that ss happens to list first.
-            $listener_pid = $pid if grep { $_ == $pid } @listener_pids;
+            # See _start_web_background: record the master pid, never a
+            # worker an enumeration happens to list first.
+            my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
             $running = {
                 host         => $host,
                 pid          => $listener_pid,
@@ -501,12 +794,33 @@ sub running_web {
     if ( ( $state->{status} || '' ) eq 'running' ) {
         my @listener_pids = $self->_listener_pids_from_state($state);
         if (@listener_pids) {
-            return {
-                %$state,
-                pid          => $listener_pids[0],
-                process_name => $self->_read_process_title( $listener_pids[0] ) || ( $state->{process_name} || '' ),
-                status       => 'running',
-            };
+            # The pid this synthesis hands back is the one a later stop
+            # signals first, so it takes the master among the listeners,
+            # never a worker an enumeration lists first (issue 343).
+            # Issue 384: the synthesis stands only when a master
+            # stands among the listeners at all. A stopped serve's
+            # orphaned workers hold the port with their master gone;
+            # their parent reads point outside the set, and a
+            # synthesis that named one of them would present a
+            # previous serve's remains as the running serve - a
+            # starting serve then reports staged on their answers.
+            # When no parent could be read there is no evidence
+            # either way, and the established choice stands.
+            my ( $master_pid, $master_evidence ) = $self->_listener_master_pid(@listener_pids);
+            if ( $master_evidence && !defined $master_pid ) {
+                @listener_pids = ();
+            }
+            my $listener_pid = @listener_pids
+              ? ( $master_evidence ? $master_pid : $self->_preferred_listener_pid( undef, @listener_pids ) )
+              : undef;
+            if ( defined $listener_pid ) {
+                return {
+                    %$state,
+                    pid          => $listener_pid,
+                    process_name => $self->_read_process_title($listener_pid) || ( $state->{process_name} || '' ),
+                    status       => 'running',
+                };
+            }
         }
     }
 
@@ -575,14 +889,82 @@ sub stop_web {
         $pid = undef;
     }
     my $port = $state->{port};
+    my $port_from_record = defined $port;
     my @listener_pids = $self->_listener_pids_from_state($state);
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
     }
+    my $configured_port_empty = 0;
+    if ( !$pid && !@listener_pids ) {
+        # Issue 384: the record is not the only way a serve
+        # can stand, and a stop that reads only the record
+        # can face a standing serve it cannot name - a
+        # foreground serve writes no state at all, and a
+        # later start that fails erases the state a stopped
+        # serve left behind - and report success while
+        # signalling nothing, leaving the serve's processes
+        # holding both of its ports. The stop therefore
+        # works on the port the serve is configured for, not
+        # only on the port a record names: the configured
+        # port is taken as the stop's port even when nothing
+        # stands on it yet, so a start still inside its
+        # staging window is inside this stop's watch
+        # (CodeRabbit finding 4909683988).
+        my $configured_port = $self->_configured_web_port;
+        if ($configured_port) {
+            $port = $configured_port if !defined $port;
+            my @port_listeners =
+              $self->_listener_pids_for_port($configured_port);
+            if (@port_listeners) {
+                # The configured number alone is not
+                # ownership (CodeRabbit finding
+                # 4909684017): another service of the same
+                # user can listen on it, and the record's
+                # authority came from the dashboard having
+                # written it for a serve it started. Only
+                # the listeners the family proofs admit are
+                # taken as the serve's family here, with the
+                # master among them as the pid when one
+                # stands; an unproven listener is left
+                # standing and unsignalled.
+                my @proven = $self->_proven_serve_listeners(
+                    $configured_port, \@port_listeners );
+                if (@proven) {
+                    @listener_pids = @proven;
+                    my ( $master_pid, $master_evidence ) =
+                      $self->_listener_master_pid(@proven);
+                    $pid = $master_pid if defined $master_pid;
+                }
+            }
+            # Issue 384, third CodeRabbit round, finding
+            # 4911214159: the configured port adopted with
+            # nothing standing on it is the pre-helper
+            # window's home state. The serve's published
+            # settings name a serve for this home, and a
+            # start of it can be inside its first second -
+            # spawned, not yet titled, not yet bound - while
+            # this stop runs; a watch that ends on its first
+            # clear poll reports success in front of a
+            # generation that binds behind it. The flag
+            # below earns the watch its transition window
+            # for exactly this shape.
+            $configured_port_empty = 1
+              if !$pid && !@listener_pids;
+        }
+    }
 
     if (is_windows()) {
+        # The TERM burst is deduplicated, as in the POSIX
+        # branch below (issue 343, finding 4903465772): the
+        # saved pid ordinarily stands in the listener list
+        # too, and one stop delivers one TERM per process.
         $self->_send_signal( 'TERM', $pid ) if $pid;
-        $self->_send_signal( 'TERM', @listener_pids );
+        my %term_sent;
+        $term_sent{$pid} = 1 if $pid;
+        my @listener_terms =
+          grep { !$term_sent{$_}++ } @listener_pids;
+        $self->_send_signal( 'TERM', @listener_terms )
+          if @listener_terms;
         # The POSIX branch below stops the saved ajax singleton workers
         # with the web service; the Windows branch never did, so stop_all
         # left them running (build #243 failed t/09 test 170 on Windows
@@ -602,9 +984,17 @@ sub stop_web {
         # #246 failed t/09 test 186 on Windows). Mirror it the same way.
         my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( \@stop_scan );
         $self->_send_signal( 'TERM', @legacy_web_pids ) if @legacy_web_pids;
-        for ( 1 .. 30 ) {
-            last if !$self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids );
-            sleep 0.1;
+        # Issue 343, arm one: the shutdown wait is the web
+        # pid's teardown bound - it polls until the shutdown
+        # completes or ten seconds of polling have passed,
+        # and only then does the KILL below touch the web
+        # pid, so the companion teardown the TERM triggered
+        # inside the web process gets its bound first.
+        my $shutdown_waited = 0;
+        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
+            last if $shutdown_waited >= 10;
+            sleep $self->_runtime_poll_interval;
+            $shutdown_waited += $self->_runtime_poll_interval;
         }
         my @still_listening = grep { kill 0, $_ } @listener_pids;
         $self->_send_signal( 'KILL', $pid ) if $pid && kill 0, $pid;
@@ -613,10 +1003,38 @@ sub stop_web {
         $self->_send_signal( 'KILL', @lingering_ajax ) if @lingering_ajax;
         my @lingering_legacy = grep { $self->_pid_is_running($_) } @legacy_web_pids;
         $self->_send_signal( 'KILL', @lingering_legacy ) if @lingering_legacy;
-        if ( $port && !$self->_wait_for_port_release($port) ) {
+        # Finding 4912894298: on a configuration-only port
+        # the release waits judge the proven listeners, not
+        # the port number alone; on a recorded port the
+        # established port wait stands.
+        my $port_released = !$port ? 1
+          : $port_from_record ? $self->_wait_for_port_release($port)
+          : $self->_wait_for_windows_proven_port_release($port);
+        if ( $port && !$port_released ) {
             my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+            # Issue 384, third CodeRabbit round, finding
+            # 4911214144: on a port the record named, the
+            # listeners are the recorded serve's own, as in
+            # the POSIX branch. On a port taken from the
+            # configuration alone, a listener found by the
+            # number alone is not this stop's to kill: only
+            # the recorded pid, the recorded listeners, or a
+            # process the managed-web proofs identify may be
+            # signalled here.
+            if ( !$port_from_record ) {
+                my %recorded = map { $_ => 1 } @listener_pids;
+                $recorded{$pid} = 1 if $pid;
+                @late_listeners =
+                  grep { $recorded{$_} || $self->_is_managed_web($_) }
+                  @late_listeners;
+            }
             $self->_send_signal( 'KILL', @late_listeners );
-            $self->_wait_for_port_release($port);
+            if ($port_from_record) {
+                $self->_wait_for_port_release($port);
+            }
+            else {
+                $self->_wait_for_windows_proven_port_release($port);
+            }
         }
         # The POSIX branch below reaps the stopped children so a later
         # liveness check sees them gone; the Windows branch never did.
@@ -639,9 +1057,44 @@ sub stop_web {
         return _numeric_pid($pid);
     }
 
+    # Issue 384, sixth CodeRabbit round, finding
+    # 4915492907: the generations this burst is about to
+    # signal are captured from one listing first, so the
+    # late-generation watch below can be seeded with the
+    # generation each TERM went to - the pid with its start
+    # ticks - and not with the bare pid, whose next holder
+    # may be a different serve entirely.
+    my $term_rows = $self->_proc_tree_rows;
+    my %term_ticks = $term_rows
+      ? map { $_->{pid} => $_->{ticks} } @$term_rows
+      : ();
+    # Issue 343, CodeRabbit finding 4903465772, adjudicated
+    # accepted with the widened scope: the TERM burst is
+    # deduplicated across all three of its routes, so one
+    # stop delivers exactly one TERM to any process it
+    # reaches by more than one route. The saved master
+    # ordinarily stands in the listener list too (it bound
+    # the port), and the title-pattern send names it a
+    # third time; a duplicate TERM despatched after the
+    # master has entered its close teardown trips the
+    # teardown's escape hatch and cuts the teardown short.
+    # The escape stays for a separate, later signal.
     $self->_send_signal( 'TERM', $pid ) if $pid;
-    $self->_send_signal( 'TERM', @listener_pids );
-    $self->_pkill_perl('^d2 web:');
+    my %term_sent;
+    $term_sent{$pid} = 1 if $pid;
+    my @listener_terms =
+      grep { !$term_sent{$_}++ } @listener_pids;
+    $self->_send_signal( 'TERM', @listener_terms )
+      if @listener_terms;
+    $self->_pkill_perl( '^d2 web:', \%term_sent );
+    # Issue 343, CodeRabbit finding 4903789167: the recorded
+    # census is taken here, before the sweeps below can
+    # signal a recorded worker, so each record's tree is
+    # retained in its record while the worker still stands
+    # to anchor the walk. The census signals nothing; the
+    # cash-out at the end of this stop is kept, for spawns
+    # that land after the census.
+    $self->_census_recorded_ajax_trees;
     my @ajax_workers = $self->_managed_ajax_processes;
     my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
     $self->_send_signal( 'TERM', @ajax_worker_pids );
@@ -662,6 +1115,7 @@ sub stop_web {
         sleep $self->_runtime_poll_interval;
     }
 
+    $self->_wait_for_web_teardown_bound($pid);
     if ( $pid && $self->_pid_is_running($pid) ) {
         $self->_send_signal( 'KILL', $pid );
     }
@@ -673,11 +1127,59 @@ sub stop_web {
     my $released = $self->_wait_for_port_release($port);
     if ( !$released && $port ) {
         my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+        # On a port the record named, the listeners are the
+        # recorded serve's own (the established discipline).
+        # On a port taken from the configuration alone, the
+        # same ownership gate as the adoption applies
+        # (finding 4909684017): a foreign service that holds
+        # or takes the number during the stop is not this
+        # stop's to kill.
+        @late_listeners = $self->_proven_serve_listeners( $port, \@late_listeners )
+          if !$port_from_record;
         $self->_send_signal( 'KILL', @late_listeners );
         $self->_reap_child_processes(@late_listeners);
         $self->_wait_for_port_release($port);
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
+
+    # Issue 384: the teardown above stops the generation
+    # this stop read at entry. A serve that is still staging
+    # when the stop lands can stage its next generation
+    # behind the teardown and hold the ports under a stop
+    # that already reported success, so the stop watches
+    # for a late generation before it completes. The pids
+    # the teardown already sent a TERM are named here so
+    # the watch never delivers a second one (issue 343's
+    # one-TERM rule binds the watch as it binds the burst).
+    # The entry read also says whether the serve stood in
+    # transition - listeners standing with no live master
+    # among them, or a start already in flight - and a
+    # transition earns the watch a minimum window, since a
+    # first clear poll inside a staging window is the gap
+    # the next generation binds through.
+    my $in_transition = 0;
+    if (@listener_pids) {
+        $in_transition = 1 if !$pid || !grep { $_ == $pid } @listener_pids;
+    }
+    if ( !$in_transition && $port ) {
+        $in_transition = 1 if $self->_web_start_processes_for_port($port);
+    }
+    # The configured port adopted empty (finding
+    # 4911214159, in the adoption above) is a transition of
+    # the same kind: nothing stands yet, and a start in
+    # its pre-helper window is indistinguishable from a
+    # serve that is simply down until it titles or binds.
+    $in_transition = 1 if $configured_port_empty;
+    my @term_seeds = map { [ $_, $term_ticks{$_} ] }
+      grep { defined $_ } ( $pid, @listener_pids );
+    $self->_stop_web_late_generations( $port, \@term_seeds, $in_transition );
+
+    # Issue 343, record arm: the recorded Ajax trees are
+    # terminated here, after the web pid is down so no new
+    # spawn can land behind the teardown's back, with the
+    # validated record reach beside the title and marker
+    # finders above.
+    $self->_terminate_recorded_ajax_trees;
 
     $self->_cleanup_web_files;
     $self->_progress_emit(
@@ -689,6 +1191,342 @@ sub stop_web {
         }
     );
     return _numeric_pid($pid);
+}
+
+# _web_start_processes_for_port($port)
+# Finds the processes of a web start that is still in flight
+# for one port: the serve command and its foreground helper,
+# before either has become the standing serve. A start in
+# flight is how a further generation of the serve can stage
+# behind a stop that already tore down the generation it
+# read (issue 384). The scan reads the process table
+# directly rather than the web-process finder: a starting
+# process rewrites its title as it boots (the helper path,
+# then the program name, then the web title once it stands),
+# and only the start shapes below are stable across those
+# rewrites - the command word that follows the program's
+# own name, with the port it is starting on.
+# Input: port number.
+# Output: list of process hash references.
+sub _web_start_processes_for_port {
+    my ( $self, $port ) = @_;
+    return () if !defined $port || $port !~ /^\d+$/;
+    my @found;
+    for my $proc ( $self->_ps_processes ) {
+        next if $proc->{pid} == $$;
+        next if !$self->_proc_owned_by_current_user($proc);
+        my $args = $proc->{args} || '';
+        # The match is anchored on the executable being run
+        # (fifth CodeRabbit round, finding 4912894304): the
+        # dashboard executable or its rewritten title at the
+        # head of the command line, behind at most an
+        # interpreter and its flags. Dashboard words carried
+        # as another program's arguments - an editor opened
+        # on a file named for the serve command is the staged
+        # case - are not a start of the serve. The dd/serve
+        # script form carries the command in the
+        # executable's own name, with the options after it.
+        my ( $command, $rest );
+        if ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/)?(?:d2|_dashboard-core|developer-dashboard)\s+(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s ) {
+            ( $command, $rest ) = ( $1, $2 );
+        }
+        elsif ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/)?dd\/serve(?:\s+(.*))?\z/s ) {
+            ( $command, $rest ) = ( 'serve', $1 );
+        }
+        next if !defined $command;
+        $rest = '' if !defined $rest;
+        # The CLI's own option rules (finding 4912894318):
+        # the port option takes its value in the space form
+        # and the equals form alike. A repeated option
+        # resolves to its LAST value, as the CLI's own
+        # option resolution reads it (sixth CodeRabbit
+        # round, finding 4915492876): a starter naming two
+        # ports is starting on the second, and judging it
+        # by the first would tear down a serve starting on
+        # another port while the one for this port walks
+        # past the scan.
+        my @named_ports = $rest =~ /(?:^|\s)--port(?:\s+|=)(\d+)(?=\s|$)/g;
+        if (@named_ports) {
+            next if $named_ports[-1] != $port;
+        }
+        elsif ( $command eq 'serve' ) {
+            # Issue 384, third CodeRabbit round, finding
+            # 4911214159, as ruled: a plain serve on the
+            # configured default port carries no --port token
+            # in its title during the interval before its
+            # helper spawns. Its own published settings are
+            # its startup identity: the serve wrote the
+            # configured port the stop is watching before it
+            # launched anything, so a serve-shaped process
+            # whose remaining arguments are only the serve
+            # command's own options is a starter for the
+            # configured port. An explicit port override
+            # always carries its token and is judged by it
+            # above, never by the configuration.
+            my $configured = $self->_configured_web_port;
+            next if !defined $configured || $configured != $port;
+            next if $rest !~ /\A(?:\s*--?(?:host|port|workers)(?:\s+|=)\S+|\s*--?(?:ssl|no-ssl|editor|no-editor|endit|no-endit|indicator|no-indicator|indicators|no-indicators|foreground|no-foreground))*\s*\z/;
+        }
+        else {
+            next;
+        }
+        push @found, $proc;
+    }
+    return @found;
+}
+
+# _stop_web_late_generations($port, $already_termed, $in_transition)
+# Issue 384: after the teardown in stop_web, watch the
+# serve's port for the teardown bound. While a start of the
+# serve is still in flight or a further generation stands
+# on the port, tear that generation and its starter down:
+# a fresh arrival takes a TERM, and one still standing two
+# seconds of polling after its TERM takes a KILL, so the
+# master's own teardown runs first as in the main stop.
+# The watch ends when a poll finds neither a standing
+# generation nor a start in flight, or when the bound
+# expires. A stop with no start in flight and nothing
+# standing pays one process scan and returns at once. A
+# pid the main teardown already sent a TERM is seeded as
+# termed long ago: the watch may KILL it if it still
+# stands, but it never delivers a second TERM (issue 343).
+# When the stop's entry read showed the serve in
+# transition, one clear poll does not end the watch: the
+# next generation binds seconds into the window, so the
+# watch asks for two seconds of consecutive clear polls
+# before it believes the port is done.
+# Input: port number (or undef), an array reference of
+# the main teardown's TERM history - each entry a
+# [pid, start ticks] pair naming the generation the
+# teardown signalled, or a bare pid where no generation
+# could be captured - and a flag for whether the entry
+# read showed a serve in transition.
+# Output: true value.
+sub _stop_web_late_generations {
+    my ( $self, $port, $already_termed, $in_transition ) = @_;
+    return 1 if !defined $port || $port !~ /^\d+$/;
+    my $waited       = 0;
+    my $poll         = 0;
+    my $needed_clear = $in_transition ? 20 : 1;
+    my $clear        = 0;
+    # Admission and TERM history are keyed by process
+    # generation - the pid with the start ticks the listing
+    # read when the process was admitted - never by the bare
+    # pid (fifth CodeRabbit round, finding 4912894325): a
+    # pid is recycled, and a replacement standing under an
+    # admitted pid is a different process, owed a fresh
+    # proof and a fresh TERM, not the earlier process's
+    # history. The main teardown's history enters the same
+    # way (sixth CodeRabbit round, finding 4915492907):
+    # only a seed that names its generation - the pid with
+    # the ticks the teardown captured as it signalled -
+    # marks that generation as termed; a bare pid names no
+    # generation, and a replacement that has reused the pid
+    # since takes its own TERM and its own window, never
+    # the earlier serve's overdue mark.
+    my %termed_at;
+    my %seed_term_at;
+    for my $old ( @{ $already_termed || [] } ) {
+        next if !defined $old;
+        if ( ref $old eq 'ARRAY' ) {
+            my ( $seed_pid, $seed_ticks ) = @$old;
+            next if !defined $seed_pid || $seed_pid !~ /^\d+$/;
+            next if !defined $seed_ticks;
+            $seed_term_at{"$seed_pid:$seed_ticks"} = -20;
+        }
+    }
+    # The generation last read with its ticks for each pid
+    # in this watch. A census can lose a standing pid's
+    # ticks mid-watch (sixth CodeRabbit round, finding
+    # 4915492892): the pid then presents under a degraded
+    # key, and that presentation is the known generation
+    # continuing, not a new one - it takes no second TERM
+    # and no KILL until a listing can distinguish the same
+    # generation from a replacement again.
+    my %known_key;
+    # A generation admitted in any poll stays admitted while
+    # the same generation stands: a starter the watch has
+    # sent a TERM can die after its helper has spawned, and
+    # the helper, reparented to init, would otherwise present
+    # at the next poll as an unproven listener and be left
+    # standing behind the stop. Admission is revalidated
+    # against each poll's listing: an admitted pid counts
+    # as present only while the listing shows that pid under
+    # the admitted generation's ticks. Where no listing can
+    # be read, admission carries on the pid alone, as before.
+    # Admission is per generation and expires on proof of
+    # going (eighth CodeRabbit round, finding 4916794773):
+    # when a successor generation under an admitted pid is
+    # itself proven on the census's serve evidence and
+    # termed under its own key, the admission moves to the
+    # successor's ticks - the earlier generation is proven
+    # gone by the successor's standing - so the successor
+    # keeps presenting under its own generation after its
+    # starter evidence ends, as a renamed master does.
+    my %admitted;
+    while ( $waited < 10 ) {
+        $poll++;
+        # The starters are proven by their command shape, as
+        # built. The standing listeners are held to the same
+        # ownership gate as the configured-port adoption
+        # (finding 4909684017): a foreign service that binds
+        # the port during the watch is neither signalled nor
+        # waited on - it is not a generation of this serve.
+        my @listeners = $self->_listener_pids_for_port($port);
+        my @standing  = $self->_proven_serve_listeners( $port, \@listeners );
+        my @starters  = map { $_->{pid} } $self->_web_start_processes_for_port($port);
+        my $rows      = $self->_proc_tree_rows;
+        my %ticks_of;
+        if ($rows) {
+            %ticks_of = map { $_->{pid} => $_->{ticks} } @{$rows};
+        }
+        my $genkey = sub {
+            my ($pid) = @_;
+            my $ticks = $ticks_of{$pid};
+            return defined $ticks ? "$pid:$ticks" : "$pid:?";
+        };
+        my %present;
+        for my $pid ( @standing, @starters ) {
+            $present{ $genkey->($pid) } = $pid;
+        }
+        for my $pid (@listeners) {
+            next if !exists $admitted{$pid};
+            if ($rows) {
+                next if !exists $ticks_of{$pid};
+                my $admitted_ticks = $admitted{$pid};
+                next
+                  if defined $admitted_ticks
+                  && defined $ticks_of{$pid}
+                  && $admitted_ticks != $ticks_of{$pid};
+            }
+            $present{ $genkey->($pid) } = $pid;
+        }
+        if ( @starters && $rows ) {
+            # A starter's family is part of the generation:
+            # the helper it spawned is this serve arriving,
+            # before it holds the port or any state names it.
+            my %children_of;
+            for my $row ( @{$rows} ) {
+                push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+            }
+            for my $starter (@starters) {
+                my @queue = ($starter);
+                my %seen = ( $starter => 1 );
+                while (@queue) {
+                    my $p = shift @queue;
+                    for my $kid ( @{ $children_of{$p} || [] } ) {
+                        next if $seen{$kid}++;
+                        push @queue, $kid;
+                        $present{ $genkey->($kid) } = $kid;
+                    }
+                }
+            }
+        }
+        for my $pid ( values %present ) {
+            next if !defined $ticks_of{$pid};
+            $known_key{$pid} = $genkey->($pid);
+            # Known admission ticks are never overwritten
+            # (finding 4915492892): a poll that cannot read
+            # the pid's ticks, or reads a replacement's,
+            # does not rewrite the generation this watch
+            # admitted it under.
+            $admitted{$pid} = $ticks_of{$pid}
+              if !defined $admitted{$pid};
+        }
+        if ( !%present ) {
+            $clear++;
+            last if $clear >= $needed_clear;
+        }
+        else {
+            $clear = 0;
+            my @fresh;
+            for my $key ( keys %present ) {
+                next if exists $termed_at{$key};
+                if ( exists $seed_term_at{$key} ) {
+                    $termed_at{$key} = delete $seed_term_at{$key};
+                    # Admission is per generation (eighth
+                    # CodeRabbit round, finding 4916794773):
+                    # the generation the main stop termed is
+                    # the admitted one under its own ticks.
+                    my $seeded_pid = $present{$key};
+                    $admitted{$seeded_pid} = $ticks_of{$seeded_pid}
+                      if defined $ticks_of{$seeded_pid};
+                    next;
+                }
+                # A degraded presentation of a pid whose
+                # generation this watch knows is that
+                # generation continuing (finding
+                # 4915492892): no new TERM under the
+                # degraded key.
+                next
+                  if $key =~ /:\?$/
+                  && $known_key{ $present{$key} };
+                push @fresh, $key;
+            }
+            if (@fresh) {
+                $self->_send_signal( 'TERM',
+                    map { $present{$_} } @fresh );
+                $termed_at{$_} = $poll for @fresh;
+                # The generation this watch has just termed
+                # is admitted under its own ticks: the
+                # earlier generation under the same pid is
+                # proven gone by this one's standing in the
+                # census, and its admission expires with it,
+                # so the successor keeps presenting under
+                # its own generation when its starter
+                # evidence ends - a renamed master presents
+                # as a listener only, and an admission frozen
+                # at the earlier generation's ticks would
+                # skip it and let the watch clear over a
+                # live serve (finding 4916794773).
+                for my $key (@fresh) {
+                    my $fresh_pid = $present{$key};
+                    $admitted{$fresh_pid} = $ticks_of{$fresh_pid}
+                      if defined $ticks_of{$fresh_pid};
+                }
+            }
+            my @overdue =
+              grep { !( $_ =~ /:\?$/ && $known_key{ $present{$_} } )
+                  && $termed_at{$_} < $poll - 20
+                  && $self->_pid_is_running( $present{$_} ) }
+              keys %present;
+            if (@overdue) {
+                my @overdue_pids = map { $present{$_} } @overdue;
+                $self->_send_signal( 'KILL', @overdue_pids );
+                $self->_reap_child_processes(@overdue_pids);
+            }
+        }
+        sleep $self->_runtime_poll_interval;
+        $waited += $self->_runtime_poll_interval;
+    }
+    return 1;
+}
+
+# _wait_for_web_teardown_bound($pid)
+# Issue 343, arm one: after the TERM, the control side gives
+# the web process the named ten-second teardown bound to run
+# its companion teardown and exit before any KILL touches
+# the web pid. The TERM is the request; the teardown it
+# triggers inside the web process is what terminates the
+# spawned producer trees, and a KILL landing inside the
+# bound would end the web process around them. A web pid
+# that exits inside the bound is never KILLed; one still
+# standing at the bound takes the KILL ladder as before.
+# The bound is counted in poll intervals, not wall-clock
+# readings, so the wait is the same ten seconds of polling
+# however the clock behaves.
+# Input: web pid (or undef).
+# Output: true value.
+sub _wait_for_web_teardown_bound {
+    my ( $self, $pid ) = @_;
+    return 1 if !$pid;
+    my $waited = 0;
+    while ( $self->_pid_is_running($pid) ) {
+        last if $waited >= 10;
+        sleep $self->_runtime_poll_interval;
+        $waited += $self->_runtime_poll_interval;
+    }
+    return 1;
 }
 
 # _wait_for_unix_web_shutdown(%args)
@@ -767,6 +1605,766 @@ sub _managed_ajax_processes {
         }
     }
     return @matches;
+}
+
+# _proc_tree_rows()
+# The POSIX process tree listing the recorded-Ajax census
+# walks: every process with its parent pid, its process
+# group, its state and its start token, read from procfs
+# under this module's procfs root. The start token is the
+# process's creation epoch in whole seconds - the raw
+# start ticks of /proc/<pid>/stat carried onto the boot
+# time, the primary path of the collector's portable
+# creation-epoch discipline - so a row validates against a
+# spawn record whichever of the portable source's paths
+# wrote it. Each stat is read whole, never by its first
+# line: a process name carrying a newline ends the first
+# line before the name's closing parenthesis, and a
+# first-line read drops the row whole - a child reachable
+# only through this census would stand invisible to every
+# walk the cash-out makes (issue 343, CodeRabbit finding
+# 4903789174). The read distinguishes failure from
+# emptiness:
+# where the table is absent, its stat cannot be read, or
+# no boot time can be established, the read fails and
+# returns undef, never an empty listing - the cash-out
+# validates and signals on what the listing shows, and an
+# untrusted empty listing would read every record as gone
+# and signal its group unvalidated.
+# Input: none.
+# Output: array reference of hash references with pid, ppid,
+# pgid, state, started and ticks keys, or undef when the
+# listing failed. The ticks are the row's raw start ticks,
+# the boot-time-independent half of its identity: a record
+# that carries its own ticks validates against them in
+# preference to the boot-carried epoch (issue 343,
+# CodeRabbit finding 4903789162).
+sub _proc_tree_rows {
+    my ($self) = @_;
+    my @rows;
+    return if !$self->_procfs_available;
+    my $btime;
+    if ( open my $boot_fh, '<', "$PROCFS_ROOT/stat" ) {
+        while ( my $line = <$boot_fh> ) {
+            if ( $line =~ /^btime (\d+)/ ) { $btime = $1; last; }
+        }
+        close $boot_fh;
+    }
+    return if !defined $btime;
+    my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
+    $hz = 100 if !$hz || $hz !~ /^\d+$/;
+    for my $dir ( glob("$PROCFS_ROOT/[0-9]*") ) {
+        my ($pid) = $dir =~ m{/(\d+)\z};
+        next if !$pid;
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        next if !defined $f[19] || $f[19] !~ /^\d+$/;
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $f[1] + 0,
+            pgid    => $f[2] + 0,
+            state   => $f[0],
+            started => int( $btime + $f[19] / $hz ),
+            ticks   => $f[19] + 0,
+        };
+    }
+    return \@rows;
+}
+
+# _read_ajax_spawn_records()
+# Reads the saved-Ajax spawn records (issue 343) the serving
+# side wrote at spawn: one file per spawn in the runtime's
+# ajax-spawns directory, holding the worker's pid, process
+# group and start token. A file that does not parse to a pid
+# and a numeric start token is not a record and is skipped:
+# it can never validate, so nothing is ever signalled for it.
+# A record an earlier cash-out already escalated also
+# carries that cash-out's retained pairs, one pair= line
+# per pid-and-token pair; they are read into stored_pairs.
+# Input: none.
+# Output: list of record hash references, each with pid,
+# pgid, starttime, startticks (where the spawn's table read
+# supplied them), singleton, stored_pairs and file keys.
+sub _read_ajax_spawn_records {
+    my ($self) = @_;
+    my $files = $self->{files} or return ();
+    my $dir = $files->ajax_spawn_records_dir;
+    return () if !-d $dir;
+    opendir my $dh, $dir or return ();
+    my @names = sort grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh;
+    closedir $dh;
+    my @records;
+    for my $name (@names) {
+        my $path = File::Spec->catfile( $dir, $name );
+        open my $fh, '<', $path or next;
+        my %rec;
+        my @stored_pairs;
+        while ( my $line = <$fh> ) {
+            chomp $line;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton)=(.*)\z/;
+            if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
+                push @stored_pairs,
+                  [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
+            }
+        }
+        close $fh;
+        next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
+        next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
+        $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
+        delete $rec{startticks}
+          if defined $rec{startticks} && $rec{startticks} !~ /^\d+\z/;
+        $rec{file}         = $path;
+        $rec{stored_pairs} = \@stored_pairs;
+        push @records, \%rec;
+    }
+    return @records;
+}
+
+# _write_ajax_spawn_record($rec)
+# Writes one spawn record back to its file with the
+# escalation's retained pairs in it, one pair= line per
+# pair, beside the fields the record already carries. A
+# stop runs the cash-out more than once - the serve-side
+# teardown and the control side's own stop both cash the
+# records, and the first process can be ended by the second
+# mid-escalation - so the retention lives in the record
+# itself: whichever cash-out reaches a record reads every
+# pair an earlier cash-out of that record validated, and
+# leaves its own discoveries behind for the next. The write
+# goes to a sibling temporary and is renamed over the
+# record, so a reader never sees a half-written record.
+# Input: record hash reference with file, pid, pgid,
+# starttime, optionally startticks and singleton, plus the
+# record's retained pairs under the usual keys.
+# Output: true value on success, false on failure - a
+# failed write is distinct from a published one (third
+# CodeRabbit round, finding 4911214174): the caller
+# surfaces it to the stop path, and the previously
+# published file stands either way.
+sub _write_ajax_spawn_record {
+    my ( $self, $rec ) = @_;
+    my $path = $rec->{file} or return 0;
+    # Merge before replacing (fifth CodeRabbit round,
+    # finding 4912894330): the rename is atomic against
+    # partial reads, but it publishes the writer's whole
+    # snapshot, and a writer working from an older read
+    # would silently drop a pair a newer census of the
+    # same record had already published - the detached
+    # descendant that pair names then has no record left
+    # for the final pass to validate it from. So the
+    # current file is read back first, and where it is the
+    # same record of the same generation, its retained
+    # pairs are merged into this write: a pair the current
+    # file carries for a pid stands over this record's
+    # older pair for that pid, and pairs only the current
+    # file carries are added. Pairs are validated against
+    # the live listing wherever they are used, so a pair
+    # merged in for a process since gone signals nothing.
+    my ($current) =
+      grep { $_->{file} eq $path } $self->_read_ajax_spawn_records;
+    if ( $current
+        && $current->{pid} == $rec->{pid}
+        && defined $rec->{starttime}
+        && $current->{starttime} eq $rec->{starttime} )
+    {
+        my %fresh =
+          map { $_->[0] => $_ } @{ $current->{stored_pairs} || [] };
+        my @merged;
+        my %used;
+        for my $pair ( @{ $rec->{stored_pairs} || [] } ) {
+            push @merged, $fresh{ $pair->[0] } || $pair;
+            $used{ $pair->[0] } = 1;
+        }
+        for my $pair ( @{ $current->{stored_pairs} || [] } ) {
+            push @merged, $pair if !$used{ $pair->[0] };
+        }
+        $rec->{stored_pairs} = \@merged;
+    }
+    my $tmp = "$path.tmp-$$";
+    open my $fh, '>', $tmp or return 0;
+    print {$fh} "pid=$rec->{pid}\n";
+    print {$fh} "pgid=$rec->{pgid}\n";
+    print {$fh} "starttime=$rec->{starttime}\n";
+    print {$fh} "startticks=$rec->{startticks}\n" if defined $rec->{startticks};
+    print {$fh} "singleton=$rec->{singleton}\n" if defined $rec->{singleton};
+    my $pairs = $self->_ajax_record_retained_pairs($rec);
+    for my $pair (@$pairs) {
+        # Each pair carries the descendant's raw start ticks
+        # beside its boot-carried epoch where the listing
+        # supplied them (finding 4911214097): the ticks are
+        # the boot-independent half of the pair's identity,
+        # as the worker's own startticks are of the record's.
+        my $line = "pair=$pair->[0]:$pair->[1]";
+        $line .= ":$pair->[2]" if defined $pair->[2];
+        print {$fh} "$line\n";
+    }
+    # CORE::close: plain close is POSIX::close in this file
+    # (raw, no flush), and the rename must not publish the
+    # record before its buffered pairs are written. A close
+    # that fails leaves the previous record standing.
+    CORE::close($fh) or do { unlink $tmp; return 0; };
+    rename $tmp, $path or do { unlink $tmp; return 0; };
+    return 1;
+}
+
+# _ajax_record_row_validates($row, $rec)
+# Reports whether one listing row is the process one spawn
+# record names, on the record's dual identity: where the
+# record carries its raw start ticks and the row carries
+# its own, the ticks decide - they never ride on the boot
+# time, so a boot time that shifted between the spawn and
+# this listing cannot fail the worker's own validation
+# (issue 343, CodeRabbit finding 4903789162). Where either
+# side lacks ticks - a record written by the portable
+# source's ps fallback, which reports no ticks - the
+# boot-carried start token decides, as it always has.
+# Input: listing row hash reference, record hash reference.
+# Output: true when the row validates as the recorded worker.
+sub _ajax_record_row_validates {
+    my ( $self, $row, $rec ) = @_;
+    return 0 if !$row;
+    if ( defined $rec->{startticks} && defined $row->{ticks} ) {
+        return $row->{ticks} == $rec->{startticks} ? 1 : 0;
+    }
+    return $row->{started} eq $rec->{starttime} ? 1 : 0;
+}
+
+# _ajax_record_state($rows, $rec)
+# Classifies one spawn record against one process listing:
+# 'live' when the recorded pid stands with the recorded
+# start token, 'gone' when no live process holds the pid (an
+# unreaped zombie counts as gone - it is a dead process
+# holding a stat), and 'recycled' when a live process holds
+# the pid under a different start token, which proves the
+# worker the record names is not the pid's holder. The
+# token comparison is the record's dual identity (see
+# _ajax_record_row_validates): the raw start ticks where
+# both sides carry them, the boot-carried epoch otherwise.
+# Input: listing rows array reference, record hash reference.
+# Output: state string.
+sub _ajax_record_state {
+    my ( $self, $rows, $rec ) = @_;
+    my ($row) = grep { $_->{pid} == $rec->{pid} } @$rows;
+    return 'gone' if !$row || $row->{state} eq 'Z';
+    return 'recycled' if !$self->_ajax_record_row_validates( $row, $rec );
+    return 'live';
+}
+
+# _ajax_record_roots($rows, $rec)
+# The walk roots for one spawn record against one process
+# listing: the recorded worker when it stands as recorded,
+# every process standing in the worker's process group, and
+# every process still naming the worker as its parent, so
+# the children of a worker that already exited are walked
+# from the group members they stand beside. Each root
+# carries its own start token. The roots are members of the
+# record's set in their own right, not only walk anchors: a
+# root that left the worker's group (a child that setpgid'd
+# itself away) is reached by signalling it directly, never
+# by the group signal. The record is revalidated against
+# this listing before any root is admitted: where the
+# recorded pid stands held by a process whose token fails
+# the record (the pid was recycled inside the escalation),
+# the listing admits no roots for the record at all - the
+# group and parent rules would otherwise take the
+# replacement's own children in as the tree's, on a record
+# the replacement never belonged to (issue 343, the review
+# body's additional finding). A worker that is gone from
+# the listing admits its children by the group and parent
+# rules exactly as before: that shape is the exited
+# worker's ruled reach, not a recycling.
+# Input: listing rows array reference, record hash reference.
+# Output: hash reference of root pid to start token.
+sub _ajax_record_roots {
+    my ( $self, $rows, $rec ) = @_;
+    my %roots;
+    my ($worker_row) =
+      grep { $_->{pid} == $rec->{pid} && $_->{state} ne 'Z' } @$rows;
+    return \%roots
+      if $worker_row && !$self->_ajax_record_row_validates( $worker_row, $rec );
+    for my $row (@$rows) {
+        next if $row->{state} eq 'Z';
+        if ( $row->{pid} == $rec->{pid} ) {
+            $roots{ $row->{pid} } = $row->{started}
+              if $self->_ajax_record_row_validates( $row, $rec );
+        }
+        elsif ( $row->{pgid} == $rec->{pgid} || $row->{ppid} == $rec->{pid} ) {
+            $roots{ $row->{pid} } = $row->{started};
+        }
+        # The root's raw start ticks ride beside its epoch
+        # into the retained pairs (finding 4911214097).
+        $rec->{_pair_ticks}{ $row->{pid} } = $row->{ticks}
+          if exists $roots{ $row->{pid} } && defined $row->{ticks};
+    }
+    return \%roots;
+}
+
+# _ajax_record_targets($rows, $rec)
+# The validated descendants census for one spawn record
+# against one process listing: the walk from the record's
+# roots (see _ajax_record_roots), where a process is taken
+# only when its start time shows it is not older than the
+# process holding its parent pid. The roots themselves are
+# not returned - they are signalled as roots, by the group
+# signal or directly. Zombies are dead processes and are
+# never returned as targets. The caller is spared, as in
+# the web tree walk this reuses.
+# Input: listing rows array reference, record hash reference.
+# Output: array reference of [pid, started] pairs, deepest
+# first.
+sub _ajax_record_targets {
+    my ( $self, $rows, $rec ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my $roots = $self->_ajax_record_roots( $rows, $rec );
+    return [] if !%$roots;
+    my ( $found, $refused ) = $self->_descendant_pids_sparing( $rows, $roots, $$ );
+    my @live = grep {
+        my $row = $by_pid{ $_->[0] };
+        $row && $row->{state} ne 'Z';
+    } @$found;
+    for my $pair (@live) {
+        my $row = $by_pid{ $pair->[0] };
+        next if !$row || !defined $row->{ticks};
+        $rec->{_pair_ticks}{ $pair->[0] } = $row->{ticks};
+        # The tuple carries its own ticks from here (sixth
+        # CodeRabbit round, finding 4915492936): the target
+        # guard validates on what the tuple carries, never
+        # on the record's map, which a later census rewrites.
+        $pair->[2] = $row->{ticks} if !defined $pair->[2];
+    }
+    return \@live;
+}
+
+# _ajax_record_group_standing($rows, $rec)
+# Reports whether any live process stands in one record's
+# process group in one listing.
+# Input: listing rows array reference, record hash reference.
+# Output: true when a live group member stands.
+sub _ajax_record_group_standing {
+    my ( $self, $rows, $rec ) = @_;
+    return grep { $_->{pgid} == $rec->{pgid} && $_->{state} ne 'Z' } @$rows;
+}
+
+# _ajax_record_retained_pairs($rec)
+# The pid-and-token pairs one record's escalation has
+# discovered and retained: the walk roots and the census
+# targets of the listings read so far, and any pairs an
+# earlier cash-out of the same record wrote back into it,
+# each pid with the start token it was discovered under.
+# The retained set is the escalation's memory - a pair in
+# it is judged and signalled by its own pid and token,
+# never by whether a later walk can still reach it, so a
+# child that reparents out of every root mid-escalation
+# stays in the set until its own token says it is gone.
+# Input: record hash reference.
+# Output: array reference of [pid, started] pairs.
+sub _ajax_record_retained_pairs {
+    my ( $self, $rec ) = @_;
+    my $ticks_of = sub {
+        my ($pair) = @_;
+        return $pair->[2] if defined $pair->[2];
+        return $rec->{_pair_ticks}{ $pair->[0] };
+    };
+    # One pair is emitted per pid, and it is the NEWEST
+    # the record holds for that pid (sixth CodeRabbit
+    # round, finding 4915492925): the sources are not a
+    # precedence order. A writer's older target for a pid
+    # does not shadow the newer retained pair the write
+    # itself just merged in from the current file - that
+    # pair names the generation the final pass must
+    # validate, and discarding it at emission loses the
+    # newer generation's only record. Newness is read
+    # ticks-first where both pairs carry ticks: the epoch
+    # is carried from the boot time, and a backward clock
+    # adjustment can shift it, giving a newer generation
+    # a lower epoch than an older one while its ticks
+    # run higher; the epoch decides only where a pair
+    # lacks ticks (eighth CodeRabbit round, finding
+    # 4916794787).
+    my %best;
+    my $consider = sub {
+        my ( $pid, $epoch, $ticks ) = @_;
+        $pid += 0;
+        my $held = $best{$pid};
+        if ( $held ) {
+            if ( defined $ticks && defined $held->[2] ) {
+                return if $ticks < $held->[2];
+                return if $ticks == $held->[2] && $epoch <= $held->[1];
+            }
+            else {
+                return if $epoch < $held->[1];
+                if ( $epoch == $held->[1] ) {
+                    return
+                      if !defined $ticks
+                      || ( defined $held->[2] && $ticks <= $held->[2] );
+                }
+            }
+        }
+        $best{$pid} = [ $pid, $epoch, $ticks ];
+    };
+    for my $pid ( keys %{ $rec->{roots} || {} } ) {
+        $consider->( $pid, $rec->{roots}{$pid},
+            $rec->{_pair_ticks}{$pid} );
+    }
+    for my $pair ( @{ $rec->{targets} || [] } ) {
+        $consider->( $pair->[0], $pair->[1], $ticks_of->($pair) );
+    }
+    for my $pair ( @{ $rec->{stored_pairs} || [] } ) {
+        $consider->( $pair->[0], $pair->[1], $ticks_of->($pair) );
+    }
+    return [ map { $best{$_} } sort { $a <=> $b } keys %best ];
+}
+
+# _ajax_record_retained_standing($rows, $rec)
+# The retained pairs of one record that still stand in one
+# listing: the pid stands in the listing, is not a zombie,
+# and its start token in the listing still matches the
+# token the pair was retained under - a recycled pid fails
+# the token and is not standing, exactly as the recorded
+# worker's own validation reads.
+# Input: listing rows array reference, record hash reference.
+# Output: array reference of the standing [pid, started]
+# pairs.
+sub _ajax_record_retained_standing {
+    my ( $self, $rows, $rec ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my @standing;
+    for my $pair ( @{ $self->_ajax_record_retained_pairs($rec) } ) {
+        my $row = $by_pid{ $pair->[0] };
+        next if !$row || $row->{state} eq 'Z';
+        # The pair's dual identity, as the worker's own
+        # validation reads (finding 4911214097): the raw
+        # start ticks where the pair carries them and the
+        # row supplies them - they never ride on the boot
+        # time - and the boot-carried epoch otherwise, for
+        # pairs retained before the ticks were carried.
+        if ( defined $pair->[2] && defined $row->{ticks} ) {
+            next if $row->{ticks} != $pair->[2];
+        }
+        else {
+            next if $row->{started} ne $pair->[1];
+        }
+        push @standing, $pair;
+    }
+    return \@standing;
+}
+
+# _ajax_record_anything_standing($rows, $rec)
+# Reports whether one record still has anything to reach in
+# one listing: its worker standing as recorded, a live
+# member of its process group, a walk root standing with
+# its token, a validated descendant, or a retained pair
+# from an earlier listing of this escalation still standing
+# with its token.
+# Input: listing rows array reference, record hash reference.
+# Output: true when anything stands.
+sub _ajax_record_anything_standing {
+    my ( $self, $rows, $rec ) = @_;
+    my $record_state = $self->_ajax_record_state( $rows, $rec );
+    return 1 if $record_state eq 'live';
+    # A recycled record's group is the unrelated process's
+    # own group now (a worker's pgid is ordinarily its own
+    # pid): its standing must not keep the record alive
+    # (issue 384, CodeRabbit finding 4909684032).
+    return 1
+      if $record_state ne 'recycled'
+      && $self->_ajax_record_group_standing( $rows, $rec );
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my $roots  = $self->_ajax_record_roots( $rows, $rec );
+    for my $pid ( keys %$roots ) {
+        my $row = $by_pid{$pid};
+        return 1 if $row && $row->{state} ne 'Z' && $row->{started} eq $roots->{$pid};
+    }
+    my $targets = $self->_ajax_record_targets( $rows, $rec );
+    return 1 if @$targets;
+    my $retained = $self->_ajax_record_retained_standing( $rows, $rec );
+    return @$retained ? 1 : 0;
+}
+
+# _signal_ajax_record($rows, $rec, $targets, $sig, $own_group)
+# Signals one record's reach in one listing: the signal goes
+# to the worker's whole process group, and individually to
+# every walk root, census target and retained pair standing
+# outside the group - the worker itself when it stands
+# outside its own group, a direct child of the worker that
+# setpgid'd itself away, the deeper descendants that left
+# the group below it, and a child an earlier listing of
+# this escalation retained that no walk in this listing can
+# still reach, signalled on its retained pid only while
+# its token still matches in this listing. The caller's own
+# process group is never signalled as a group, and the
+# caller itself never at all. The group signal is itself
+# revalidated against this listing: where the recorded pid
+# stands recycled in it, the group is no longer the tree's
+# to signal and no group signal is sent - the record's
+# retained pairs are still signalled individually below,
+# each on its own token (issue 343, the review body's
+# additional finding). The census targets passed in are
+# revalidated the same way: a target pair is signalled
+# only where this listing still shows its pid standing
+# under the token the pair was admitted with, so a target
+# admitted by an earlier census whose pid has since been
+# recycled takes no signal meant for the dead process.
+# Input: listing rows, record hash reference, census target
+# pairs, signal name, the caller's own process group id.
+# Output: true value.
+sub _signal_ajax_record {
+    my ( $self, $rows, $rec, $targets, $sig, $own_group ) = @_;
+    my $pgid = $rec->{pgid};
+    if ( $pgid && $pgid > 1 && $pgid != $own_group
+        && $self->_ajax_record_state( $rows, $rec ) ne 'recycled' ) {
+        kill $sig, -$pgid;
+    }
+    my %group_member = map { $_->{pid} => 1 }
+      grep { $_->{pgid} == $pgid && $_->{state} ne 'Z' } @$rows;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my %signalled;
+    my $roots    = $self->_ajax_record_roots( $rows, $rec );
+    my $retained = $self->_ajax_record_retained_standing( $rows, $rec );
+    # A direct target is judged on the same dual identity
+    # as a retained pair (fifth CodeRabbit round, finding
+    # 4912894340): the raw start ticks the target was
+    # observed under decide where both sides carry them,
+    # and the boot-carried epoch is the fallback where
+    # either side lacks ticks, as the retained path reads.
+    # On the epoch alone, a pid reused inside the same
+    # second passed for the target and took its KILL. The
+    # ticks are the TUPLE's own (sixth CodeRabbit round,
+    # finding 4915492936): the record's pair-ticks map is
+    # rewritten by every later census, so a tuple admitted
+    # for one generation could be validated against a
+    # replacement's ticks written into the map since - the
+    # guard reads only what the tuple itself carries.
+    my @target_pids = map { $_->[0] } grep {
+        my $row = $by_pid{ $_->[0] };
+        my $valid = 0;
+        if ( $row && $row->{state} ne 'Z' ) {
+            my $ticks = $_->[2];
+            if ( defined $ticks && defined $row->{ticks} ) {
+                $valid = $row->{ticks} == $ticks ? 1 : 0;
+            }
+            elsif ( defined $_->[1] && defined $row->{started} ) {
+                $valid = $row->{started} eq $_->[1] ? 1 : 0;
+            }
+        }
+        $valid;
+    } @{ $targets || [] };
+    my @retained_pids = map { $_->[0] } @{ $retained || [] };
+    my @individual = ( keys %$roots, @target_pids, @retained_pids );
+    for my $pid (@individual) {
+        next if $group_member{$pid} || $signalled{$pid}++;
+        next if $pid == $$ || $pid <= 1;
+        kill $sig, $pid;
+    }
+    return 1;
+}
+
+# _census_recorded_ajax_trees()
+# The stop path's first recorded census (issue 343,
+# CodeRabbit finding 4903789167): taken before any of the
+# stop's own sweeps can signal a recorded worker, it walks
+# every spawn record's tree while the worker still stands
+# to anchor the walk, and writes the discovered roots and
+# descendants back into the record as retained pairs. The
+# census signals nothing itself. Without it, a worker the
+# title sweep kills before any census has run takes the
+# only links to its out-of-group children with it - the
+# children reparent, match no group and carry no marker,
+# and the cash-out at the end of the stop walks past them;
+# with the pairs retained in the record, the cash-out
+# reaches the children on their own pids and tokens
+# however the worker died. A listing that fails leaves
+# the records exactly as they stand, the cash-out's own
+# discipline; a recycled record is left for the cash-out's
+# own classification.
+# Input: none.
+# Output: true value.
+sub _census_recorded_ajax_trees {
+    my ($self) = @_;
+    return 1 if is_windows();
+    my @records = $self->_read_ajax_spawn_records;
+    return 1 if !@records;
+    my $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
+    for my $rec (@records) {
+        next if $self->_ajax_record_state( $rows, $rec ) eq 'recycled';
+        $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+        $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
+        next if !%{ $rec->{roots} } && !@{ $rec->{targets} };
+        if ( !$self->_write_ajax_spawn_record($rec) ) {
+            warn "Dashboard ajax spawn record $rec->{file} could not be updated with the census's retained pairs; they are carried in memory for this stop only\n";
+        }
+    }
+    return 1;
+}
+
+# _terminate_recorded_ajax_trees()
+# The recorded reach of the stop paths (issue 343): every
+# saved-Ajax spawn wrote a record at spawn, and this is where
+# the records are cashed. Each recorded pid is start-token
+# validated before anything is signalled - a pid recycled
+# onto an unrelated process fails the token and its record
+# is dropped unsignalled, so a stop acting on a stale record
+# signals no standing process. The validation is not the
+# first pass's alone: every later pass revalidates the
+# record against its own listing before that listing admits
+# fresh roots or the record's group is signalled, so a pid
+# recycled inside the signal window admits neither the
+# replacement process nor its children to the later passes,
+# while a pair retained under validation stays eligible on
+# its own token. For a record that validates,
+# and for one whose worker is already gone leaving its group
+# and descendants standing, the reach is the worker's process
+# group plus the validated descendants census: descendants
+# that left the group, grandchildren the worker adopted as
+# its subtree's subreaper, and the children of a worker that
+# already exited are all reached, each validated by start
+# time before it is signalled. TERM goes to the group and to
+# every census pid outside it; the window that follows
+# re-walks the census as it polls, so a child born inside
+# the window is found and TERMed too; at the KILL step the
+# walk is taken again and what still stands takes the group
+# KILL and the census KILL. Every pid the cash-out discovers
+# is retained with its start token through the whole
+# escalation, and the retained pairs are written back into
+# the record itself, because a stop cashes the records
+# more than once - the serve-side teardown first, the
+# control side's own stop after it, the first process
+# ending mid-escalation when the second stops the serve -
+# so the retention has to live where any cash-out of the
+# record can pick it up: standing is judged on the retained
+# pairs as well as on each fresh walk, fresh finds are
+# merged into the retained set rather than replacing it,
+# and the KILL signals a retained pair on its own pid while
+# its token still matches - so a child that reparents out
+# of every walk root mid-escalation, TERMed at the census
+# and still dying slowly, is KILLed from the retained pair
+# and its record is consumed only when no retained pair
+# stands. One with a set still standing is left for the
+# next stop's validation. Runs on POSIX only:
+# the record is a process-group shape, and the Windows stop
+# paths keep their existing reaches.
+# Input: none.
+# Output: true value.
+sub _terminate_recorded_ajax_trees {
+    my ($self) = @_;
+    return 1 if is_windows();
+    my @records = $self->_read_ajax_spawn_records;
+    return 1 if !@records;
+    my $own_group = getpgrp(0);
+
+    # A listing that fails - no process table, or a table
+    # whose boot time cannot be established - validates
+    # nothing: the records are left exactly as they stand,
+    # nothing signalled, nothing consumed, for a stop that
+    # can judge them, the same discipline as a record whose
+    # token fails. The check repeats at every re-read below:
+    # a listing that fails mid-escalation stops the
+    # escalation where it stands and preserves the records.
+    my $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
+    my @active;
+    for my $rec (@records) {
+        # A record whose worker's pid stands recycled is
+        # not consumed here (issue 384, CodeRabbit finding
+        # 4909684032): the record can carry retained pairs
+        # from an earlier cash-out, and the retained-only
+        # path below reaches exactly those - roots and
+        # targets come back empty for a recycled worker,
+        # the group signal is suppressed for that state,
+        # and the retained pairs are signalled on their own
+        # tokens. Unlinking at first sight of the recycling
+        # would discard the pairs with the record.
+        $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+        $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
+        push @active, $rec;
+    }
+    return 1 if !@active;
+
+    # The census's discoveries are written back into each
+    # record before anything is signalled, so the retained
+    # set survives this process: a stop's later cash-out of
+    # the same record, in whichever process it runs, starts
+    # from every pair this census validated.
+    for my $rec (@active) {
+        if ( !$self->_write_ajax_spawn_record($rec) ) {
+            warn "Dashboard ajax spawn record $rec->{file} could not be updated with the census's retained pairs; they are carried in memory for this stop only\n";
+        }
+    }
+
+    for my $rec (@active) {
+        $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
+    }
+
+    my $listing_failed = 0;
+    my $waited         = 0;
+    while ( $waited < 5 ) {
+        my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
+        last if !$standing;
+        sleep $self->_runtime_poll_interval;
+        $waited += $self->_runtime_poll_interval;
+        $rows = $self->_proc_tree_rows;
+        if ( !defined $rows ) { $listing_failed = 1; last; }
+        for my $rec (@active) {
+            my $fresh = $self->_ajax_record_targets( $rows, $rec );
+            my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
+            my @new = grep { !$known{ $_->[0] } } @$fresh;
+            if (@new) {
+                push @{ $rec->{targets} }, @new;
+                kill 'TERM', map { $_->[0] } @new;
+            }
+            my $fresh_roots = $self->_ajax_record_roots( $rows, $rec );
+            my @new_roots = grep { !exists $rec->{roots}{$_} } keys %$fresh_roots;
+            if (@new_roots) {
+                @{ $rec->{roots} }{ keys %$fresh_roots } = values %$fresh_roots;
+                kill 'TERM', grep { $_ != $$ && $_ > 1 } @new_roots;
+            }
+            if ( @new || @new_roots ) {
+                $self->_write_ajax_spawn_record($rec);
+            }
+        }
+    }
+
+    return 1 if $listing_failed;
+
+    $rows = $self->_proc_tree_rows;
+    return 1 if !defined $rows;
+    if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
+        for my $rec (@active) {
+            # The KILL step's walk is taken again, and what
+            # it finds is merged into the retained set, never
+            # put in its place: a pair an earlier listing -
+            # or an earlier cash-out of this record -
+            # retained stays in the set even when this walk
+            # can no longer reach it, and is signalled below
+            # on its own pid while its token still matches.
+            my $fresh = $self->_ajax_record_targets( $rows, $rec );
+            my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
+            push @{ $rec->{targets} }, grep { !$known{ $_->[0] } } @$fresh;
+            my $fresh_roots = $self->_ajax_record_roots( $rows, $rec );
+            @{ $rec->{roots} }{ keys %$fresh_roots } = values %$fresh_roots;
+            $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL', $own_group );
+        }
+        my $settle = 0;
+        while ( $settle < 2 ) {
+            $rows = $self->_proc_tree_rows;
+            last if !defined $rows;
+            last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
+            sleep $self->_runtime_poll_interval;
+            $settle += $self->_runtime_poll_interval;
+        }
+    }
+
+    return 1 if !defined $rows;
+    for my $rec (@active) {
+        unlink $rec->{file} if !$self->_ajax_record_anything_standing( $rows, $rec );
+    }
+    return 1;
 }
 
 # _numeric_pid($pid)
@@ -851,7 +2449,7 @@ sub _reap_any_child_processes {
 # listener pids discovered from persisted state.
 # Output: boolean true while the web runtime still appears alive.
 sub _wait_for_windows_web_shutdown {
-    my ( $self, $pid, $port, $listener_pids ) = @_;
+    my ( $self, $pid, $port, $listener_pids, $proven_only ) = @_;
     my @listener_pids = ref($listener_pids) eq 'ARRAY' ? @{$listener_pids} : ();
     return 1 if $pid && kill 0, $pid;
     return 1 if grep { kill 0, $_ } @listener_pids;
@@ -863,8 +2461,64 @@ sub _wait_for_windows_web_shutdown {
     # 204, with zero test failures). With it, a gone listener costs one
     # fast netstat probe per poll; a live listener netstat cannot see is
     # still found once the port accepts.
-    return 1 if $port && scalar $self->_listener_pids_for_port( $port, 1 );
+    # Fifth CodeRabbit round, finding 4912894298: on a port
+    # taken from the configuration alone, the wait is on the
+    # listeners proven to be the serve's, not on any
+    # listener the number alone finds - an unrelated service
+    # standing on the configured port is not this stop's to
+    # wait out. On a port the record named, the port's own
+    # listeners are the serve's by the record, as before.
+    if ($port) {
+        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        @standing = $self->_proven_serve_listeners( $port, \@standing )
+          if $proven_only;
+        return 1 if scalar @standing;
+        # Sixth CodeRabbit round, finding 4915492859: on
+        # the proven-only read, an unrecorded listener the
+        # proof cannot adopt is not proof that startup has
+        # ended - a helper can be bound while its starter
+        # has not yet written the pid and state the proof
+        # reads, and Windows shows the launch command, not
+        # the rewritten web title. A positively identified
+        # start still in flight for the port is tracked
+        # through that interval instead: the shutdown is
+        # not complete while a start is still arriving.
+        # The ownership requirement for signalling is
+        # unchanged - the start is waited on, never
+        # signalled from here.
+        return 1
+          if $proven_only
+          && $self->_web_start_processes_for_port($port);
+    }
     return 0;
+}
+
+# _wait_for_windows_proven_port_release($port)
+# The Windows branch's port-release wait on a port taken
+# from the configuration alone (finding 4912894298): the
+# same polling shape as _wait_for_port_release, judged on
+# the listeners proven to be the serve's, so an unrelated
+# listener on the configured port does not hold the stop
+# for the wait's whole bound.
+# Input: TCP port integer.
+# Output: true when no proven listener stands on the port.
+sub _wait_for_windows_proven_port_release {
+    my ( $self, $port ) = @_;
+    return 1 if !$port;
+    # Finding 4915492859, as in the shutdown wait above:
+    # the port is not released while a positively
+    # identified start for it is still in flight, even
+    # where no proven listener stands yet.
+    for ( 1 .. 50 ) {
+        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        return 1
+          if !scalar $self->_proven_serve_listeners( $port, \@standing )
+          && !$self->_web_start_processes_for_port($port);
+        sleep 0.1;
+    }
+    my @standing = $self->_listener_pids_for_port( $port, 1 );
+    return !scalar $self->_proven_serve_listeners( $port, \@standing )
+      && !$self->_web_start_processes_for_port($port);
 }
 
 # start_collectors()
@@ -3209,12 +4863,67 @@ sub web_state {
     return json_decode_state( scalar <$fh> );
 }
 
+# _terminate_serve_children_before_exit()
+# Issue 384: the immediate exit in _shutdown_web runs no
+# destructors and no server close, so a web process that
+# leaves by it - the escape hatch's second signal, above
+# all - strands its own child processes: the pre-forked
+# workers, which hold the web listen socket and the
+# companion listener they inherited at fork, and the
+# companion child itself. Those survivors keep both of
+# the serve's listening ports, and a later serve on the
+# same ports stages on their answers while its own
+# companion never holds the realtime port. Before the
+# exit, this process's validated child set is ended with
+# KILL: the exit path is the one taken when a graceful
+# close cannot be trusted to finish, so no gentler signal
+# is owed - a worker left to finish its current request
+# would hold its listeners for exactly the survival the
+# ticket forbids. The set is this process's own children
+# from one table listing, each revalidated against a
+# fresh listing by pid, parent and start ticks before it
+# is signalled - the recorded trees' cash-out discipline.
+# A listing that fails leaves the set unvalidated and
+# nothing is signalled, and the exit proceeds either
+# way: the exit is never blocked by the table. On
+# Windows the process's Job Object ends the family when
+# the process exits, so there is nothing to signal; the
+# table read is the procfs read, so a host without
+# procfs takes the same boundary the cash-out takes.
+# Input: none.
+# Output: true value.
+sub _terminate_serve_children_before_exit {
+    my ($self) = @_;
+    return 1 if is_windows();
+    my $rows = $self->_proc_tree_rows;
+    return 1 if !$rows;
+    my %child;
+    for my $row ( @{$rows} ) {
+        next if $row->{ppid} != $$ || $row->{pid} == $$;
+        next if $row->{state} eq 'Z';
+        $child{ $row->{pid} } = $row->{ticks};
+    }
+    return 1 if !%child;
+    my $fresh = $self->_proc_tree_rows;
+    return 1 if !$fresh;
+    my %standing = map { $_->{pid} => $_ } @{$fresh};
+    for my $pid ( sort { $a <=> $b } keys %child ) {
+        my $row = $standing{$pid} or next;
+        next if $row->{ppid} != $$;
+        next if $row->{state} eq 'Z';
+        next if $row->{ticks} != $child{$pid};
+        kill 'KILL', $pid;
+    }
+    return 1;
+}
+
 # _shutdown_web($status)
 # Persists final web state and exits the web child.
 # Input: final status string.
 # Output: never returns.
 sub _shutdown_web {
     my ( $self, $status ) = @_;
+    $self->_terminate_serve_children_before_exit;
     my $state = $self->web_state;
     if ( !$state ) {
         $state = {};
@@ -3266,7 +4975,10 @@ sub _run_web_child {
     $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
     local $0 = $self->_web_process_title( $host, $port );
     local $SIGNAL_MANAGER = $self;
-    my $shutdown = sub { $self->_shutdown_web('stopped') };
+    my $shutdown = sub {
+        $self->_stop_companion_before_web_end;
+        $self->_shutdown_web('stopped');
+    };
     local $SIG{TERM} = $shutdown;
     local $SIG{INT}  = $shutdown;
     local $SIG{HUP}  = $shutdown;
@@ -3315,6 +5027,7 @@ sub _run_web_child {
 
     eval { $server->serve_daemon($daemon) };
     if ($@) {
+        $self->_stop_companion_before_web_end;
         my $message = sprintf "[%s][web] %s\n", _now_iso8601( tz => "utc" ), $@;
         $self->{files}->append( 'dashboard_log', $message );
         $self->_write_web_state(
@@ -3332,6 +5045,7 @@ sub _run_web_child {
         return 1;
     }
 
+    $self->_stop_companion_before_web_end;
     $self->_write_web_state(
         {
             host       => $host,
@@ -3576,6 +5290,16 @@ sub _replace_path_via_powershell {
 #         start that called the cleanup.
 sub _cleanup_web_files {
     my ($self) = @_;
+    # A companion bind failure recorded by an earlier serve
+    # must not outlive the serve: the staging poll reads the
+    # record as the current start's own outcome. It is
+    # cleared first, so it goes even if a removal below
+    # fails.
+    my $bind_failure = $self->_companion_bind_failure_file;
+    if ( defined $bind_failure ) {
+        unlink $bind_failure if -f $bind_failure;
+        unlink "$bind_failure.fallback" if -f "$bind_failure.fallback";
+    }
     for my $name (qw(web_pid web_state)) {
         next if defined $self->{files}->remove($name);
         my $file   = $self->{files}->resolve_file($name);
@@ -3814,24 +5538,38 @@ sub _spawn_windows_background_command {
 }
 
 
-# _pkill_perl($pattern)
+# _pkill_perl($pattern, $exclude)
 # Kills Perl processes whose command lines match a pattern.
-# Input: regular-expression pattern string.
+# Input: regular-expression pattern string, and an optional
+# hash reference of process ids to leave unsignalled - a
+# caller that has already signalled those processes itself
+# passes them so no process is signalled twice by the one
+# caller's burst. When exclusions are given, the sends are
+# enumerated from the process table, as in the no-pkill
+# fallback below: the system pkill cannot exclude a
+# process id.
 # Output: true value.
 sub _pkill_perl {
-    my ( $self, $pattern ) = @_;
+    my ( $self, $pattern, $exclude ) = @_;
 
     # DD-597: system() below (the pkill path) mutates the caller's global $?
     # as a side effect; without this guard that stays set in the caller's
     # process after this sub returns.
     local $?;
-    if (is_windows()) {
+    my $send_enumerated = sub {
         for my $proc ( $self->_ps_processes ) {
             next if !$self->_proc_owned_by_current_user($proc);
+            next if $exclude && $exclude->{ $proc->{pid} };
             next if $proc->{args} !~ /$pattern/;
             $self->_send_signal( 'TERM', $proc->{pid} );
         }
         return 1;
+    };
+    if (is_windows()) {
+        return $send_enumerated->();
+    }
+    if ( $exclude && %$exclude ) {
+        return $send_enumerated->();
     }
     my ( undef, $stderr, $exit_code ) = capture {
         my $ok = system 'pkill', '-15', '-f', $pattern;
@@ -3839,12 +5577,7 @@ sub _pkill_perl {
     };
     return 1 if $exit_code == 0 || $exit_code == 1;
     if ( $exit_code < 0 || $exit_code == 127 || ( defined $stderr && $stderr =~ /not found/i ) ) {
-        for my $proc ( $self->_ps_processes ) {
-            next if !$self->_proc_owned_by_current_user($proc);
-            next if $proc->{args} !~ /$pattern/;
-            $self->_send_signal( 'TERM', $proc->{pid} );
-        }
-        return 1;
+        return $send_enumerated->();
     }
     return;
 }
@@ -4118,6 +5851,7 @@ sub _listener_pids_for_port {
     if ( $exit_code == 0 && $has_stdout ) {
         my %seen;
         @pids = grep { !$seen{$_}++ } ( $stdout =~ /pid=(\d+)/g );
+        @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
     }
     else {
         my $ss_missing = 0;
@@ -4133,6 +5867,352 @@ sub _listener_pids_for_port {
         }
     }
     return @pids;
+}
+
+# _listener_pids_with_proc_holders($pids, $port)
+# Unions a listener pid list from ss with the full holder set the
+# /proc enumeration finds for the same port. ss names only the
+# holders it happens to associate with a shared listen socket: for a
+# pre-forking server it can name a worker and miss the master that
+# holds the same socket, and a stop that signals only the named
+# subset never reaches the master's own shutdown, so the trees the
+# serve spawned stand (issue 343). The /proc enumeration names every
+# holder, so the union is the set a signal can actually reach the
+# serve through. The union applies to the ss path only: hosts without
+# ss take the lsof path, whose answer is final there (and which are
+# the hosts without a /proc to union with). Called only when ss
+# already found a listener, so the readiness and port-release polls
+# for an unbound port pay no extra scan.
+# Input: array reference of pid integers and a port integer.
+# Output: deduplicated list of pid integers, the first source's order first.
+sub _listener_pids_with_proc_holders {
+    my ( $self, $pids, $port ) = @_;
+    my %seen = map { $_ => 1 } @$pids;
+    my @union = @$pids;
+    for my $pid ( $self->_listener_pids_for_port_via_proc($port) ) {
+        push @union, $pid if !$seen{$pid}++;
+    }
+    return @union;
+}
+
+# _configured_web_port()
+# Issue 384: the port the web service is configured to
+# listen on, from the manager's own configuration - the
+# same settings the serve command takes its port from.
+# A manager whose configuration cannot be read answers
+# undef, and the caller keeps the recorded routes only.
+# Input: none.
+# Output: port number or undef.
+sub _configured_web_port {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return undef if !$config;
+    my $settings = eval { $config->web_settings };
+    return undef if !$settings || ref($settings) ne 'HASH';
+    my $port = $settings->{port};
+    return undef if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    return $port + 0;
+}
+
+# _configured_web_host()
+# The host the web settings name - the address the
+# realtime companion binds, read the same way as the
+# configured web port.
+# Input: none.
+# Output: host string, or undef when none is configured.
+sub _configured_web_host {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return undef if !$config;
+    my $settings = eval { $config->web_settings };
+    return undef if !$settings || ref($settings) ne 'HASH';
+    my $host = $settings->{host};
+    return undef if !defined $host || $host eq '';
+    return $host;
+}
+
+# _configured_websocket_port()
+# Issue 384: the realtime port the web service's companion
+# is configured to listen on, from the same web settings
+# the companion itself binds by. A manager whose
+# configuration cannot be read answers undef, and the
+# caller keeps the web-port checks only.
+# Input: none.
+# Output: port number or undef.
+sub _configured_websocket_port {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return undef if !$config;
+    my $settings = eval { $config->web_settings };
+    return undef if !$settings || ref($settings) ne 'HASH';
+    my $port = $settings->{websocket_port};
+    return undef if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    return $port + 0;
+}
+
+# _proven_serve_listeners($port, \@candidate_pids)
+# Issue 384, CodeRabbit finding 4909684017, and the third
+# round's ruling on finding 4911214245: the subset of a
+# port's listeners that carry positive evidence of belonging
+# to this dashboard's serve, as opposed to a foreign service
+# that happens to listen on the configured number. Shared
+# ports establish candidacy only, never identity: the
+# structural proofs an earlier build admitted - a family
+# that also holds the realtime port, two co-holders proving
+# each other - are not dashboard evidence, since a foreign
+# prefork service holding both configured numbers satisfies
+# them with no dashboard identity anywhere. The proofs now,
+# any one of which admits a listener: the exec-time service
+# marker the background form is spawned with (read from the
+# process's own environment, so a process that set it on
+# itself after exec does not present it); the web title read
+# from the process itself (finding 4911214193: the process
+# rows carry no args field, so the title arm must read the
+# process, as _is_managed_web does); the product's own
+# record - the web state this dashboard wrote for its serve
+# names its master, and a candidate that is that master on
+# the port the state names is proven by the record; descent
+# from a start of this serve still in flight, whose command
+# shape the starter scan proves; a family carrying a
+# dashboard title among its descendants - a foreground
+# master's collectors and ajax workers keep the dashboard's
+# titles though the server has renamed the master itself;
+# and descent from any listener one of these proofs admits.
+# A listener with none of these is left standing and
+# unsignalled: a port number in the configuration is not
+# ownership evidence, and the recorded-pid trust check in
+# stop_web (R441/R445) already rules that this stop signals
+# no unproven process.
+# Input: port number and array reference of candidate pids.
+# Output: list of the proven candidate pids.
+sub _proven_serve_listeners {
+    my ( $self, $port, $candidates ) = @_;
+    my @cands = grep { $_ && $_ =~ /^\d+$/ } @{ $candidates || [] };
+    return () if !@cands;
+    my %proven;
+    for my $pid (@cands) {
+        my $marker =
+          $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_WEB_SERVICE' );
+        $proven{$pid} = 1 if defined $marker && $marker eq '1';
+        if ( !$proven{$pid} ) {
+            my $title = $self->_read_process_title($pid);
+            $proven{$pid} = 1 if defined $title && $title =~ /^d2 web:/;
+        }
+    }
+    my $state = eval { $self->web_state };
+    if ( $state && $state->{pid} && $state->{pid} =~ /^\d+$/
+        && defined $port && defined $state->{port} && $state->{port} == $port )
+    {
+        my $recorded_pid = $state->{pid} + 0;
+        $proven{$recorded_pid} = 1 if grep { $_ == $recorded_pid } @cands;
+    }
+    my $rows = $self->_proc_tree_rows;
+    return grep { $proven{$_} } @cands if !$rows;
+    my %children_of;
+    for my $row ( @{$rows} ) {
+        push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+    }
+    my $family_of = sub {
+        my ($root) = @_;
+        my %family = ( $root => 1 );
+        my @queue  = ($root);
+        while (@queue) {
+            my $p = shift @queue;
+            for my $kid ( @{ $children_of{$p} || [] } ) {
+                next if $family{$kid}++;
+                push @queue, $kid;
+            }
+        }
+        return \%family;
+    };
+    for my $starter ( $self->_web_start_processes_for_port($port) ) {
+        my $family = $family_of->( $starter->{pid} );
+        $proven{$_} = 1 for grep { $family->{$_} } @cands;
+    }
+    for my $pid (@cands) {
+        next if $proven{$pid};
+        my $family = $family_of->($pid);
+        for my $member ( keys %{$family} ) {
+            next if $member == $pid;
+            my $title = $self->_read_process_title($member);
+            if ( defined $title && $title =~ /^d2 (?:web|collector|ajax):/ ) {
+                $proven{$pid} = 1;
+                last;
+            }
+        }
+    }
+    my @queue = grep { $proven{$_} } @cands;
+    my %queued = map { $_ => 1 } @queue;
+    while (@queue) {
+        my $p = shift @queue;
+        for my $kid ( @{ $children_of{$p} || [] } ) {
+            next if $queued{$kid}++;
+            push @queue, $kid;
+            $proven{$kid} = 1;
+        }
+    }
+    return grep { $proven{$_} } @cands;
+}
+
+# _listener_master_pid(@listener_pids)
+# Issue 384: finds the master among a port's listeners, strictly:
+# the listener the other listeners were forked from, with no
+# fallback to an arbitrary listener when no such listener stands.
+# A stopped serve's orphaned workers are exactly the set with no
+# master in it - their parent is gone, so every parent read points
+# outside the set - and a staging judgement that accepts one of
+# them as the serve reports staged on a previous serve's answers.
+# The second return value separates "no master" from "no
+# evidence": when no listener's parent could be read at all (a
+# stubbed enumeration, a host without procfs), the caller keeps
+# its established fallback rather than judging on an empty read.
+# Input: list of listener pid integers.
+# Output: (master pid or undef, evidence flag) - the flag is true
+# when at least one listener's parent was read.
+sub _listener_master_pid {
+    my ( $self, @listener_pids ) = @_;
+    my @pids = grep { $_ && $_ =~ /^\d+$/ } @listener_pids;
+    return ( undef, 0 ) if !@pids;
+    my %is_listener = map { $_ => 1 } @pids;
+    my %children;
+    my $evidence = 0;
+    for my $pid (@pids) {
+        my $parent = $self->_pid_parent($pid);
+        next if !defined $parent;
+        $evidence = 1;
+        $children{$parent}++ if $is_listener{$parent};
+    }
+    return ( undef, 0 ) if !$evidence;
+    my $best;
+    for my $pid (@pids) {
+        next if !$children{$pid};
+        $best = $pid if !defined $best || $children{$pid} > $children{$best};
+    }
+    return ( $best, 1 );
+}
+
+# _foreign_listener_pids($spawned_pid, @listener_pids)
+# Issue 384: the listeners among a port's listeners that
+# positively belong to some other serve: a listener pid that
+# stands in the process table and is neither the pid this start
+# spawned nor one of its descendants. A start whose port those
+# processes hold can never take the port, however well they
+# answer for it. The judgement rests on positive evidence only:
+# a listener the table does not show (a stubbed enumeration, a
+# process already gone) is not judged foreign, and a failed
+# table read judges nothing - both keep the caller's
+# established behaviour. The table read is the procfs read,
+# with the platform's process listing as its fallback on a
+# host without procfs (finding 4911214128).
+# Input: spawned pid integer and a list of listener pid integers.
+# Output: list of foreign listener pid integers.
+sub _foreign_listener_pids {
+    my ( $self, $spawned_pid, @listener_pids ) = @_;
+    return () if !defined $spawned_pid || $spawned_pid !~ /^\d+$/;
+    my $rows = $self->_proc_tree_rows;
+    if ( !$rows ) {
+        # Issue 384, third CodeRabbit round, finding
+        # 4911214128: without procfs rows the read above
+        # judges nothing, so a foreign listener on a host
+        # without procfs was invisible to the check it
+        # feeds. The platform's own process listing carries
+        # the parentage the descent walk needs; fall back to
+        # it, with the same positive-evidence discipline.
+        return () if is_windows();
+        local $?;
+        my ( $stdout, undef, $exit_code ) = capture {
+            system 'ps', '-eo', 'pid=,ppid=';
+            return $? >> 8;
+        };
+        return () if $exit_code != 0 || !defined $stdout;
+        my @ps_rows;
+        for my $line ( split /\n/, $stdout ) {
+            next if $line !~ /^\s*(\d+)\s+(\d+)\s*$/;
+            push @ps_rows, { pid => $1 + 0, ppid => $2 + 0 };
+        }
+        return () if !@ps_rows;
+        $rows = \@ps_rows;
+    }
+    my %in_table = map { $_->{pid} => 1 } @{$rows};
+    my %children_of;
+    for my $row ( @{$rows} ) {
+        push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+    }
+    my %family = ( $spawned_pid => 1 );
+    my @queue = ($spawned_pid);
+    while (@queue) {
+        my $p = shift @queue;
+        for my $kid ( @{ $children_of{$p} || [] } ) {
+            next if $family{$kid}++;
+            push @queue, $kid;
+        }
+    }
+    return grep { $in_table{$_} && !$family{$_} }
+      grep { $_ && $_ =~ /^\d+$/ } @listener_pids;
+}
+
+# _preferred_listener_pid($spawned_pid, @listener_pids)
+# Chooses the listener pid a web state records for a serve: the pid a
+# later stop's first signal must reach, which is the serve's master.
+# The spawned pid wins when it is itself a listener - it is the master
+# the start spawned in-process, and also our direct child, so it is
+# the pid stop_web can terminate and reap. Otherwise the master is
+# the listener the other listeners were forked from: a pre-forking
+# server's workers all hold the listen socket, and a state that
+# records a worker leaves the master to survive the stop and respawn
+# a replacement whenever discovery misses it (issue 343). With no
+# parent among the set - a single-process server - the first
+# listener stands. A false entry in the list is no listener at all:
+# with no true listener named, the spawned pid stands, the start's
+# established fallback for a discovery that reported a false pid.
+# Input: optional spawned pid integer and a list of listener pid integers.
+# Output: the chosen pid integer, or undef for an empty list.
+sub _preferred_listener_pid {
+    my ( $self, $spawned_pid, @listener_pids ) = @_;
+    return undef if !@listener_pids;
+    my @pids = grep { $_ && $_ =~ /^\d+$/ } @listener_pids;
+    if ( !@pids ) {
+        return $spawned_pid + 0 if defined $spawned_pid && $spawned_pid =~ /^\d+$/;
+        return $listener_pids[0];
+    }
+    if ( defined $spawned_pid && $spawned_pid =~ /^\d+$/ ) {
+        return $spawned_pid + 0 if grep { $_ == $spawned_pid } @pids;
+    }
+    my %is_listener = map { $_ => 1 } @pids;
+    my %children;
+    for my $pid (@pids) {
+        my $parent = $self->_pid_parent($pid);
+        $children{$parent}++ if defined $parent && $is_listener{$parent};
+    }
+    my $best;
+    for my $pid (@pids) {
+        next if !$children{$pid};
+        $best = $pid if !defined $best || $children{$pid} > $children{$best};
+    }
+    return $best if defined $best;
+    return $pids[0];
+}
+
+# _pid_parent($pid)
+# Reads a process's parent pid from procfs. The command name in the
+# stat line can contain spaces and parentheses, so the fields are
+# taken after the final closing parenthesis, where the parent pid is
+# the second field.
+# Input: pid integer.
+# Output: parent pid integer, or undef when it cannot be read (a host
+# without procfs, or the process already gone); the caller falls back.
+sub _pid_parent {
+    my ( $self, $pid ) = @_;
+    return undef if !$pid || $pid !~ /^\d+$/;
+    open my $fh, '<', "/proc/$pid/stat" or return undef;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return undef if !$stat;
+    my $close = rindex( $stat, ')' );
+    return undef if $close < 0;
+    my @fields = split ' ', substr( $stat, $close + 2 );
+    return undef if @fields < 2 || $fields[1] !~ /^\d+$/;
+    return $fields[1] + 0;
 }
 
 # _listener_pids_for_port_via_lsof($port)
@@ -4203,6 +6283,104 @@ sub _listener_pids_for_port_via_proc {
     my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
     return () if !%inode;
     return $self->_process_pids_for_socket_inodes( \%inode );
+}
+
+# _listener_addrs_for_port($port)
+# Reads the /proc TCP tables and returns, per listening
+# process, the local addresses its listeners on the port
+# are bound to: a hash reference of pid to a list of
+# address strings, IPv4 in dotted form, IPv6 as the raw
+# table hex. A pid absent from the hash has listeners
+# the tables could not attribute.
+# Input: TCP port integer.
+# Output: hash reference, possibly empty.
+sub _listener_addrs_for_port {
+    my ( $self, $port ) = @_;
+    return {} if !$port;
+    my $hex_port = sprintf '%04X', $port;
+    my %addr_of_inode;
+    for my $file ( $self->_listener_socket_table_paths ) {
+        next if !-r $file;
+        open my $fh, '<', $file or next;
+        while ( my $line = <$fh> ) {
+            next if $line !~ /\S/;
+            my @fields = split ' ', $line;
+            next if @fields < 10;
+            my ( $addr_hex, $local_port ) = split /:/, $fields[1], 2;
+            next if !defined $local_port || uc($local_port) ne $hex_port;
+            next if $fields[3] ne '0A';
+            my $inode = $fields[9];
+            next if !$inode;
+            $addr_of_inode{ $inode + 0 } = $addr_hex;
+        }
+        close $fh;
+    }
+    return {} if !%addr_of_inode;
+    my %addrs;
+    for my $fd_path ( $self->_process_fd_paths ) {
+        next if $fd_path !~ m{/(?:proc/)?(\d+)/fd/[^/]+$};
+        my $pid    = $1 + 0;
+        my $target = readlink $fd_path;
+        next if !defined $target || $target !~ /^socket:\[(\d+)\]$/;
+        my $addr_hex = $addr_of_inode{ $1 + 0 };
+        next if !defined $addr_hex;
+        my $addr;
+        if ( length($addr_hex) == 8 ) {
+            $addr = join '.',
+              map { hex $_ } ( $addr_hex =~ /(..)(..)(..)(..)/ )[ 3, 2, 1, 0 ];
+        }
+        else {
+            $addr = lc $addr_hex;
+        }
+        push @{ $addrs{$pid} }, $addr
+          if !grep { $_ eq $addr } @{ $addrs{$pid} || [] };
+    }
+    return \%addrs;
+}
+
+# _port_listeners_contending($port, $host, @pids)
+# The subset of a port's listeners whose bound addresses
+# contend one host: a listener contends the host when it
+# is bound to the host itself or to a wildcard address,
+# which contends every address. A configured wildcard
+# host is contended by every IPv4 listener, specific
+# addresses included: the wildcard bind fails while any
+# IPv4 listener stands on the port (finding 4918258357).
+# A listener bound only to other specific addresses
+# never contends a specific host - it could not have
+# taken that host's bind. A listener whose address could
+# not be read counts as contending, as does every
+# listener when the host's own form is not one this read
+# can compare (an IPv6 host): the port-only judgement is
+# the fallback, never a weaker one (eighth CodeRabbit
+# round, finding 4916794763).
+# Input: port, host string or undef, listener pids.
+# Output: list of contending pids.
+sub _port_listeners_contending {
+    my ( $self, $port, $host, @pids ) = @_;
+    return @pids if !defined $host || $host =~ /:/;
+    $host = '127.0.0.1' if $host eq 'localhost';
+    my $wildcard_host = $host eq '0.0.0.0';
+    my $addrs = $self->_listener_addrs_for_port($port);
+    my @contending;
+    for my $pid (@pids) {
+        my $bound = $addrs->{$pid};
+        if ( !$bound || !@{$bound} ) {
+            push @contending, $pid;
+            next;
+        }
+        for my $addr ( @{$bound} ) {
+            if (   $addr eq $host
+                || $addr eq '0.0.0.0'
+                || $addr =~ /^0+$/
+                || ( $wildcard_host && $addr =~ /^\d+\.\d+\.\d+\.\d+$/ ) )
+            {
+                push @contending, $pid;
+                last;
+            }
+        }
+    }
+    return @contending;
 }
 
 # _listener_socket_inodes_for_port($port)
@@ -4472,11 +6650,12 @@ sub _web_runtime_ready {
                     $matches_runtime = 1;
                 }
                 if ($matches_runtime) {
+                    my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
                     $self->_adopt_web_listener_pid(
-                        listener_pid => $listener_pids[0],
+                        listener_pid => $listener_pid,
                         state        => $running,
                     );
-                    $running->{pid} = $listener_pids[0];
+                    $running->{pid} = $listener_pid;
                 }
             }
             my $listening = @listener_pids ? 1 : 0;
@@ -4514,7 +6693,7 @@ sub _web_runtime_ready {
             my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
             if (@listener_pids) {
                 $listening = 1;
-                $listener_pid = $listener_pids[0];
+                $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
                 if ( !$matches_runtime && !$self->_same_pid_namespace($pid) ) {
                     $matches_runtime = 0;
                 }

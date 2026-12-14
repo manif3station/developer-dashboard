@@ -380,6 +380,21 @@ sub web_state {
     return File::Spec->catfile( $self->paths->state_root, 'web.json' );
 }
 
+# ajax_spawn_records_dir()
+# Returns the directory holding the saved-Ajax spawn records
+# (issue 343): one small file per saved-Ajax spawn, written by
+# the serving side at spawn and read by the stop paths, so
+# everything the serve spawned can be terminated with it. It
+# sits in the runtime state root beside the web state, so it
+# survives the serve process itself and is read across serve
+# generations on the same home.
+# Input: none.
+# Output: directory path string.
+sub ajax_spawn_records_dir {
+    my ($self) = @_;
+    return File::Spec->catdir( $self->paths->state_root, 'ajax-spawns' );
+}
+
 1;
 
 __END__

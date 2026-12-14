@@ -1341,7 +1341,7 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
         skip 'the product uses Standalone, not Starman, on Windows', 1 if $^O eq 'MSWin32';
         is_deeply(
             \@Local::FakeRunner::parse_options,
-            [ '--server', 'Starman', '--host', '127.0.0.1', '--port', 5999, '--env', 'deployment', '--workers', '1' ],
+            [ '--server', '+Developer::Dashboard::Web::StarmanHandler', '--host', '127.0.0.1', '--port', 5999, '--env', 'deployment', '--workers', '1' ],
             'serve_daemon configures Starman through Plack::Runner',
         );
     }
@@ -1366,7 +1366,7 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
         skip 'the product uses Standalone, not Starman, on Windows', 1 if $^O eq 'MSWin32';
         is_deeply(
             \@Local::FakeRunner::parse_options,
-            [ '--server', 'Starman', '--host', '127.0.0.1', '--port', 5998, '--env', 'deployment', '--workers', '4' ],
+            [ '--server', '+Developer::Dashboard::Web::StarmanHandler', '--host', '127.0.0.1', '--port', 5998, '--env', 'deployment', '--workers', '4' ],
             'serve_daemon forwards the configured worker count to Starman',
         );
     }
