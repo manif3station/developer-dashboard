@@ -1114,6 +1114,10 @@ sub _check_border_edge {
         return;
     }
     my $gc = _effective( $node, _border_edge_key( $label, 'color' ) );
+    # A colour that resolves to no value stands at its initial,
+    # currentcolor: the element's own effective colour. It is
+    # compared, never skipped.
+    $gc = _effective( $node, 'color' ) if !defined $gc;
     if ( defined $want->{color} && defined $gc
         && _norm_value( $want->{color} ) ne _norm_value($gc) ) {
         _difference( $region, $label, _border_phrase($want), "color $gc" );
@@ -2285,11 +2289,12 @@ sub _check_page {
             }
             my @auto_sorted = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @auto;
             my @grid_visible;
-            my $highest = scalar @items;
-            for my $row ( keys %by_row ) { $highest = $row if $row > $highest; }
-            for my $row ( 1 .. $highest ) {
-                if ( exists $by_row{$row} ) { push @grid_visible, $by_row{$row}; }
-                elsif (@auto_sorted) { push @grid_visible, shift @auto_sorted; }
+            my $previous = 0;
+            for my $row ( sort { $a <=> $b } keys %by_row ) {
+                my $gap = $row - $previous - 1;
+                while ( $gap-- > 0 && @auto_sorted ) { push @grid_visible, shift @auto_sorted; }
+                push @grid_visible, $by_row{$row};
+                $previous = $row;
             }
             push @grid_visible, @auto_sorted;
             _difference( 'page', 'visible region order',
