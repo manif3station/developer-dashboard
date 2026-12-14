@@ -62,13 +62,52 @@ sub fixture_source {
 
 # Purpose: cut one named sub's body out of a fixture's source, so a pin
 # can hold the stub builder itself and not a stray mention elsewhere.
+# The cut is brace-counted from the sub's opening brace, with heredoc
+# bodies and quoted spans set aside while counting: a lazy match to
+# the first column-0 closing brace would truncate the scope if the sub
+# ever grew a heredoc carrying a brace at column 0 (Q finding on PR
+# 405, not accepted as a defect on the standing files - every inner
+# block in them closes indented - and hardened here as robustness).
 # Input: the source text and the sub's name.
 # Output: the sub's text, or an empty string when the sub is absent.
 sub sub_body {
     my ( $source, $name ) = @_;
 
-    return $1 if $source =~ /(sub \Q$name\E \{.*?\n\}\n)/s;
-    return '';
+    my $start = index( $source, "sub $name {" );
+    return '' if $start < 0;
+
+    my @lines = split /(?<=\n)/, substr( $source, $start );
+    my $body  = '';
+    my $depth = 0;
+    my $seen_open = 0;
+    my @heredoc;
+
+    for my $line (@lines) {
+        $body .= $line;
+
+        if (@heredoc) {
+            shift @heredoc if $line =~ /^\Q$heredoc[0]\E\r?\n?$/;
+            next;
+        }
+
+        while ( $line =~ /<<\s*(?:'(\w+)'|"(\w+)"|(\w+))/g ) {
+            push @heredoc, defined $1 ? $1 : defined $2 ? $2 : $3;
+        }
+
+        my $scrub = $line;
+        $scrub =~ s/"(?:\\.|[^"\\])*"//g;
+        $scrub =~ s/'(?:\\.|[^'\\])*'//g;
+        $scrub =~ s/#.*$//;
+
+        my $opens  = () = $scrub =~ /\{/g;
+        my $closes = () = $scrub =~ /\}/g;
+        $seen_open = 1 if $opens;
+        $depth += $opens - $closes;
+
+        last if $seen_open && $depth == 0;
+    }
+
+    return $seen_open && $depth == 0 ? $body : '';
 }
 
 # Purpose: judge whether a builder's source carries an executable .bat
