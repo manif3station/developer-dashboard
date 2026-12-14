@@ -3404,6 +3404,37 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
         'an undeclared flex direction lays the regions side by side' );
 };
 
+subtest 'comments, spaced slashes, family-less fonts and the flex scope are honoured' => sub {
+    # DD3: a comment's apostrophe does not stop the parse.
+    my $dd3 = $html;
+    $dd3 =~ s/(<section class="editor-note">)/<!-- author's note -->$1/;
+    my ($dd3_diffs) = _conformance_differences($dd3);
+    ok( !( grep { /^note_strip: the note strip/ } @$dd3_diffs ),
+        'an HTML comment does not stop the parse' );
+
+    # DD4: the spaced font slash still carries its line-height.
+    my $dd4 = $rendered_html;
+    $dd4 =~ s/(<\/style>)/.editor-overlay { font: 13px \/ 3 Menlo, Consolas, monospace; }\n$1/;
+    my ($dd4_diffs) = _conformance_differences( $html, $dd4 );
+    ok( ( grep { /block STASH.*line-height/ } @$dd4_diffs ),
+        'a spaced font slash carries its line-height' );
+
+    # DD5: a family-less font shorthand is dropped whole.
+    my $dd5 = $rendered_html;
+    $dd5 =~ s/(<\/style>)/.editor-overlay { font: 24px\/2; }\n$1/;
+    my ($dd5_diffs) = _conformance_differences( $html, $dd5 );
+    ok( !( grep { /block STASH.*font-size/ } @$dd5_diffs ),
+        'a font shorthand without its family changes nothing' );
+
+    # DD6: the row initial applies only to a flex container.
+    my $dd6 = $html;
+    my $dd6_done = $dd6 =~ s/ display: flex; flex-direction: column;//;
+    ok( $dd6_done, 'the block-flow case is staged' );
+    my ($dd6_diffs) = _conformance_differences($dd6);
+    ok( !( grep { /^page: visible region order/ } @$dd6_diffs ),
+        'block flow stacks the regions whatever the direction default' );
+};
+
 done_testing();
 
 __END__
