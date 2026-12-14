@@ -292,6 +292,14 @@ sub _parse_declarations {
         # the value: record it apart and strip the marker.
         my $important = ( $value =~ s/\s*!important\s*$//i ) ? 1 : 0;
         my $key = lc $prop;
+        # An invalid font shorthand is dropped at parse, as
+        # the browser drops it: it never enters the rule's
+        # declarations, so it cannot displace a valid font
+        # declared before it in the same rule.
+        if ( $key eq 'font' ) {
+            my @components = _font_components( _norm_value($value) );
+            next if !@components;
+        }
         # Duplicate declarations resolve as they are read: a
         # later normal declaration never displaces an important
         # one; among declarations of equal importance the later
@@ -2229,6 +2237,14 @@ sub _check_page {
         my ($main) = grep { $_->{tag} eq 'main' } _walk( $region->{body} );
         my $main_style = $main ? _computed($main) : {};
         my $display = $main_style->{display} // '';
+        if ( $display eq 'grid' || $display eq 'inline-grid' ) {
+            # A grid container also sequences its items in
+            # order-modified document order, without any flex
+            # direction semantics.
+            _difference( 'page', 'visible region order',
+                join( ', ', @expected ), join( ', ', @visible ) )
+              if join( ',', @visible ) ne join( ',', @expected );
+        }
         if ( $display eq 'flex' || $display eq 'inline-flex' ) {
         my $direction = $main_style->{'flex-direction'} // 'row';
         if ( $direction =~ /^row/ ) {
