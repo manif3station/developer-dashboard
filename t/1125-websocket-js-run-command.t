@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 50 if !$NODE || !$started;
+    skip 'node is not available', 51 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -915,6 +915,27 @@ SKIP: {
             'refused', 'the replacement call rejects as refused' );
         ok( $cell->{leaveSent},
             'the unsubscribe for the vacated identity is sent when the replacement is refused' );
+    };
+
+    subtest 'short-form abort: the aborted entry is retired when the group ends' => sub {
+        my $cell = $obs->{runcmd_short_form_abort_leaves_entry} || {};
+        ok($cell->{aSettled}, 'the first call settles');
+        is(($cell->{aRejected} || {})->{kind}, 'cancelled',
+            'the first call rejects as cancelled');
+        ok($cell->{bSettled}, 'the second call settles');
+        is_deeply(
+            [map { /^start \d+$/ ? 'start' : $_ }
+                @{ $cell->{bSegments} || [] }],
+            ['start', 'slow end'],
+            'the second call completes on its own run');
+        ok($cell->{cVerbSent},
+            'the later call sends its subscription for the first identity');
+        ok($cell->{cSettled}, 'the later call settles');
+        is_deeply(
+            [map { /^start \d+$/ ? 'start' : $_ }
+                @{ $cell->{cSegments} || [] }],
+            ['start', 'slow end'],
+            'the later call completes on a fresh run');
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {

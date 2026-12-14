@@ -2222,6 +2222,55 @@ async function runcmdMain() {
     });
     lib.close();
   }
+
+  // CodeRabbit 4907891934, the canonicalized case: when
+  // the identity equals the command name, both records
+  // take the short form, no watch or deferred path exists
+  // between them, and the first call's cleanup is the only
+  // retirement its entry can get. Aborting the first call
+  // while the second is pending must still retire the
+  // first entry once the second call ends: a later call on
+  // the first identity subscribes afresh and completes.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const startedFile = tmp + '/d2-slow6-started';
+    const releaseFile = tmp + '/d2-slow6-release';
+    try { fs.unlinkSync(startedFile); } catch (err) {}
+    try { fs.unlinkSync(releaseFile); } catch (err) {}
+    const ctlA = new AbortController();
+    const a = rcSettle(lib.runCommand('runfix.slow6 wait',
+      { identity: 'runfix.slow6', signal: ctlA.signal }));
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(startedFile) && Date.now() < deadline) {
+      await sleep(120);
+    }
+    const b = rcSettle(lib.runCommand('runfix.slow6 wait more',
+      { identity: 'runfix.slow6' }));
+    await sleep(900);
+    ctlA.abort();
+    const aSettled = await rcAwait(a.rec, a.done, 6000);
+    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+    const bSettled = await rcAwait(b.rec, b.done, 15000);
+    await sleep(700);
+    spySent = [];
+    const c = rcSettle(lib.runCommand('runfix.slow6 wait',
+      { identity: 'runfix.slow6' }));
+    await sleep(800);
+    const cVerbSent = spySent.some(
+      (f) => f === 'ws:cmd@runfix.slow6?wait');
+    const cSettled = await rcAwait(c.rec, c.done, 8000);
+    obs({
+      check: 'runcmd_short_form_abort_leaves_entry',
+      aSettled, bSettled, cSettled, cVerbSent,
+      aRejected: a.rec.rejected,
+      bSegments: rcSegments(b.rec.resolved),
+      cSegments: rcSegments(c.rec.resolved),
+    });
+    lib.close();
+  }
 }
 
 (async () => {
