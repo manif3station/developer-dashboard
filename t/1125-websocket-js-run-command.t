@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 51 if !$NODE || !$started;
+    skip 'node is not available', 56 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -938,6 +938,59 @@ SKIP: {
             'the later call completes on a fresh run');
     };
 
+    subtest 'revival of a completed identity: the displaced call follows it as a replacement' => sub {
+        my $cell = $obs->{runcmd_revival_completed_follows} || {};
+        ok($cell->{bSettled}, 'the first run of the identity completes');
+        ok($cell->{aStood}, 'the displaced call run stood');
+        ok($cell->{b2Settled}, 'the revived run completes');
+        ok($cell->{aSettledEarly},
+            'the displaced call settles on the revived run without its own release');
+        is_deeply($cell->{aSegmentsEarly},
+            ['start', 'slow9 wait1 b'],
+            'the displaced call completes on the revived run output');
+    };
+
+    subtest 'refused declarations in one group: a non-latest refusal still rolls back' => sub {
+        my $cell = $obs->{runcmd_refused_nonlatest_rollback} || {};
+        ok($cell->{aStood}, 'the standing call run stood');
+        ok($cell->{bRefused}, 'the first declaration is refused');
+        ok($cell->{cRefused}, 'the second declaration is refused');
+        ok($cell->{verbSent},
+            'the resubscribe of the standing call sends its verb');
+    };
+
+    subtest 'setup throw on the same instance: the retry cancellation sends its unsubscribe' => sub {
+        my $cell = $obs->{runcmd_setup_throw_retry_cancels} || {};
+        ok($cell->{aSettled}, 'the first call settles');
+        is(($cell->{aRejected} || {})->{kind}, 'connection',
+            'the first call rejects as connection');
+        ok($cell->{bStood}, 'the retry run stood');
+        ok($cell->{bSettled}, 'the retry settles on its cancellation');
+        ok($cell->{leaveSent},
+            'the retry cancellation sends its unsubscribe');
+    };
+
+    subtest 'watch with a timer declaration: the call is carried by the watched run' => sub {
+        my $cell = $obs->{runcmd_watch_timer_declaration} || {};
+        ok($cell->{aStood}, 'the call run stood');
+        ok($cell->{bStood}, 'the watched run stood');
+        ok($cell->{refusedSeen}, 'the timer declaration is refused');
+        ok($cell->{aSettled}, 'the call settles on the watched run');
+        is_deeply($cell->{aSegments},
+            ['start', 'slow end'],
+            'the call completes on the watched run to its end');
+    };
+
+    subtest 'short-form cancellation with other arguments pending: the call leaves at once' => sub {
+        my $cell = $obs->{runcmd_short_form_other_args_leave} || {};
+        ok($cell->{aStood}, 'the first call run stood');
+        ok($cell->{bStood}, 'the second call run stood');
+        ok($cell->{aSettled}, 'the first call settles on its cancellation');
+        ok($cell->{leaveSent},
+            'the cancellation sends the leave for its exact identity');
+        ok($cell->{bSettled}, 'the second call completes');
+    };
+
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {
         my $cell = $obs->{runcmd_close_sends_no_unsubscribe} || {};
         ok( $cell->{aStood}, 'the gated run stood' );
@@ -1036,6 +1089,8 @@ SKIP: {
         ok( $cell->{aSettled}, 'the original settles on its cancellation' );
         is( $cell->{aRejected} ? $cell->{aRejected}{kind} : undef,
             'cancelled', 'the original rejects as cancelled' );
+        ok( $cell->{groupLeaveSent},
+            'the last cancellation sends the group unsubscribe before the producers are released' );
         ok( $cell->{cVerbSent},
             'the later call sends its subscription for the replacement identity' );
         ok( $cell->{cSettled}, 'the later call settles' );
@@ -1054,6 +1109,8 @@ SKIP: {
         ok( $cell->{bSettled}, 'the replacement settles on its cancellation' );
         is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
             'cancelled', 'the replacement rejects as cancelled' );
+        ok( $cell->{groupLeaveSent},
+            'the last cancellation sends the group unsubscribe before the producers are released' );
         ok( $cell->{cVerbSent},
             'the later call sends its subscription for the replacement identity' );
         ok( $cell->{cSettled}, 'the later call settles' );
