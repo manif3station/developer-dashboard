@@ -1229,7 +1229,13 @@ sub _worker_pid_is_verified_posix {
 # time from $PROCFS_ROOT/stat plus the process start time from
 # $PROCFS_ROOT/<pid>/stat, under the same procfs root every other procfs
 # read in this file uses. Where procfs is absent (macOS), falls back to
-# the start time ps reports.
+# the start time ps reports. The fallback runs ps under UTC: ps renders
+# the start time in the process's local zone while the parse below reads
+# the fields as UTC, so under a shifted zone an unshifted render is the
+# only one whose parse is the true epoch - a token written by the
+# fallback under a local zone is off by exactly the zone's offset and
+# fails validation against a token the procfs path wrote (issue 343,
+# CodeRabbit finding 4903789157).
 # Input: process id integer.
 # Output: epoch seconds or undef when the time cannot be established.
 sub _process_creation_epoch_posix {
@@ -1251,6 +1257,7 @@ sub _process_creation_epoch_posix {
         }
     }
     my ( $lstart, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
         system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
@@ -1265,6 +1272,32 @@ sub _process_creation_epoch_posix {
     };
     return if !$piece;
     return $piece->epoch;
+}
+
+# _process_start_ticks_posix($pid)
+# Returns one process's raw start ticks on POSIX: field 22 of
+# $PROCFS_ROOT/<pid>/stat, the clock ticks since boot the creation
+# epoch above is carried onto the boot time from. The ticks are the
+# boot-time-independent half of the process's identity: a boot time
+# that shifts between two reads moves every epoch computed from it
+# and no ticks, so a reader holding both halves validates on the
+# ticks where it has them (issue 343, CodeRabbit finding 4903789162).
+# There is no ps fallback - ps reports no ticks - so where the table
+# read is unavailable the ticks are undef and the caller validates on
+# the epoch alone.
+# Input: process id integer.
+# Output: start ticks integer or undef when they cannot be read.
+sub _process_start_ticks_posix {
+    my ( $self, $pid ) = @_;
+    return if !defined $pid || $pid !~ /^\d+$/;
+    my $stat = $self->_read_proc_file("$PROCFS_ROOT/$pid/stat");
+    return if !defined $stat;
+    my $rp = rindex( $stat, ')' );
+    return if $rp < 0;
+    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+    my $start_ticks = $fields[19];
+    return if !defined $start_ticks || $start_ticks !~ /^\d+$/;
+    return $start_ticks + 0;
 }
 
 # _state_recorded_at($name)

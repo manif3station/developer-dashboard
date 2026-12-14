@@ -735,3 +735,78 @@ sub run_real_gate {
 }
 
 done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+t/1139-coverage-gate-engine-separation.t - pins for the coverage gate's
+separation of engine-starting tests by detection
+
+=head1 PURPOSE
+
+An executable specification for the separation step of
+C<Local::CoverageGate>: the step that decides which test files run without
+Devel::Cover because they start the GoRoutine engine in the test process
+itself. The scenarios copy the gate and its checker into a throwaway
+repository, stage test files of known shapes, and run the gate against
+scripted C<cover> and C<prove> stand-ins that record which suite each file
+was assigned to, so the classification is measured rather than asserted.
+A final block runs the gate over the real tree and pins the classification
+of files whose shapes the reviewers and the testers established by hand,
+including the named floor, the WebSocket reach through helpers, and the
+quoted-text files that must stay instrumented.
+
+The shapes pinned here are the ones the review rounds on the separation
+branch brought into this file, one at a time: multi-level and
+function-segment helper resolution and a helper under a C<t/>
+subdirectory; the string reductions (quoted C<go> text, the C<$#> sigil,
+a regex quote, an autoquoted hash key); executable interpolation,
+including a literal brace inside the block, C<qq> interpolation and
+C<q{it's}> inside and outside a block; a do-block C<q> literal staying
+instrumented; heredoc openers inside strings, with late terminators and
+in trailing and whole-line comments; the method-arrow C<q> forms in
+interpolation and in plain code; a sigil before a heredoc opener; and
+the stub builder working under a path that carries an apostrophe. The
+moving-tree check is not this file's: it lives in
+C<t/149-coverage-gate-moving-target.t>, and the real-tree block here
+takes a lock so its own tree does not move while it runs.
+
+=head1 WHY IT EXISTS
+
+The gate used to separate only a short hand-written list of files. A test
+that started the engine in-process and was not on the list ran under
+Devel::Cover, died on its thread-clone refusal, and left a no-plan entry
+in the report: one production coverage run carried 48 of them and
+produced no figure at all, so the suite step failed without saying which
+files were responsible. Separation by detection ends that: a file is
+separated because its own code, or a helper it loads, reaches the engine,
+and this file is what keeps that detection honest as the scanner grows.
+
+=head1 WHEN TO USE
+
+Run it when changing the gate's engine detection, its helper resolution,
+or its string, comment or heredoc reduction.
+
+=head1 HOW TO USE
+
+Run it directly while iterating, then run the gate family
+(t/148, t/149, t/151, t/155, t/175) before integration.
+
+=head1 WHAT USES IT
+
+The Perl test suite and the repository coverage gate rely on this
+contract; the coverage figure for the SkillDispatcher files of issue 390
+is graded through the separation this file pins.
+
+=head1 EXAMPLES
+
+Example 1:
+
+  prove -lv t/1139-coverage-gate-engine-separation.t
+
+Run the focused separation scenarios.
+
+=cut
