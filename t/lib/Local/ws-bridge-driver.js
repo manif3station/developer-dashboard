@@ -2998,7 +2998,7 @@ async function runcmdMain() {
     obs({ check: 'runcmd_shielded_retry',
       bStood, settled, rejected: call.rec.rejected,
       output: call.rec.resolved
-        ? rcSegments(call.rec.resolved.output) : null });
+        ? rcSegments(call.rec.resolved) : null });
     lib.close();
   }
 }
