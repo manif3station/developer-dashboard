@@ -2246,9 +2246,10 @@ subtest 'the held present-block mappings are judged as ruled' => sub {
     ok( ( grep { /^centre_column: block STASH \(present\) field line-height/ } @$lh_diffs ),
         'a line height outside the tolerance is named' );
 
-    # The visible surface: the overlay's colour drifts.
+    # The visible surface: the overlay's colour drifts from
+    # the design's dark-editor value.
     my $colour = $rendered_html;
-    my $done4 = $colour =~ s/(\.editor-overlay \{[^}]*color: )#66788d/${1}#66788e/s;
+    my $done4 = $colour =~ s/(\.editor-overlay \{[^}]*color: )#e6edf3/${1}#e6edf4/s;
     ok( $done4, 'the overlay colour drift is staged' );
     my ($colour_diffs) = _conformance_differences( $html, $colour );
     ok( ( grep { /^centre_column: block STASH \(present\) field color/ } @$colour_diffs ),

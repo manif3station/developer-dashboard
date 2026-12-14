@@ -299,9 +299,14 @@
         "padding": "12px 14px",
         "font_family": "Consolas, monospace",
         "font_size": "13px",
-        "color": "#66788d",
+        "color": "#e6edf3",
         "background": "transparent",
         "line_height": "1.55"
+      },
+      "field_color_update": {
+        "date": "2026-12-14",
+        "subject": "Block field colour on the dark editor overlay",
+        "ruling": "The mock drew the block field colour #66788d on the block's white background, where it reads properly; the real editor field renders on the dark overlay surface (#1f2328, the editor stack), where #66788d reads at about 3.5 to 1 and the STASH text is the named harm in the 349 gate. The design's block field colour is #e6edf3, the dark editor surface's own text colour (the overlay text colour the built editor already uses on that stack), reading at 13.37 to 1 on #1f2328. Every other specified value stands as read from the mock."
       },
       "title_field_style_exception": {
         "font_family": "Arial, Helvetica, sans-serif",
