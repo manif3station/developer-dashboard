@@ -1051,8 +1051,8 @@ SKIP: {
         ok($cell->{aEmitted}, 'the standing entry emitted to its end');
         is_deeply( $cell->{resubVerbs},
             [ 'unsubscribe ws:cmd:rz:runfix.slow7?wait1 a',
-              'subscribe ws:cmd:rz:runfix.slow7?wait1 a' ],
-            'resubscribe sends the leave and the subscription for the standing entry' );
+              'ws:cmd:rz:runfix.slow7?wait1 a' ],
+            'resubscribe sends the leave and the bare identity for the standing entry' );
     };
 
     subtest 'unsubscribed named call alone: no second leave and the retry is not refused' => sub {

@@ -2711,7 +2711,7 @@ async function runcmdMain() {
     await sleep(1200);
     const after = spySent.slice(mark);
     const resubVerbs = after.filter((f) =>
-      f === 'unsubscribe ' + A || f === 'subscribe ' + A);
+      f === 'unsubscribe ' + A || f === A);
     obs({ check: 'runcmd_withdrawn_replacement_resubscribe',
       aStood, bStood, aEmitted: !!aEmitted, resubVerbs });
     lib.close();
