@@ -517,6 +517,8 @@ sub _specificity {
 
 my @RULES;
 my @MEDIA_RULES;
+my @RENDERED_RULES;
+my @RENDERED_MEDIA_RULES;
 
 # Interactive-state pseudo-classes describe another state of the
 # element, never its base style; a rule carrying one is not part
@@ -1561,7 +1563,18 @@ sub _check_centre_column {
             next;
         }
         if ( $block->{state} eq 'present' ) {
+            # Present cards stand in the rendered document and
+            # are judged against its stylesheet; everything
+            # else answers to the served one.
+            my @served_rules = @RULES;
+            my @served_media = @MEDIA_RULES;
+            if (@RENDERED_RULES) {
+                @RULES       = @RENDERED_RULES;
+                @MEDIA_RULES = @RENDERED_MEDIA_RULES;
+            }
             _check_present_block( $found, $block, $spec );
+            @RULES       = @served_rules;
+            @MEDIA_RULES = @served_media;
             next;
         }
         _check_prop( 'centre_column', $found, "$label card", 'border',     $spec->{missing_block_style}{border} );
@@ -1943,6 +1956,17 @@ sub _conformance_differences {
     my $style = join "\n", $html =~ /<style[^>]*>(.*?)<\/style>/gs;
     @RULES       = grep { !defined $_->{media} } _parse_rules( $style // '' );
     @MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $style // '' );
+    # The rendered document carries its own stylesheet, which
+    # the page's scripts may have changed after serving: the
+    # present cards are judged against the rules of the
+    # document they stand in.
+    @RENDERED_RULES       = ();
+    @RENDERED_MEDIA_RULES = ();
+    if ( defined $rendered_html ) {
+        my $rstyle = join "\n", $rendered_html =~ /<style[^>]*>(.*?)<\/style>/gs;
+        @RENDERED_RULES       = grep { !defined $_->{media} } _parse_rules( $rstyle // '' );
+        @RENDERED_MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $rstyle // '' );
+    }
     my ($body_tag) = $html =~ /(<body[^>]*>)/s;
     my ($body_html) = $html =~ /<body[^>]*>(.*)<\/body>/s;
     $body_html //= '';
@@ -2137,6 +2161,23 @@ subtest 'the present blocks are judged on the rendered page' => sub {
         'the present head state text is compared' );
 };
 
+subtest 'present cards are judged against the rendered stylesheet' => sub {
+    plan skip_all => 'the script-executing read is not staged in this run'
+      if !defined $rendered_html;
+    my $rsheet = $rendered_html;
+    my $done = $rsheet =~ s/(<\/style>)/.editor-overlay { color: #ff0000; }\n$1/;
+    ok( $done, 'the rendered stylesheet drift is staged' );
+    my ($rsheet_diffs) = _conformance_differences( $html, $rsheet );
+    ok( ( grep { /^centre_column: block STASH \(present\) field color/ } @$rsheet_diffs ),
+        'a colour set in the rendered stylesheet is judged' );
+    my $ssheet = $html;
+    my $done2 = $ssheet =~ s/(<\/style>)/.editor-overlay { color: #ff0000; }\n$1/;
+    ok( $done2, 'the served stylesheet drift is staged' );
+    my ($ssheet_diffs) = _conformance_differences( $ssheet, $rendered_html );
+    ok( !( grep { /^centre_column: block STASH \(present\) field color/ } @$ssheet_diffs ),
+        'a colour set only in the served stylesheet does not reach the rendered cards' );
+};
+
 subtest 'the card order and extra cards are judged' => sub {
     # Staged at the checker's boundary (the region order pin's
     # shape): a centre whose cards stand out of order with an
@@ -2180,36 +2221,36 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
 
 subtest 'the held present-block mappings are judged as ruled' => sub {
     # The effective separation: the stack's inner margin drifts.
-    my $margin = $html;
+    my $margin = $rendered_html;
     my $done = $margin =~ s/(\.editor-stack \{\s*margin: )12px/${1}10px/s;
     ok( $done, 'the stack margin drift is staged' );
-    my ($margin_diffs) = _conformance_differences( $margin, $rendered_html );
+    my ($margin_diffs) = _conformance_differences( $html, $margin );
     ok( ( grep { /^centre_column: block STASH \(present\) card margin-bottom/ } @$margin_diffs ),
         'the card separation is judged on the stack margin that provides it' );
 
     # The monospace stack: a stack carrying none of the design's
     # families must fail the name judgement.
-    my $mono = $html;
+    my $mono = $rendered_html;
     my $done2 = $mono =~ s/(font: 600 12px\/1\.4 )Menlo, Consolas, "Courier New", monospace/${1}Verdana, sans-serif/;
     ok( $done2, 'the name font stack drift is staged' );
-    my ($mono_diffs) = _conformance_differences( $mono, $rendered_html );
+    my ($mono_diffs) = _conformance_differences( $html, $mono );
     ok( ( grep { /^centre_column: block TITLE \(present\) head name font-family/ } @$mono_diffs ),
         'a stack without the design family fails the name judgement' );
 
     # The measured line height: the editor's line height drifts
     # outside the tolerance.
-    my $lh = $html;
+    my $lh = $rendered_html;
     my $done3 = $lh =~ s/line-height: 21px/line-height: 30px/;
     ok( $done3, 'the editor line height drift is staged' );
-    my ($lh_diffs) = _conformance_differences( $lh, $rendered_html );
+    my ($lh_diffs) = _conformance_differences( $html, $lh );
     ok( ( grep { /^centre_column: block STASH \(present\) field line-height/ } @$lh_diffs ),
         'a line height outside the tolerance is named' );
 
     # The visible surface: the overlay's colour drifts.
-    my $colour = $html;
+    my $colour = $rendered_html;
     my $done4 = $colour =~ s/(\.editor-overlay \{[^}]*color: )#66788d/${1}#66788e/s;
     ok( $done4, 'the overlay colour drift is staged' );
-    my ($colour_diffs) = _conformance_differences( $colour, $rendered_html );
+    my ($colour_diffs) = _conformance_differences( $html, $colour );
     ok( ( grep { /^centre_column: block STASH \(present\) field color/ } @$colour_diffs ),
         'the STASH field is judged on its overlay surface' );
 
@@ -2455,10 +2496,10 @@ subtest 'the top bar button order is judged apart from the count' => sub {
 };
 
 subtest 'the STASH overlay border is judged as a declared value' => sub {
-    my $bordered = $html;
+    my $bordered = $rendered_html;
     my $done = $bordered =~ s/(<\/style>)/.editor-overlay { border: 2px solid red; }\n$1/;
     ok( $done, 'the overlay border is staged' );
-    my ($diffs) = _conformance_differences( $bordered, $rendered_html );
+    my ($diffs) = _conformance_differences( $html, $bordered );
     ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$diffs ),
         'a visible border on the overlay is named' );
 };
@@ -2531,14 +2572,14 @@ subtest 'declaration position never outranks a later rule' => sub {
 };
 
 subtest 'the STASH overlay border is judged per edge' => sub {
-    my $edged = $html;
+    my $edged = $rendered_html;
     $edged =~ s/(<\/style>)/.editor-overlay { border-top: 2px solid red; }\n$1/;
-    my ($edged_diffs) = _conformance_differences( $edged, $rendered_html );
+    my ($edged_diffs) = _conformance_differences( $html, $edged );
     ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$edged_diffs ),
         'a visible border on one overlay edge is named' );
-    my $colour_only = $html;
+    my $colour_only = $rendered_html;
     $colour_only =~ s/(<\/style>)/.editor-overlay { border: red; }\n$1/;
-    my ($colour_diffs) = _conformance_differences( $colour_only, $rendered_html );
+    my ($colour_diffs) = _conformance_differences( $html, $colour_only );
     ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$colour_diffs ),
         'a border colour with no style draws nothing and is not named' );
 };
@@ -2563,14 +2604,14 @@ subtest 'grid placement longhands, signed order and non-participating children' 
 };
 
 subtest 'border components resolve in cascade order, and hidden placement is silent' => sub {
-    my $reset = $html;
+    my $reset = $rendered_html;
     $reset =~ s/(<\/style>)/.editor-overlay { border-top: 2px solid red; border: 0; }\n$1/;
-    my ($reset_diffs) = _conformance_differences( $reset, $rendered_html );
+    my ($reset_diffs) = _conformance_differences( $html, $reset );
     ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$reset_diffs ),
         'a later border shorthand resets an earlier visible edge' );
-    my $drawn = $html;
+    my $drawn = $rendered_html;
     $drawn =~ s/(<\/style>)/.editor-overlay { border: 0; border-top: 2px solid red; }\n$1/;
-    my ($drawn_diffs) = _conformance_differences( $drawn, $rendered_html );
+    my ($drawn_diffs) = _conformance_differences( $html, $drawn );
     ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$drawn_diffs ),
         'a later visible edge over a reset border is named' );
 
@@ -2591,14 +2632,14 @@ subtest 'a required region with no participating grid item is named' => sub {
 };
 
 subtest 'border none keeps its width, and inline borders enter the edge cascade' => sub {
-    my $drawn = $html;
+    my $drawn = $rendered_html;
     $drawn =~ s/(<\/style>)/.editor-overlay { border: none; border-style: solid; }\n$1/;
-    my ($drawn_diffs) = _conformance_differences( $drawn, $rendered_html );
+    my ($drawn_diffs) = _conformance_differences( $html, $drawn );
     ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$drawn_diffs ),
         'a solid style over border: none draws at the initial width and is named' );
-    my $zero = $html;
+    my $zero = $rendered_html;
     $zero =~ s/(<\/style>)/.editor-overlay { border: 0; border-style: solid; }\n$1/;
-    my ($zero_diffs) = _conformance_differences( $zero, $rendered_html );
+    my ($zero_diffs) = _conformance_differences( $html, $zero );
     ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$zero_diffs ),
         'a solid style over border: 0 stays invisible and is not named' );
 
