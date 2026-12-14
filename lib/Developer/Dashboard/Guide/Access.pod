@@ -149,6 +149,12 @@ source links on the left and the original status-plus-alias indicator strip on
 the right, refreshed from C</system/status>. That top-right area also includes the local username, the current host or IP
 link, and the current date/time in the same spirit as the old local dashboard chrome.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-top-chrome.png" alt="The shared top chrome on an editor-served page: the bar carries the page title, the Play button and Save page; below it the status strip shows the local username, the host address as a link, and the current date and time." /></p>
+
+=end html
+
 The displayed address is discovered from the machine interfaces, preferring a VPN-style address when one is active, and the date/time is refreshed in the browser with JavaScript.
 
 C<d2 serve --no-indicators> and C<d2 serve --no-indicator> clear that whole top-right browser-only area without changing the terminal prompt or C</system/status>. The bookmark editor also follows the old auto-submit flow, but now it waits

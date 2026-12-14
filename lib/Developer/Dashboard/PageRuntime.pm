@@ -3,7 +3,7 @@ package Developer::Dashboard::PageRuntime;
 use strict;
 use warnings;
 
-our $VERSION = '6.58';
+our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Developer::Dashboard::DataHelper qw(j je);
@@ -1150,6 +1150,31 @@ sub _record_saved_ajax_spawn {
             "singleton=$singleton",
             '' );
         my $final = File::Spec->catfile( $dir, "$pid.record" );
+        # Issue 384, third CodeRabbit round, finding
+        # 4911214087, as ruled: records are keyed by pid plus
+        # the worker's start ticks. A pid-only file whose
+        # start token is not this worker's belongs to an
+        # earlier generation of the pid - it can carry that
+        # generation's retained pairs, and writing this
+        # generation's record over it would discard them -
+        # so this generation writes under its own key, and
+        # the readers accept both key shapes.
+        if ( defined $ticks && -f $final ) {
+            my $owner_token;
+            if ( open my $existing, '<', $final ) {
+                while ( my $line = <$existing> ) {
+                    chomp $line;
+                    if ( $line =~ /\Astarttime=(\d+)\z/ ) {
+                        $owner_token = $1 + 0;
+                        last;
+                    }
+                }
+                close $existing;
+            }
+            if ( defined $owner_token && $owner_token != $token ) {
+                $final = File::Spec->catfile( $dir, "$pid-$ticks.record" );
+            }
+        }
         my $tmp   = File::Spec->catfile( $dir, ".$pid.$$.tmp" );
         open my $fh, '>', $tmp or die "cannot write $tmp: $!";
         print {$fh} $record;
@@ -1166,27 +1191,74 @@ sub _record_saved_ajax_spawn {
 # pid recycled onto a new process fails the start-token
 # check and is left for the stop paths' own validation to
 # refuse) and nothing stands in the recorded process group.
-# A record whose set could still be reached is never swept.
+# A record whose set could still be reached is never swept:
+# a record carrying retained pairs (pair= lines an earlier
+# stop's cash-out wrote into it) is the only link to a
+# child that left the worker's group, so a record with a
+# retained pair still standing under its own start token
+# is left for the runtime manager's record cleanup, pairs
+# and all (issue 384, CodeRabbit finding 4909683972).
 # Input: records directory path.
 # Output: true value.
 sub _sweep_saved_ajax_spawn_records {
     my ( $self, $dir ) = @_;
     opendir my $dh, $dir or return 1;
-    my @names = grep { /\A\d+\.record\z/ } readdir $dh;
+    my @names = grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh;
     closedir $dh;
     for my $name (@names) {
         my $path = File::Spec->catfile( $dir, $name );
         open my $fh, '<', $path or next;
-        my %rec;
-        while ( my $line = <$fh> ) {
-            chomp $line;
-            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime)=(.*)\z/;
-        }
+        my $content = do { local $/; <$fh> };
         close $fh;
+        next if !defined $content;
+        my %rec;
+        my @pairs;
+        for my $line ( split /\n/, $content ) {
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime)=(.*)\z/;
+            if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
+                push @pairs,
+                  [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
+            }
+        }
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+$/;
         next if defined _saved_ajax_start_token( $rec{pid} );
         my $pgid = defined $rec{pgid} && $rec{pgid} =~ /^\d+$/ ? $rec{pgid} : $rec{pid};
         next if kill 0, -$pgid;
+        my $pair_standing = 0;
+        for my $pair (@pairs) {
+            # The pair's dual identity (finding 4911214097):
+            # its raw start ticks where the pair carries
+            # them - they never ride on the boot time, so a
+            # boot time that shifted since the pair was
+            # retained cannot read the descendant as gone -
+            # and its boot-carried epoch otherwise.
+            if ( defined $pair->[2] ) {
+                my $ticks = _saved_ajax_start_ticks( $pair->[0] );
+                if ( defined $ticks ) {
+                    if ( $ticks == $pair->[2] ) {
+                        $pair_standing = 1;
+                        last;
+                    }
+                    next;
+                }
+            }
+            my $token = _saved_ajax_start_token( $pair->[0] );
+            if ( defined $token && $token == $pair->[1] ) {
+                $pair_standing = 1;
+                last;
+            }
+        }
+        next if $pair_standing;
+        # Issue 384, third CodeRabbit round, finding
+        # 4911214110, as ruled: the sweep unlinks only the
+        # record version it read. A census can publish new
+        # retained pairs into the record by rename between
+        # this read and the unlink; a version that no longer
+        # matches what was read is left for the next sweep.
+        open my $check, '<', $path or next;
+        my $current = do { local $/; <$check> };
+        close $check;
+        next if !defined $current || $current ne $content;
         unlink $path;
     }
     return 1;

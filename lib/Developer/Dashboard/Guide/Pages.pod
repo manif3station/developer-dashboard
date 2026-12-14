@@ -129,7 +129,7 @@ editing works.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-workspace.png" alt="The Editor Workspace on a first run: the section rail on the left lists TITLE present, ICON, HEAD, BOOKMARK and NOTE missing, STASH present and empty, HTML and CODE1 missing, each with its one-line purpose, and an Add HEAD button under HEAD; the centre shows the TITLE block with its value and the empty STASH block, then the HEAD, HTML and CODE1 sections offered as addable in place; the guidance panel on the right states how block editing works, with the Tab seeding sequence and that Tab never creates a HEAD block." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-workspace.png" alt="The Editor Workspace on a first run: the section rail on the left lists TITLE present, ICON, HEAD, BOOKMARK and NOTE missing, STASH present and empty, HTML and CODE1 missing, each with its one-line purpose, and an Add HEAD button under HEAD; the centre shows the TITLE block with its value and the empty STASH block, then the HEAD, HTML and CODE1 sections offered as addable in place; the guidance panel on the right states how block editing works, with the Tab seeding sequence, that Tab never creates a HEAD block, and a callout that HEAD is easy to miss." /></p>
 
 =end html
 
@@ -137,7 +137,10 @@ The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
 then CODE1 and upward - each with a one-line statement of
 its purpose and its true state on the page being edited:
-present, present and empty, or missing. The CODE entries run
+present, present and empty, or missing. The state is shown
+on a chip in the one standard style, the same for every
+section and every state: no section's chip is singled out,
+HEAD's included. The CODE entries run
 over the CODE sections the page carries; a CODE section the
 page does not have beyond those is not listed as missing.
 
@@ -154,7 +157,12 @@ guidance panel states how block editing works: a block is
 labelled from the directive on its first line, pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
 NOTE, STASH, HTML, CODE1, CODE2, and Tab never creates a
-HEAD block.
+HEAD block. The panel calls HEAD out as easy to miss: if
+the page needs a browser title or meta tags, it says, add
+HEAD from the section list. And it notes that every section
+in the rail carries its own purpose line and an example or
+placeholder, so what each section is for can be seen before
+it is added.
 
 A saved page opens in the same workspace, with its own blocks
 in the centre and their true states in the rail. On narrow

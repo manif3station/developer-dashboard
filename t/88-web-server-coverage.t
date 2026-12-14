@@ -1703,7 +1703,7 @@ sub Local::CompletedRoutine::kill { return 1 }
     local *Plack::Runner::new = sub { return Local::Runner->new };
     local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub { return ( 'server.crt', 'server.key' ) };
 
-    my $server_name = Developer::Dashboard::Web::Server::is_windows() ? 'Standalone' : 'Starman';
+    my $server_name = Developer::Dashboard::Web::Server::is_windows() ? 'Standalone' : '+Developer::Dashboard::Web::StarmanHandler';
     my @plain_expected = ( '--server', $server_name, '--host', '127.0.0.1', '--port', 17920, '--env', 'deployment' );
     push @plain_expected, '--workers', 1 if !Developer::Dashboard::Web::Server::is_windows();
 

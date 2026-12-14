@@ -19,10 +19,17 @@
 #
 #   Before this, that case exited 2 with no explanation, which is the part that
 #   made it expensive: an unexplained 2 is indistinguishable from a real failure.
+#
+#   The file also pins its own launch discipline (issue 402): run_gate spawns
+#   the gate through the test perl ($^X), never a bare perl from PATH, so the
+#   gate always reads a stamp with the serializer that wrote it, whichever
+#   perl launched the suite.
 
 use strict;
 use warnings;
 
+use Config     ();
+use Cwd        ();
 use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -51,7 +58,7 @@ plan skip_all => 'Devel::Cover is not installed, so the coverage gate cannot be 
 
 plan skip_all => "coverage gate not found at $ENTRY" if !-f $ENTRY;
 
-plan tests => 9;
+plan tests => 11;
 
 my $CHECKER = File::Spec->catfile( $FindBin::Bin, File::Spec->updir, 't', 'lib', 'Local', 'CoverageChecker.pm' );
 
@@ -117,7 +124,7 @@ sub run_gate {
         $value =~ s/'/'\\''/g;
         return "'$value'";
     };
-    my @cmd = ( 'perl', "-I$tlib", '-MLocal::CoverageGate', '-e', 'exit Local::CoverageGate::main(@ARGV)', '--', '--dry-run' );
+    my @cmd = ( $^X, "-I$tlib", '-MLocal::CoverageGate', '-e', 'exit Local::CoverageGate::main(@ARGV)', '--', '--dry-run' );
     my $shell = join( ' ', map { $shell_quote->($_) } @cmd )
       . ' >' . $shell_quote->($out) . ' 2>&1';
     my $status = system($shell);
@@ -192,6 +199,62 @@ subtest 'legacy database stamp migrates beside the database for the NEXT run' =>
     chomp( $recorded //= '' );
     like( $recorded, qr{Devel/Cover/DB/IO\.pm$},
         'and what it records is a serializer path, not a placeholder' );
+};
+
+subtest 'the migration survives a PATH perl that resolves a different serializer' => sub {
+    plan skip_all => 'the PATH shim construction needs a POSIX shell'
+      if $^O eq 'MSWin32';
+    plan tests => 3;
+
+    # A genuine second install, built the honest way: a copy of this
+    # process's serializer at a different path. The gate compares
+    # Cwd::abs_path of the two serializer paths, so a symlink or a
+    # respelled path to the same file is forgiven by design and would
+    # prove nothing; only a different file bites. A shim named perl
+    # stands first on PATH and re-executes the test perl with the copy
+    # standing first in PERL5LIB, so a gate launched through PATH
+    # resolves the copy while this process resolves the original -
+    # the audit launch shape, reproduced portably.
+    my $real_io = $INC{'Devel/Cover/DB/IO.pm'};
+    my $altroot = tempdir( CLEANUP => 1 );
+    my $alt_io_dir = File::Spec->catdir( $altroot, 'Devel', 'Cover', 'DB' );
+    make_path($alt_io_dir);
+    _copy_file( $real_io, File::Spec->catfile( $alt_io_dir, 'IO.pm' ) );
+
+    my $test_perl = Cwd::abs_path($^X) // $^X;
+    my $shimbin   = tempdir( CLEANUP => 1 );
+    my $shim      = File::Spec->catfile( $shimbin, 'perl' );
+    open my $sfh, '>', $shim or die "cannot write shim: $!";
+    print {$sfh} "#!/bin/sh\n";
+    print {$sfh} "PERL5LIB='$altroot'\${PERL5LIB:+:\$PERL5LIB} exec '$test_perl' \"\$@\"\n";
+    close $sfh;
+    chmod 0755, $shim;
+
+    my $dir = temp_repo();
+    make_path( File::Spec->catdir( $dir, 'cover_db' ) );
+
+    my $legacy_stamp = File::Spec->catfile( $dir, 'cover_db', 'gate-serializer' );
+    open my $legacy_fh, '>', $legacy_stamp or die "cannot write legacy stamp: $!";
+    print {$legacy_fh} "$real_io\n";
+    close $legacy_fh;
+
+    my $path = join( $Config::Config{path_sep}, $shimbin, $ENV{PATH} );
+    run_gate( dir => $dir, env => { PATH => $path } );
+
+    my $stamp = File::Spec->catfile( $dir, '.cover_db.coverage-gate-serializer' );
+    ok( -f $stamp,
+        'the gate still migrates the legacy stamp with a hostile perl on PATH' );
+    ok( !-e $legacy_stamp,
+        'the legacy in-database metadata is still removed after migration' );
+
+    my $recorded = '';
+    if ( open my $fh, '<', $stamp ) {
+        $recorded = <$fh> // '';
+        close $fh;
+        chomp $recorded;
+    }
+    is( Cwd::abs_path($recorded), Cwd::abs_path($real_io),
+        'and the stamp it records names this process serializer path, not the PATH perl one' );
 };
 
 subtest 'an absent database is not a mismatch' => sub {
@@ -274,6 +337,26 @@ subtest 'a stamp write failure is announced rather than hidden' => sub {
         'a missing stamp is reported, because it silently disables the next check' );
 };
 
+subtest 'run_gate launches the gate through the test perl' => sub {
+    plan tests => 3;
+
+    # This file's own source, judged on the run_gate span alone so the
+    # pin's own patterns cannot match themselves. On Windows, where the
+    # shim subtest above cannot stand, this pin carries the launch
+    # judgement on its own.
+    my $self = File::Spec->catfile( $FindBin::Bin, '151-coverage-gate-launch-boundary.t' );
+    open my $fh, '<', $self or die "cannot read $self: $!";
+    my $source = do { local $/; <$fh> };
+    close $fh;
+
+    my ($run_gate) = $source =~ /(^sub run_gate \{.*?^\})/ms;
+    ok( defined $run_gate, 'the run_gate source is found' );
+    like( $run_gate // '', qr/\@cmd = \( \$\^X,/,
+        'run_gate launches the gate through the test perl' );
+    unlike( $run_gate // '', qr/\@cmd = \( 'perl',/,
+        'run_gate does not take the gate perl from PATH' );
+};
+
 __END__
 
 =head1 NAME
@@ -285,7 +368,9 @@ database written by a different Devel::Cover
 
 Prove that the gate detects a coverage database written by a I<different>
 Devel::Cover install from the one now reading it, refuses to grade it, and names
-both installs in the refusal.
+both installs in the refusal. It also proves this file launches the gate through
+the test perl, so the launch shape that produced the mismatch in production
+cannot be reintroduced by the test itself.
 
 =head1 WHY IT EXISTS
 

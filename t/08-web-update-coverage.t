@@ -286,13 +286,13 @@ like( $source_body, qr/^TITLE:\s+Sample/m, 'source route returns canonical instr
 
 my ( $saved_edit_code, undef, $saved_edit_body ) = @{ $app->handle( path => '/app/sample/edit', query => '', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
 is( $saved_edit_code, 200, 'saved edit route responds with success' );
-like( $saved_edit_body, qr/Right Click Copy &amp; Share or Bookmark This Page/, 'saved edit route includes top chrome links' );
+unlike( $saved_edit_body, qr/Right Click Copy &amp; Share or Bookmark This Page/, 'saved edit route leaves the top chrome links off the editor page' );
 my $saved_edit_chrome_count = () = $saved_edit_body =~ /class="dd-top-chrome"/g;
-is( $saved_edit_chrome_count, 1, 'regular d2 page without skill pages renders top chrome once' );
+is( $saved_edit_chrome_count, 0, 'editor page renders no top chrome' );
 my $saved_edit_indicator_count = () = $saved_edit_body =~ /id="status-on-top"/g;
-is( $saved_edit_indicator_count, 1, 'regular d2 page without skill pages renders top indicators once' );
+is( $saved_edit_indicator_count, 0, 'editor page renders no top indicators' );
 like( $saved_edit_body, qr{<form method="post" action="/app/sample/edit" id="instruction-form">}, 'saved edit route posts back to the named bookmark edit path' );
-like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample">Play</button>}, 'saved edit route exposes a saved-page play button that submits the split editor source into render mode' );
+like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample">Play</button>}, 'saved edit route exposes the play button in the editor topbar' );
 my ( $saved_edit_post_without_instruction_code, undef, $saved_edit_post_without_instruction_body ) = @{ $app->handle(
     path        => '/app/sample/edit',
     method      => 'POST',
@@ -1341,7 +1341,7 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
         skip 'the product uses Standalone, not Starman, on Windows', 1 if $^O eq 'MSWin32';
         is_deeply(
             \@Local::FakeRunner::parse_options,
-            [ '--server', 'Starman', '--host', '127.0.0.1', '--port', 5999, '--env', 'deployment', '--workers', '1' ],
+            [ '--server', '+Developer::Dashboard::Web::StarmanHandler', '--host', '127.0.0.1', '--port', 5999, '--env', 'deployment', '--workers', '1' ],
             'serve_daemon configures Starman through Plack::Runner',
         );
     }
@@ -1366,7 +1366,7 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
         skip 'the product uses Standalone, not Starman, on Windows', 1 if $^O eq 'MSWin32';
         is_deeply(
             \@Local::FakeRunner::parse_options,
-            [ '--server', 'Starman', '--host', '127.0.0.1', '--port', 5998, '--env', 'deployment', '--workers', '4' ],
+            [ '--server', '+Developer::Dashboard::Web::StarmanHandler', '--host', '127.0.0.1', '--port', 5998, '--env', 'deployment', '--workers', '4' ],
             'serve_daemon forwards the configured worker count to Starman',
         );
     }

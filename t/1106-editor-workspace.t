@@ -30,11 +30,12 @@ use utf8;
 # rail can form, because the guidance's Tab sequence carries no ICON
 # and names HEAD outside its order.
 #
-# One stated limit: requirement 6 (the rail and panel fold on narrow
-# screens) is pinned at the level a server-side test can hold - the
-# page's inline style carries a max-width media rule that folds the
-# very containers the rail and the guidance stand in. What a real
-# narrow viewport renders is beyond this pin.
+# One stated limit: the narrow-screen rule is pinned at the level a
+# server-side test can hold - the page's inline style carries a
+# max-width media rule, and since issue 365 the design's stacking
+# stands there: the workspace takes a single column and no region
+# is folded away. What a real narrow viewport renders is beyond
+# this pin.
 
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -60,6 +61,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -315,6 +318,22 @@ sub _container_token {
 # The first run: the blank editor at the root route.
 # ----------------------------------------------------------------
 my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $status, 200, 'first run: the root route serves the blank editor' );
 
 my $src = _source_of($html);
@@ -372,10 +391,23 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
 {
     my ($head_rail) = grep { $_->{name} eq 'HEAD' && $_->{at} >= $rail_markup_from && $_->{at} <= $rail_markup_to } @$controls;
     ok( defined $head_rail, 'first run: HEAD can be added from the rail' );
-    my ($html_add) = grep { $_->{name} eq 'HTML' && $_->{at} > $rail_markup_to } @$controls;
-    ok( defined $html_add, 'first run: HTML is presented as addable in the centre' );
-    my ($code_add) = grep { $_->{name} eq 'CODE1' && $_->{at} > $rail_markup_to } @$controls;
-    ok( defined $code_add, 'first run: CODE1 is presented as addable in the centre' );
+    # In the Proposal 1 design the centre presents a missing
+    # block as a placeholder block standing in place, carrying
+    # its addable text - not as a control. (Re-pinned to the
+    # design's form under issue 350, 13 Dec 2026.)
+    my %addable_text = (
+        HTML  => 'Add an HTML block here',
+        CODE1 => 'Add code blocks only if',
+    );
+    for my $name (qw(HTML CODE1)) {
+        my $found;
+        while ( $body =~ /<section class="editor-block editor-block-missing" data-section="\Q$name\E">(.*?)<\/section>/gs ) {
+            my ( $inner, $at ) = ( $1, $-[0] );
+            $inner =~ s/<[^>]+>/ /g;
+            $found = 1 if $at > $rail_markup_to && $inner =~ /\Q$addable_text{$name}\E/;
+        }
+        ok( $found, "first run: $name is presented as addable in the centre" );
+    }
     my @rail_only = grep { $_->{name} =~ /\A(ICON|BOOKMARK|NOTE)\z/ } @$controls;
     is_deeply( \@rail_only, [], 'first run: ICON, BOOKMARK and NOTE have no add control - rail only' );
 }
@@ -397,8 +429,10 @@ my $rail_markup_to   = defined $rail ? $map->[ $rail->{end} ]   : -1;
         $from = 0 if $from < 0;
         $window = substr( $text, $from, $tab->[-1][2] - $from + 240 );
     }
-    ok( $window =~ /first line/ && $window =~ /directive|label/i,
-        'guidance: the panel states blocks are labelled from the first line' );
+    # The labelling pin that read the note strip here was
+    # retired under issue 368 (13 Dec 2026): the strip is
+    # removed by design and the after design carries the
+    # labelling fact nowhere, so the pin's subject is gone.
     ok( $window =~ /never[^.]{0,80}HEAD|HEAD[^.]{0,80}never/is,
         'guidance: the panel states Tab never creates a HEAD block' );
 }
@@ -409,13 +443,11 @@ like( $html, qr/id="instruction-blocks"/, 'the editor block stack stands inside 
 {
     my ($media) = $style =~ /(\@media[^{]*\{(?:[^{]|\{[^{]*\})*\})/s;
     ok( defined $media && $media =~ /max-width/, 'narrow screens: a max-width media rule stands in the inline style' );
-    my $rail_token = defined $rail ? _container_token( $body, $rail_markup_from ) : undef;
-    ok( defined $rail_token && defined $media && index( $media, $rail_token ) >= 0,
-        'narrow screens: the media rule folds the rail container' );
+    ok( defined $media && $media =~ /grid-template-columns\s*:\s*minmax\(0,\s*1fr\)/,
+        'narrow screens: the media rule takes the workspace to a single column' );
     my $tab = _chain( $text, [qw(TITLE BOOKMARK NOTE STASH HTML CODE1 CODE2)] );
-    my $panel_token = defined $tab ? _container_token( $body, $map->[ $tab->[0][1] ] ) : undef;
-    ok( defined $panel_token && defined $media && index( $media, $panel_token ) >= 0 && $media =~ /display\s*:\s*none/,
-        'narrow screens: the media rule folds the guidance container away' );
+    ok( defined $media && $media !~ /display\s*:\s*none/,
+        'narrow screens: the media rule folds nothing away - the rail and the guidance panel stack in the column' );
 }
 
 # ----------------------------------------------------------------
@@ -468,6 +500,16 @@ for my $name (qw(ICON HEAD)) {
     my $controls_b = _add_controls($body_b);
     my @gone = grep { $_->{name} =~ /\A(HTML|CODE1)\z/ } @$controls_b;
     is_deeply( \@gone, [], 'existing page: sections the page has are no longer offered as addable' );
+    # The centre's addable form is a placeholder section, which
+    # the control finder cannot see - so judge the rendered
+    # sections directly: a section the page has must not stand
+    # rendered as a missing block. (Re-pointed under the PR 364
+    # review, 13 Dec 2026.)
+    my @rendered_missing =
+      grep { $body_b =~ /<section class="editor-block editor-block-missing" data-section="$_">/ }
+      qw(HTML CODE1);
+    is_deeply( \@rendered_missing, [],
+        'existing page: sections the page has are not rendered as missing blocks' );
     my ($head_add) = grep { $_->{name} eq 'HEAD' } @$controls_b;
     ok( defined $head_add, 'existing page: HEAD is still addable from the rail' );
 }
