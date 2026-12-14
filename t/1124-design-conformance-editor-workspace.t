@@ -379,8 +379,8 @@ sub _parse_dom {
         my $tag = lc $1;
         my $attr_text = substr( $tag_text, length $1 );
         my %attrs;
-        while ( $attr_text =~ /([a-zA-Z-]+)(?:\s*=\s*"([^"]*)")?/g ) {
-            $attrs{ lc $1 } = defined $2 ? $2 : '';
+        while ( $attr_text =~ /([a-zA-Z-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g ) {
+            $attrs{ lc $1 } = defined $2 ? $2 : defined $3 ? $3 : defined $4 ? $4 : '';
         }
         my $node = {
             tag      => $tag,
@@ -460,6 +460,14 @@ sub _compound_matches {
     if ( $rest =~ /#([a-zA-Z0-9_-]+)/ ) {
         return 0 if ( $node->{attrs}{id} // '' ) ne $1;
     }
+    # Attribute conditions are evaluated, not passed over: a
+    # compound naming an attribute the element does not carry,
+    # or carries at another value, does not match.
+    while ( $rest =~ /\[([a-zA-Z-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]"']+)))?\]/g ) {
+        my ( $attr, $want ) = ( lc $1, defined $2 ? $2 : defined $3 ? $3 : $4 );
+        return 0 if !exists $node->{attrs}{$attr};
+        return 0 if defined $want && ( $node->{attrs}{$attr} // '' ) ne $want;
+    }
     return 1;
 }
 
@@ -479,10 +487,16 @@ sub _selector_parts {
     return @parts;
 }
 
+my %MATCH_MEMO;
+
 sub _selector_matches {
     my ( $node, $selector ) = @_;
     my @parts = _selector_parts($selector);
     return 0 if !@parts;
+    # Failed ancestor matches repeat across the paths of one
+    # evaluation; the memo collapses them per node and selector
+    # position for the duration of this one match.
+    %MATCH_MEMO = ();
     return _match_part( $node, \@parts, $#parts );
 }
 
@@ -492,6 +506,15 @@ sub _selector_matches {
 # one may fail a child combinator further left where a
 # farther one succeeds.
 sub _match_part {
+    my ( $node, $parts, $i ) = @_;
+    my $key = "$node|$i";
+    return $MATCH_MEMO{$key} if exists $MATCH_MEMO{$key};
+    my $result = _match_part_walk( $node, $parts, $i );
+    $MATCH_MEMO{$key} = $result;
+    return $result;
+}
+
+sub _match_part_walk {
     my ( $node, $parts, $i ) = @_;
     return 0 if !_compound_matches( $node, $parts->[$i]{compound} );
     return 1 if $i == 0;
@@ -512,11 +535,13 @@ sub _specificity {
     my ($selector) = @_;
     my $ids     = () = $selector =~ /#/g;
     my $classes = () = $selector =~ /\./g;
+    my $attrs   = () = $selector =~ /\[/g;
     my $tags    = grep { /^[a-zA-Z]/ } _selector_compounds($selector);
-    return ( $ids, $classes, $tags );
+    return ( $ids, $classes + $attrs, $tags );
 }
 
 my @RULES;
+my @ALL_RULES;
 my @MEDIA_RULES;
 my @RENDERED_RULES;
 my @RENDERED_MEDIA_RULES;
@@ -867,7 +892,7 @@ sub _edge_drawn {
     return 0 if !defined $style || $style eq 'none' || $style eq 'hidden';
     return 1 if !defined $width || $width eq '';
     return 1 if $width =~ /^(?:thin|medium|thick)$/;
-    my ($n) = $width =~ /^([0-9.]+)/;
+    my ($n) = $width =~ /^([+-]?[0-9.]+)/;
     return 1 if !defined $n;
     return $n != 0 ? 1 : 0;
 }
@@ -885,15 +910,17 @@ sub _check_border_edge {
     }
     return if !$drawn_want;
     # An absent width stands at the initial medium beside a
-    # visible style; an unresolved expression cannot be
-    # compared as a width at all - the drawn verdict above
-    # has already counted it, and naming a width line for it
-    # would state a value the checker never resolved.
+    # visible style. An unresolved expression cannot be
+    # compared as a width: where the design requires no border
+    # the drawn verdict above has already counted it, and
+    # where the design requires a border the unresolved width
+    # is named as unresolved rather than passed over - the
+    # colour comparison still runs below it.
     my $gw_cmp = defined $gw ? $gw : 'medium';
     if ( $gw_cmp =~ /^[a-z]+\(/ ) {
-        return;
+        _difference( $region, $label, _border_phrase($want), "width $gw_cmp (unresolved)" );
     }
-    if ( ( $want->{width} // '' ) ne $gw_cmp ) {
+    elsif ( ( $want->{width} // '' ) ne $gw_cmp ) {
         _difference( $region, $label, _border_phrase($want), "width $gw_cmp" );
         return;
     }
@@ -1050,6 +1077,25 @@ sub _identify_regions {
 # ---------------------------------------------------------------------------
 # The region checkers. Each appends to @DIFFERENCES.
 
+# Whether a media condition list applies at a viewport width:
+# every width condition in it must hold there, and a print
+# condition never applies on this screen read.
+sub _media_applies_at {
+    my ( $media, $width ) = @_;
+    return 1 if !defined $media;
+    return 0 if $media =~ /\bprint\b/;
+    while ( $media =~ /max-width:\s*([0-9.]+)px/g ) { return 0 if $width > $1 }
+    while ( $media =~ /min-width:\s*([0-9.]+)px/g ) { return 0 if $width < $1 }
+    return 1;
+}
+
+# The rules standing at a viewport width, in source order: the
+# base rules and the media rules that apply there.
+sub _rules_at_width {
+    my ($width) = @_;
+    return grep { _media_applies_at( $_->{media}, $width ) } @ALL_RULES;
+}
+
 sub _check_layout {
     my ( $region, $rspec ) = @_;
     my $layout = $region->{layout};
@@ -1069,10 +1115,12 @@ sub _check_layout {
         $rspec->{left_rail}{placement}{parent}{min_height} );
 
     # The responsive rule: at 900px or less the layout becomes a
-    # single column and the regions stack. Precedence among the
-    # media rules is resolved through the cascade: the winning
-    # declaration decides, not any matching rule.
-    my @media = grep { defined $_->{media} && $_->{media} =~ /max-width:\s*900px/ } @MEDIA_RULES;
+    # single column and the regions stack. The judgement resolves
+    # the full cascade at that width - the base rules and every
+    # media rule whose conditions apply at 900px, in source
+    # order - so an important base declaration and a wider
+    # breakpoint both count exactly as the browser counts them.
+    my @media = _rules_at_width(900);
     my $media_style = _computed( $layout, \@media );
     my $stacked =
       _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
@@ -1554,12 +1602,15 @@ sub _check_centre_column {
     # page the reader receives, when the script-executing read
     # is staged.
     my %card_for = _block_cards($centre);
-    if ($rendered_centre) {
+    if ($render_staged) {
         # Present blocks are judged on the rendered page alone:
         # a card the page the reader receives does not carry
-        # does not stand, whatever the served document holds.
-        # The served map keeps the missing blocks.
-        my %rendered_for = _block_cards($rendered_centre);
+        # does not stand, whatever the served document holds -
+        # including when the rendered centre was never
+        # identified, where the rendered map is empty and no
+        # served card answers in its place. The served map
+        # keeps the missing blocks.
+        my %rendered_for = $rendered_centre ? _block_cards($rendered_centre) : ();
         for my $block ( @{ $spec->{blocks} } ) {
             next if $block->{state} ne 'present';
             if ( $rendered_for{ $block->{name} } ) {
@@ -1593,10 +1644,11 @@ sub _check_centre_column {
             # else answers to the served one.
             my @served_rules = @RULES;
             my @served_media = @MEDIA_RULES;
-            if (@RENDERED_RULES) {
-                @RULES       = @RENDERED_RULES;
-                @MEDIA_RULES = @RENDERED_MEDIA_RULES;
-            }
+            # The rendered ruleset is selected by document, not
+            # by rule count: an emptied rendered stylesheet is
+            # the ruleset of the document the cards stand in.
+            @RULES       = @RENDERED_RULES;
+            @MEDIA_RULES = @RENDERED_MEDIA_RULES;
             _check_present_block( $found, $block, $spec );
             @RULES       = @served_rules;
             @MEDIA_RULES = @served_media;
@@ -1761,6 +1813,12 @@ sub _check_note_strip {
     my ( $region, $rspec ) = @_;
     my $note = $region->{note_strip};
     my $spec = $rspec->{note_strip};
+    if ( $note && ( _effective( $note, 'display' ) // '' ) eq 'none' ) {
+        _difference( 'note_strip', 'the note strip',
+            'the strip below the layout with the heading "' . $spec->{heading}{text} . '"',
+            'display: none - the strip generates no box' );
+        return;
+    }
     if ( !$note ) {
         _difference( 'note_strip', 'the note strip',
             'the strip below the layout with the heading "' . $spec->{heading}{text} . '"',
@@ -1920,6 +1978,13 @@ sub _check_page {
     }
     if ( @items >= 2 ) {
         my @visible = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @items;
+        # The container's direction decides what the sorted
+        # sequence means on the page: in a column-reverse flex
+        # the visual top-to-bottom order is the reverse of the
+        # sorted sequence.
+        my ($main) = grep { $_->{tag} eq 'main' } _walk( $region->{body} );
+        my $direction = $main ? ( _computed($main)->{'flex-direction'} // 'column' ) : 'column';
+        @visible = reverse @visible if $direction eq 'column-reverse';
         _difference( 'page', 'visible region order',
             join( ', ', @expected ), join( ', ', @visible ) )
           if join( ',', @visible ) ne join( ',', @expected );
@@ -1974,14 +2039,28 @@ sub _identify_regions_from_html {
     $body_node->{children} = $root->{children};
     $_->{parent} = $body_node for @{ $body_node->{children} };
     $root->{children} = [$body_node];
-    return _identify_regions( $root, $body_node );
+    # Identification reads the document's own stylesheet: the
+    # page's scripts may have renamed the very classes the
+    # served rules name, and the rendered grid stands under
+    # its live selectors or not at all.
+    my $style = join "\n", $html =~ /<style[^>]*>(.*?)<\/style>/gs;
+    my @doc_rules = _parse_rules( $style // '' );
+    my @served_rules = @RULES;
+    my @served_media = @MEDIA_RULES;
+    @RULES       = grep { !defined $_->{media} } @doc_rules;
+    @MEDIA_RULES = grep { defined $_->{media} } @doc_rules;
+    my $region = _identify_regions( $root, $body_node );
+    @RULES       = @served_rules;
+    @MEDIA_RULES = @served_media;
+    return $region;
 }
 
 sub _conformance_differences {
     my ( $html, $rendered_html ) = @_;
     my $style = join "\n", $html =~ /<style[^>]*>(.*?)<\/style>/gs;
-    @RULES       = grep { !defined $_->{media} } _parse_rules( $style // '' );
-    @MEDIA_RULES = grep { defined $_->{media} } _parse_rules( $style // '' );
+    @ALL_RULES   = _parse_rules( $style // '' );
+    @RULES       = grep { !defined $_->{media} } @ALL_RULES;
+    @MEDIA_RULES = grep { defined $_->{media} } @ALL_RULES;
     # The rendered document carries its own stylesheet, which
     # the page's scripts may have changed after serving: the
     # present cards are judged against the rules of the
