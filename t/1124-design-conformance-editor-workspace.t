@@ -1243,6 +1243,10 @@ sub _check_panel {
             _difference( 'right_guidance_panel', "$label items",
                 join( ', ', @{ $element->{items} } ), join( ', ', @items ) )
               if join( ',', @items ) ne join( ',', @{ $element->{items} } );
+            _check_prop( 'right_guidance_panel', $found, $label, 'margin',
+                $spec->{text_style}{list}{margin} );
+            _check_prop( 'right_guidance_panel', $found, $label, 'padding_left',
+                $spec->{text_style}{list}{padding_left} );
         }
         elsif ( $element->{element} eq 'p' ) {
             ($found) = grep {
@@ -1255,6 +1259,11 @@ sub _check_panel {
         }
         push @found_positions, $position->{$found} if $found;
     }
+    my @children = grep { $_->{tag} ne '#text' } @{ $panel->{children} };
+    _difference( 'right_guidance_panel', 'element count',
+        scalar( @{ $spec->{elements} } ) . ' elements',
+        scalar(@children) . ' elements' )
+      if @children != @{ $spec->{elements} };
     for my $i ( 1 .. $#found_positions ) {
         if ( $found_positions[$i] < $found_positions[ $i - 1 ] ) {
             _difference( 'right_guidance_panel', 'element order',
@@ -1290,6 +1299,10 @@ sub _check_note_strip {
         }
         _check_text( 'note_strip', "paragraph " . ( $i + 1 ), $have, $want->{label} . ' ' . $want->{text} );
     }
+    _difference( 'note_strip', 'paragraph count',
+        $spec->{counts}{paragraphs} . ' paragraphs',
+        scalar(@paragraphs) . ' paragraphs' )
+      if @paragraphs != $spec->{counts}{paragraphs};
     return;
 }
 
