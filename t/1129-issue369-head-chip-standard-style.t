@@ -83,6 +83,14 @@ while ( $rail =~ /<a class="editor-rail-entry[^"]*"[^>]*>(.*?)<\/a>/gs ) {
     $chip{$1} = [ $2, $3 ];
 }
 
+# The guard: the class pins below judge what this parse
+# found, so the parse itself is pinned complete first - all
+# eight sections read with their chips, or the file fails
+# here rather than passing on a partial read.
+is( join( ' ', sort keys %chip ),
+    'BOOKMARK CODE1 HEAD HTML ICON NOTE STASH TITLE',
+    'the chip parse reads all eight sections with their chips' );
+
 ok( $rail !~ /editor-rail-state-alert/,
     'no chip in the rail carries the alert class' );
 my @missing = grep { ( $chip{$_}[1] // '' ) eq 'missing' } sort keys %chip;
