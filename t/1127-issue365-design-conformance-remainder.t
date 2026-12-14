@@ -77,14 +77,18 @@ sub _get {
     return ( $r->[0], _drain( $r->[2] ) );
 }
 
-# Stylesheet rules as [selector, {prop => value}, condition,
-# {prop => 1 where important}] tuples. A rule inside an @media
-# block carries the block's condition, so a caller judging one
-# medium can keep another medium's rules out; a declaration's
-# !important is split off its value and carried in the fourth
-# element, so values always read clean.
+# Stylesheet rules as [selector, {prop => value}, conditions,
+# {prop => 1 where important}] tuples. A rule inside @media
+# blocks carries every enclosing block's condition, so a caller
+# judging one medium admits it only when all of them match; a
+# declaration's !important is split off its value and carried
+# in the fourth element, so values always read clean. Within
+# one rule a property's value and importance stay paired: a
+# later declaration replaces them together only when it wins -
+# importance first, the later one among equals.
 sub _rules {
-    my ( $css, $condition ) = @_;
+    my ( $css, $conditions ) = @_;
+    $conditions = defined $conditions ? $conditions : [];
     my @rules;
     while ( $css =~ /\G\s*([^{}]+)\{/gcs ) {
         my $prelude = $1;
@@ -102,20 +106,44 @@ sub _rules {
         pos($css) = $i + 1;
         $prelude =~ s/^\s+|\s+$//g;
         if ( $prelude =~ /^\@media\s+(.*)$/s ) {
-            push @rules, @{ _rules( $body, $1 ) };
+            push @rules, @{ _rules( $body, [ @$conditions, $1 ] ) };
         }
         else {
             my ( %decl, %important );
             for my $pair ( split /;/, $body ) {
                 next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
                 my ( $prop, $value ) = ( $1, $2 );
-                $important{$prop} = 1 if $value =~ s/\s*!important\s*$//i;
-                $decl{$prop} = $value;
+                my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
+                next if exists $decl{$prop} && ( $important{$prop} // 0 ) > $imp;
+                $decl{$prop}      = $value;
+                $important{$prop} = $imp;
             }
-            push @rules, [ $prelude, \%decl, $condition, \%important ];
+            push @rules, [ $prelude, \%decl, $conditions, \%important ];
         }
     }
     return \@rules;
+}
+
+# Whether one media condition admits the screen: a comma list
+# admits when any of its queries does; a query names its medium
+# (screen, print, all) or carries features only, which confine
+# nothing by medium; a negated query admits the screen only
+# when it negates some other medium.
+sub _condition_admits_screen {
+    my ($condition) = @_;
+    return 1 unless defined $condition;
+    for my $query ( split /,/, $condition ) {
+        my $negated = $query =~ /\bnot\b/i ? 1 : 0;
+        my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
+        next if !%media && $negated;
+        if ($negated) {
+            return 1 unless $media{screen} || $media{all};
+        }
+        else {
+            return 1 if !%media || $media{screen} || $media{all};
+        }
+    }
+    return 0;
 }
 
 # The declarations of every rule whose selector list names the
@@ -217,18 +245,14 @@ sub _specificity {
     return sprintf '%04d-%04d-%04d', $ids, $classes, $elements;
 }
 
-sub _decl_for_box {
-    my ( $rules, $class, $ancestors ) = @_;
-    my $element = { tag => 'p', class => $class, id => '' };
+sub _decl_for_element {
+    my ( $rules, $element, $ancestors ) = @_;
     my %candidates;
     my $order = 0;
     for my $rule (@$rules) {
         $order++;
-        my ( $selector_text, $decl, $condition, $important ) = @$rule;
-        next
-            if defined $condition
-            && $condition =~ /\bprint\b/i
-            && $condition !~ /\b(?:screen|all)\b/i;
+        my ( $selector_text, $decl, $conditions, $important ) = @$rule;
+        next if grep { !_condition_admits_screen($_) } @{ $conditions // [] };
         my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $selector_text;
         for my $selector (@selectors) {
             next unless _selector_matches( $selector, $element, $ancestors );
@@ -249,6 +273,29 @@ sub _decl_for_box {
         $merged{$prop} = $ranked[-1][3];
     }
     return \%merged;
+}
+
+# The guidance panel's boxes as served are p elements; the
+# caller passes either the box's class (its ID read as none,
+# the shape the earlier pins judge) or the served element
+# itself as { tag, class, id }.
+sub _decl_for_box {
+    my ( $rules, $box, $ancestors ) = @_;
+    my $element = ref $box eq 'HASH' ? $box : { tag => 'p', class => $box, id => '' };
+    return _decl_for_element( $rules, $element, $ancestors );
+}
+
+# A box's effective line-height: its own winning declaration,
+# else the value it inherits from the panel that carries it -
+# the panel resolved through the same screen cascade, as the
+# box's first ancestor with the rest of the chain above it.
+sub _box_line_height {
+    my ( $rules, $box, $ancestors ) = @_;
+    my $own = _decl_for_box( $rules, $box, $ancestors );
+    return $own->{'line-height'} if defined $own->{'line-height'};
+    my ( $panel, @above ) = @$ancestors;
+    my $panel_decl = _decl_for_element( $rules, $panel, \@above );
+    return $panel_decl->{'line-height'};
 }
 
 my ( $status, $page_html ) = _get('/');
@@ -328,15 +375,19 @@ is( $ws_decl->{'min-height'} // '', '640px',
 
 # Requirement 4: the panel boxes' effective line-height - the
 # element's own declaration where it stands, else the panel's.
-my $guide_decl = _decl_for( $top_rules, '.editor-guide' );
+
 my $box_chain = [
     { tag => 'aside', class => 'editor-guide' },
     { tag => 'body',  class => '' },
 ];
 for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
-    my $decl = _decl_for_box( $top_rules, $box->[1], $box_chain );
-    my $lh = $decl->{'line-height'} // $guide_decl->{'line-height'} // '';
-    is( $lh, '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
+    my $element = { tag => 'p', class => $box->[1], id => '' };
+    if ( $page_html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$box->[1]\E\b[^"]*"[^>]*>/ ) {
+        my $tag = $&;
+        $element->{id} = $1 if $tag =~ /\bid="([^"]*)"/;
+    }
+    my $lh = _box_line_height( $top_rules, $element, $box_chain );
+    is( $lh // '', '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
 
 # The box resolution itself, judged on synthetic sheets (PR 367,
@@ -402,6 +453,58 @@ my $both_important = _decl_for_box(
     'editor-guide-check', $box_chain );
 is( $both_important->{'line-height'}, '1.5',
     'among important declarations, specificity decides' );
+
+# Round 6 (PR 367, CodeRabbit items W1 to W5, as staged): nested
+# media conditions accumulate; a duplicate declaration's value
+# and importance stay paired; the inherited panel fallback is
+# resolved through the same screen cascade; the matcher is
+# supplied the served element's own ID; and a not-screen block
+# stays out of the screen check.
+my $nested = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media print { @media (min-width: 1px) { .editor-guide p.editor-guide-check { line-height: 2; } } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested->{'line-height'}, '1.5',
+    'a rule nested inside print under a width condition stays out of the screen check' );
+my $dup_kept = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $dup_kept->{'line-height'}, '2',
+    'within one rule, the important declaration keeps its own value against a later normal one' );
+my $dup_replaced = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; line-height: 1.5 !important; }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $dup_replaced->{'line-height'}, '1.5',
+    'within one rule, a later declaration of equal importance replaces value and importance together' );
+my $fallback = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'
+          . ' @media print { .editor-guide { line-height: 1.5 !important; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fallback, '1.55',
+    'the inherited panel value is resolved through the screen cascade, print kept out' );
+my $own_id = _decl_for_box(
+    _rules('#starting-check { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => 'starting-check' }, $box_chain );
+is( $own_id->{'line-height'}, '2',
+    'an ID selector matching the served element ID reaches the box' );
+my $other_id = _decl_for_box(
+    _rules('#starting-check { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => 'another-box' }, $box_chain );
+is( $other_id->{'line-height'}, '1.5',
+    'an ID selector naming a different ID does not reach the box' );
+my $not_screen = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $not_screen->{'line-height'}, '1.5',
+    'a not-screen block stays out of the screen check' );
+my $screen_block = _decl_for_box(
+    _rules('@media screen { .editor-guide-check { line-height: 1.5; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $screen_block->{'line-height'}, '1.5',
+    'a screen block is admitted to the screen check' );
 
 done_testing();
 
