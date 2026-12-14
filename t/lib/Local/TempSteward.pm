@@ -78,6 +78,32 @@ sub _entry_file {
         'e-' . Digest::MD5::md5_hex($dir) . "-$$" );
 }
 
+# The entry record is line-based, so a value carrying a literal
+# newline would be written across two lines and read back as only
+# its first line (issue 381, the line-safety follow-up): a working
+# root with a newline in it recorded a scope its own suite's next
+# run could not match, and a directory path with a newline in it
+# was recorded truncated, so a release aimed at the fragment. The
+# path and scope values are therefore written percent-encoded -
+# the percent sign itself first, then newline and carriage
+# return - and decoded on read, in one pass, so an encoded
+# sequence in the original value is never decoded twice.
+sub _encode_entry_value {
+    my ($value) = @_;
+    return $value if !defined $value;
+    $value =~ s/%/%25/g;
+    $value =~ s/\n/%0A/g;
+    $value =~ s/\r/%0D/g;
+    return $value;
+}
+
+sub _decode_entry_value {
+    my ($value) = @_;
+    return $value if !defined $value;
+    $value =~ s/%([0-9A-Fa-f]{2})/chr( hex($1) )/ge;
+    return $value;
+}
+
 sub _read_entry {
     my ($file) = @_;
     open my $fh, '<', $file or return undef;
@@ -87,6 +113,8 @@ sub _read_entry {
         $entry{$1} = $2 if $line =~ /\A(path|pid|starttime|scope)=(.*)\z/;
     }
     close $fh;
+    $entry{path}  = _decode_entry_value( $entry{path} )  if defined $entry{path};
+    $entry{scope} = _decode_entry_value( $entry{scope} ) if defined $entry{scope};
     # Entry validation (Q claim 1, PR 336): a pid or start time
     # that is not digits is no entry at all. Without this, a
     # corrupt pid reached kill() in _owner_alive and killed the
@@ -282,11 +310,11 @@ sub register {
     _sweep($scope);
     my $file = _entry_file($dir);
     if ( open my $fh, '>', $file ) {
-        print {$fh} "path=$dir\n";
+        print {$fh} 'path=' . _encode_entry_value($dir) . "\n";
         print {$fh} "pid=$$\n";
         my $starttime = _starttime($$);
         print {$fh} "starttime=$starttime\n" if defined $starttime;
-        print {$fh} "scope=$scope\n" if defined $scope;
+        print {$fh} 'scope=' . _encode_entry_value($scope) . "\n" if defined $scope;
         close $fh;
     }
     _ensure_steward();
