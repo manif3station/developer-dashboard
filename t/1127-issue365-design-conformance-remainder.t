@@ -555,7 +555,13 @@ sub _decl_for_element {
 # itself as { tag, class, id }.
 sub _decl_for_box {
     my ( $rules, $box, $ancestors ) = @_;
-    my $element = ref $box eq 'HASH' ? $box : { tag => 'p', class => $box, id => '' };
+    # The string path builds its element with the inline
+    # keys initialised, as the served-element path does, so
+    # the inline cascade is entered the same way on both
+    # paths (PR 367, Q finding 4917358155).
+    my $element = ref $box eq 'HASH'
+      ? $box
+      : { tag => 'p', class => $box, id => '', inline => {}, inline_important => {} };
     return _decl_for_element( $rules, $element, $ancestors );
 }
 
@@ -1182,6 +1188,36 @@ my $zero_size = _box_line_height(
         'editor-guide-check' ) );
 is( $zero_size, '1.5',
     'the leading-zero form of the same size yields the same component' );
+
+# Q finding 4917358155, ruled in as a latent fix: the string
+# path into the cascade builds its element with the inline
+# keys initialised, in step with the keyed path.
+my $step_rules = _rules(
+    '.editor-guide p.editor-guide-check { line-height: 1.5; }');
+my $via_string_path
+  = _decl_for_box( $step_rules, 'editor-guide-check', $box_chain );
+my $via_keyed_empty = _decl_for_box( $step_rules,
+    { tag => 'p', class => 'editor-guide-check', id => '',
+      inline => {}, inline_important => {} },
+    $box_chain );
+is( $via_string_path->{'line-height'}, $via_keyed_empty->{'line-height'},
+    'a string call and a keyed element with no inline declarations agree' );
+my $via_keyed_inline = _decl_for_box( $step_rules,
+    { tag => 'p', class => 'editor-guide-check', id => '',
+      inline => { 'line-height' => '2' }, inline_important => {} },
+    $box_chain );
+is( $via_keyed_inline->{'line-height'}, '2',
+    'the keyed element beside it enters the inline cascade as before' );
+my $own_source = do {
+    my $self = File::Spec->catfile( $Bin,
+        '1127-issue365-design-conformance-remainder.t' );
+    open my $fh, '<', $self or die "cannot read $self: $!";
+    local $/;
+    <$fh>;
+};
+my ($box_sub) = $own_source =~ /(sub _decl_for_box \{.*?\n\})/s;
+ok( $box_sub =~ /inline => \{\}/ && $box_sub =~ /inline_important => \{\}/,
+    'the string path initialises both inline keys on the element it builds' );
 
 done_testing();
 
