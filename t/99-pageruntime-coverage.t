@@ -99,9 +99,9 @@ my $runtime          = Developer::Dashboard::PageRuntime->new( paths => $paths, 
 my $runtime_no_paths = Developer::Dashboard::PageRuntime->new();
 # The fixture's own hygiene (issue 394): an inherited bookmarks
 # directory would stand in for the temporary home's page store,
-# and a saved index there would turn the blank editor into a
-# redirect. The setup deletes the variable; this pin keeps the
-# deletion load-bearing wherever the variable is inherited.
+# so the runtime's store would resolve there instead of under
+# the fixture home. The setup deletes the variable; this pin
+# keeps the deletion load-bearing wherever it is inherited.
 ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
     'the fixture environment carries no inherited bookmarks directory' );
 
