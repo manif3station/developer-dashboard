@@ -1258,6 +1258,52 @@ subtest 'the render driver waits for a built card, not the served placeholders' 
         'a placeholders-only page is not reported as rendered' );
 };
 
+subtest 'the cascade pins: state rules, importance, longhands, media precedence' => sub {
+    # Hover: a state rule must not satisfy the base cascade. The
+    # rail background drifts, and a hover rule carrying the
+    # design colour is appended; the difference must still be
+    # named.
+    my $hover = $html;
+    $hover =~ s/#1f2f42/#1f2f43/;
+    $hover =~ s{</style>}{.editor-rail:hover { background: #1f2f42; }</style>};
+    my ($hover_diffs) = _conformance_differences($hover);
+    ok( ( grep { /^left_rail: background/ } @$hover_diffs ),
+        'a hover rule does not mask a base background drift' );
+
+    # Importance: an !important element rule beats the class
+    # rule in the browser; the checker must name the change.
+    my $imp = $html;
+    $imp =~ s{</style>}{nav { background: #ff0000 !important; }</style>};
+    my ($imp_diffs) = _conformance_differences($imp);
+    ok( ( grep { /^left_rail: background .*#ff0000/ } @$imp_diffs ),
+        'an !important declaration wins the cascade in the checker' );
+
+    # Box longhand: a later padding-left overrides the
+    # shorthand's left component.
+    my $box = $html;
+    $box =~ s{</style>}{.editor-rail { padding-left: 0; }</style>};
+    my ($box_diffs) = _conformance_differences($box);
+    ok( ( grep { /^left_rail: padding-left/ } @$box_diffs ),
+        'a winning box longhand is consulted for a shorthand check' );
+
+    # Background longhand: a later background-color overrides
+    # the background shorthand's colour.
+    my $bg = $html;
+    $bg =~ s{</style>}{.editor-rail { background-color: #ff0000; }</style>};
+    my ($bg_diffs) = _conformance_differences($bg);
+    ok( ( grep { /^left_rail: background .*#ff0000/ } @$bg_diffs ),
+        'a winning background-color is resolved against the shorthand' );
+
+    # Media precedence: a later 900px rule restoring three
+    # columns defeats the stacking rule; the checker must name
+    # the missing stack.
+    my $media = $html;
+    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
+    my ($media_diffs) = _conformance_differences($media);
+    ok( ( grep { /^layout: responsive rule/ } @$media_diffs ),
+        'media rule precedence is resolved before the stacking judgement' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
