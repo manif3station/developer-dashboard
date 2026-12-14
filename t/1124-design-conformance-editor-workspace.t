@@ -2462,7 +2462,13 @@ sub _conformance_differences {
     _check_centre_column( $region, $spec->{regions}, $rendered_centre,
         defined $rendered_html );
     _check_panel( $region, $spec->{regions} );
-    _check_note_strip( $region, $spec->{regions} );
+    # The note strip is judged only when the specification
+    # carries the region (issue 374): a specification without
+    # the region reports nothing for it, and a specification
+    # carrying it still reports the strip missing from a page
+    # that has none.
+    _check_note_strip( $region, $spec->{regions} )
+      if $spec->{regions}{note_strip};
     return ( \@DIFFERENCES, $region );
 }
 
