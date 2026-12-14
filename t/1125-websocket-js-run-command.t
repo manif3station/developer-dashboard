@@ -340,7 +340,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 18 if !$NODE || !$started;
+    skip 'node is not available', 41 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
