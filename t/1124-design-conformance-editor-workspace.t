@@ -1614,6 +1614,60 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
         'an extra note paragraph is named' );
 };
 
+subtest 'the held present-block mappings are judged as ruled' => sub {
+    # The effective separation: the stack's inner margin drifts.
+    my $margin = $html;
+    my $done = $margin =~ s/(\.editor-stack \{\s*margin: )12px/${1}10px/s;
+    ok( $done, 'the stack margin drift is staged' );
+    my ($margin_diffs) = _conformance_differences( $margin, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) card margin-bottom/ } @$margin_diffs ),
+        'the card separation is judged on the stack margin that provides it' );
+
+    # The monospace stack: a stack carrying none of the design's
+    # families must fail the name judgement.
+    my $mono = $html;
+    my $done2 = $mono =~ s/(font: 600 12px\/1\.4 )Menlo, Consolas, "Courier New", monospace/${1}Verdana, sans-serif/;
+    ok( $done2, 'the name font stack drift is staged' );
+    my ($mono_diffs) = _conformance_differences( $mono, $rendered_html );
+    ok( ( grep { /^centre_column: block TITLE \(present\) head name font-family/ } @$mono_diffs ),
+        'a stack without the design family fails the name judgement' );
+
+    # The measured line height: the editor's line height drifts
+    # outside the tolerance.
+    my $lh = $html;
+    my $done3 = $lh =~ s/line-height: 21px/line-height: 30px/;
+    ok( $done3, 'the editor line height drift is staged' );
+    my ($lh_diffs) = _conformance_differences( $lh, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field line-height/ } @$lh_diffs ),
+        'a line height outside the tolerance is named' );
+
+    # The visible surface: the overlay's colour drifts.
+    my $colour = $html;
+    my $done4 = $colour =~ s/#e6edf3/#e6edf4/;
+    ok( $done4, 'the overlay colour drift is staged' );
+    my ($colour_diffs) = _conformance_differences( $colour, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field color/ } @$colour_diffs ),
+        'the STASH field is judged on its overlay surface' );
+
+    SKIP: {
+        skip 'the script-executing read is not staged in this run', 3
+          if !defined $rendered_html;
+        # The empty state: the standing page carries no
+        # placeholder text on the field's visible surface, and
+        # the difference stands; with the text present in the
+        # overlay, it does not.
+        my ($standing_diffs) = _conformance_differences( $html, $rendered_html );
+        ok( ( grep { /^centre_column: block STASH \(present\) field empty state/ } @$standing_diffs ),
+            'the empty state without the placeholder text is named' );
+        my $with_text = $rendered_html;
+        my $done5 = $with_text =~ s/(<span class="tok-directive">STASH:<\/span>)/This block is already here and empty. $1/;
+        ok( $done5, 'the placeholder text is staged into the overlay' );
+        my ($with_diffs) = _conformance_differences( $html, $with_text );
+        ok( !( grep { /^centre_column: block STASH \(present\) field empty state/ } @$with_diffs ),
+            'the empty state carrying the placeholder text is not named' );
+    }
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
