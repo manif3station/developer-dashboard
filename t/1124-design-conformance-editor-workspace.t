@@ -29,10 +29,12 @@
 # receives, through the script-executing read below (the Node
 # driver t/lib/Local/conformance-render-driver.js under jsdom).
 # Every other judgement keeps the served document as its
-# evidence. When the script-executing read is not staged (no
-# node, or jsdom not resolvable), the present blocks fall back
-# to the served-document reading and are reported as it carries
-# them - the harness never claims a judgement it did not make.
+# evidence. The script-executing read is required for the gate:
+# when it is not staged (no node, or jsdom not resolvable), the
+# run fails as a named staging failure - never a skip that
+# continues, and never phantom differences, because the present
+# blocks are then not evaluated at all rather than judged
+# against a document that does not carry them.
 # Hover states and paint-level rendering are the eyeball step's,
 # which keeps its place beside this harness and leaves its
 # comparison as a filed artefact.
@@ -128,8 +130,8 @@ sub _serve_fresh_page {
 # and prints the rendered document; jsdom is staged outside the
 # repository and resolved through DD_JSDOM_NODE_MODULES (a
 # node_modules directory) or a node_modules beside the repository
-# root. Unavailable staging returns undef and the present blocks
-# keep the served-document reading.
+# root. Unavailable staging returns undef, and the gate names
+# that as a staging failure.
 
 my $RENDER_DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local',
     'conformance-render-driver.js' );
@@ -912,7 +914,7 @@ sub _block_cards {
 }
 
 sub _check_centre_column {
-    my ( $region, $rspec, $rendered_centre ) = @_;
+    my ( $region, $rspec, $rendered_centre, $render_staged ) = @_;
     my $centre = $region->{centre_column};
     my $spec   = $rspec->{centre_column};
     if ( !$centre ) {
@@ -956,6 +958,12 @@ sub _check_centre_column {
         my $label = "block $block->{name} ($block->{state})";
         my $found = $card_for{ $block->{name} };
         if ( !$found ) {
+            # A present block is judged on the rendered page; with
+            # no rendered read staged it is not evaluated here at
+            # all - the gate names the staging failure itself, and
+            # the served document is never made to answer for a
+            # card the page script builds.
+            next if $block->{state} eq 'present' && !$render_staged;
             _difference( 'centre_column', $label,
                 $block->{state} eq 'missing'
                   ? 'an addable card in the specified missing-block form'
@@ -1186,7 +1194,8 @@ sub _conformance_differences {
         $rendered_centre = $rendered_region->{centre_column}
           if $rendered_region;
     }
-    _check_centre_column( $region, $spec->{regions}, $rendered_centre );
+    _check_centre_column( $region, $spec->{regions}, $rendered_centre,
+        defined $rendered_html );
     _check_panel( $region, $spec->{regions} );
     _check_note_strip( $region, $spec->{regions} );
     return ( \@DIFFERENCES, $region );
@@ -1198,12 +1207,8 @@ my $html = _serve_fresh_page();
 ok( length($html) > 0, 'the fresh editor page serves' );
 
 my $rendered_html = _render_page($html);
-SKIP: {
-    skip 'the script-executing read is not staged (node or jsdom unavailable)', 1
-      if !defined $rendered_html;
-    ok( length($rendered_html) > 0,
-        'the script-executing read produces the rendered page' );
-}
+ok( defined $rendered_html && length($rendered_html) > 0,
+    'the script-executing read is staged: the conformance gate requires the rendered page (node and jsdom)' );
 
 my ( $differences, $region ) = _conformance_differences( $html, $rendered_html );
 ok( $region->{top_bar},  'the top bar is identified by its role' );
@@ -1235,6 +1240,22 @@ subtest 'the checker catches a staged drift' => sub {
     my ($text_differences) = _conformance_differences($drifted_text);
     ok( ( grep { /centre_column: introduction heading text/ } @$text_differences ),
         'the checker names the staged introduction heading drift' );
+};
+
+subtest 'the render driver waits for a built card, not the served placeholders' => sub {
+    plan skip_all => 'the script-executing read is not staged in this run'
+      if !defined $rendered_html;
+    # A page whose blocks container carries only the served
+    # missing-block placeholders and no script to build the
+    # present cards: the driver must not report it rendered.
+    my $static_page = '<!DOCTYPE html><html><head><title>t</title></head>'
+      . '<body><div class="editor-blocks" id="instruction-blocks">'
+      . '<div class="editor-block editor-block-missing">HEAD</div>'
+      . '<div class="editor-block editor-block-missing">HTML</div>'
+      . '</div></body></html>';
+    my $rendered = _render_page($static_page);
+    ok( !defined $rendered,
+        'a placeholders-only page is not reported as rendered' );
 };
 
 subtest 'the region order check fires on a staged out-of-order page' => sub {
