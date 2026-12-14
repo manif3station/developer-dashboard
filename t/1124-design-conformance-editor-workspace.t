@@ -2503,6 +2503,12 @@ subtest 'text runs and display: contents stand as the browser lays them out' => 
     my ($filled_diffs) = _conformance_differences($filled);
     ok( ( grep { /^left_rail: grid column/ } @$filled_diffs ),
         'the child of a display: contents wrapper takes the column in its place' );
+
+    my $split = $html;
+    $split =~ s/(<div class="editor-workspace">)/$1Status<!-- note --> update\n/;
+    my ($split_diffs) = _conformance_differences($split);
+    ok( ( grep { /^left_rail: grid column.*'column 2'/ } @$split_diffs ),
+        'text split only by a comment is one anonymous item, not two' );
 };
 
 subtest 'the region order check fires on a staged out-of-order page' => sub {
