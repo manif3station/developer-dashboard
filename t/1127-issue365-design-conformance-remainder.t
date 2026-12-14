@@ -137,22 +137,77 @@ sub _parse_declarations {
         my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
         _note_declaration( \%decl, \%important, $prop, $value, $imp );
         if ( $prop eq 'font' ) {
-            # The font shorthand carries a line-height: the
-            # component after the size's slash, the initial
-            # value (normal) when no slash stands, and a
-            # CSS-wide keyword value carries itself. It
-            # competes as a line-height declaration at the
-            # shorthand's own position and importance, in
-            # declaration order with the explicit ones
-            # (PR 367, item BB16).
-            my $lh;
-            if    ( $value =~ /^(?:inherit|initial|unset)$/i ) { $lh = $value }
-            elsif ( $value =~ m{([^\s/]+)/([^\s]+)} )         { $lh = $2 }
-            else                                              { $lh = 'normal' }
-            _note_declaration( \%decl, \%important, 'line-height', $lh, $imp );
+            # The font shorthand carries a line-height,
+            # derived by _font_line_height once the
+            # shorthand validates. It competes as a
+            # line-height declaration at the shorthand's
+            # own position and importance, in declaration
+            # order with the explicit ones (PR 367, item
+            # BB16). A CSS-wide keyword standing as the
+            # whole value carries itself.
+            if ( $value =~ /^(?:inherit|initial|unset)$/i ) {
+                _note_declaration( \%decl, \%important, 'line-height', $value, $imp );
+            }
+            else {
+                my $lh = _font_line_height($value);
+                _note_declaration( \%decl, \%important, 'line-height', $lh, $imp )
+                  if defined $lh;
+            }
         }
     }
     return ( \%decl, \%important );
+}
+
+# The line-height a font shorthand value carries, or undef
+# when the shorthand does not stand. The component after the
+# size's slash (the slash may stand spaced, on either side)
+# where one is written; the initial value (normal) where the
+# size carries none. The shorthand validates before it
+# expands (PR 367, comment 4915914349): a size and at least
+# one family must stand, and no CSS-wide keyword may stand
+# as an unquoted family component - a browser discards such
+# a declaration whole, while a quoted keyword is an ordinary
+# family name.
+sub _font_line_height {
+    my ($value) = @_;
+    my @tokens = _font_tokens($value);
+    my ( $size_at, $lh );
+    for my $i ( 0 .. $#tokens ) {
+        my ( $text, $quoted ) = @{ $tokens[$i] };
+        next if $quoted;
+        if ( $text =~ /^(?:\d+(?:\.\d+)?(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vh|vw|vmin|vmax|%)
+                        |xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)
+                       (?:\/(.+))?$/x ) {
+            ( $size_at, $lh ) = ( $i, $1 );
+            last;
+        }
+    }
+    return undef if !defined $size_at;
+    my @family = @tokens[ $size_at + 1 .. $#tokens ];
+    return undef if !@family;
+    for my $token (@family) {
+        my ( $text, $quoted ) = @$token;
+        return undef
+          if !$quoted
+          && $text =~ /^(?:inherit|initial|unset|revert|revert-layer|default)$/i;
+    }
+    return defined $lh ? $lh : 'normal';
+}
+
+# A font shorthand value as its tokens, each [text, quoted]:
+# quoted strings stand whole as one token, commas separate
+# families without joining a token, and whitespace around a
+# slash is folded away so the slash component reads the
+# same spaced or compact (PR 367, comment 4915914332).
+sub _font_tokens {
+    my ($value) = @_;
+    $value =~ s{\s*/\s*}{/}g;
+    my @tokens;
+    while ( $value =~ /\G\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))/g ) {
+        if ( defined $3 ) { push @tokens, [ $3, 0 ] }
+        else              { push @tokens, [ $1 // $2, 1 ] }
+    }
+    return @tokens;
 }
 
 # One declaration noted against the block's standing values:
@@ -1056,6 +1111,58 @@ my $chained = _box_line_height(
     'editor-guide-check', $chained_chain );
 is( $chained, '2',
     'inherit resolves to the nearest computed value above it, not the farthest' );
+
+# The adjudicated Minors on BB16 (PR 367, comments
+# 4915914332 and 4915914349): the slash may stand spaced,
+# and the shorthand is validated before it expands.
+my $spaced_slash = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 16px / 1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $spaced_slash, '1.5',
+    'a spaced slash in the font shorthand still yields its line-height component' );
+my $half_spaced = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="font: 16px /2 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $half_spaced, '2',
+    'a slash spaced on one side only still yields its component' );
+my $keyword_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 16px/1.5 inherit"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $keyword_family, '2',
+    'a shorthand naming a CSS-wide keyword as its family is discarded whole' );
+my $unset_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 1.5; font: 16px/2 unset"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $unset_family, '1.5',
+    'unset as the family voids the shorthand the same way' );
+my $quoted_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        q{<aside class="editor-guide"><div style="line-height: 2; font: 16px/1.5 'inherit'"><p class="editor-guide-check">x</p></div></aside>},
+        'editor-guide-check' ) );
+is( $quoted_family, '1.5',
+    'a quoted keyword is a family name, and the shorthand stands' );
+my $whole_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="font: inherit"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $whole_value, '1.5',
+    'whole-value font inherit still resolves through the walk' );
 
 done_testing();
 
