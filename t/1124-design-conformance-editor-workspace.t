@@ -176,15 +176,20 @@ sub _render_page {
 
 sub _parse_declarations {
     my ($text) = @_;
-    my %decl;
+    my ( %decl, %imp );
     for my $piece ( split /;/, $text ) {
         next if $piece !~ /:/;
         my ( $prop, $value ) = split /:/, $piece, 2;
         $prop =~ s/^\s+|\s+$//g;
         $value =~ s/^\s+|\s+$//g;
+        # Declaration priority is part of the cascade, not of
+        # the value: record it apart and strip the marker.
+        if ( $value =~ s/\s*!important\s*$//i ) {
+            $imp{ lc $prop } = 1;
+        }
         $decl{ lc $prop } = $value;
     }
-    return \%decl;
+    return ( \%decl, \%imp );
 }
 
 sub _parse_rules {
@@ -210,12 +215,12 @@ sub _parse_rules {
             push @rules, _parse_rules( $inner, $1 );
         }
         elsif ( $prelude ne '' && $prelude !~ /^@/ ) {
-            my $decl = _parse_declarations($inner);
+            my ( $decl, $imp ) = _parse_declarations($inner);
             for my $selector ( split /,/, $prelude ) {
                 $selector =~ s/^\s+|\s+$//g;
                 next if $selector eq '' || $selector =~ /::/;
                 push @rules,
-                  { selector => $selector, decl => $decl, media => $media };
+                  { selector => $selector, decl => $decl, imp => $imp, media => $media };
             }
         }
         $pos = $i;
@@ -369,31 +374,100 @@ sub _specificity {
 my @RULES;
 my @MEDIA_RULES;
 
+# Interactive-state pseudo-classes describe another state of the
+# element, never its base style; a rule carrying one is not part
+# of the base cascade.
+sub _is_state_rule {
+    my ($selector) = @_;
+    return $selector =~ /:(?:hover|focus|focus-visible|focus-within|active|visited|link|target|checked|disabled|enabled)\b/;
+}
+
+# A cascade candidate is [importance, inline, ids, classes,
+# tags, source order, value]; precedence compares in that order,
+# and a full tie goes to the later declaration.
+sub _tuple_beats {
+    my ( $cand, $cur ) = @_;
+    return 1 if !$cur;
+    for my $i ( 0 .. 5 ) {
+        return 1 if $cand->[$i] > $cur->[$i];
+        return 0 if $cand->[$i] < $cur->[$i];
+    }
+    return 1;
+}
+
 sub _computed {
     my ( $node, $rules ) = @_;
     $rules //= \@RULES;
     my %won;
+    my $order = 0;
     for my $rule (@$rules) {
+        $order++;
+        next if _is_state_rule( $rule->{selector} );
         next if !_selector_matches( $node, $rule->{selector} );
         my @spec = _specificity( $rule->{selector} );
         for my $prop ( keys %{ $rule->{decl} } ) {
-            my $cur = $won{$prop};
-            if ( !$cur
-                || $spec[0] > $cur->[0]
-                || ( $spec[0] == $cur->[0] && $spec[1] > $cur->[1] )
-                || ( $spec[0] == $cur->[0] && $spec[1] == $cur->[1]
-                    && $spec[2] >= $cur->[2] ) )
-            {
-                $won{$prop} = [ @spec, $rule->{decl}{$prop} ];
-            }
+            my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $order,
+                $rule->{decl}{$prop} ];
+            $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
         }
     }
-    my %style = map { $_ => $won{$_}[3] } keys %won;
     if ( $node->{attrs}{style} ) {
-        my $inline = _parse_declarations( $node->{attrs}{style} );
-        $style{$_} = $inline->{$_} for keys %$inline;
+        my ( $inline, $iimp ) = _parse_declarations( $node->{attrs}{style} );
+        for my $prop ( keys %$inline ) {
+            my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, 0, $inline->{$prop} ];
+            $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
+        }
     }
+    _resolve_shorthand_winners( \%won );
+    my %style = map { $_ => $won{$_}[6] } keys %won;
     return \%style;
+}
+
+# Shorthand and longhand declarations of one property compete
+# per component: a winning padding shorthand and a winning
+# padding-left longhand are resolved here component by
+# component on their cascade tuples, and the background colour
+# is resolved between the background shorthand and
+# background-color the same way.
+sub _resolve_shorthand_winners {
+    my ($won) = @_;
+    for my $box (qw(margin padding)) {
+        for my $side (qw(top right bottom left)) {
+            my $long = "$box-$side";
+            my @cands;
+            if ( $won->{$box} ) {
+                my %sides = _expand_box( $won->{$box}[6] );
+                push @cands, [ @{ $won->{$box} }[ 0 .. 5 ], $sides{$side} ]
+                  if defined $sides{$side};
+            }
+            push @cands, $won->{$long} if $won->{$long};
+            next if !@cands;
+            my $best = $cands[0];
+            for my $cand ( @cands[ 1 .. $#cands ] ) {
+                $best = $cand if _tuple_beats( $cand, $best );
+            }
+            $won->{$long} = $best;
+        }
+    }
+    if ( $won->{background} && $won->{'background-color'} ) {
+        my $bg_wins = _tuple_beats( $won->{background}, $won->{'background-color'} );
+        my $winner  = $bg_wins ? $won->{background} : $won->{'background-color'};
+        my $colour  = $bg_wins ? _colour_of( $winner->[6] ) : $winner->[6];
+        if ( defined $colour ) {
+            $won->{background}[6]         = $colour;
+            $won->{'background-color'}[6] = $colour;
+        }
+    }
+    return;
+}
+
+sub _colour_of {
+    my ($value) = @_;
+    $value = _norm_value($value);
+    return $value
+      if $value =~ /^(?:#[0-9a-f]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\)|[a-z]+)$/;
+    return $1 if $value =~ /(#[0-9a-f]{3,8}|rgba?\([^)]*\))/;
+    return undef;
 }
 
 my %INHERITED = map { $_ => 1 }
@@ -512,6 +586,12 @@ sub _check_prop {
             return;
         }
         my %have = _expand_box($actual_value);
+        # A winning longhand overrides the shorthand's component
+        # for its side; _computed has already resolved the two.
+        for my $side (qw(top right bottom left)) {
+            my $lv = _effective( $node, "$key-$side" );
+            $have{$side} = $lv if defined $lv;
+        }
         for my $side (qw(top right bottom left)) {
             next if _norm_value( $want{$side} ) eq _norm_value( $have{$side} // '' );
             _difference( $region, "$label $key-$side", $want{$side}, $have{$side} );
@@ -726,22 +806,20 @@ sub _check_layout {
         $rspec->{left_rail}{placement}{parent}{min_height} );
 
     # The responsive rule: at 900px or less the layout becomes a
-    # single column and the regions stack.
+    # single column and the regions stack. Precedence among the
+    # media rules is resolved through the cascade: the winning
+    # declaration decides, not any matching rule.
     my @media = grep { defined $_->{media} && $_->{media} =~ /max-width:\s*900px/ } @MEDIA_RULES;
-    my $stacked = 0;
-    for my $rule (@media) {
-        $stacked = 1
-          if _selector_matches( $layout, $rule->{selector} )
-          && _norm_value( $rule->{decl}{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
-    }
+    my $media_style = _computed( $layout, \@media );
+    my $stacked =
+      _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
     _difference( 'layout', 'responsive rule at 900px',
         'grid-template-columns becomes 1fr and the regions stack', 'no such rule' )
       if !$stacked;
     for my $name (qw(left_rail right_guidance_panel)) {
         my $node = $region->{$name} or next;
-        for my $rule (@media) {
-            next if !_selector_matches( $node, $rule->{selector} );
-            next if ( $rule->{decl}{display} // '' ) ne 'none';
+        my $region_media = _computed( $node, \@media );
+        if ( ( $region_media->{display} // '' ) eq 'none' ) {
             _difference( $name, 'responsive rule at 900px',
                 'the region stacks in the single column',
                 'the region is hidden (display: none)' );
@@ -1267,7 +1345,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     $hover =~ s/#1f2f42/#1f2f43/;
     $hover =~ s{</style>}{.editor-rail:hover { background: #1f2f42; }</style>};
     my ($hover_diffs) = _conformance_differences($hover);
-    ok( ( grep { /^left_rail: background/ } @$hover_diffs ),
+    ok( ( grep { /^left_rail: rail background/ } @$hover_diffs ),
         'a hover rule does not mask a base background drift' );
 
     # Importance: an !important element rule beats the class
@@ -1275,7 +1353,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     my $imp = $html;
     $imp =~ s{</style>}{nav { background: #ff0000 !important; }</style>};
     my ($imp_diffs) = _conformance_differences($imp);
-    ok( ( grep { /^left_rail: background .*#ff0000/ } @$imp_diffs ),
+    ok( ( grep { /^left_rail: rail background .*#ff0000/ } @$imp_diffs ),
         'an !important declaration wins the cascade in the checker' );
 
     # Box longhand: a later padding-left overrides the
@@ -1283,7 +1361,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     my $box = $html;
     $box =~ s{</style>}{.editor-rail { padding-left: 0; }</style>};
     my ($box_diffs) = _conformance_differences($box);
-    ok( ( grep { /^left_rail: padding-left/ } @$box_diffs ),
+    ok( ( grep { /^left_rail: rail padding-left/ } @$box_diffs ),
         'a winning box longhand is consulted for a shorthand check' );
 
     # Background longhand: a later background-color overrides
@@ -1291,7 +1369,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     my $bg = $html;
     $bg =~ s{</style>}{.editor-rail { background-color: #ff0000; }</style>};
     my ($bg_diffs) = _conformance_differences($bg);
-    ok( ( grep { /^left_rail: background .*#ff0000/ } @$bg_diffs ),
+    ok( ( grep { /^left_rail: rail background .*#ff0000/ } @$bg_diffs ),
         'a winning background-color is resolved against the shorthand' );
 
     # Media precedence: a later 900px rule restoring three
