@@ -3176,7 +3176,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it.</p>'
+      . '<p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p>'
       . '</aside>';
 }
 
