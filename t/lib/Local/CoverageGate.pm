@@ -305,19 +305,17 @@ sub _gate_main {
 
     chdir $repository or return _unusable("cannot enter the repository root $repository: $!");
 
+    # The assignment identity: the separation below reads the test
+    # files, so the tree fingerprint is taken before the expansion,
+    # and compared again before the database drop - an edit between
+    # the assignment and the grading is reported as a moved tree,
+    # never graded silently on the earlier assignment.
+    my $assignment_identity = _grading_identity($database, @tests);
+
     my @test_files = _expand_test_paths(@tests);
-    my %native_thread_tests = map { $_ => 1 } qw(
-        17-web-server-ssl.t
-        231-goroutine-integration.t
-        237-goroutine-shared-objects.t
-        238-goroutine-routine-controls.t
-        241-system-menu-runner.t
-        244-goroutine-channels.t
-        245-goroutine-native-reference-types.t
-        248-dashboard-goroutine-exports.t
-    );
-    my @native_thread_tests = grep { $native_thread_tests{ basename($_) } } @test_files;
-    my @instrumented_tests = grep { !$native_thread_tests{ basename($_) } } @test_files;
+    my ( $native_thread_tests, $instrumented_tests ) = _separate_engine_tests(@test_files);
+    my @native_thread_tests = @{$native_thread_tests};
+    my @instrumented_tests  = @{$instrumented_tests};
     return _unusable('no instrumentable test files remain after separating native-thread tests')
         if !@instrumented_tests;
 
@@ -419,7 +417,7 @@ sub _gate_main {
         '-coverage', 'subroutine',
     );
 
-    _announce( $instrument, $database, \@delete, \@suite, \@native_thread_suite, \@report );
+    _announce( $instrument, $database, \@delete, \@suite, \@native_thread_suite, \@report, \@native_thread_tests );
     return EXIT_CLEAN if $dry_run;
 
     # Taken after the dry run returns, so describing the chain never blocks on a
@@ -428,10 +426,18 @@ sub _gate_main {
     my $locks = _hold_gate_locks($database);
     return EXIT_BUSY if !defined $locks;
 
+    return _tree_moved() if _grading_identity($database, @tests) ne $assignment_identity;
+
     my $dropped = _run( 'coverage database drop', @delete );
     return $dropped if $dropped != EXIT_CLEAN;
 
-    my $before = _grading_identity();
+    # The drop itself is a window: an edit landing during it must
+    # still report a moved tree, and the checks below grade against
+    # the assignment identity itself, not a baseline retaken after
+    # the drop.
+    return _tree_moved() if _grading_identity($database, @tests) ne $assignment_identity;
+
+    my $before = $assignment_identity;
 
     # Only repository lib/ is the coverage target. Devel::Cover's select
     # regex takes priority over ignore: all lib/ code is measured, while tests,
@@ -468,7 +474,7 @@ sub _gate_main {
     }
 
     if ( $ran != EXIT_CLEAN ) {
-        return _grading_identity() eq $before ? $ran : _tree_moved();
+        return _grading_identity($database, @tests) eq $before ? $ran : _tree_moved();
     }
 
     if (@native_thread_suite) {
@@ -478,11 +484,11 @@ sub _gate_main {
             $ran = _run( 'native-thread suite', @native_thread_suite );
         }
         if ( $ran != EXIT_CLEAN ) {
-            return _grading_identity() eq $before ? $ran : _tree_moved();
+            return _grading_identity($database, @tests) eq $before ? $ran : _tree_moved();
         }
     }
 
-    return _tree_moved() if _grading_identity() ne $before;
+    return _tree_moved() if _grading_identity($database, @tests) ne $before;
 
     my ( $stdout, $stderr, $status ) = capture {
         system(@report);
@@ -526,6 +532,644 @@ sub _expand_test_paths {
     return @expanded;
 }
 
+# Purpose: split the requested test files into the instrumented suite and the
+#          uninstrumented suite. A file joins the uninstrumented suite when it
+#          starts the GoRoutine engine in its own process: under Devel::Cover
+#          the first engine start clones the interpreter, Devel::Cover's CLONE
+#          hook refuses the clone, and the process dies before printing a plan
+#          (issue 409). Detection reads the file's own code, so a new
+#          engine-driving file is caught as it lands; a short named list
+#          stands as the floor for the files detection cannot separate from
+#          the text that merely mentions the same calls.
+# Input: the expanded test file paths, in request order.
+# Output: two array references, the uninstrumented files and the instrumented
+#         files, each in request order.
+sub _separate_engine_tests {
+    my (@test_files) = @_;
+
+    # The named floor. The eight goroutine and system-menu files were the
+    # gate's original hand-kept separation. t/09 joins them by name because
+    # its engine start is a source-string spawn through GoRoutine::spawn,
+    # whose call shape no text marker separates from the string mentions of
+    # the same call in files that never start the engine.
+    my %named = map { $_ => 1 } qw(
+        09-runtime-manager.t
+        17-web-server-ssl.t
+        231-goroutine-integration.t
+        237-goroutine-shared-objects.t
+        238-goroutine-routine-controls.t
+        241-system-menu-runner.t
+        244-goroutine-channels.t
+        245-goroutine-native-reference-types.t
+        248-dashboard-goroutine-exports.t
+    );
+
+    my ( @separated, @instrumented );
+    for my $file (@test_files) {
+        if ( $named{ basename($file) } || _starts_engine_in_process($file) ) {
+            push @separated, $file;
+        }
+        else {
+            push @instrumented, $file;
+        }
+    }
+    return ( \@separated, \@instrumented );
+}
+
+# Purpose: decide whether one test file starts the engine in its own process,
+#          from the reach of its own code: a load of the websocket module
+#          (which loads the engine), a websocket server construction, a
+#          routine spawn in the file's own code, or the same reach one level
+#          down through a t/lib helper the file uses.
+# Input: a test file path.
+# Output: true when the file reaches an engine start, false otherwise.
+sub _starts_engine_in_process {
+    my ($file) = @_;
+
+    my $code = _code_only_text($file);
+    return 1 if _engine_reach($code);
+
+    my $helper_dir = _helper_dir_for($file);
+    my %seen;
+    for my $module ( _referenced_local_modules($code) ) {
+        next if $seen{$module}++;
+        my $helper = _resolve_helper_file( $helper_dir, $module );
+        next if !defined $helper;
+        return 1 if _engine_reach( _code_only_text($helper) );
+    }
+    return 0;
+}
+
+# Purpose: the helper directory a file's references resolve
+#          against. The directory belongs to the tree, not to the
+#          file's own directory: a test file one directory down
+#          reaches the same t/lib/Local as one at the root. Walk up
+#          from the file's directory to the first ancestor that
+#          holds a lib/Local.
+# Input: a file path.
+# Output: the helper directory path.
+sub _helper_dir_for {
+    my ($file) = @_;
+    my $walk = dirname($file);
+    for ( 1 .. 5 ) {
+        my $candidate = File::Spec->catdir( $walk, 'lib', 'Local' );
+        return $candidate if -d $candidate;
+        my $parent = dirname($walk);
+        last if $parent eq $walk;
+        $walk = $parent;
+    }
+    return File::Spec->catdir( dirname($file), 'lib', 'Local' );
+}
+
+# Purpose: the Local:: modules a file's code references: package
+#          tokens, and the literal paths of require operands (kept
+#          by the string pass for exactly this scan), converted to
+#          the packages they load.
+# Input: code text, already reduced by _code_only_text.
+# Output: the referenced module names, in scan order.
+sub _referenced_local_modules {
+    my ($code) = @_;
+    my @modules;
+    while ( $code =~ /(Local::[A-Za-z0-9_:]+)/g ) { push @modules, $1 }
+    while ( $code =~ /\brequire\s*\(?\s*(?:['"]([^'"]+?\.pm)['"]|q\s*\(\s*([^()]+?\.pm)\s*\)|q\s*\{\s*([^{}]+?\.pm)\s*\})/g ) {
+        my $path = defined $1 ? $1 : defined $2 ? $2 : $3;
+        next if $path !~ m{(?:\A|/)(Local/.+)\.pm\z};
+        ( my $package = $1 ) =~ s{/}{::}g;
+        push @modules, $package;
+    }
+    return @modules;
+}
+
+# Purpose: resolve a referenced module to the helper file the scan
+#          reads for it. The captured chain may end in a function
+#          name, not a package segment (Local::Probe::start is a
+#          call on the Probe helper): walk the chain from the
+#          longest name down and take the first prefix that names
+#          a real helper file. The gate and its checker are never
+#          helper sources: the gate's own text carries the marker
+#          patterns as data, so reading it as a helper would
+#          separate every test that exercises the gate itself.
+# Input: the helper directory, and a module name.
+# Output: the helper file path, or undef when none resolves.
+sub _resolve_helper_file {
+    my ( $helper_dir, $module ) = @_;
+    my %not_a_helper = map { $_ => 1 } qw(Local::CoverageGate Local::CoverageChecker);
+    my @segments = split /::/, $module;
+    while ( @segments > 1 ) {
+        my $candidate = join '::', @segments;
+        if ( !$not_a_helper{$candidate} ) {
+            ( my $leaf = $candidate ) =~ s/\ALocal:://;
+            $leaf =~ s{::}{/}g;
+            my $helper = File::Spec->catfile( $helper_dir, "$leaf.pm" );
+            return $helper if -f $helper;
+        }
+        pop @segments;
+    }
+    return undef;
+}
+
+# Purpose: the helper files the classification reads for a file -
+#          the same resolution the engine scan performs - so the
+#          grading identity can track them alongside the file.
+# Input: a file path.
+# Output: the resolved helper file paths.
+sub _resolved_helper_files {
+    my ($file) = @_;
+    my $helper_dir = _helper_dir_for($file);
+    my $code       = _code_only_text($file);
+    my %seen;
+    my @helpers;
+    for my $module ( _referenced_local_modules($code) ) {
+        next if $seen{$module}++;
+        my $helper = _resolve_helper_file( $helper_dir, $module );
+        push @helpers, $helper if defined $helper;
+    }
+    return @helpers;
+}
+
+# Purpose: match the engine-start markers in code text: the loads and calls
+#          through which a test process starts the engine itself, as opposed
+#          to driving it in a child process.
+# Input: code-only text from _code_only_text.
+# Output: true when a marker is present, false otherwise.
+sub _engine_reach {
+    my ($code) = @_;
+
+    return 1 if $code =~ /(?:use|require)\s+Developer::Dashboard::WebSocket\b/;
+    return 1 if $code =~ /Developer::Dashboard::WebSocket->new\b/;
+    return 1 if _go_call_starts_engine($code);
+    return 1 if $code =~ /\bgo\s+[A-Za-z_]\w*(?:::\w+)*\s*\(/;
+    return 1 if $code =~ /Developer::Dashboard::GoRoutine::pump\b/;
+    return 1 if $code =~ /Developer::Dashboard::GoRoutine->(?:spawn|go|new)\b/;
+    return 1 if $code =~ /Developer::Dashboard::RuntimeManager::start\b/;
+    return 0;
+}
+
+# Purpose: decide whether the go calls in code text include one that
+#          starts the engine. A go call whose options carry a defined
+#          trigger (after, every, readable, writable or pid, or a
+#          true repeat) never reaches the engine: the product's go()
+#          keeps those on the main thread by construction. A go call
+#          with no options, or with options carrying no trigger, is
+#          dispatched to an engine thread.
+# Input: code text, already reduced by _code_only_text.
+# Output: true when some go call in the text starts the engine.
+sub _go_call_starts_engine {
+    my ($code) = @_;
+    while ( $code =~ /\bgo\s*\(?\s*(?:sub\s*)?\{/g ) {
+        my $brace = pos($code) - 1;
+        my ( $block, $after ) = _balanced_block( $code, $brace );
+        my $rest = substr( $code, $after );
+        if ( $rest =~ /\A\s*,\s*\{/ ) {
+            my $opt_brace = $after + length($&) - 1;
+            my ( $options, $opt_after ) = _balanced_block( $code, $opt_brace );
+            next if _options_triggered($options);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+# Purpose: decide whether a go call's options hash provably selects
+#          main-thread dispatch, reading only its top-level pairs:
+#          a trigger key (after, every, readable, writable, pid)
+#          whose value is not the literal undef, or a repeat key
+#          whose value is a true numeric literal. A key nested in a
+#          deeper hash is data, not a trigger - the product reads
+#          the top level only.
+# Input: the options hash's contents, already string-stripped.
+# Output: true when a top-level trigger stands.
+sub _options_triggered {
+    my ($options) = @_;
+    my @segments;
+    my $depth   = 0;
+    my $current = '';
+    for my $ch ( split //, $options ) {
+        if ( $ch eq '{' || $ch eq '[' || $ch eq '(' ) { $depth++ }
+        elsif ( $ch eq '}' || $ch eq ']' || $ch eq ')' ) { $depth-- }
+        if ( $ch eq ',' && $depth == 0 ) {
+            push @segments, $current;
+            $current = '';
+            next;
+        }
+        $current .= $ch;
+    }
+    push @segments, $current if length $current;
+    for my $segment (@segments) {
+        next if $segment !~ /\A\s*([A-Za-z_]\w*)\s*=>\s*(.+?)\s*\z/s;
+        my ( $key, $value ) = ( $1, $2 );
+        if ( $key eq 'after' || $key eq 'every' || $key eq 'readable'
+            || $key eq 'writable' || $key eq 'pid' )
+        {
+            return 1 if $value ne 'undef';
+        }
+        elsif ( $key eq 'repeat' ) {
+            return 1
+              if $value =~ /\A[0-9]*\.?[0-9]+\z/ && $value != 0;
+        }
+    }
+    return 0;
+}
+
+# Purpose: reduce a Perl file to the text that can execute: heredoc bodies
+#          (the plain form and the indented <<~ form), POD, comment-only
+#          lines and everything from __END__ or __DATA__ down are dropped,
+#          because engine calls staged inside them run in a child process or
+#          never run at all, and counting them would separate files that
+#          pass under instrumentation.
+# Input: a file path.
+# Output: the remaining code as one string; empty when the file cannot be read.
+sub _code_only_text {
+    my ($path) = @_;
+
+    open my $handle, '<', $path or return '';
+    my @code;
+    my @heredocs;
+    my $pod      = 0;
+    my $in_quote;
+    while ( my $line = <$handle> ) {
+        if (@heredocs) {
+            my $current = $heredocs[0];
+            if ( $current->{indented}
+                ? $line =~ /^\s*\Q$current->{tag}\E\r?\n?\z/
+                : $line =~ /^\Q$current->{tag}\E\r?\n?\z/ )
+            {
+                if ( $current->{interpolates} ) {
+                    # The body is scanned whole, at its terminator:
+                    # an interpolation block may span several lines,
+                    # and only the complete body shows its shape.
+                    my $body_code = _heredoc_body_code( $current->{body} // '' );
+                    push @code, "$body_code\n" if length $body_code;
+                }
+                shift @heredocs;
+                next;
+            }
+            $current->{body} .= $line if $current->{interpolates};
+            next;
+        }
+        if ($pod) {
+            $pod = 0 if $line =~ /^=cut/;
+            next;
+        }
+        if ( defined $in_quote ) {
+            my $rest = _after_string_close( $line, $in_quote );
+            if ( !defined $rest ) { push @code, $line; next }
+            $in_quote = undef;
+            my ( $openers, $end_quote ) = _scan_code_line($rest);
+            push @heredocs, @{$openers};
+            $in_quote = $end_quote;
+            push @code, $line;
+            next;
+        }
+        last if $line =~ /^(?:__END__|__DATA__)\r?\n?\z/;
+        if ( $line =~ /^=[a-z]/ ) { $pod = 1; next }
+        next if $line =~ /^\s*#/;
+        my ( $openers, $end_quote ) = _scan_code_line($line);
+        push @heredocs, @{$openers};
+        $in_quote = $end_quote;
+        push @code, $line;
+    }
+    close $handle;
+    return _without_string_contents( join '', @code );
+}
+
+# Purpose: when a q-family operator (q, qq, qx, qw, qr) stands at a
+#          given position, find the end of its literal.
+# Input: the text and the position of the operator.
+# Output: the position just past the literal's closing delimiter, or
+#         undefined when no operator stands there. The operator test
+#         is the string pass's own: the previous character must not
+#         make the letter part of a name, a sigil or a method arrow,
+#         and the autoquoted hash key shape (a q whose closing brace
+#         follows it) is not an operator.
+sub _q_literal_end {
+    my ( $text, $pos ) = @_;
+    return undef if substr( $text, $pos, 1 ) ne 'q';
+    if ( $pos > 0 ) {
+        my $prev = substr( $text, $pos - 1, 1 );
+        return undef if $prev =~ /[A-Za-z0-9_:\$\@\%]/;
+        if ( $prev eq '>' && $pos > 1 && substr( $text, $pos - 2, 1 ) eq '-' ) {
+            return undef;
+        }
+        return undef
+          if $prev eq '{' && substr( $text, $pos ) =~ /\Aq[ \t]*\}/;
+    }
+    return undef
+      if substr( $text, $pos ) !~ /\Aq(q|w|x|r)?[ \t]*([^A-Za-z0-9_ \t])/;
+    my $open = $2;
+    my %pairs = ( '(' => ')', '{' => '}', '[' => ']', '<' => '>' );
+    my $close  = $pairs{$open} // $open;
+    my $paired = exists $pairs{$open} ? 1 : 0;
+    my $scan   = $pos;
+    $scan++ while substr( $text, $scan, 1 ) =~ /[qwxr \t]/;
+    $scan++;
+    my $depth = 1;
+    while ( $scan < length $text ) {
+        my $ch = substr( $text, $scan, 1 );
+        if ( $ch eq '\\' ) { $scan += 2; next }
+        if ( $paired && $ch eq $open ) { $depth++ }
+        elsif ( $ch eq $close ) {
+            $depth--;
+            return $scan + 1 if $depth == 0;
+        }
+        $scan++;
+    }
+    return length $text;
+}
+
+# Purpose: scan one line of code for heredoc openers, finding every
+#          opener on the line but only where each is lexically
+#          active: an opener token inside a string literal or in a
+#          trailing comment is inert text, and a << that follows a
+#          numeric literal or a string is a left shift, not an
+#          opener - Perl expects a term after a heredoc opener and
+#          an operand after a shift, and a closing brace cannot
+#          tell the two apart (a print block ends in one too).
+# Input: one line of source.
+# Output: a reference to the list of openers found, each a hash of
+#         tag, indented and interpolates (the single-quoted form
+#         does not interpolate), and the quote character the line
+#         ends inside, or undefined when it ends in plain code.
+sub _scan_code_line {
+    my ($line) = @_;
+    my @openers;
+    my $len       = length $line;
+    my $pos       = 0;
+    my $last_sig  = '';
+    my $end_quote;
+    while ( $pos < $len ) {
+        my $ch = substr( $line, $pos, 1 );
+        if ( $ch eq '#' ) {
+            my $prev = $pos > 0 ? substr( $line, $pos - 1, 1 ) : '';
+            last if $prev ne '$';
+            $last_sig = $ch;
+            $pos++;
+            next;
+        }
+        if ( $ch eq q{'} || $ch eq q{"} || $ch eq q{`} ) {
+            my $quote = $ch;
+            $pos++;
+            my $closed = 0;
+            while ( $pos < $len ) {
+                my $inner = substr( $line, $pos, 1 );
+                if ( $inner eq '\\' ) { $pos += 2; next }
+                if ( $inner eq $quote ) { $closed = 1; $pos++; last }
+                $pos++;
+            }
+            if ( !$closed ) { $end_quote = $quote; last }
+            $last_sig = $quote;
+            next;
+        }
+        if ( $ch eq 'q' ) {
+            my $end = _q_literal_end( $line, $pos );
+            if ( defined $end ) { $pos = $end; $last_sig = ')'; next }
+        }
+        if ( $ch eq '<' && substr( $line, $pos + 1, 1 ) eq '<' ) {
+            my $rest = substr( $line, $pos );
+            if ( $rest =~ /\A<<(~?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|`([A-Za-z_][A-Za-z0-9_]*)`|\\([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/ ) {
+                my ( $tilde, $sq, $dq, $bt, $bs, $bare ) = ( $1, $2, $3, $4, $5, $6 );
+                my $tag = defined $sq ? $sq : defined $dq ? $dq : defined $bt ? $bt : defined $bs ? $bs : $bare;
+                my $is_shift = !$tilde
+                  && $last_sig =~ /[0-9"'`]/;
+                if ( !$is_shift ) {
+                    push @openers,
+                      {
+                        tag          => $tag,
+                        indented     => $tilde eq '~' ? 1 : 0,
+                        interpolates => ( defined $sq || defined $bs ) ? 0 : 1,
+                      };
+                    $pos += $+[0];
+                    $last_sig = '>';
+                    next;
+                }
+            }
+        }
+        $last_sig = $ch if $ch !~ /\s/;
+        $pos++;
+    }
+    return ( \@openers, $end_quote );
+}
+
+# Purpose: find the end of a string that opened on an earlier line:
+#          the text after its closing quote on this line.
+# Input: the line and the quote character the string opened with.
+# Output: the remainder of the line after the closing quote, or
+#         undefined when the string does not close on this line.
+sub _after_string_close {
+    my ( $line, $quote ) = @_;
+    my $len = length $line;
+    my $pos = 0;
+    while ( $pos < $len ) {
+        my $ch = substr( $line, $pos, 1 );
+        if ( $ch eq '\\' ) { $pos += 2; next }
+        return substr( $line, $pos + 1 ) if $ch eq $quote;
+        $pos++;
+    }
+    return undef;
+}
+
+# Purpose: extract the executable code from one line of an
+#          interpolating heredoc body: the contents of its @{...}
+#          and ${...} blocks, which run when the body is built.
+# Input: one heredoc body line.
+# Output: the blocks' contents joined by spaces, or an empty
+#         string when the line carries no interpolation block.
+sub _heredoc_body_code {
+    my ($line) = @_;
+    my @parts;
+    my $pos = 0;
+    my $len = length $line;
+    while ( $pos < $len ) {
+        my $ch = substr( $line, $pos, 1 );
+        if ( $ch eq '\\' ) { $pos += 2; next }
+        if ( ( $ch eq '@' || $ch eq '$' )
+            && substr( $line, $pos + 1, 1 ) eq '{' )
+        {
+            my ( $block, $after ) = _balanced_block( $line, $pos + 1 );
+            push @parts, $block if length $block;
+            $pos = $after;
+            next;
+        }
+        $pos++;
+    }
+    return join ' ', @parts;
+}
+
+# Purpose: take one balanced brace block out of code text. Braces
+#          inside a quoted span inside the block do not count toward
+#          the balance: a quoted brace is data, not a boundary. A
+#          q-family literal inside the block is read as one literal,
+#          so an apostrophe inside it opens no quoted span.
+# Input: the text and the offset of its opening brace.
+# Output: the block's inner text, itself reduced by
+#         _without_string_contents, and the offset just past the
+#         closing brace; an empty text and the end offset when the
+#         block never closes.
+sub _balanced_block {
+    my ( $text, $open_pos ) = @_;
+
+    my $len   = length $text;
+    my $depth = 0;
+    my $quote;
+    my $pos   = $open_pos;
+    while ( $pos < $len ) {
+        my $char = substr( $text, $pos, 1 );
+        if ( defined $quote ) {
+            if ( $char eq '\\' ) { $pos += 2; next }
+            $quote = undef if $char eq $quote;
+            $pos++;
+            next;
+        }
+        if ( $char eq '\\' ) { $pos += 2; next }
+        if ( $char eq q{'} || $char eq '"' || $char eq '`' ) { $quote = $char; $pos++; next }
+        if ( $char eq 'q' ) {
+            my $end = _q_literal_end( $text, $pos );
+            if ( defined $end ) { $pos = $end; next }
+        }
+        if    ( $char eq '{' ) { $depth++ }
+        elsif ( $char eq '}' ) {
+            $depth--;
+            if ( $depth == 0 ) {
+                return ( _without_string_contents( substr( $text, $open_pos + 1, $pos - $open_pos - 1 ) ), $pos + 1 );
+            }
+        }
+        $pos++;
+    }
+    return ( '', $len );
+}
+
+# Purpose: empty the contents of every string literal in code text -
+#          single-quoted, double-quoted, backtick and the q family - so a
+#          marker carried as data inside a literal is never matched as a
+#          call, while the code around the literals is left exactly as it
+#          stands. The shapes the pass must not lose code to: a comment
+#          runs to the end of its line, but the # of the $# sigil opens
+#          no comment; a quote inside a qr regex token opens no literal;
+#          the q of a hash subscript ($h{q}) is no quote operator; and
+#          inside an interpolating literal, a @{...} or ${...} block is
+#          executable code, so its contents are kept as code while the
+#          literal text around it is emptied.
+# Input: code text, already reduced by _code_only_text.
+# Output: the same text with every literal's inert contents removed.
+sub _without_string_contents {
+    my ($text) = @_;
+
+    my %closing = ( '(' => ')', '{' => '}', '[' => ']', '<' => '>' );
+    my $out = '';
+    my $pos = 0;
+    my $len = length $text;
+    while ( $pos < $len ) {
+        my $char = substr( $text, $pos, 1 );
+        if ( $char eq '#' ) {
+            my $previous = $pos > 0 ? substr( $text, $pos - 1, 1 ) : '';
+            if ( $previous eq '$' ) { $out .= $char; $pos++; next }
+            my $eol = index( $text, "\n", $pos );
+            last if $eol < 0;
+            $out .= "\n";
+            $pos = $eol + 1;
+            next;
+        }
+        if ( $char eq q{'} || $char eq '"' || $char eq '`' ) {
+            my $previous = $pos > 0 ? substr( $text, $pos - 1, 1 ) : '';
+            if ( $previous eq '$' ) { $out .= $char; $pos++; next }
+            if ( substr( $text, 0, $pos ) =~ /\brequire\s*\(?\s*\z/ ) {
+                # The literal operand of a require is a path the
+                # helper scan must read, not data: copy it whole.
+                $out .= $char;
+                $pos++;
+                while ( $pos < $len ) {
+                    my $inner = substr( $text, $pos, 1 );
+                    if ( $inner eq '\\' ) { $out .= substr( $text, $pos, 2 ); $pos += 2; next }
+                    $out .= $inner;
+                    $pos++;
+                    last if $inner eq $char;
+                }
+                next;
+            }
+            my $interpolates = $char ne q{'};
+            $out .= $char;
+            $pos++;
+            while ( $pos < $len ) {
+                my $inner = substr( $text, $pos, 1 );
+                if ( $inner eq '\\' ) { $pos += 2; next }
+                if ( $interpolates
+                    && ( $inner eq '@' || $inner eq '$' )
+                    && substr( $text, $pos + 1, 1 ) eq '{' )
+                {
+                    my ( $block, $after ) = _balanced_block( $text, $pos + 1 );
+                    $out .= $block;
+                    $pos = $after;
+                    next;
+                }
+                $pos++;
+                last if $inner eq $char;
+            }
+            $out .= $char;
+            next;
+        }
+        if ( $char eq 'q'
+            && substr( $text, $pos ) =~ /\Aq(q|w|x|r)?[ \t]*([^A-Za-z0-9_ \t])/s )
+        {
+            my $previous = $pos > 0 ? substr( $text, $pos - 1, 1 ) : '';
+            if ( $previous =~ /[A-Za-z0-9_:\$\@%]/ ) { $out .= $char; $pos++; next }
+            if ( $previous eq '>' && $pos > 1 && substr( $text, $pos - 2, 1 ) eq '-' ) {
+                # A method call on a bare q ($o->q): the q is a method
+                # name, not a quote operator.
+                $out .= $char; $pos++; next;
+            }
+            if ( $previous eq '{' && substr( $text, $pos ) =~ /\Aq[ \t]*\}/ ) {
+                # An autoquoted hash key ($h{q}): the q is a bareword,
+                # not a quote operator. The exemption is exactly this
+                # shape - a genuine q literal after a brace, as in a do
+                # block, is an operator and its contents are emptied.
+                $out .= $char; $pos++; next;
+            }
+            my $operator = defined $1 ? $1 : '';
+            my $open  = $2;
+            my $close = $closing{$open};
+            my $depth = defined $close ? 1 : 0;
+            $close = $open if !defined $close;
+            if ( $operator eq ''
+                && substr( $text, 0, $pos ) =~ /\brequire\s*\(?\s*\z/ )
+            {
+                # The q-form operand of a require is a path the
+                # helper scan must read: copy the literal whole.
+                my $end = _q_literal_end( $text, $pos );
+                $end = $len if !defined $end;
+                $out .= substr( $text, $pos, $end - $pos );
+                $pos = $end;
+                next;
+            }
+            my $interpolates = ( $operator eq 'q' || $operator eq 'x' );
+            $pos += $+[0];
+            $out .= q{''};
+            while ( $pos < $len ) {
+                my $inner = substr( $text, $pos, 1 );
+                if ( $inner eq '\\' ) { $pos += 2; next }
+                if ( $interpolates
+                    && ( $inner eq '@' || $inner eq '$' )
+                    && substr( $text, $pos + 1, 1 ) eq '{' )
+                {
+                    my ( $block, $after ) = _balanced_block( $text, $pos + 1 );
+                    $out .= $block;
+                    $pos = $after;
+                    next;
+                }
+                if ( defined $closing{$open} ) {
+                    if    ( $inner eq $open )  { $depth++ }
+                    elsif ( $inner eq $close ) { $depth--; $pos++; last if $depth == 0; next }
+                }
+                elsif ( $inner eq $close ) { $pos++; last }
+                $pos++;
+            }
+            next;
+        }
+        $out .= $char;
+        $pos++;
+    }
+    return $out;
+}
+
 # Purpose: emit the standard refusal when grading inputs changed during either
 #          test suite, so a coverage number cannot describe a moving tree.
 # Input: none.
@@ -543,20 +1187,72 @@ sub _tree_moved {
 # Input:   none.
 # Output: a stable SHA-256 digest of source paths, sizes, and modification times.
 sub _grading_identity {
+    my ( $database, @extra ) = @_;
+
+    # Gate-owned artefacts are not source: the database directory
+    # (with the serializer stamp inside it) and the gate's locks are
+    # written by the run itself, so a fingerprint that counted them
+    # would report a moved tree on every run that creates them.
+    my $database_abs = File::Spec->rel2abs($database);
+    my %artefact     = map { $_ => 1 } (
+        _gate_lock_path($database),
+        File::Spec->rel2abs(LEGACY_GATE_LOCK),
+    );
+    my $is_artefact = sub {
+        my ($path) = @_;
+        my $abs = File::Spec->rel2abs($path);
+        return 1 if $artefact{$abs};
+        return 1 if $abs eq $database_abs;
+        return 1 if $abs =~ /^\Q$database_abs\E[\\\/]/;
+        return 0;
+    };
+
     my @facts;
+    my $collect = sub {
+        my $path = $File::Find::name;
+        if ( -d $path ) {
+            $File::Find::prune = 1 if $is_artefact->($path);
+            return;
+        }
+        return if !-f $path;
+        return if $is_artefact->($path);
+        my @stat = stat $path;
+        push @facts, join '|', $path, $stat[7], $stat[9];
+    };
     File::Find::find(
         {
             no_chdir => 1,
-            wanted   => sub {
-                my $path = $File::Find::name;
-                return if -d $path;
-                return if !-f $path;
-                my @stat = stat $path;
-                push @facts, join '|', $path, $stat[7], $stat[9];
-            },
+            wanted   => $collect,
         },
         grep { -d } qw(t lib)
     );
+
+    # Explicitly selected tests outside the walked roots are part of
+    # the assignment too: an edit to one must move the identity just
+    # as an edit inside the tree does, and so must an edit to a
+    # helper the classification resolved for one - a helper that
+    # loses its engine call after classification must not leave a
+    # stale assignment standing.
+    for my $path (@extra) {
+        if ( -f $path ) {
+            my @stat = stat $path;
+            push @facts, join '|', $path, $stat[7], $stat[9];
+            for my $helper ( _resolved_helper_files($path) ) {
+                next if $is_artefact->($helper);
+                my @hstat = stat $helper;
+                push @facts, join '|', $helper, $hstat[7], $hstat[9];
+            }
+        }
+        elsif ( -d $path ) {
+            File::Find::find(
+                {
+                    no_chdir => 1,
+                    wanted   => $collect,
+                },
+                $path
+            );
+        }
+    }
     @facts = sort @facts;
     return sha256_hex( join "\n", @facts );
 }
@@ -759,10 +1455,11 @@ sub _slurp_stamp {
 
 # Purpose: print the one environment and the coverage commands, so the operator
 #          can verify the database and command chain before execution.
-# Input: the resolved instrument path, the database, and the command lists.
+# Input: the resolved instrument path, the database, the command lists, and
+#        the uninstrumented file set the separation produced.
 # Output: nothing; writes to standard output.
 sub _announce {
-    my ( $instrument, $database, $delete, $suite, $native_thread_suite, $report ) = @_;
+    my ( $instrument, $database, $delete, $suite, $native_thread_suite, $report, $uninstrumented ) = @_;
 
     print "coverage gate: one environment for the whole chain\n";
     printf "coverage gate:   perl        : %s\n",       $^X;
@@ -776,6 +1473,8 @@ sub _announce {
     printf "coverage gate:   drop        : %s\n", join ' ', @{$delete};
     printf "coverage gate:   instrumented suite: %s\n", join ' ', @{$suite};
     printf "coverage gate:   native-thread suite: %s\n", @{$native_thread_suite} ? join ' ', @{$native_thread_suite} : '(none)';
+    printf "coverage gate:   uninstrumented set: %s\n", @{$uninstrumented} ? join ' ', @{$uninstrumented} : '(none)';
+    print "coverage gate:   the uninstrumented set contributes no coverage to the reported figure\n";
     printf "coverage gate:   report      : %s\n", join ' ', @{$report};
 
     return;
@@ -875,7 +1574,7 @@ chain inherits one environment:
 
   1. drop the coverage database
   2. run ordinary tests under Devel::Cover
-  3. run GoRoutine's three ithread tests without the unsupported coverage hook
+  3. run the separated engine-starting tests without the unsupported coverage hook
   4. collect the lib/ report for statement, branch, condition and subroutine
   5. enforce 100.0 on all four through script/check-all-metric-coverage
 
@@ -901,10 +1600,11 @@ Local::CoverageGate - run the whole four-metric coverage gate inside one environ
 =head1 WHAT IT IS
 
 The canonical entrypoint for the repository coverage gate. It drops the coverage
-database, runs ordinary tests under Devel::Cover, runs the three GoRoutine
-ithread tests separately without that unsupported hook, collects the C<lib/>
-report for statement, branch, condition and subroutine coverage, and enforces
-100.0 on all four through C<script/check-all-metric-coverage>.
+database, runs ordinary tests under Devel::Cover, runs every test that starts
+the GoRoutine engine in its own process separately without that unsupported
+hook, collects the C<lib/> report for statement, branch, condition and
+subroutine coverage, and enforces 100.0 on all four through
+C<script/check-all-metric-coverage>.
 
 =head1 PURPOSE
 
@@ -955,13 +1655,18 @@ so a copy running from a scratch directory is unaffected.
 The resolved database is reported as an ABSOLUTE path. The configured name is
 relative and therefore identical whichever tree it lands in, which is precisely
 why a C<--dry-run> inspection could not tell two trees apart. The default C<t/>
-directory is expanded to an explicit sorted list. The three GoRoutine ithread
-tests are excluded from the instrumented invocation and run in a second
-C<prove> process because Devel::Cover cannot instrument ithreads safely. That
-invocation uses C<-l> to load checkout modules alongside built XS libraries
-from C<PERL5LIB>. They remain mandatory functional tests; a failure in either suite prevents report
-generation. A request containing only those three tests is refused because it
-cannot produce a meaningful library coverage report. Give it test paths to
+directory is expanded to an explicit sorted list. Every test that starts the
+GoRoutine engine in its own process is excluded from the instrumented
+invocation and run in a second C<prove> process, because the first engine
+start clones the interpreter and Devel::Cover's CLONE hook refuses the clone,
+killing the process before it prints a plan. The separation is by detection -
+the gate reads each file's code for the loads and calls that reach an engine
+start, one t/lib helper level down - over a short named floor, so a new
+engine-driving file is separated as it lands. The run's announcement names
+the uninstrumented set and states that it contributes no coverage to the
+reported figure. That invocation uses C<-l> to load checkout modules
+alongside built XS libraries from C<PERL5LIB>. They remain mandatory
+functional tests; a failure in either suite prevents report generation. A coverage request must include at least one instrumentable test: a request whose tests all separate is refused, because no instrumentable test remains to produce a meaningful library coverage report. Give it test paths to
 narrow the run, C<--database> to keep the database somewhere other than
 C<cover_db>, and C<--dry-run> to see the resolved environment and every command
 before spending a suite slot.
