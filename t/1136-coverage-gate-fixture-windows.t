@@ -110,11 +110,41 @@ sub sub_body {
     return $seen_open && $depth == 0 ? $body : '';
 }
 
+# Purpose: cut a trailing comment off one source line, with quoted
+# spans set aside so a # inside a string is not mistaken for the
+# comment's start.
+# Input: one line of source text.
+# Output: the line up to the first unquoted #, or the whole line.
+sub strip_trailing_comment {
+    my ($line) = @_;
+
+    my $out = '';
+    my ( $in_single, $in_double ) = ( 0, 0 );
+    my @chars = split //, $line;
+
+    for ( my $i = 0; $i < @chars; $i++ ) {
+        my $char = $chars[$i];
+        last if $char eq '#' && !$in_single && !$in_double;
+        $out .= $char;
+        if ( ( $in_single || $in_double ) && $char eq '\\' && $i + 1 < @chars ) {
+            $out .= $chars[ ++$i ];
+            next;
+        }
+        $in_single = !$in_single if $char eq "'" && !$in_double;
+        $in_double = !$in_double if $char eq '"' && !$in_single;
+    }
+
+    return $out;
+}
+
 # Purpose: judge whether a builder's source carries an executable .bat
 # twin write under its MSWin32 guard, with comment lines stripped first
-# so the words around the write cannot satisfy the pin on their own,
-# and only the write's destination operand judged, so a .bat named in
-# the body text or in an or die diagnostic cannot satisfy it either.
+# and trailing comments cut (CodeRabbit Minor on PR 414, accepted on
+# Amara's staging: a write named only in a trailing comment inside the
+# block satisfied the matcher), so the words around the write cannot
+# satisfy the pin on their own, and only the write's destination
+# operand judged, so a .bat named in the body text or in an or die
+# diagnostic cannot satisfy it either.
 # Input: the builder's source text.
 # Output: true when a write_file whose first argument carries .bat, or
 # an open-for-write whose filename operand carries .bat, stands inside
@@ -122,7 +152,9 @@ sub sub_body {
 sub executable_twin_write {
     my ($scope) = @_;
 
-    my $code = join "\n", grep { !/^\s*#/ } split /\n/, $scope;
+    my $code = join "\n",
+      map { strip_trailing_comment($_) }
+      grep { !/^\s*#/ } split /\n/, $scope;
 
     return 0 if $code !~ /\$\^O eq 'MSWin32'/;
     my $guard = index( $code, q{$^O eq 'MSWin32'} );
@@ -161,14 +193,27 @@ my %fixture = (
 for my $key ( sort keys %fixture ) {
     my $source = fixture_source( $fixture{$key} );
 
+    # The literal-colon pattern admits optional parentheses around
+    # the variable (CodeRabbit Minor on PR 414, accepted on Amara's
+    # staging): a join written . ':' . ( $ENV{PATH} ) is the same
+    # colon join and must not slip past on the parenthesis.
     ok(
-        $source !~ /':'\s*\.\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
+        $source !~ /':'\s*\.\s*\(?\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
         "t/$key joins no PATH or PERL5LIB value with a literal colon"
     );
 
+    # The path_sep judgement is per join, not file-wide (same
+    # Minor): every PATH or PERL5LIB assignment statement in the
+    # fixture must itself build through $Config::Config{path_sep},
+    # so one portable join cannot carry a colon join elsewhere.
+    my @joins =
+      $source =~ /(local \$ENV\{(?:PATH|PERL5LIB)\}\s*=.*?;)/gs;
+    my $unportable = grep {
+        $_ !~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/
+    } @joins;
+
     ok(
-        $source =~ /\$Config::Config\{path_sep\}/
-          && $source =~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/,
+        @joins && !$unportable,
         "t/$key builds its PATH join through \$Config::Config{path_sep}"
     );
 
@@ -200,5 +245,66 @@ Holds the three coverage-gate stub fixtures (t/1133, t/148, t/149) to the
 portable construction issue 399 requires: platform-separator PATH and
 PERL5LIB joins, and launchable .bat stub twins for native Windows,
 evidenced by a construction read of the fixtures' sources.
+
+=head1 WHY IT EXISTS
+
+The three fixtures originally built their stub PATH entries with the Unix
+separator and wrote extensionless shebang stubs. On a native Windows host
+with Devel::Cover installed, that construction cannot work: the PATH entry
+is malformed, and Windows cannot execute an extensionless script launched
+by bare name through the gate's system() call. No current leg reaches the
+failure - the team's Windows boxes carry no Devel::Cover by design, so the
+fixtures skip there before any stub is built - which is exactly why the
+defect survived unnoticed until a CodeRabbit review of the coverage-gate
+default change spotted it and it was ticketed as issue 399.
+
+A latent defect in test fixtures is still a defect: the first Windows host
+that gains Devel::Cover would meet it as a confusing launch failure inside
+three unrelated suites at once. These pins hold the portable construction
+in place so a later fixture edit cannot quietly reintroduce the literal
+colon join or drop the twin write.
+
+=head1 WHEN TO USE
+
+Run it whenever t/1133, t/148 or t/149 changes how its stubs are built or
+how PATH or PERL5LIB is assembled, and as part of the full suite. A red
+pin here means the fixture under change has drifted from the portable
+construction, whatever its own suite says.
+
+=head1 HOW TO USE
+
+    prove -lv t/1136-coverage-gate-fixture-windows.t
+
+The file reads the three fixtures' sources and needs no gate run, no
+Devel::Cover and no Windows host: the construction is judged from the
+source text, with comments stripped and each stub builder's body cut out
+by brace counting, so the pins judge the write itself and not words
+around it.
+
+=head1 WHAT USES IT
+
+The full suite via C<prove -lr t>, the all-metric coverage gate, and the
+CI workflow that runs both. Nothing at runtime calls it; it is a
+construction guard over the three fixture files named in its pins.
+
+=head1 EXAMPLES
+
+Each fixture is held to the same three pins. The join pins read, in
+substance:
+
+    ok( $source !~ /':'\s*\.\s*\(?\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
+        "t/$key joins no PATH or PERL5LIB value with a literal colon" );
+
+    my $unportable = grep {
+        $_ !~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/
+    } @joins;
+    ok( @joins && !$unportable,
+        "t/$key builds its PATH join through \$Config::Config{path_sep}" );
+
+The twin pin cuts the stub builder's body out of the fixture - the
+C<build_stub_path> sub in t/1133 and t/148, the C<_write_stub> writer in
+t/149 - and requires an actual write of a C<.bat> twin under an MSWin32
+guard inside it, so moving the write out of the builder, or leaving it as
+a comment, fails the pin.
 
 =cut
