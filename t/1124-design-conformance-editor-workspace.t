@@ -3552,6 +3552,22 @@ subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => su
         'explicitly placed grid items stand in their rows' );
 };
 
+subtest 'unset follows inheritance, and placed rows run past the item count' => sub {
+    # GG1: unset on a non-inherited property resets it.
+    my $gg1 = $html;
+    $gg1 =~ s/(<\/style>)/main { border-top-style: solid; } .editor-note { border-top-style: unset; }\n$1/;
+    my ($gg1_diffs) = _conformance_differences($gg1);
+    ok( ( grep { /^note_strip:/ } @$gg1_diffs ),
+        'unset on a non-inherited property does not inherit' );
+
+    # GG2: a region placed beyond the item count still stands.
+    my $gg2 = $html;
+    $gg2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 5; }\n$1/;
+    my ($gg2_diffs) = _conformance_differences($gg2);
+    ok( !( grep { /^page: visible region order/ } @$gg2_diffs ),
+        'placed regions beyond the item count keep their rows' );
+};
+
 done_testing();
 
 __END__
