@@ -1834,6 +1834,54 @@ subtest 'the cascade reads combinators, later style blocks and duplicate declara
         'a later style block reaches the cascade' );
 };
 
+subtest 'the regions are checked in their grid columns' => sub {
+    my $extra = $html;
+    my $done = $extra =~ s/(<nav class="editor-rail")/<div>An extra grid child.<\/div>$1/;
+    ok( $done, 'the extra grid child is staged' );
+    my ($diffs) = _conformance_differences($extra);
+    ok( ( grep { /^left_rail: grid column/ } @$diffs ),
+        'a region pushed out of its grid column is named' );
+};
+
+subtest 'the guidance headings are checked against their text styles' => sub {
+    my $drift = $html;
+    my $done = $drift =~ s/(\.editor-guide h2 \{[^}]*font-size: )15px/${1}22px/s;
+    ok( $done, 'the guidance heading drift is staged' );
+    my ($diffs) = _conformance_differences($drift);
+    ok( ( grep { /^right_guidance_panel: element 1 \(h2\) font-size/ } @$diffs ),
+        'a guidance heading style drift is named' );
+};
+
+subtest 'present blocks are judged on the rendered page alone' => sub {
+    # Staged at the centre check's boundary: the served centre
+    # carries a TITLE card the rendered centre does not, so the
+    # served card must not answer for the block.
+    my $served = $html;
+    my $card = '<div class="editor-block"><div class="editor-block-label">'
+      . '<span class="editor-block-name">TITLE</span>'
+      . '<span class="editor-block-state">Present</span></div>'
+      . '<input class="editor-title-input" value="Served Title"></div>';
+    my $done = $served =~ s/(<div class="editor-blocks" id="instruction-blocks">)/$1$card/;
+    ok( $done, 'the served TITLE card is staged' );
+    my ( undef, $region ) = _conformance_differences($served);
+    my $stash_card = '<div class="editor-block"><div class="editor-block-label">'
+      . '<span class="editor-block-name">STASH</span>'
+      . '<span class="editor-block-state">Present - empty</span></div>'
+      . '<div class="editor-stack"><div class="editor-overlay-viewport">'
+      . '<pre class="editor-overlay">STASH:</pre>'
+      . '<textarea class="instruction-block-editor">STASH:</textarea>'
+      . '</div></div></div>';
+    my $rendered_centre =
+      _parse_dom( '<div class="editor-blocks">' . $stash_card . '</div>' );
+    @DIFFERENCES = ();
+    _check_centre_column( $region, $spec->{regions}, $rendered_centre, 1 );
+    my @diffs = @DIFFERENCES;
+    ok( ( grep { /^centre_column: block TITLE \(present\) - / } @diffs ),
+        'a present block absent from the rendered page is named as missing there' );
+    ok( !( grep { /^centre_column: block TITLE \(present\) field value/ } @diffs ),
+        'the served card is not judged in the rendered page\'s place' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
