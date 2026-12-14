@@ -20,9 +20,9 @@
       min-height: 48px;
       box-sizing: border-box;
       margin: 0;
-      padding: 12px;
+      padding: 12px 14px;
       font-family: Menlo, Consolas, "Courier New", monospace;
-      font-size: 14px;
+      font-size: 13px;
       line-height: 21px;
       white-space: pre;
       word-break: normal;
@@ -68,6 +68,11 @@
     .instruction-block-editor::selection {
       background: rgba(121, 192, 255, 0.35);
       -webkit-text-fill-color: transparent;
+    }
+    .editor-overlay-placeholder {
+      display: block;
+      white-space: pre-wrap;
+      opacity: 0.7;
     }
     .instruction-source {
       display: none;
@@ -215,7 +220,6 @@
     }
     .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
     .editor-workspace {
-      order: 1;
       display: grid;
       grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
@@ -265,10 +269,6 @@
     }
     .editor-rail-entry.active .editor-rail-state {
       background: #31465c;
-      color: #fff;
-    }
-    .editor-rail-state-alert {
-      background: #c0392b;
       color: #fff;
     }
     .editor-rail-purpose {
@@ -325,7 +325,7 @@
     .editor-guide p {
       margin: 0 0 10px;
     }
-    .editor-guide-check {
+    .editor-guide p.editor-guide-check {
       background: #eef6ee;
       border: 1px solid #bcd8bc;
       padding: 10px 12px;
@@ -341,7 +341,7 @@
     }
     .editor-guide ol {
       padding-left: 18px;
-      margin: 6px 0 10px;
+      margin: 6px 0;
     }
     .editor-guide li {
       margin: 0;
@@ -360,19 +360,79 @@
 </head>
 <body>
 <main>
-  <header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button><button type="button" class="chrome-button" id="play-button" data-play-url="/?mode=render&amp;token=H4sIAIoKH2sAAwvxDPFxtVJwSS1LzckvSC1ScEkszkjKTyxK4bLSpTKw4goOcQz2sFLgAgDIaBmjdgAAAA%3D%3D">Play</button><button type="button" id="editor-save-button">Save page</button><span class="user-name-and-icon">&#128129;&#127996; root</span></div></header>
+  <header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="chrome-button" id="play-button" data-play-url="/?mode=render&amp;token=H4sIANJ6IGsAAwvxDPFxtVJwSS1LzckvSC1ScEkszkjKTyxK4bLSpTKw4goOcQz2sFLgAgDIaBmjdgAAAA%3D%3D">Play</button><button type="button" id="editor-save-button">Save page</button><span class="user-name-and-icon">&#128129;&#127996; root</span></div></header>
+  <div class="dd-top-chrome" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #ddd3c2">
+  <div style="min-width:0">
+    
+    
+  </div>
+  <div style="text-align:right;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;font-family:Georgia,'Times New Roman',serif,'Segoe UI Emoji','Noto Color Emoji','Segoe UI Symbol'"><span class="user-name-and-icon">&#128129;&#127996; root</span> <span id="status-server">&#128187; <a href="http://198.19.0.2">198.19.0.2</a></span> &#128467; <span id="status-datetime">2026-12-14 23:25:06</span><br><span id="status-on-top"></span></div>
+</div>
+<script src="/js/websocket.js"></script>
+<script>
+(function() {
+  var topRows = [];
+  function renderTopStatus(items) {
+    return (items || []).map(function(row) {
+      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+    }).join('');
+  }
+  function paintTopStatus() {
+    var top = document.getElementById('status-on-top');
+    if (top) top.innerHTML = renderTopStatus(topRows);
+  }
+  function updateTopStatus(payload) {
+    if (!payload || !payload.array) return;
+    topRows = payload.array;
+    paintTopStatus();
+  }
+  function applyStatusRow(row) {
+    if (!row || !row.prog) return;
+    for (var i = 0; i < topRows.length; i++) {
+      if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
+    }
+    topRows.push(row);
+    paintTopStatus();
+  }
+  D2WS.connect({ port: 7531 });
+  D2WS.subscribe('ws:collectors', function(frame) {
+    var payload = frame && frame.json;
+    if (!payload) return;
+    if (payload.array) updateTopStatus(payload);
+    else applyStatusRow(payload);
+  });
+  function pad(value) {
+    return String(value).padStart(2, '0');
+  }
+  function updateDateTime() {
+    var node = document.getElementById('status-datetime');
+    if (!node) return;
+    var now = new Date();
+    node.textContent = now.getFullYear() + '-' +
+      pad(now.getMonth() + 1) + '-' +
+      pad(now.getDate()) + ' ' +
+      pad(now.getHours()) + ':' +
+      pad(now.getMinutes()) + ':' +
+      pad(now.getSeconds());
+  }
+  updateDateTime();
+  setInterval(updateDateTime, 1000);
+})();
+</script>
+
+
   <div class="editor-workspace">
-  <nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2><p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p><a class="editor-rail-entry active"><span class="editor-rail-name">TITLE</span> <span class="editor-rail-state">present</span><span class="editor-rail-purpose">Already on this page: Developer Dashboard</span></a><a class="editor-rail-entry"><span class="editor-rail-name">ICON</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry" href="#" onclick="ddAddSection('HEAD'); return false;"><span class="editor-rail-name">HEAD</span> <span class="editor-rail-state editor-rail-state-alert">missing</span><span class="editor-rail-purpose">Browser and search settings - add it here, Tab never creates it</span></a><a class="editor-rail-entry"><span class="editor-rail-name">BOOKMARK</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry"><span class="editor-rail-name">NOTE</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry"><span class="editor-rail-name">STASH</span> <span class="editor-rail-state">present and empty</span><span class="editor-rail-purpose">Already on this page, empty</span></a><a class="editor-rail-entry"><span class="editor-rail-name">HTML</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet - the visible page content</span></a><a class="editor-rail-entry"><span class="editor-rail-name">CODE1</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">First code block, then CODE2, CODE3, CODE4 upward</span></a></nav>
+  <nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2><p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p><a class="editor-rail-entry active"><span class="editor-rail-name">TITLE</span> <span class="editor-rail-state">present</span><span class="editor-rail-purpose">Already on this page: Developer Dashboard</span></a><a class="editor-rail-entry"><span class="editor-rail-name">ICON</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">An icon for the page.</span></a><a class="editor-rail-entry" href="#" onclick="ddAddSection('HEAD'); return false;"><span class="editor-rail-name">HEAD</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Browser and search settings - add it here, Tab never creates it</span></a><a class="editor-rail-entry"><span class="editor-rail-name">BOOKMARK</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A saved link that appears on the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">NOTE</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A note kept with the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">STASH</span> <span class="editor-rail-state">present and empty</span><span class="editor-rail-purpose">Already on this page, empty</span></a><a class="editor-rail-entry"><span class="editor-rail-name">HTML</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet - the visible page content</span></a><a class="editor-rail-entry"><span class="editor-rail-name">CODE1</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">First code block, then CODE2, CODE3, CODE4 upward</span></a></nav>
   <form method="post" action="/" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
-    <section class="editor-intro"><h1>Start your first page - here is what you actually have</h1><p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p></section>
+    <section class="editor-intro"><h1>Start your first page - here is what you actually have</h1><p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order.</p></section>
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">TITLE: Developer Dashboard
 :--------------------------------------------------------------------------------:
 STASH: 
 </textarea>
     <div class="editor-blocks" id="instruction-blocks"><section class="editor-block editor-block-missing" data-section="HEAD"><div class="editor-block-label"><span class="editor-block-name">HEAD</span><span class="editor-block-state">Missing - never seeded by Tab, add it from the list</span></div><p class="editor-block-placeholder">Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.</p></section><section class="editor-block editor-block-missing" data-section="HTML"><div class="editor-block-label"><span class="editor-block-name">HTML</span><span class="editor-block-state">Missing - needed for a first page</span></div><p class="editor-block-placeholder">Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.</p></section><section class="editor-block editor-block-missing" data-section="CODE1"><div class="editor-block-label"><span class="editor-block-name">CODE1</span><span class="editor-block-state">Missing - optional, then CODE2 upward</span></div><p class="editor-block-placeholder">Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.</p></section></div>
   </form>
-  <aside class="editor-guide"><h2>Getting started</h2><p class="editor-guide-check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</p><p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it.</p><h3>How Tab works</h3><p>Tab seeds the next block in this sequence:</p><ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol><p>That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder.</p><h3>Self-contained</h3><p>All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on.</p></aside>
+  <aside class="editor-guide"><h2>Getting started</h2><p class="editor-guide-check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</p><p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p><h3>How Tab works</h3><p>Tab seeds the next block in this sequence:</p><ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol><p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p></aside>
   </div>
   <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
@@ -553,6 +613,10 @@ function ddOverlayHtml(text) {
   const source = String(text);
   let html = ddHighlightInstruction(source);
   if (source.endsWith('\n')) html += ' ';
+  if (ddBlockBody(source) === ''
+    && ddDirectiveName(source.split('\n')[0] || '') === 'STASH') {
+    html += '<span class="editor-overlay-placeholder"> This block is already here and empty.</span>';
+  }
   return html;
 }
 function ddTrimSectionText(text) {
@@ -606,6 +670,18 @@ function ddRemovePlaceholder(name) {
   const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
   if (holder) holder.remove();
 }
+// A block is built and first synced while detached, when
+// every height reads zero, so the overlay's growth check
+// cannot run there; syncing again once the block stands in
+// the page lets the editor grow to its overlay before the
+// user sees it.
+function ddSyncBlock(block) {
+  const editor = block.querySelector('.instruction-block-editor');
+  const highlight = block.querySelector('.editor-overlay');
+  if (!editor || !highlight) return;
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
 function ddInsertBlockInOrder(newBlock, name) {
   const rank = ddSectionRank(name);
   const children = Array.prototype.slice.call(ddBlocks.children);
@@ -615,10 +691,12 @@ function ddInsertBlockInOrder(newBlock, name) {
     if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
     if (ddSectionRank(childName) > rank) {
       ddBlocks.insertBefore(newBlock, child);
+      ddSyncBlock(newBlock);
       return;
     }
   }
   ddBlocks.appendChild(newBlock);
+  ddSyncBlock(newBlock);
 }
 function ddComposeInstruction() {
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
@@ -700,6 +778,10 @@ function ddSyncEditorOverlay(editor, highlight) {
   if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
+  if (highlight.scrollHeight > editor.offsetHeight) {
+    editor.style.height = highlight.scrollHeight + 'px';
+    highlight.style.minHeight = editor.style.height;
+  }
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
@@ -856,6 +938,7 @@ function ddInsertBlockAfter(currentBlock) {
   } else {
     ddBlocks.appendChild(newBlock);
   }
+  ddSyncBlock(newBlock);
   ddRefreshBlockLabels();
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
