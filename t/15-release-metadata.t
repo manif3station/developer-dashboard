@@ -644,6 +644,21 @@ my @operator_local_files = qw(
         );
     }
 
+    # The staged jsdom tree and the npm files it brings are
+    # excluded on this path too: the coupling loop below derives
+    # only test-shaped paths from dist.ini, so these lines carry
+    # their own pin - a future edit dropping one fails here
+    # instead of silently splitting the two packaging paths.
+    like( $manifest_skip, qr/^\^node_modules\/$/m, 'MANIFEST.SKIP excludes the staged node_modules tree from a MANIFEST-built tarball' );
+    like( $manifest_skip, qr/^\^package\\\.json\$$/m, 'MANIFEST.SKIP excludes the npm package file from a MANIFEST-built tarball' );
+    like( $manifest_skip, qr/^\^package-lock\\\.json\$$/m, 'MANIFEST.SKIP excludes the npm lock file from a MANIFEST-built tarball' );
+    for my $path ( 'node_modules/jsdom/package.json', 'package.json', 'package-lock.json' ) {
+        ok(
+            ( scalar grep { $path =~ $_ } @skip_pattern ),
+            "MANIFEST.SKIP patterns actually match $path, not merely name it",
+        );
+    }
+
     # The browser-automation exclusions must hold on this path too. Every
     # test-shaped exclude_match in dist.ini names one literal path, and
     # each such path must also be matched by a MANIFEST.SKIP pattern, so
