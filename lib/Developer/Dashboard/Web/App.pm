@@ -2906,6 +2906,15 @@ HTML
 # indicator strip, the WebSocket wiring and the share link.
 # The named Editor Workspace route (/app/<id>/edit) is a
 # separate workspace surface and keeps its own topbar only.
+# Two adjudicated shapes differ from the rendered path
+# (CodeRabbit Minors on PR 411): the chrome is built with
+# no render URL, so it emits no Play button - the editor
+# topbar's Play is the one the editor script wires by id,
+# and a second button with that id would never be wired;
+# and a transient page's share link is the token URL, so it
+# is advertised only when transient token URLs are allowed,
+# the same guard the rendered path applies first in
+# _render_page_html.
 # Input: page document object and the page route URLs hash
 # reference from _page_route_urls.
 # Output: chrome HTML string, or an empty string when the
@@ -2914,11 +2923,14 @@ sub _editor_root_chrome_html {
     my ( $self, $page, $urls ) = @_;
     my $ctx = $page->{meta}{request_context} || {};
     return q{} if ( $ctx->{path} || '' ) ne '/';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $share = $urls->{edit} || '';
+    $share = q{} if $source_kind eq 'transient' && !_transient_url_tokens_allowed();
     return $self->_top_chrome_html(
         $page,
         {
-            edit   => $urls->{edit}   || '',
-            render => $urls->{render} || '',
+            edit   => $share,
+            render => '',
             source => $urls->{source} || '',
         },
     );
