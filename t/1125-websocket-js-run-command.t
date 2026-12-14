@@ -1080,6 +1080,8 @@ SKIP: {
             'no refusal reaches the restarted entry' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
             'the restarted entry receives its run output' );
+        ok( $cell->{closingSeen},
+            'the closing frame arrives for the restarted run' );
     };
 
     subtest 'group leave ownership: the last cancellation detaches the standing run' => sub {
@@ -1109,6 +1111,8 @@ SKIP: {
             'the standing entry replays on the reconnect' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
             'the replayed entry receives its run output' );
+        ok( $cell->{closingSeen},
+            'the closing frame arrives for the replayed run' );
     };
 
     subtest 'disconnected resubscribe: the genuine refusal reaches both consumers' => sub {

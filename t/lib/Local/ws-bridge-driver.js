@@ -2786,19 +2786,25 @@ async function runcmdMain() {
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     // The fixture prints its end line 3 seconds after
     // its start line; wait for it, bounded, rather than
-    // sampling on a fixed interval.
+    // sampling on a fixed interval. The closing frame
+    // is waited for and judged separately, and kept out
+    // of the output segments.
+    const closingRe = /^Command '.*' finished - stream ended$/;
     { const deadline = Date.now() + 9000;
       while (Date.now() < deadline) {
-        if (framesA.slice(framesBefore).some(
-          (x) => x.indexOf('slow end') >= 0)) break;
+        const fresh = framesA.slice(framesBefore);
+        if (fresh.some((x) => x.indexOf('slow end') >= 0)
+          && fresh.some((x) => closingRe.test(x))) break;
         await sleep(150);
       } }
     const newFrames = framesA.slice(framesBefore);
     const refusalSeen = newFrames.some(
       (x) => /^(Subscription|Send) refused:/.test(x));
+    const closingSeen = newFrames.some((x) => closingRe.test(x));
     obs({ check: 'runcmd_accepted_replacement_withdrawn',
-      bStood, resubVerbs, aRestood, refusalSeen,
-      aSegments: rcSegments(newFrames.join('\n')) });
+      bStood, resubVerbs, aRestood, refusalSeen, closingSeen,
+      aSegments: rcSegments(newFrames.filter(
+        (x) => !closingRe.test(x)).join('\n')) });
     lib.close();
   }
 
@@ -2875,19 +2881,23 @@ async function runcmdMain() {
     lib.unsubscribe(B);
     try { fs.unlinkSync(s1); } catch (err) {}
     await sleep(6000);
-    const aRestood = fs.existsSync(s1);
+    const aRestood = await stood(s1);
     const framesBefore = framesA.length;
     try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const closingRe = /^Command '.*' finished - stream ended$/;
     { const deadline = Date.now() + 9000;
       while (Date.now() < deadline) {
-        if (framesA.slice(framesBefore).some(
-          (x) => x.indexOf('slow end') >= 0)) break;
+        const fresh = framesA.slice(framesBefore);
+        if (fresh.some((x) => x.indexOf('slow end') >= 0)
+          && fresh.some((x) => closingRe.test(x))) break;
         await sleep(150);
       } }
     const newFrames = framesA.slice(framesBefore);
+    const closingSeen = newFrames.some((x) => closingRe.test(x));
     obs({ check: 'runcmd_unsent_replacement_withdrawn',
-      bStood, aStood, aRestood,
-      aSegments: rcSegments(newFrames.join('\n')) });
+      bStood, aStood, aRestood, closingSeen,
+      aSegments: rcSegments(newFrames.filter(
+        (x) => !closingRe.test(x)).join('\n')) });
     lib.close();
   }
 
@@ -2917,15 +2927,22 @@ async function runcmdMain() {
     const slow7Path = process.argv[14];
     try { fs.copyFileSync(slow7Path, slow7Path + '.cr16bak'); } catch (err) {}
     try { fs.unlinkSync(slow7Path); } catch (err) {}
-    // Close the socket without telling the library: its
-    // scheduled reconnect would otherwise tear down the
-    // socket the pre-open calls create, settling the
-    // joined call as a connection loss and masking the
-    // refusal path under test.
-    if (currentSocket) { currentSocket.onclose = null; currentSocket.close(); }
-    lib.resubscribe(A);
-    const call = rcSettle(lib.runCommand('runfix.slow7 wait1',
-      { identity: 'rz4' }));
+    // Stage the disconnected calls from the library's
+    // own close notification: the handler runs while
+    // the socket reference is already cleared and the
+    // scheduled reconnect (1000 ms out) has not opened,
+    // so the calls land in the pre-open window with the
+    // library's bookkeeping intact.
+    let call = null;
+    let stageArmed = true;
+    lib.onstate((state) => {
+      if (!stageArmed || state !== 'close') return;
+      stageArmed = false;
+      lib.resubscribe(A);
+      call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+        { identity: 'rz4' }));
+    });
+    if (currentSocket) currentSocket.close();
     await sleep(6000);
     const settled = await rcAwait(call.rec, call.done, 3000);
     const pageRefusals = pageFrames.filter(
