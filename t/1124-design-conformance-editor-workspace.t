@@ -1382,6 +1382,17 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
         'media rule precedence is resolved before the stacking judgement' );
 };
 
+subtest 'the top bar checks the specified buttons even when the count differs' => sub {
+    # Play stands in the bar by ruling, so the count differs;
+    # Preview's background drift must still be named.
+    my $mutated = $html;
+    my $done = $mutated =~ s/#31465c/#31465d/;
+    ok( $done, 'the Preview background drift is staged' );
+    my ($diffs) = _conformance_differences($mutated);
+    ok( ( grep { /^top_bar: button 1 background/ } @$diffs ),
+        'the Preview button is style-checked while Play stands' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
