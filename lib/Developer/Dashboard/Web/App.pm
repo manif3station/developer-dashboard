@@ -1998,9 +1998,9 @@ sub _edit_html {
       min-height: 48px;
       box-sizing: border-box;
       margin: 0;
-      padding: 12px;
+      padding: 12px 14px;
       font-family: Menlo, Consolas, "Courier New", monospace;
-      font-size: 14px;
+      font-size: 13px;
       line-height: 21px;
       white-space: pre;
       word-break: normal;
@@ -2021,7 +2021,7 @@ sub _edit_html {
       top: 0;
       left: 0;
       min-width: 100%;
-      color: #e6edf3;
+      color: #66788d;
       background: transparent;
       unicode-bidi: plaintext;
       direction: ltr;
@@ -2046,6 +2046,9 @@ sub _edit_html {
     .instruction-block-editor::selection {
       background: rgba(121, 192, 255, 0.35);
       -webkit-text-fill-color: transparent;
+    }
+    .editor-overlay-placeholder {
+      opacity: 0.7;
     }
     .instruction-source {
       display: none;
@@ -2521,6 +2524,10 @@ function ddOverlayHtml(text) {
   const source = String(text);
   let html = ddHighlightInstruction(source);
   if (source.endsWith('\n')) html += ' ';
+  if (ddBlockBody(source) === ''
+    && ddDirectiveName(source.split('\n')[0] || '') === 'STASH') {
+    html += '<span class="editor-overlay-placeholder"> This block is already here and empty.</span>';
+  }
   return html;
 }
 function ddTrimSectionText(text) {
