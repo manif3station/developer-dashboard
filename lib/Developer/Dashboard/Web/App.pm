@@ -2900,7 +2900,10 @@ HTML
 # with the chosen Proposal 1 mock by issue 350): the sections in
 # emit order. The rail shows each section with its state word as
 # the tag (the 303 ruling, restored on 350 by Ryan's ruling of
-# 13 Dec 2026) and a state line, never a purpose line.
+# 13 Dec 2026) and a line beneath it: a state line for a section
+# on the page, and for a missing section a purpose line that
+# teaches what the section is for (issue 370), never a bare
+# restatement of its state.
 my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 
 # The centre placeholder text for a missing addable section, in
