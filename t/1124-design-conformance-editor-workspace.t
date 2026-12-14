@@ -858,20 +858,23 @@ sub _check_style_hash {
 # width is nonzero: a solid style at zero width draws nothing,
 # exactly as a none style at any width draws nothing. A
 # visible style with no width declared anywhere draws at the
-# initial medium width, as the browser lays it out.
+# initial medium width, as the browser lays it out; and a
+# width expression the checker cannot resolve (a calc() or a
+# var()) is not read as zero - unresolved is not zero.
 sub _edge_drawn {
     my ( $style, $width ) = @_;
     return 0 if !defined $style || $style eq 'none' || $style eq 'hidden';
-    return 1 if !defined $width;
+    return 1 if !defined $width || $width eq '';
     return 1 if $width =~ /^(?:thin|medium|thick)$/;
     my ($n) = $width =~ /^([0-9.]+)/;
-    return defined $n && $n != 0 ? 1 : 0;
+    return 1 if !defined $n;
+    return $n != 0 ? 1 : 0;
 }
 
 sub _check_border_edge {
     my ( $region, $node, $label, $want ) = @_;
     my $gs = _effective( $node, _border_edge_key( $label, 'style' ) ) // 'none';
-    my $gw = _effective( $node, _border_edge_key( $label, 'width' ) ) // '';
+    my $gw = _effective( $node, _border_edge_key( $label, 'width' ) );
     my $ws = $want->{style} // 'none';
     my $drawn_want = _edge_drawn( $ws, $want->{width} );
     my $drawn_got  = _edge_drawn( $gs, $gw );
@@ -880,8 +883,17 @@ sub _check_border_edge {
         return;
     }
     return if !$drawn_want;
-    if ( ( $want->{width} // '' ) ne $gw ) {
-        _difference( $region, $label, _border_phrase($want), "width $gw" );
+    # An absent width stands at the initial medium beside a
+    # visible style; an unresolved expression cannot be
+    # compared as a width at all - the drawn verdict above
+    # has already counted it, and naming a width line for it
+    # would state a value the checker never resolved.
+    my $gw_cmp = defined $gw ? $gw : 'medium';
+    if ( $gw_cmp =~ /^[a-z]+\(/ ) {
+        return;
+    }
+    if ( ( $want->{width} // '' ) ne $gw_cmp ) {
+        _difference( $region, $label, _border_phrase($want), "width $gw_cmp" );
         return;
     }
     my $gc = _effective( $node, _border_edge_key( $label, 'color' ) );
@@ -2727,6 +2739,20 @@ subtest 'a zero-valued border requirement is still checked' => sub {
     my ($styled_diffs) = _conformance_differences($styled);
     ok( !( grep { /^top_bar: .*border/ } @$styled_diffs ),
         'a visible style at zero width draws nothing and is not named' );
+    my $calc = $html;
+    $calc =~ s/(<\/style>)/.editor-topbar-actions button { border-style: solid; border-width: calc(2px); }\n$1/;
+    my ($calc_diffs) = _conformance_differences($calc);
+    ok( ( grep { /^top_bar: .*border/ } @$calc_diffs ),
+        'an unresolved width expression is not read as zero' );
+    my $bare_node = { tag => 'button', children => [], text => '',
+        attrs => { style => 'border-style: solid' } };
+    my @saved = @DIFFERENCES;
+    @DIFFERENCES = ();
+    _check_border_edge( 'top_bar', $bare_node, 'button border-top',
+        { width => '0', style => 'none', color => undef } );
+    ok( scalar @DIFFERENCES == 1,
+        'a visible style with no width declared is drawn at the initial width' );
+    @DIFFERENCES = @saved;
 };
 
 subtest 'the fresh STASH value and the visible region order are judged' => sub {
