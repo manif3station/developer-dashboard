@@ -110,11 +110,41 @@ sub sub_body {
     return $seen_open && $depth == 0 ? $body : '';
 }
 
+# Purpose: cut a trailing comment off one source line, with quoted
+# spans set aside so a # inside a string is not mistaken for the
+# comment's start.
+# Input: one line of source text.
+# Output: the line up to the first unquoted #, or the whole line.
+sub strip_trailing_comment {
+    my ($line) = @_;
+
+    my $out = '';
+    my ( $in_single, $in_double ) = ( 0, 0 );
+    my @chars = split //, $line;
+
+    for ( my $i = 0; $i < @chars; $i++ ) {
+        my $char = $chars[$i];
+        last if $char eq '#' && !$in_single && !$in_double;
+        $out .= $char;
+        if ( ( $in_single || $in_double ) && $char eq '\\' && $i + 1 < @chars ) {
+            $out .= $chars[ ++$i ];
+            next;
+        }
+        $in_single = !$in_single if $char eq "'" && !$in_double;
+        $in_double = !$in_double if $char eq '"' && !$in_single;
+    }
+
+    return $out;
+}
+
 # Purpose: judge whether a builder's source carries an executable .bat
 # twin write under its MSWin32 guard, with comment lines stripped first
-# so the words around the write cannot satisfy the pin on their own,
-# and only the write's destination operand judged, so a .bat named in
-# the body text or in an or die diagnostic cannot satisfy it either.
+# and trailing comments cut (CodeRabbit Minor on PR 414, accepted on
+# Amara's staging: a write named only in a trailing comment inside the
+# block satisfied the matcher), so the words around the write cannot
+# satisfy the pin on their own, and only the write's destination
+# operand judged, so a .bat named in the body text or in an or die
+# diagnostic cannot satisfy it either.
 # Input: the builder's source text.
 # Output: true when a write_file whose first argument carries .bat, or
 # an open-for-write whose filename operand carries .bat, stands inside
@@ -122,7 +152,9 @@ sub sub_body {
 sub executable_twin_write {
     my ($scope) = @_;
 
-    my $code = join "\n", grep { !/^\s*#/ } split /\n/, $scope;
+    my $code = join "\n",
+      map { strip_trailing_comment($_) }
+      grep { !/^\s*#/ } split /\n/, $scope;
 
     return 0 if $code !~ /\$\^O eq 'MSWin32'/;
     my $guard = index( $code, q{$^O eq 'MSWin32'} );
@@ -161,14 +193,27 @@ my %fixture = (
 for my $key ( sort keys %fixture ) {
     my $source = fixture_source( $fixture{$key} );
 
+    # The literal-colon pattern admits optional parentheses around
+    # the variable (CodeRabbit Minor on PR 414, accepted on Amara's
+    # staging): a join written . ':' . ( $ENV{PATH} ) is the same
+    # colon join and must not slip past on the parenthesis.
     ok(
-        $source !~ /':'\s*\.\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
+        $source !~ /':'\s*\.\s*\(?\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
         "t/$key joins no PATH or PERL5LIB value with a literal colon"
     );
 
+    # The path_sep judgement is per join, not file-wide (same
+    # Minor): every PATH or PERL5LIB assignment statement in the
+    # fixture must itself build through $Config::Config{path_sep},
+    # so one portable join cannot carry a colon join elsewhere.
+    my @joins =
+      $source =~ /(local \$ENV\{(?:PATH|PERL5LIB)\}\s*=.*?;)/gs;
+    my $unportable = grep {
+        $_ !~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/
+    } @joins;
+
     ok(
-        $source =~ /\$Config::Config\{path_sep\}/
-          && $source =~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/,
+        @joins && !$unportable,
         "t/$key builds its PATH join through \$Config::Config{path_sep}"
     );
 
