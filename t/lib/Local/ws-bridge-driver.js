@@ -3001,6 +3001,81 @@ async function runcmdMain() {
         ? rcSegments(call.rec.resolved) : null });
     lib.close();
   }
+  // Two stale leaves in one turn leave two refusals
+  // outstanding: both belong to the leaves, and neither
+  // may reach the call that joined the accepted stream.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp = process.env.TMPDIR || '/tmp';
+    const r1 = tmp + '/d2-slow7-release-1';
+    try { fs.unlinkSync(r1); } catch (err) {}
+    const A = 'ws:cmd:rz6:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz6:runfix.slow7?wait2 b';
+    lib.subscribe(A, () => {});
+    lib.subscribe(B, () => {});
+    lib.unsubscribe(B);
+    lib.resubscribe(A);
+    lib.subscribe(B, () => {});
+    lib.unsubscribe(B);
+    lib.resubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz6' }));
+    await sleep(2000);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const settled = await rcAwait(call.rec, call.done, 12000);
+    obs({ check: 'runcmd_two_stale_leaves', settled,
+      rejected: call.rec.rejected,
+      output: call.rec.resolved
+        ? rcSegments(call.rec.resolved) : null });
+    lib.close();
+  }
+
+  // A leave that resolves to a held run draws no
+  // refusal, so no shield may stand from it: the next
+  // refusal on the identity is a genuine one and must
+  // reach its consumers.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz7:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz7:runfix.slow7?wait2 b';
+    const C = 'ws:cmd:rz7:runfix.slow7?wait2 c';
+    const pageFrames = [];
+    lib.subscribe(A, (f) => { pageFrames.push(f.raw); });
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.subscribe(C, () => {});
+    const cStood = await stood(s2);
+    lib.resubscribe(A);
+    await sleep(1500);
+    const slow7Path = process.argv[14];
+    try { fs.copyFileSync(slow7Path, slow7Path + '.cr21bak'); } catch (err) {}
+    try { fs.unlinkSync(slow7Path); } catch (err) {}
+    lib.unsubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz7' }));
+    const settled = await rcAwait(call.rec, call.done, 6000);
+    const pageRefusals = pageFrames.filter(
+      (x) => /^(Subscription|Send) refused:/.test(x)).length;
+    try { fs.copyFileSync(slow7Path + '.cr21bak', slow7Path); } catch (err) {}
+    obs({ check: 'runcmd_succeeded_leave_refusal',
+      bStood, cStood, settled,
+      rejected: call.rec.rejected, pageRefusals });
+    lib.close();
+  }
 }
 
 (async () => {

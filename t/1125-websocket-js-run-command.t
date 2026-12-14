@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 66 if !$NODE || !$started;
+    skip 'node is not available', 68 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1130,6 +1130,25 @@ SKIP: {
         ok( !$cell->{rejected}, 'the retry is not rejected' );
         ok( _segments_match( $cell->{output}, 'start', 'slow end' ),
             'the retry receives its run output' );
+    };
+
+    subtest 'two stale leaves: both refusals are consumed, the joined call stands' => sub {
+        my $cell = $obs->{runcmd_two_stale_leaves} || {};
+        ok( $cell->{settled}, 'the joined call settles' );
+        ok( !$cell->{rejected}, 'the joined call is not rejected' );
+        ok( _segments_match( $cell->{output}, 'start', 'slow end' ),
+            'the joined call receives its run output' );
+    };
+
+    subtest 'succeeded leave: the later genuine refusal is delivered' => sub {
+        my $cell = $obs->{runcmd_succeeded_leave_refusal} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cStood}, 'the third declaration stood' );
+        ok( $cell->{settled}, 'the later call settles' );
+        is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
+            'refused', 'the later call rejects as refused' );
+        ok( $cell->{pageRefusals} && $cell->{pageRefusals} >= 1,
+            'the page handler receives the refusal' );
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {
