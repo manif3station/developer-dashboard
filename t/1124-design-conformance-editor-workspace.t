@@ -2712,12 +2712,17 @@ subtest 'declaration order within a rule and selector backtracking are honoured'
 
     # Backtracking: form > div .editor-block-state matches the
     # state span through the blocks container, not the nearer
-    # label div, whose parent is not the form.
-    my $back = $html;
-    my $done3 = $back =~ s/\.editor-block-state \{/form > div .editor-block-state {/;
+    # label div, whose parent is not the form. The pin stages
+    # the selector in the RENDERED stylesheet, the sheet the
+    # present-card state colour is judged on, with a distinct
+    # colour: the diagnostic naming that colour proves the
+    # rule both was read and matched through the farther
+    # ancestor.
+    my $back = $rendered_html;
+    my $done3 = $back =~ s/\.editor-block-state \{[^}]*\}/form > div .editor-block-state { color: #00ff00; }/;
     ok( $done3, 'the backtracking selector is staged' );
-    my ($back_diffs) = _conformance_differences( $back, $rendered_html );
-    ok( !( grep { /head state color/ } @$back_diffs ),
+    my ($back_diffs) = _conformance_differences( $html, $back );
+    ok( ( grep { /head state color.*#00ff00/ } @$back_diffs ),
         'a selector matching through a farther ancestor is honoured' );
 };
 
@@ -3088,6 +3093,9 @@ subtest 'the rendered centre answers for present cards, identified under its own
     my $rregion = _identify_regions_from_html($renamed);
     ok( $rregion && $rregion->{centre_column},
         'the rendered centre is identified under the rendered rules' );
+    ok( $rregion->{layout}
+          && ( $rregion->{layout}{attrs}{class} // '' ) =~ /renamed-grid/,
+        'the layout is the renamed grid itself, not a fallback find' );
 };
 
 subtest 'media chains, alternatives and the responsive range' => sub {
@@ -3177,6 +3185,85 @@ subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
     my ($one_d) = _conformance_differences( $html, $one );
     ok( !( grep { /^centre_column: block (?:TITLE|STASH) \(present\) - design says 'a block card/ } @$one_d ),
         'a one-track rendered workspace still identifies its cards' );
+};
+
+subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals are honoured' => sub {
+    # CC1: a comma inside a quoted attribute value does not
+    # split the selector list.
+    my $cc1 = $html;
+    $cc1 =~ s/(<\/style>)/.editor-note h2[data-tone="a,b"] { font-size: 16px; }\n$1/;
+    my ($cc1_diffs) = _conformance_differences($cc1);
+    ok( !( grep { /^note_strip: note heading/ } @$cc1_diffs ),
+        'a quoted comma does not split a selector list' );
+
+    # CC2: a > inside a quoted attribute does not end the tag;
+    # the inline style after it still reads.
+    my $cc2 = $html;
+    my $cc2_done = $cc2 =~ s/(<section class="editor-note")/${1} data-label="A > B" style="font-size: 25px"/;
+    ok( $cc2_done, 'the quoted tag end case is staged' );
+    my ($cc2_diffs) = _conformance_differences($cc2);
+    ok( ( grep { /^note_strip: note strip font-size/ } @$cc2_diffs ),
+        'a tag end inside a quoted attribute does not lose the tag' );
+
+    # CC3: the font shorthand enters the cascade as its
+    # longhands.
+    my $cc3 = $rendered_html;
+    $cc3 =~ s/(<\/style>)/.editor-overlay { font: 24px\/2 Arial, sans-serif; }\n$1/;
+    my ($cc3_diffs) = _conformance_differences( $html, $cc3 );
+    ok( ( grep { /block STASH.*font-size.*24px/ } @$cc3_diffs ),
+        'a font shorthand is judged as its longhands' );
+
+    # CC4: flex-flow tokens are read by type, and an omitted
+    # direction falls to the row initial the shorthand resets
+    # to.
+    my $cc4 = $html;
+    my $cc4_done = $cc4 =~ s/flex-direction: column;/flex-flow: nowrap;/;
+    ok( $cc4_done, 'the flex-flow reset case is staged' );
+    my ($cc4_diffs) = _conformance_differences($cc4);
+    ok( ( grep { /^page: visible region order.*side by side/ } @$cc4_diffs ),
+        'flex-flow without a direction token resets the direction to row' );
+    my $cc4b = $html;
+    $cc4b =~ s/flex-direction: column;/flex-flow: wrap column-reverse;/;
+    my ($cc4b_diffs) = _conformance_differences($cc4b);
+    ok( ( grep { /^page: visible region order/ } @$cc4b_diffs ),
+        'a wrap-first flex-flow still reads its direction token' );
+
+    # CC5: the intervals between breakpoints are judged, not
+    # only the boundaries.
+    my $cc5 = $html;
+    my $cc5_done = $cc5 =~ s/\@media \(max-width: 900px\)/\@media (max-width: 600px)/;
+    ok( $cc5_done, 'the interval case is staged' );
+    $cc5 =~ s/(<\/style>)/\@media (min-width: 800px) and (max-width: 900px) { .editor-workspace { grid-template-columns: minmax(0, 1fr); } }\n$1/;
+    my ($cc5_diffs) = _conformance_differences($cc5);
+    ok( ( grep { /responsive rule at 700px/ } @$cc5_diffs ),
+        'an interval between breakpoints is judged at its interior' );
+
+    # CC6: grid placement is judged in the responsive cascade.
+    my $cc6 = $html;
+    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { grid-column: 2; } }\n$1/;
+    my ($cc6_diffs) = _conformance_differences($cc6);
+    ok( ( grep { /responsive placement at 900px/ } @$cc6_diffs ),
+        'a placement override in the responsive cascade is named' );
+
+    # CC7: a field surface that generates no box is named.
+    my $cc7 = $rendered_html;
+    $cc7 =~ s/(<\/style>)/.editor-title-input { display: none; }\n$1/;
+    my ($cc7_diffs) = _conformance_differences( $html, $cc7 );
+    ok( ( grep { /block TITLE.*field.*no box/ } @$cc7_diffs ),
+        'a hidden TITLE field surface is named' );
+    my $cc7b = $rendered_html;
+    $cc7b =~ s/(<\/style>)/.editor-overlay { display: none; }\n$1/;
+    my ($cc7b_diffs) = _conformance_differences( $html, $cc7b );
+    ok( ( grep { /block STASH.*field.*no box/ } @$cc7b_diffs ),
+        'a hidden STASH field surface is named' );
+
+    # CC8: an undeclared flex direction is the row initial.
+    my $cc8 = $html;
+    my $cc8_done = $cc8 =~ s/ display: flex; flex-direction: column;/ display: flex;/;
+    ok( $cc8_done, 'the undeclared direction case is staged' );
+    my ($cc8_diffs) = _conformance_differences($cc8);
+    ok( ( grep { /^page: visible region order.*side by side/ } @$cc8_diffs ),
+        'an undeclared flex direction lays the regions side by side' );
 };
 
 done_testing();
