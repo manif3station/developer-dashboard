@@ -54,7 +54,6 @@
 
 use File::Spec;
 use File::Temp qw(tempdir);
-use IO::Select ();
 use POSIX qw(WNOHANG);
 use Test::More;
 
@@ -173,47 +172,97 @@ sub _last_render_status { return $LAST_RENDER_STATUS }
 # limit covers only its polling. On timeout the child is
 # terminated and reaped, and the run reports the timeout
 # rather than a status.
-sub _run_render {
-    my ( $node, $driver, $page_file, $err_file, $deadline ) = @_;
-    $deadline //= 30;
-    my $pid = open my $out_fh, '-|';
-    return ( undef, undef, 0 ) if !defined $pid;
-    if ( $pid == 0 ) {
-        open STDERR, '>', $err_file or exit 127;
-        exec $node, $driver, $page_file;
-        exit 127;
+sub _node_path {
+    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
+    if ( !$modules ) {
+        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
+        $modules = $repo_modules
+          if -d File::Spec->catfile( $repo_modules, 'jsdom' );
     }
-    my $sel    = IO::Select->new($out_fh);
-    my $out    = '';
-    my $expiry = time() + $deadline;
-    my $timed_out = 0;
+    return $modules;
+}
+
+# Waits for the child to exit until the expiry; returns its
+# status, or undef when it is still running at the expiry.
+sub _await_exit {
+    my ( $pid, $expiry ) = @_;
     while (1) {
-        my $remaining = $expiry - time();
-        if ( $remaining <= 0 ) { $timed_out = 1; last }
-        next if !$sel->can_read($remaining);
-        my $buf;
-        my $n = sysread( $out_fh, $buf, 65536 );
-        next if !defined $n;
-        last if $n == 0;
-        $out .= $buf;
+        my $done = waitpid( $pid, WNOHANG );
+        return $? if $done == $pid;
+        return undef if time() >= $expiry;
+        select undef, undef, undef, 0.05;
     }
-    if ($timed_out) {
-        kill 'TERM', $pid;
-        my $grace = time() + 2;
-        my $reaped = 0;
-        while ( time() < $grace ) {
-            if ( waitpid( $pid, WNOHANG ) == $pid ) { $reaped = 1; last }
-            select undef, undef, undef, 0.05;
+}
+
+# Terminates a child that has outlived its bound and reaps
+# it, escalating when it does not answer the first signal.
+sub _terminate {
+    my ($pid) = @_;
+    kill 'TERM', $pid;
+    if ( !defined _await_exit( $pid, time() + 2 ) ) {
+        kill 'KILL', $pid;
+        waitpid( $pid, 0 );
+    }
+    return;
+}
+
+# The render runs under a caller-side deadline covering the
+# child's whole life - startup, the page script inside JSDOM
+# construction, polling and output - because the driver's own
+# limit covers only its polling. The capture is a file, not a
+# pipe read through descriptor select: native Win32 Perl
+# supports select only on sockets, so the pipe path could
+# never be read there. The parent polls for the child's exit
+# instead, so a child that closes its output and lives on is
+# still bounded: output ending is not the child exiting. On
+# timeout the child is terminated and reaped, and the run
+# reports the timeout rather than a status. An optional
+# output file replaces the capture (the failed-write probe
+# sends the driver's output to /dev/full through it).
+sub _run_render {
+    my ( $node, $driver, $page_file, $err_file, $deadline, $stdout_file ) = @_;
+    $deadline //= 30;
+    my $capture = $stdout_file;
+    if ( !$capture ) {
+        ( my $out_file = $err_file ) =~ s/[^\/.]+(\.[^\/.]*)?$/out/;
+        $out_file = $err_file . '.out' if $out_file eq $err_file;
+        $capture = $out_file;
+    }
+    my $pid;
+    if ( $^O eq 'MSWin32' ) {
+        # The asynchronous system form is the Windows spawn;
+        # the standard handles are redirected for its life.
+        $pid = do {
+            local *STDOUT;
+            local *STDERR;
+            open STDOUT, '>', $capture or return ( undef, undef, 0 );
+            open STDERR, '>', $err_file or return ( undef, undef, 0 );
+            system( 1, $node, $driver, $page_file );
+        };
+    }
+    else {
+        $pid = fork();
+        return ( undef, undef, 0 ) if !defined $pid;
+        if ( $pid == 0 ) {
+            open STDOUT, '>', $capture or POSIX::_exit(127);
+            open STDERR, '>', $err_file or POSIX::_exit(127);
+            exec $node, $driver, $page_file;
+            POSIX::_exit(127);
         }
-        if ( !$reaped ) {
-            kill 'KILL', $pid;
-            waitpid( $pid, 0 );
-        }
-        close $out_fh;
+    }
+    return ( undef, undef, 0 ) if !$pid || $pid < 0;
+    my $status = _await_exit( $pid, time() + $deadline );
+    if ( !defined $status ) {
+        _terminate($pid);
         return ( undef, undef, 1 );
     }
-    close $out_fh;
-    return ( $out, $?, 0 );
+    return ( undef, $status, 0 ) if $stdout_file;
+    my $out = '';
+    if ( open my $ofh, '<', $capture ) {
+        local $/;
+        $out = <$ofh> // '';
+    }
+    return ( $out, $status, 0 );
 }
 
 sub _render_page {
@@ -224,12 +273,7 @@ sub _render_page {
     my $dir       = tempdir( CLEANUP => 1 );
     my $page_file = File::Spec->catfile( $dir, 'page.html' );
     return undef if !_write_page( $page_file, $html );
-    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
-    if ( !$modules ) {
-        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
-        $modules = $repo_modules
-          if -d File::Spec->catfile( $repo_modules, 'jsdom' );
-    }
+    my $modules = _node_path();
     local $ENV{NODE_PATH} = $modules if $modules;
     my $err_file = File::Spec->catfile( $dir, 'driver.err' );
     my ( $out, $status, $timed_out ) = _run_render( $node, $RENDER_DRIVER, $page_file, $err_file );
