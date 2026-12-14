@@ -66,11 +66,11 @@ Colours are exact hex values. Geometry (the 240px rail column, padding, font siz
 
 ## Region 2: top bar
 
-Role: the page header bar - product name, page state, and the save and preview actions. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
+Role: the page header bar - product name, page state, and the save action. Mock selector: .topbar. It sits above the three-column layout, full width, first on the page.
 
 - Display flex, space-between, centred vertically. Background #16212e, text colour #fff, padding 14px 20px.
-- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and two buttons on the right.
-- Buttons, in order: Preview, then Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2; Preview (the secondary button) background #31465c.
+- Elements in order: a strong text "Developer Dashboard" at 17px; a span "- New page" at 13px in #b9c7d6; and one button on the right.
+- Buttons, in order: Save page. Button style: text #fff, no border, padding 8px 14px, margin left 8px, border radius 4px, font size 13px. Save page background #2273c2.
 
 ## Region 3: centre column
 
@@ -122,3 +122,5 @@ Update, issue 370 (14 Dec 2026): updated to the approved after mock of the desig
 Update, issue 371 (14 Dec 2026): updated to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock). The rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.
 
 Update, issue 393 (14 Dec 2026): updated to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock). The guidance panel's Tab paragraph closing sentence reads "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it." - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.
+
+Update, issue 373 (14 Dec 2026): updated to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.
