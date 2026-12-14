@@ -103,11 +103,20 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
 is( $status, 200, 'the blank editor serves at the root route' );
 my $text = _text($html);
 
-# The removals.
-ok( $html !~ /<section class="editor-note">/,
-    'the note strip is removed - the page opens straight into the workspace' );
-ok( $text !~ /Proposal 1|What it changes|What it keeps|Cost or risk|final draft, aligned to the investigation/,
-    'none of the note strip passages stand on the page' );
+# The removals - with the composition exception: under the
+# issue 349 composition arbitration (14 Dec 2026) the note
+# strip is RETAINED on the composed page and in the composed
+# specification, so its assertions here state the composed
+# position (strip retained, passages per the composed spec);
+# on master, where the strip stands removed, this file's
+# original assertions hold as written there.
+ok( $html =~ /<section class="editor-note">/,
+    'the note strip stands on the composed page, below the workspace' );
+ok( $text =~ /Note - Proposal 1: Editor Workspace \(final draft, aligned to the investigation\)/
+      && $text =~ /What it changes:/
+      && $text =~ /What it keeps:/
+      && $text =~ /Cost or risk:/,
+    'the note strip passages stand on the composed page' );
 ok( $html !~ /<h3>Self-contained<\/h3>/ && $text !~ /matching how the editor is built today/,
     'the proposal-implementation section is removed from the guidance panel' );
 ok( $text !~ /In this proposal/,
@@ -147,16 +156,21 @@ __END__
 
 =head1 NAME
 
-t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary removal
+t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary, in the composed form
 
 =head1 PURPOSE
 
-Pin the removal of the design-proposal commentary from the
-shipped Editor Workspace page: the note strip and the
-proposal-implementation section removed, the HEAD alert and
-the Tab paragraph rewritten in user voice in the approved
-after design's words, and the alert's guidance fact still
-holding against the built page.
+Pin the shipped Editor Workspace page's text in its composed
+form: the proposal-implementation section removed from the
+guidance panel, the HEAD alert and the Tab paragraph
+rewritten in user voice in the approved after design's words,
+the alert's guidance fact still holding against the built
+page - and the note strip standing, retained under the issue
+349 composition arbitration (14 Dec 2026), its heading and
+its three labelled passages pinned as they stand. Before the
+composition this file pinned the strip's removal under issue
+368; the composed form supersedes that position, and the
+assertions in this file state the composed position.
 
 =head1 WHY IT EXISTS
 
@@ -193,9 +207,10 @@ The prove suite runs this file with the rest of t/. The issue
 
 =head1 EXAMPLES
 
-A page still carrying the note strip fails the removal pins;
-one opening straight into the workspace passes them. An
-alert reading "HEAD is hidden today" fails the rewrite pin;
+A page missing the retained note strip fails the strip pins;
+one carrying the proposal-implementation section in its
+guidance panel fails the removal pins. An alert reading
+"HEAD is hidden today" fails the rewrite pin;
 the after design's user-voice wording passes it, and the two
 fact pins beside it fail if HEAD ever leaves the section
 list or enters the Tab sequence.

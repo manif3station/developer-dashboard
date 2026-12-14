@@ -1998,9 +1998,9 @@ sub _edit_html {
       min-height: 48px;
       box-sizing: border-box;
       margin: 0;
-      padding: 12px;
+      padding: 12px 14px;
       font-family: Menlo, Consolas, "Courier New", monospace;
-      font-size: 14px;
+      font-size: 13px;
       line-height: 21px;
       white-space: pre;
       word-break: normal;
@@ -2046,6 +2046,11 @@ sub _edit_html {
     .instruction-block-editor::selection {
       background: rgba(121, 192, 255, 0.35);
       -webkit-text-fill-color: transparent;
+    }
+    .editor-overlay-placeholder {
+      display: block;
+      white-space: pre-wrap;
+      opacity: 0.7;
     }
     .instruction-source {
       display: none;
@@ -2094,6 +2099,22 @@ sub _edit_html {
       padding: 12px 14px;
       font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
       color: #66788d;
+    }
+    .editor-note {
+      background: #fffbe8;
+      border-top: 3px solid #c9a227;
+      padding: 16px 20px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #435468;
+    }
+    .editor-note h2 {
+      font-size: 15px;
+      margin: 0 0 6px;
+      color: #1c2733;
+    }
+    .editor-note p {
+      margin: 0 0 6px;
     }
     .editor-topbar-logout {
       color: #b9c7d6;
@@ -2177,7 +2198,6 @@ sub _edit_html {
     }
     .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
     .editor-workspace {
-      order: 1;
       display: grid;
       grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
@@ -2283,7 +2303,7 @@ sub _edit_html {
     .editor-guide p {
       margin: 0 0 10px;
     }
-    .editor-guide-check {
+    .editor-guide p.editor-guide-check {
       background: #eef6ee;
       border: 1px solid #bcd8bc;
       padding: 10px 12px;
@@ -2299,7 +2319,7 @@ sub _edit_html {
     }
     .editor-guide ol {
       padding-left: 18px;
-      margin: 6px 0 10px;
+      margin: 6px 0;
     }
     .editor-guide li {
       margin: 0;
@@ -2323,6 +2343,7 @@ sub _edit_html {
   </form>
   __GUIDE_HTML__
   </div>
+  <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
@@ -2501,6 +2522,10 @@ function ddOverlayHtml(text) {
   const source = String(text);
   let html = ddHighlightInstruction(source);
   if (source.endsWith('\n')) html += ' ';
+  if (ddBlockBody(source) === ''
+    && ddDirectiveName(source.split('\n')[0] || '') === 'STASH') {
+    html += '<span class="editor-overlay-placeholder"> This block is already here and empty.</span>';
+  }
   return html;
 }
 function ddTrimSectionText(text) {
@@ -2554,6 +2579,18 @@ function ddRemovePlaceholder(name) {
   const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
   if (holder) holder.remove();
 }
+// A block is built and first synced while detached, when
+// every height reads zero, so the overlay's growth check
+// cannot run there; syncing again once the block stands in
+// the page lets the editor grow to its overlay before the
+// user sees it.
+function ddSyncBlock(block) {
+  const editor = block.querySelector('.instruction-block-editor');
+  const highlight = block.querySelector('.editor-overlay');
+  if (!editor || !highlight) return;
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
 function ddInsertBlockInOrder(newBlock, name) {
   const rank = ddSectionRank(name);
   const children = Array.prototype.slice.call(ddBlocks.children);
@@ -2563,10 +2600,12 @@ function ddInsertBlockInOrder(newBlock, name) {
     if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
     if (ddSectionRank(childName) > rank) {
       ddBlocks.insertBefore(newBlock, child);
+      ddSyncBlock(newBlock);
       return;
     }
   }
   ddBlocks.appendChild(newBlock);
+  ddSyncBlock(newBlock);
 }
 function ddComposeInstruction() {
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
@@ -2648,6 +2687,10 @@ function ddSyncEditorOverlay(editor, highlight) {
   if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
+  if (highlight.scrollHeight > editor.offsetHeight) {
+    editor.style.height = highlight.scrollHeight + 'px';
+    highlight.style.minHeight = editor.style.height;
+  }
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
@@ -2804,6 +2847,7 @@ function ddInsertBlockAfter(currentBlock) {
   } else {
     ddBlocks.appendChild(newBlock);
   }
+  ddSyncBlock(newBlock);
   ddRefreshBlockLabels();
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
