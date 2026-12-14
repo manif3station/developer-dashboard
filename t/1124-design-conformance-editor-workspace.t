@@ -3458,6 +3458,22 @@ subtest 'comments, spaced slashes, family-less fonts and the flex scope are hono
         'block flow stacks the regions whatever the direction default' );
 };
 
+subtest 'invalid fonts fall before duplicates, and grid containers order their items' => sub {
+    # EE1: the valid font survives the invalid one after it.
+    my $ee1 = $rendered_html;
+    $ee1 =~ s/(<\/style>)/.editor-overlay { font: 24px\/2 Arial; font: 13px\/2; }\n$1/;
+    my ($ee1_diffs) = _conformance_differences( $html, $ee1 );
+    ok( ( grep { /block STASH.*font-size.*24px/ } @$ee1_diffs ),
+        'an invalid font declaration does not discard the valid one before it' );
+
+    # EE2: a grid container sequences by order-modified order.
+    my $ee2 = $html;
+    $ee2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-workspace { order: 1; }\n$1/;
+    my ($ee2_diffs) = _conformance_differences($ee2);
+    ok( ( grep { /^page: visible region order/ } @$ee2_diffs ),
+        'a grid container reorders its items by their order values' );
+};
+
 done_testing();
 
 __END__
