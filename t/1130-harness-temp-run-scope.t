@@ -136,12 +136,15 @@ sub _driver_results {
 sub _steward_of {
     my ($owner) = @_;
     for my $dir ( glob('/proc/[0-9]*') ) {
+        next if $dir !~ m{/(\d+)\z};
+        my $pid = $1;
         next if !open my $fh, '<', "$dir/environ";
         local $/;
         my $env = <$fh>;
         close $fh;
         next if !defined $env;
-        return $1 if $dir =~ m{/(\d+)\z} && $env =~ /\ASTEWARD_OWNER_PID=$owner\0|\0STEWARD_OWNER_PID=$owner\0/;
+        return $pid
+          if $env =~ /\ASTEWARD_OWNER_PID=$owner\0|\0STEWARD_OWNER_PID=$owner\0/;
     }
     return undef;
 }
@@ -150,7 +153,8 @@ sub _steward_of {
 # registers dirA and exits while suite A's holder stands in it
 # and suite A's driver lives; suite B then registers twice.
 # Both suites' directories and holders must survive.
-{
+SKIP: {
+    skip 'the holder cases need /proc holder detection', 4 if !-d '/proc';
     my $setup_a = join( "\n",
         'use File::Path qw(make_path);',
         'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
@@ -159,12 +163,20 @@ sub _steward_of {
         'if ( $holder == 0 ) {',
         '    open my $fh, ">>", "$dir/held.log" or exit 1;',
         '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
         '    sleep 300;',
         '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
         '}',
         'open my $rf, ">", $ENV{RDV} or die $!;',
         'print {$rf} "dir=$dir\n";',
         'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
         'close $rf;',
         'exit 0;',
     );
@@ -179,7 +191,7 @@ sub _steward_of {
     my $holder_a = $ra->{holder};
     push @child_pids, $holder_a if $holder_a;
     push @leaked_dirs, $dir_a;
-    ok( $ra->{dir} && -d $dir_a && $holder_a && _alive($holder_a),
+    ok( $ra->{dir} && $ra->{holder_ready} && -d $dir_a && $holder_a && _alive($holder_a),
         'interleave: suite A stands - its setup child registered and exited, its holder holds the directory' );
 
     my $drive_b = join( "\n",
@@ -218,7 +230,8 @@ sub _steward_of {
 # (owner and steward killed together); its directory and holder
 # stand until suite A's next run registers, and that
 # registration reaps them.
-{
+SKIP: {
+    skip 'the holder cases need /proc holder detection', 5 if !-d '/proc';
     my $crash_a = join( "\n",
         'use File::Path qw(make_path);',
         'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
@@ -248,8 +261,10 @@ sub _steward_of {
     push @leaked_dirs, $dir_ac;
     ok( $rc->{dir} && -d $dir_ac && $holder_ac && _alive($holder_ac),
         'leftover: suite A first run stands with its holder before the crash' );
-    my $steward = _wait_until( 10, sub { _steward_of($a1_pid) } )
-      ? _steward_of($a1_pid) : undef;
+    my $steward;
+    _wait_until( 10, sub { $steward = _steward_of($a1_pid) } );
+    ok( $steward,
+        'leftover: the crashed run steward is found before the crash is staged' );
     kill 'KILL', $a1_pid;
     kill 'KILL', $steward if $steward;
     _reap($a1_pid);
@@ -324,6 +339,145 @@ sub _steward_of {
     _reap($la_pid);
 }
 
+# Cell 4 - the unknown-scope registration. A registration
+# whose caller has no scope to read - its working directory
+# is gone, so no working root exists - must not release
+# another suite's scoped entry, while an entry with no
+# recorded scope keeps the standing behaviour and stays
+# eligible to any sweep. The unscoped entry is staged first
+# under a live owner, so no earlier sweep can take it; its
+# owner is killed once the scoped entry stands, and the
+# judged act is the unknown-scope registration that follows.
+# A caller with a deleted working directory cannot complete
+# a directory removal (the removal itself needs a working
+# directory), so this cell judges the sweep's decision by
+# the holders: a release that is attempted ends the holder
+# before any removal, and a release that is correctly
+# skipped leaves holder and directory standing together.
+SKIP: {
+    skip 'the holder cases need /proc holder detection', 6 if !-d '/proc';
+    my $gone_head = join( "\n",
+        'use File::Path qw(make_path);',
+        'use Cwd ();',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'my $doom = "$ENV{DOOM}"; make_path($doom);',
+        'chdir $doom or die $!;',
+        'rmdir $doom or die $!;',
+        'my $cwd = Cwd::getcwd();',
+    );
+    my $g1 = join( "\n",
+        $gone_head,
+        'Local::TempSteward::register($dir);',
+        'my $holder = fork();',
+        'if ( $holder == 0 ) {',
+        '    open my $fh, ">>", "$dir/held.log" or exit 1;',
+        '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
+        '    sleep 300;',
+        '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
+        'print {$rf} "cwd_gone=" . ( defined $cwd ? 0 : 1 ) . "\n";',
+        'close $rf;',
+        'sleep 300;',
+    );
+    my $dir_u = File::Spec->catdir( $STAGE, 'u-unscoped' );
+    my ( $g1_pid, $g1_rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir_u;
+        local $ENV{DOOM} = File::Spec->catdir( $ROOT_B, 'doomed-g1' );
+        ( $g1_pid, $g1_rdv ) = _spawn_driver( 'g1-unscoped', $ROOT_B, $g1 );
+    }
+    my $ru = _driver_results( $g1_rdv, 30 );
+    my $holder_u = $ru->{holder};
+    push @child_pids, $holder_u if $holder_u;
+    push @leaked_dirs, $dir_u;
+    ok( $ru->{cwd_gone} && $ru->{holder_ready} && -d $dir_u && $holder_u && _alive($holder_u),
+        'unknown scope: the unscoped entry stands under its live owner, registered with its working directory gone' );
+
+    my $setup_s = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'Local::TempSteward::register($dir);',
+        'my $holder = fork();',
+        'if ( $holder == 0 ) {',
+        '    open my $fh, ">>", "$dir/held.log" or exit 1;',
+        '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
+        '    sleep 300;',
+        '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
+        'close $rf;',
+        'exit 0;',
+    );
+    my $dir_s = File::Spec->catdir( $STAGE, 'a-scoped' );
+    my ( $s_pid, $s_rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir_s;
+        ( $s_pid, $s_rdv ) = _spawn_driver( 'a-scoped', $ROOT_A, $setup_s );
+    }
+    my $rs = _driver_results( $s_rdv, 30 );
+    _reap($s_pid);
+    my $holder_s = $rs->{holder};
+    push @child_pids, $holder_s if $holder_s;
+    push @leaked_dirs, $dir_s;
+    ok( $rs->{dir} && $rs->{holder_ready} && -d $dir_s && $holder_s && _alive($holder_s),
+        'unknown scope: suite A scoped entry stands, its setup child exited, its holder holds the directory' );
+
+    kill 'KILL', $g1_pid if $g1_pid;
+    _reap($g1_pid);
+
+    my $g2 = join( "\n",
+        $gone_head,
+        'Local::TempSteward::register($dir);',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'print {$rf} "cwd_gone=" . ( defined $cwd ? 0 : 1 ) . "\n";',
+        'close $rf;',
+        'exit 0;',
+    );
+    my $dir_g2 = File::Spec->catdir( $STAGE, 'g2-own' );
+    my ( $g2_pid, $g2_rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir_g2;
+        local $ENV{DOOM} = File::Spec->catdir( $ROOT_B, 'doomed-g2' );
+        ( $g2_pid, $g2_rdv ) = _spawn_driver( 'g2-unscoped', $ROOT_B, $g2 );
+    }
+    my $rg2 = _driver_results( $g2_rdv, 30 );
+    _reap($g2_pid);
+    push @leaked_dirs, $dir_g2;
+    ok( $rg2->{cwd_gone},
+        'unknown scope: the judged registration is made with its working directory gone' );
+    ok( -d $dir_s,
+        'unknown scope: the scoped entry of the other suite survives the unknown-scope registration' );
+    ok( $holder_s && _alive($holder_s),
+        'unknown scope: the scoped entry holder survives the unknown-scope registration' );
+    my $u_released = _wait_until( 10, sub { $holder_u && !_alive($holder_u) } );
+    ok( $u_released,
+        'unknown scope: the unscoped entry stays eligible - the same registration ends its holder' );
+    kill 'KILL', $holder_s if $holder_s && _alive($holder_s);
+    kill 'KILL', $holder_u if $holder_u && _alive($holder_u);
+}
+
 done_testing;
 
 __END__
@@ -353,7 +507,10 @@ which ate a live suite's files while proofs 662 and 663
 interleaved. These pins stage that interleave and the
 same-suite leftover case beside it, so the scoping has a
 regression net and the standing leftover behaviour is not
-broken by it.
+broken by it. They also stage the caller with no scope to
+read - a registration made with its working directory gone -
+which must leave other suites' scoped entries standing
+while unscoped entries stay eligible to any sweep.
 
 =head1 WHEN TO USE
 
@@ -373,6 +530,8 @@ root each suite's runs share. The interleave cell's setup
 child registers and exits while its suite's holder stands;
 the leftover cell crashes a run together with its steward so
 the sweep, not the steward, is the reaper under judgement.
+The holder cells read holders through /proc and skip where
+that detection is unavailable.
 
 =head1 WHAT USES IT
 
