@@ -2784,7 +2784,15 @@ async function runcmdMain() {
     const resubVerbs = spySent.slice(mark);
     const aRestood = await stood(s1);
     try { fs.writeFileSync(r1, ''); } catch (err) {}
-    await sleep(2500);
+    // The fixture prints its end line 3 seconds after
+    // its start line; wait for it, bounded, rather than
+    // sampling on a fixed interval.
+    { const deadline = Date.now() + 9000;
+      while (Date.now() < deadline) {
+        if (framesA.slice(framesBefore).some(
+          (x) => x.indexOf('slow end') >= 0)) break;
+        await sleep(150);
+      } }
     const newFrames = framesA.slice(framesBefore);
     const refusalSeen = newFrames.some(
       (x) => /^(Subscription|Send) refused:/.test(x));
