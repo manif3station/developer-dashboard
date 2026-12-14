@@ -171,6 +171,11 @@
   function deliver(identity, frame) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
+    // A frame delivered on the identity proves the
+    // resubscription stood: the stale-leave shield has
+    // nothing left to answer, and a later refusal on
+    // this identity is a genuine one.
+    if (sub.shieldStaleLeaveRefusal) delete sub.shieldStaleLeaveRefusal;
     if (identity.indexOf('ws:cmd:') === 0
       && !/^(Subscription|Send) refused:/.test(frame.raw)) {
       confirmedDeclarations[identity] = true;
@@ -201,6 +206,17 @@
   }
 
   function deliverRefusal(identity, frame) {
+    var shielded = subscriptions[identity];
+    if (shielded && shielded.shieldStaleLeaveRefusal) {
+      // The refusal answers the stale leave a displaced
+      // entry's resubscribe sent for a run this connection
+      // no longer holds: it is not a refusal of the
+      // subscription that followed the leave, so it is
+      // neither delivered nor rolled back, and the
+      // restarted entry stands.
+      delete shielded.shieldStaleLeaveRefusal;
+      return;
+    }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
     // declared it: the declaring call's own refusal reaches
@@ -570,6 +586,27 @@
     withdrawDeclaration(identity);
   }
 
+  // The entries a withdrawn accepted replacement
+  // displaced: their runs ended on the server when the
+  // replacement took the group's held subscription, so
+  // they stop reporting live, and the displaced mark
+  // tells their resubscribe to restart them under the
+  // stale-leave shield.
+  function retireDisplacedEntries(withdrawn) {
+    var name = withdrawn.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(withdrawn);
+    var order = groupDeclarations[key] || [];
+    for (var i = 0; i < order.length; i++) {
+      if (order[i] === withdrawn) continue;
+      var entry = subscriptions[order[i]];
+      if (entry && entry.live) {
+        entry.live = false;
+        entry.displaced = true;
+      }
+    }
+  }
+
   // Retirements owed for an entry a call vacated by settling
   // while a replacement it watched was still unconfirmed.
   // The group guard rightly suppressed the call's
@@ -729,7 +766,10 @@
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
       Object.keys(subscriptions).forEach(function (identity) {
-        if (subscriptions[identity].live) ws.send(identity);
+        if (subscriptions[identity].live) {
+          ws.send(identity);
+          subscriptions[identity].transmitted = true;
+        }
       });
     };
     ws.onmessage = function (event) { route(event.data); };
@@ -761,7 +801,11 @@
       if (!sub.live) {
         sub.live = true;
         sub.unsubscribed = false;
-        if (socket && socket.readyState === 1) socket.send(identity);
+        sub.displaced = false;
+        if (socket && socket.readyState === 1) {
+          socket.send(identity);
+          sub.transmitted = true;
+        }
         else openSocket();
         if (identity.indexOf('ws:cmd:') === 0) {
           markSpelling(identity, 'rebased');
@@ -787,7 +831,28 @@
       // declaration before it, so a withdrawn replacement
       // no longer stands between the group's standing
       // entry and its resubscribe.
-      if (identity.indexOf('ws:cmd:') === 0) withdrawDeclaration(identity);
+      if (identity.indexOf('ws:cmd:') === 0) {
+        var groupKey = identity.split(':')[2] + '\n'
+          + identityBaseCommand(identity);
+        var wasLatest = latestByGroup[groupKey] === identity;
+        var wasTransmitted = !!sub.transmitted;
+        withdrawDeclaration(identity);
+        // Withdrawing a replacement the server accepted -
+        // its verb went out and no refusal came back -
+        // leaves the entries it displaced falsely live:
+        // the server terminated their runs when it moved
+        // this connection to the replacement, and the
+        // withdrawal does not restore them. They are
+        // retired here and marked displaced, so their
+        // resubscribe restarts them as the displaced
+        // entries they are. A replacement withdrawn
+        // before its verb ever went out displaced nothing
+        // on the server, and its group's entries stand
+        // untouched.
+        if (wasLatest && wasTransmitted) {
+          retireDisplacedEntries(identity);
+        }
+      }
     },
     resubscribe: function (identity) {
       identity = canonicalIdentity(identity);
@@ -812,9 +877,22 @@
         }
       }
       var wasLive = sub.live;
-      if (sub.live) sendRaw('unsubscribe ' + identity);
+      var displaced = !!sub.displaced;
+      if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
+      if (displaced) {
+        sub.displaced = false;
+        // The leave names a run this connection no longer
+        // holds, so the server refuses it; that refusal
+        // answers the stale leave, not the subscription
+        // re-sent below, and the refusal path leaves it
+        // undelivered with the restarted entry standing.
+        sub.shieldStaleLeaveRefusal = true;
+      }
       sub.live = true;
-      if (socket && socket.readyState === 1) socket.send(identity);
+      if (socket && socket.readyState === 1) {
+        socket.send(identity);
+        sub.transmitted = true;
+      }
       else openSocket();
       // Reviving a lapsed subscription is a declaration;
       // re-sending a standing one is not.
@@ -1077,6 +1155,17 @@
           if (signal && typeof signal.removeEventListener === 'function') {
             signal.removeEventListener('abort', onAbort);
           }
+          // The invariant this fallback stands on:
+          // stateRegistration is assigned by the onstate
+          // call itself, so a cleanup that runs before
+          // that assignment - setup settling the call
+          // synchronously - runs when onState was never
+          // registered at all, and removing it here is a
+          // no-op that leaves nothing behind. Registration
+          // and the assignment must stay the one step: a
+          // registration made separately ahead of it would
+          // leave this fallback removing a reference that
+          // was never the registered one.
           var registered = stateRegistration || onState;
           var sIdx = stateHandlers.indexOf(registered);
           if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
@@ -1147,15 +1236,30 @@
             // check: the verb went out under the page's
             // call, and a second one would land on the
             // run a retry of this identity stands next.
-            if (current && current.live) D2WS.unsubscribe(record.identity);
-            else if (current && current.unsubscribed) { /* leave already sent */ }
-            else sendRaw('unsubscribe ' + record.identity);
+            // The leave is owned by the identity whose run
+            // the connection still holds, which is not
+            // always this call's: where this call's entry
+            // was left earlier and a later declaration of
+            // the group took the held subscription, the
+            // owed leave is the later identity's, and this
+            // call's earlier leave does not discharge it.
+            var order = groupDeclarations[record.name + '\n' + record.base] || [];
+            var owed = record.identity;
+            if (!(current && current.live)) {
+              for (var o = order.length - 1; o >= 0; o--) {
+                var owedEntry = subscriptions[order[o]];
+                if (owedEntry && owedEntry.live) { owed = order[o]; break; }
+              }
+            }
+            var owedSub = subscriptions[owed];
+            if (owedSub && owedSub.live) D2WS.unsubscribe(owed);
+            else if (owedSub && owedSub.unsubscribed) { /* the owed leave already went out */ }
+            else sendRaw('unsubscribe ' + owed);
             // The declared identity's last detach settles
             // the retirements tracking it: no frame can
             // reach their handlers once this connection has
             // left the run.
             settleDeferredOn(record.identity);
-            var order = groupDeclarations[record.name + '\n' + record.base] || [];
             for (var g = 0; g < order.length; g++) {
               var member = order[g];
               if (member === record.identity) continue;
