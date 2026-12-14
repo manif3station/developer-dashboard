@@ -2244,6 +2244,70 @@ subtest 'grid columns follow placement, not only markup order' => sub {
         'a region moved by a placement override is named' );
 };
 
+subtest 'the render capture path is derived by suffix, and a launch failure is a staging failure' => sub {
+    is( _capture_path('/tmp/abc/driver.err'), '/tmp/abc/driver.err.out',
+        'the capture path extends the error path' );
+    isnt( _capture_path('C:\Temp\abc\driver.err'), _capture_path('C:\Temp\def\driver.err'),
+        'two Windows render directories derive different capture paths' );
+    my $node = _find_node();
+    plan skip_all => 'node is not staged for this pin' if !$node;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $fake_node = File::Spec->catfile( $dir, 'node.exe' );
+    _write_page( $fake_node, 'this is not an executable' )
+      or die 'cannot stage the fake node';
+    my $page = File::Spec->catfile( $dir, 'page.html' );
+    _write_page( $page, '<html></html>' ) or die 'cannot stage the page';
+    my $err = File::Spec->catfile( $dir, 'driver.err' );
+    my ( $out, $status, $timed_out ) = _run_render( $fake_node, $RENDER_DRIVER, $page, $err, 5 );
+    ok( !$timed_out && !defined $status,
+        'a node that cannot be launched reports a staging failure, not an exception' );
+    my $err_text = '';
+    if ( open my $efh, '<', $err ) { local $/; $err_text = <$efh> // ''; }
+    ok( length $err_text, 'the launch error is carried into the render diagnostic' );
+};
+
+subtest 'declaration position never outranks a later rule' => sub {
+    my $fillers = join ' ', map { "--filler-$_: 0;" } 1 .. 1001;
+    my $staged = $html;
+    my $done = $staged =~ s/(<\/style>)/.editor-rail { $fillers background: #1f2f42; }\n.editor-rail { background: #000000; }\n$1/;
+    ok( $done, 'the long declaration list is staged' );
+    my ($diffs) = _conformance_differences($staged);
+    ok( ( grep { /^left_rail: rail background.*'#000000'/ } @$diffs ),
+        'the later rule wins however long the earlier rule is' );
+};
+
+subtest 'the STASH overlay border is judged per edge' => sub {
+    my $edged = $html;
+    $edged =~ s/(<\/style>)/.editor-overlay { border-top: 2px solid red; }\n$1/;
+    my ($edged_diffs) = _conformance_differences( $edged, $rendered_html );
+    ok( ( grep { /^centre_column: block STASH \(present\) field border/ } @$edged_diffs ),
+        'a visible border on one overlay edge is named' );
+    my $colour_only = $html;
+    $colour_only =~ s/(<\/style>)/.editor-overlay { border: red; }\n$1/;
+    my ($colour_diffs) = _conformance_differences( $colour_only, $rendered_html );
+    ok( !( grep { /^centre_column: block STASH \(present\) field border/ } @$colour_diffs ),
+        'a border colour with no style draws nothing and is not named' );
+};
+
+subtest 'grid placement longhands, signed order and non-participating children' => sub {
+    my $longhand = $html;
+    $longhand =~ s/(<\/style>)/.editor-guide { grid-column-start: 1; }\n$1/;
+    my ($lh_diffs) = _conformance_differences($longhand);
+    ok( ( grep { /^layout: grid placement/ } @$lh_diffs ),
+        'a grid placement longhand is named as unresolved' );
+    my $signed = $html;
+    $signed =~ s/(<\/style>)/.editor-rail { order: +1; }\n$1/;
+    my ($signed_diffs) = _conformance_differences($signed);
+    ok( ( grep { /^left_rail: grid column/ } @$signed_diffs ),
+        'an order written with a leading plus is honoured' );
+    my $hidden = $html;
+    my $done = $hidden =~ s/(<div class="editor-workspace">)/$1<div style="display: none"><\/div>/;
+    ok( $done, 'the hidden child is staged' );
+    my ($hidden_diffs) = _conformance_differences($hidden);
+    ok( !( grep { /grid column/ } @$hidden_diffs ),
+        'a display: none child occupies no grid column' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
