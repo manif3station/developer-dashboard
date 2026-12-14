@@ -106,19 +106,98 @@ sub _decl_for {
     return \%merged;
 }
 
-# As _decl_for, but the rule is found by the class its selector
-# declares for - the selector's subject - rather than by the
-# selector's exact whole text: a sheet that scopes the box's
-# rule under an ancestor (as the 349 margins pass scoped the
-# check box's rule under .editor-guide) still yields the box's
-# own declarations. The judgement made from them is unchanged.
+# The declarations that stand on one served element, resolved
+# as the browser resolves them. A rule counts only when its
+# selector matches the element as served: the selector's
+# subject compound must fit the element itself (its tag where
+# the compound names one, and every class it names), and each
+# ancestor compound must fit the element's ancestor chain,
+# nearest first - a child combinator fits only the immediate
+# parent, a descendant combinator any ancestor above the last
+# fit. Among the rules that match, the cascade decides:
+# specificity first (ids, then classes, then elements), source
+# order among equals. $element is a hashref { tag, class }
+# (class may carry several space-separated classes), and
+# $ancestors an arrayref of the same shape, nearest first.
+sub _compound_fits {
+    my ( $compound, $node ) = @_;
+    my $rest = $compound;
+    if ( $rest =~ s/^([a-z][a-z0-9]*)//i ) {
+        return 0 unless lc $1 eq lc( $node->{tag} // '' );
+    }
+    my %carried = map { $_ => 1 } split /\s+/, ( $node->{class} // '' );
+    while ( $rest =~ s/^\.([a-z0-9_-]+)//i ) {
+        return 0 unless $carried{$1};
+    }
+    return 0 if $rest ne '' && $rest !~ /^#[a-z0-9_-]+$/i;
+    return 1;
+}
+
+sub _selector_matches {
+    my ( $selector, $element, $ancestors ) = @_;
+    my @tokens = split /\s*(>)\s*|\s+/, $selector;
+    my @parts;
+    my $combinator = ' ';
+    for my $tok (@tokens) {
+        if ( defined $tok && $tok eq '>' ) { $combinator = '>'; next; }
+        next unless defined $tok && $tok ne '';
+        push @parts, [ $combinator, $tok ];
+        $combinator = ' ';
+    }
+    return 0 unless @parts;
+    return 0 unless _compound_fits( $parts[-1][1], $element );
+    my $next_ancestor = 0;
+    for ( my $i = $#parts - 1; $i >= 0; $i-- ) {
+        my ( $comb, $compound ) = @{ $parts[$i] };
+        my $link = $parts[ $i + 1 ][0];
+        if ( $link eq '>' ) {
+            return 0 if $next_ancestor > $#$ancestors;
+            return 0 unless _compound_fits( $compound, $ancestors->[$next_ancestor] );
+            $next_ancestor++;
+        }
+        else {
+            my $found = 0;
+            while ( $next_ancestor <= $#$ancestors ) {
+                if ( _compound_fits( $compound, $ancestors->[$next_ancestor] ) ) {
+                    $found = 1;
+                    $next_ancestor++;
+                    last;
+                }
+                $next_ancestor++;
+            }
+            return 0 unless $found;
+        }
+    }
+    return 1;
+}
+
+sub _specificity {
+    my ($selector) = @_;
+    my $ids      = () = $selector =~ /#[a-z0-9_-]+/gi;
+    my $classes  = () = $selector =~ /\.[a-z0-9_-]+/gi;
+    my $elements = 0;
+    for my $compound ( split /\s*>\s*|\s+/, $selector ) {
+        $elements++ if $compound =~ /^[a-z][a-z0-9]*/i;
+    }
+    return sprintf '%04d-%04d-%04d', $ids, $classes, $elements;
+}
+
 sub _decl_for_box {
-    my ( $rules, $class ) = @_;
-    my %merged;
+    my ( $rules, $class, $ancestors ) = @_;
+    my $element = { tag => 'p', class => $class };
+    my @standing;
+    my $order = 0;
     for my $rule (@$rules) {
+        $order++;
         my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $rule->[0];
-        next unless grep { /(?:^|\s)(?:[a-z][a-z0-9]*)?\Q$class\E\z/i } @selectors;
-        $merged{$_} = $rule->[1]{$_} for keys %{ $rule->[1] };
+        for my $selector (@selectors) {
+            next unless _selector_matches( $selector, $element, $ancestors );
+            push @standing, [ _specificity($selector), $order, $rule->[1] ];
+        }
+    }
+    my %merged;
+    for my $entry ( sort { $a->[0] cmp $b->[0] || $a->[1] <=> $b->[1] } @standing ) {
+        $merged{$_} = $entry->[2]{$_} for keys %{ $entry->[2] };
     }
     return \%merged;
 }
@@ -201,11 +280,45 @@ is( $ws_decl->{'min-height'} // '', '640px',
 # Requirement 4: the panel boxes' effective line-height - the
 # element's own declaration where it stands, else the panel's.
 my $guide_decl = _decl_for( $top_rules, '.editor-guide' );
-for my $box ( [ 'check', '.editor-guide-check' ], [ 'alert', '.editor-guide-alert' ] ) {
-    my $decl = _decl_for_box( $top_rules, $box->[1] );
+my $box_chain = [
+    { tag => 'aside', class => 'editor-guide' },
+    { tag => 'body',  class => '' },
+];
+for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
+    my $decl = _decl_for_box( $top_rules, $box->[1], $box_chain );
     my $lh = $decl->{'line-height'} // $guide_decl->{'line-height'} // '';
     is( $lh, '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
+
+# The box resolution itself, judged on synthetic sheets (PR 367,
+# CodeRabbit round 4, items U10 and U11): a rule counts for the
+# box only when its selector matches the box as served - a p
+# carrying the box class directly inside the aside - and among
+# the rules that match, the cascade decides: specificity first,
+# source order among equals.
+my $scoped = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .not-on-this-page .editor-guide p.editor-guide-check { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $scoped->{'line-height'}, '1.5',
+    'a rule scoped under an ancestor the page does not carry does not reach the box' );
+my $child = _decl_for_box(
+    _rules('.editor-guide > p.editor-guide-check { line-height: 1.5; }'),
+    'editor-guide-check', $box_chain );
+is( $child->{'line-height'}, '1.5',
+    'a child-combinator rule for the box is read, not missed' );
+my $specific = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .editor-guide-check { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $specific->{'line-height'}, '1.5',
+    'the more specific rule wins over a later, plainer one' );
+my $ordered = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2; }'
+          . ' .editor-guide-check { line-height: 1.5; }'),
+    'editor-guide-check', $box_chain );
+is( $ordered->{'line-height'}, '1.5',
+    'among equals in specificity, the later rule wins' );
 
 done_testing();
 
