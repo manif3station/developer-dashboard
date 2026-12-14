@@ -32,6 +32,7 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $LANG_OPEN = qr{<html lang="en">};
@@ -100,6 +101,14 @@ my $page = Developer::Dashboard::PageDocument->new(
     title  => 'Lang Page',
     layout => { body => '<p>lang probe</p>' },
 );
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
 
 like( $page->render_html, $LANG_OPEN, 'saved-page render skeleton declares lang="en"' );
 
