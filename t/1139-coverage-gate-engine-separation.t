@@ -760,11 +760,19 @@ including the named floor, the WebSocket reach through helpers, and the
 quoted-text files that must stay instrumented.
 
 The shapes pinned here are the ones the review rounds on the separation
-branch brought in, one at a time: helper resolution through C<require>
-paths and q-form operands, the named and parenthesised C<go> forms,
-triggered callbacks that stay on the main thread, string and heredoc
-reduction, and the grading fingerprint that has to notice a tree moving
-under a run.
+branch brought into this file, one at a time: multi-level and
+function-segment helper resolution and a helper under a C<t/>
+subdirectory; the string reductions (quoted C<go> text, the C<$#> sigil,
+a regex quote, an autoquoted hash key); executable interpolation,
+including a literal brace inside the block, C<qq> interpolation and
+C<q{it's}> inside and outside a block; a do-block C<q> literal staying
+instrumented; heredoc openers inside strings, with late terminators and
+in trailing and whole-line comments; the method-arrow C<q> forms in
+interpolation and in plain code; a sigil before a heredoc opener; and
+the stub builder working under a path that carries an apostrophe. The
+moving-tree check is not this file's: it lives in
+C<t/149-coverage-gate-moving-target.t>, and the real-tree block here
+takes a lock so its own tree does not move while it runs.
 
 =head1 WHY IT EXISTS
 
@@ -780,8 +788,7 @@ and this file is what keeps that detection honest as the scanner grows.
 =head1 WHEN TO USE
 
 Run it when changing the gate's engine detection, its helper resolution,
-its string, comment or heredoc reduction, its trigger recognition for
-C<go> calls, or the grading fingerprint.
+or its string, comment or heredoc reduction.
 
 =head1 HOW TO USE
 
