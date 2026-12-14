@@ -303,6 +303,16 @@
     return identityCommandSegment(identity).split(/\s+/)[0];
   }
 
+  // The group name an identity belongs to: the supplied
+  // name of the colon form, and for the short form - where
+  // the supplied name equalled the command and
+  // canonicalisation folded the two together - the base
+  // command itself.
+  function identityGroupName(identity) {
+    if (identity.indexOf('ws:cmd:') === 0) return identity.split(':')[2];
+    return identityBaseCommand(identity);
+  }
+
   // The two closing lines a run of the identity's command can
   // end with, spelled exactly as the server writes them.
   function closingTexts(identity) {
@@ -1048,6 +1058,29 @@
                 }
               }
             }
+          }
+          // The last pending call out of the group retires
+          // the entries the group guard left standing: an
+          // entry a settled call vacated - above all a
+          // short-form entry, which no watch or deferred
+          // path ever touches - otherwise stands live for a
+          // later call on that identity to join silently,
+          // while the run it names is gone. Only entries no
+          // one stands on are retired: no handlers, and no
+          // pending call.
+          if (pendingInGroup(record) === 0) {
+            Object.keys(subscriptions).forEach(function (id) {
+              if (id === record.identity) return;
+              if (id.indexOf('ws:cmd:') !== 0
+                && id.indexOf('ws:cmd@') !== 0) return;
+              if (identityGroupName(id) !== record.name) return;
+              if (identityBaseCommand(id) !== record.base) return;
+              if (pendingCallsOn(id, null) !== 0) return;
+              var entry = subscriptions[id];
+              if (!entry || entry.handlers.length !== 0) return;
+              entry.live = false;
+              delete subscriptions[id];
+            });
           }
           for (var j = 0; j < record.identities.length; j++) {
             var after = subscriptions[record.identities[j]];
