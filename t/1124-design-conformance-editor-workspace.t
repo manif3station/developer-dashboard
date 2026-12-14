@@ -54,7 +54,6 @@
 
 use File::Spec;
 use File::Temp qw(tempdir);
-use POSIX qw(WNOHANG);
 use Test::More;
 
 use FindBin qw($Bin);
@@ -62,6 +61,8 @@ use lib "$Bin/lib";
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::GoRoutine ();
 
 use JSON::XS ();
 
@@ -166,12 +167,6 @@ my $LAST_RENDER_STATUS;
 
 sub _last_render_status { return $LAST_RENDER_STATUS }
 
-# The render runs under a caller-side deadline covering the
-# child's whole life - startup, the page script inside JSDOM
-# construction, polling and output - because the driver's own
-# limit covers only its polling. On timeout the child is
-# terminated and reaped, and the run reports the timeout
-# rather than a status.
 sub _node_path {
     my $modules = $ENV{DD_JSDOM_NODE_MODULES};
     if ( !$modules ) {
@@ -182,43 +177,22 @@ sub _node_path {
     return $modules;
 }
 
-# Waits for the child to exit until the expiry; returns its
-# status, or undef when it is still running at the expiry.
-sub _await_exit {
-    my ( $pid, $expiry ) = @_;
-    while (1) {
-        my $done = waitpid( $pid, WNOHANG );
-        return $? if $done == $pid;
-        return undef if time() >= $expiry;
-        select undef, undef, undef, 0.05;
-    }
-}
-
-# Terminates a child that has outlived its bound and reaps
-# it, escalating when it does not answer the first signal.
-sub _terminate {
-    my ($pid) = @_;
-    kill 'TERM', $pid;
-    if ( !defined _await_exit( $pid, time() + 2 ) ) {
-        kill 'KILL', $pid;
-        waitpid( $pid, 0 );
-    }
-    return;
-}
-
 # The render runs under a caller-side deadline covering the
 # child's whole life - startup, the page script inside JSDOM
 # construction, polling and output - because the driver's own
-# limit covers only its polling. The capture is a file, not a
-# pipe read through descriptor select: native Win32 Perl
-# supports select only on sockets, so the pipe path could
-# never be read there. The parent polls for the child's exit
-# instead, so a child that closes its output and lives on is
-# still bounded: output ending is not the child exiting. On
-# timeout the child is terminated and reaped, and the run
-# reports the timeout rather than a status. An optional
-# output file replaces the capture (the failed-write probe
-# sends the driver's output to /dev/full through it).
+# limit covers only its polling. It launches through
+# Developer::Dashboard::GoRoutine::spawn, the suite's
+# sanctioned launch path (the guard at t/246 forbids a direct
+# Perl fork anywhere in lib or t): spawn starts the child in
+# its own process group with its output and error streams
+# redirected to files by the native layer, the parent polls
+# for exit, and a child that outlives the bound - including
+# one that closed its output and lived on, where a pipe close
+# once waited without a deadline - is terminated and
+# collected. The returned status keeps the raw wait form the
+# suite's pins read: the exit code in the high byte. An
+# optional output file replaces the capture (the failed-write
+# probe sends the driver's output to /dev/full through it).
 sub _run_render {
     my ( $node, $driver, $page_file, $err_file, $deadline, $stdout_file ) = @_;
     $deadline //= 30;
@@ -228,34 +202,27 @@ sub _run_render {
         $out_file = $err_file . '.out' if $out_file eq $err_file;
         $capture = $out_file;
     }
-    my $pid;
-    if ( $^O eq 'MSWin32' ) {
-        # The asynchronous system form is the Windows spawn;
-        # the standard handles are redirected for its life.
-        $pid = do {
-            local *STDOUT;
-            local *STDERR;
-            open STDOUT, '>', $capture or return ( undef, undef, 0 );
-            open STDERR, '>', $err_file or return ( undef, undef, 0 );
-            system( 1, $node, $driver, $page_file );
-        };
-    }
-    else {
-        $pid = fork();
-        return ( undef, undef, 0 ) if !defined $pid;
-        if ( $pid == 0 ) {
-            open STDOUT, '>', $capture or POSIX::_exit(127);
-            open STDERR, '>', $err_file or POSIX::_exit(127);
-            exec $node, $driver, $page_file;
-            POSIX::_exit(127);
-        }
-    }
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $node, $driver, $page_file ],
+        { stdout => $capture, stderr => $err_file, process_group => 1 } );
     return ( undef, undef, 0 ) if !$pid || $pid < 0;
-    my $status = _await_exit( $pid, time() + $deadline );
-    if ( !defined $status ) {
-        _terminate($pid);
-        return ( undef, undef, 1 );
+    my $expiry = time() + $deadline;
+    while ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( time() >= $expiry ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
+            my $grace = time() + 2;
+            while ( !Developer::Dashboard::GoRoutine::process_exited($pid)
+                && time() < $grace ) {
+                select undef, undef, undef, 0.05;
+            }
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+              if !Developer::Dashboard::GoRoutine::process_exited($pid);
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+            return ( undef, undef, 1 );
+        }
+        select undef, undef, undef, 0.05;
     }
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid) << 8;
     return ( undef, $status, 0 ) if $stdout_file;
     my $out = '';
     if ( open my $ofh, '<', $capture ) {
