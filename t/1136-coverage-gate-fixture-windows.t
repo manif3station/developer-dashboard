@@ -295,10 +295,11 @@ substance:
     ok( $source !~ /':'\s*\.\s*\(?\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
         "t/$key joins no PATH or PERL5LIB value with a literal colon" );
 
-    for my $join (@joins) {
-        ok( $join =~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/,
-            "t/$key builds its PATH join through \$Config::Config{path_sep}" );
-    }
+    my $unportable = grep {
+        $_ !~ /(?:\.\s*\$Config::Config\{path_sep\}|\$Config::Config\{path_sep\}\s*\.)/
+    } @joins;
+    ok( @joins && !$unportable,
+        "t/$key builds its PATH join through \$Config::Config{path_sep}" );
 
 The twin pin cuts the stub builder's body out of the fixture - the
 C<build_stub_path> sub in t/1133 and t/148, the C<_write_stub> writer in
