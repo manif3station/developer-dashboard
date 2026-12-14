@@ -1400,6 +1400,22 @@ subtest 'the top bar checks the specified buttons even when the count differs' =
         'the Preview button is style-checked while Play stands' );
 };
 
+subtest 'the rail checks the entry display and text decoration, and counts its contents' => sub {
+    my $mutated = $html;
+    my $done = $mutated =~ s/(\.editor-rail-entry \{[^}]*text-decoration: )none/$1underline/s;
+    ok( $done, 'the entry text decoration drift is staged' );
+    my ($diffs) = _conformance_differences($mutated);
+    ok( ( grep { /^left_rail: entry 1 \(TITLE\) text-decoration/ } @$diffs ),
+        'the entry text-decoration is checked against the specification' );
+
+    my $extra = $html;
+    my $done2 = $extra =~ s{</nav>}{<p>An extra paragraph in the rail.</p></nav>};
+    ok( $done2, 'the extra rail paragraph is staged' );
+    my ($extra_diffs) = _conformance_differences($extra);
+    ok( ( grep { /^left_rail: rail contents/ } @$extra_diffs ),
+        'extra direct content in the rail is named' );
+};
+
 subtest 'the region order check fires on a staged out-of-order page' => sub {
     # Stage the inversion at the checker's boundary: the real
     # regions of the served page, with the recorded document
