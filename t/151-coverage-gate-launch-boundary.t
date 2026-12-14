@@ -124,7 +124,7 @@ sub run_gate {
         $value =~ s/'/'\\''/g;
         return "'$value'";
     };
-    my @cmd = ( 'perl', "-I$tlib", '-MLocal::CoverageGate', '-e', 'exit Local::CoverageGate::main(@ARGV)', '--', '--dry-run' );
+    my @cmd = ( $^X, "-I$tlib", '-MLocal::CoverageGate', '-e', 'exit Local::CoverageGate::main(@ARGV)', '--', '--dry-run' );
     my $shell = join( ' ', map { $shell_quote->($_) } @cmd )
       . ' >' . $shell_quote->($out) . ' 2>&1';
     my $status = system($shell);
