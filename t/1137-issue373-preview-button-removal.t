@@ -146,7 +146,7 @@ is( join( ', ', @{ $top_bar->{counts}{button_texts_in_order} } ),
     'Save page',
     'the specification top bar counts name Save page alone' );
 ok( $top_bar->{counts}{buttons} == 1
-      && !grep { ( $_->{text} // '' ) eq 'Preview' } @{ $top_bar->{elements} }
+      && !( grep { ( $_->{text} // '' ) eq 'Preview' } @{ $top_bar->{elements} } )
       && $top_bar->{role} !~ /preview/i,
     'the specification top bar carries one button and no Preview element or role' );
 
