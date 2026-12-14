@@ -27,6 +27,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 local $ENV{USER} = 'coverage-user';
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 delete local $ENV{_PORT};
 chdir $home or die "Unable to chdir to $home: $!";
 
@@ -37,6 +39,21 @@ my $config   = Developer::Dashboard::Config->new( files => $files, paths => $pat
 my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
 my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
 my $runtime  = Developer::Dashboard::PageRuntime->new( paths => $paths );
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's dashboards directory stands in
+# the page lookup path this fixture's store resolves through,
+# so an inherited layer can stand in for content the fixture
+# judges. The setup deletes this variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
 
 sub build_app {
     my (%extra) = @_;
