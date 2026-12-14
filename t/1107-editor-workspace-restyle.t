@@ -388,6 +388,10 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
 # content, browser or code sections yet - and its closing sentence
 # is the one the ticket specifies, word for word, with no
 # self-narrating claim about the view standing anywhere in it.
+# The closing-sentence pin is scoped to the welcome paragraph
+# itself (CodeRabbit nitpick on PR 412, adjudicated in): the
+# sentence must follow the facts and end that paragraph, not
+# merely appear somewhere on the fetched page.
 {
     my $facts =
         'On a fresh install the blank editor contains only two blocks: '
@@ -395,9 +399,10 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
       . 'There is no HTML, HEAD or CODE block yet.';
     ok( index( $fresh_text, $facts ) >= 0,
         'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
-    ok( index( $fresh_text,
-            'The missing sections are shown below in place, so you can add them in order.' ) >= 0,
-        'the welcome card closes with the specified sentence, word for word' );
+    my $sentence =
+      'The missing sections are shown below in place, so you can add them in order.';
+    ok( $fresh =~ /<p>\Q$facts\E \Q$sentence\E<\/p>/,
+        'the welcome paragraph closes with the specified sentence, word for word, at its end' );
     ok( index( $fresh_text, 'This view shows that starting point honestly' ) < 0,
         'the welcome card carries no self-narrating claim about the view' );
 }
