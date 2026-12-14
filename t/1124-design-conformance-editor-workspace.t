@@ -2802,6 +2802,82 @@ subtest 'the region order check fires on a staged out-of-order page' => sub {
       or diag explain \@DIFFERENCES;
 };
 
+subtest 'quoting, attribute selectors, signed widths and the hidden strip' => sub {
+    my $sq = $html;
+    $sq =~ s/(<section class="editor-note">)/<section class="editor-note" style='font-size: 25px'>/;
+    my ($sq_d) = _conformance_differences($sq);
+    ok( ( grep { /^note_strip: note strip font-size/ } @$sq_d ),
+        'a single-quoted inline style reaches the cascade' );
+    my $at = $html;
+    $at =~ s/(<\/style>)/.editor-note h2 { font-size: 16px; }\n.editor-note h2[data-density] { font-size: 15px; }\n$1/;
+    my ($at_d) = _conformance_differences($at);
+    ok( ( grep { /^note_strip: note heading font-size/ } @$at_d ),
+        'a rule whose attribute condition the element fails does not win' );
+    my $sz = $html;
+    $sz =~ s/(<\/style>)/.editor-topbar-actions button { border-style: solid; border-width: +0px; }\n$1/;
+    my ($sz_d) = _conformance_differences($sz);
+    ok( !( grep { /^top_bar: .*border/ } @$sz_d ),
+        'a signed zero width is zero' );
+    my $uc = $html;
+    $uc =~ s/(<\/style>)/.editor-block-missing { border-width: calc(2px); }\n$1/;
+    my ($uc_d) = _conformance_differences($uc);
+    ok( ( grep { /^centre_column: .*border/ } @$uc_d ),
+        'an unresolved width on a required border is named, not passed over' );
+    my $hn = $html;
+    $hn =~ s/(<\/style>)/.editor-note { display: none; }\n$1/;
+    my ($hn_d) = _conformance_differences($hn);
+    ok( ( grep { /^note_strip:/ } @$hn_d ),
+        'a note strip that generates no box is reported' );
+    my $cr = $html;
+    $cr =~ s/(<\/style>)/main { flex-direction: column-reverse; }\n$1/;
+    my ($cr_d) = _conformance_differences($cr);
+    ok( ( grep { /^page: visible region order/ } @$cr_d ),
+        'a reversed flex direction inverts the visible order and is named' );
+};
+
+subtest 'the responsive judgement resolves the cascade at the width' => sub {
+    my $imp = $html;
+    $imp =~ s/(\.editor-workspace \{[^}]*grid-template-columns: 240px minmax\(0, 1fr\) 270px;)/$1/;
+    $imp =~ s/(<\/style>)/.editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
+    my ($imp_d) = _conformance_differences($imp);
+    ok( ( grep { /^layout: responsive rule/ } @$imp_d ),
+        'an important desktop declaration wins at the breakpoint and is named' );
+    my $mw = $html;
+    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    my ($mw_d) = _conformance_differences($mw);
+    ok( ( grep { /^layout: responsive rule/ } @$mw_d ),
+        'a media rule applying at the width joins the cascade' );
+};
+
+subtest 'the rendered centre answers for present cards, identified under its own rules' => sub {
+    my $emptied = $rendered_html;
+    $emptied =~ s/<style[^>]*>.*?<\/style>/<style><\/style>/s;
+    my ($em_d) = _conformance_differences( $html, $emptied );
+    ok( ( grep { /^centre_column: block TITLE \(present\)/ } @$em_d ),
+        'an emptied rendered stylesheet does not fall back to the served rules' );
+    my ( undef, $region ) = _conformance_differences($html);
+    my $served = $html;
+    my $card = '<div class="editor-block"><div class="editor-block-label">'
+      . '<span class="editor-block-name">TITLE</span>'
+      . '<span class="editor-block-state">Present</span></div>'
+      . '<input class="editor-title-input" value="Served Title"></div>';
+    $served =~ s/(<div class="editor-blocks" id="instruction-blocks">)/$1$card/;
+    my ( undef, $sregion ) = _conformance_differences($served);
+    @DIFFERENCES = ();
+    _check_centre_column( $sregion, $spec->{regions}, undef, 1 );
+    ok( ( grep { /^centre_column: block TITLE \(present\) - / } @DIFFERENCES ),
+        'with no rendered centre identified, the served card does not answer' );
+    my $renamed = '<html><head><style>'
+      . '.renamed-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; }'
+      . '</style></head><body><main><div class="renamed-grid">'
+      . '<nav class="editor-rail"></nav>'
+      . '<form id="instruction-form"><h1>Edit a page</h1><div class="editor-blocks" id="instruction-blocks"></div></form>'
+      . '<aside class="editor-guide"></aside></div></main></body></html>';
+    my $rregion = _identify_regions_from_html($renamed);
+    ok( $rregion && $rregion->{centre_column},
+        'the rendered centre is identified under the rendered rules' );
+};
+
 done_testing();
 
 __END__
