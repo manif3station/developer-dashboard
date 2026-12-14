@@ -109,19 +109,29 @@ sub _rules {
             push @rules, @{ _rules( $body, [ @$conditions, $1 ] ) };
         }
         else {
-            my ( %decl, %important );
-            for my $pair ( split /;/, $body ) {
-                next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
-                my ( $prop, $value ) = ( $1, $2 );
-                my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
-                next if exists $decl{$prop} && ( $important{$prop} // 0 ) > $imp;
-                $decl{$prop}      = $value;
-                $important{$prop} = $imp;
-            }
-            push @rules, [ $prelude, \%decl, $conditions, \%important ];
+            my ( $decl, $important ) = _parse_declarations($body);
+            push @rules, [ $prelude, $decl, $conditions, $important ];
         }
     }
     return \@rules;
+}
+
+# A declaration block's pairs as ({prop => value},
+# {prop => 1 where important}): each value split from its
+# !important, and a duplicate property's value and importance
+# replaced together only when the later declaration wins.
+sub _parse_declarations {
+    my ($body) = @_;
+    my ( %decl, %important );
+    for my $pair ( split /;/, $body ) {
+        next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
+        my ( $prop, $value ) = ( $1, $2 );
+        my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
+        next if exists $decl{$prop} && ( $important{$prop} // 0 ) > $imp;
+        $decl{$prop}      = $value;
+        $important{$prop} = $imp;
+    }
+    return ( \%decl, \%important );
 }
 
 # Whether one media condition admits the screen this check
@@ -150,6 +160,40 @@ sub _condition_admits_screen {
     return 0;
 }
 
+# One width leaf's truth at the check's 1280 width, or undef
+# when the text is no width leaf: the min-width and max-width
+# forms, the range forms with the width on either side, and
+# the double-ended range.
+sub _cmp {
+    my ( $a, $op, $b ) = @_;
+    return $a < $b ? 1 : 0 if $op eq '<';
+    return $a <= $b ? 1 : 0 if $op eq '<=';
+    return $a > $b ? 1 : 0 if $op eq '>';
+    return $a >= $b ? 1 : 0 if $op eq '>=';
+    return 0;
+}
+
+sub _width_leaf_holds {
+    my ($inner) = @_;
+    my $num = qr/[0-9]+(?:\.[0-9]+)?/;
+    if ( $inner =~ /^\s*(min|max)-width\s*:\s*($num)px\s*$/i ) {
+        return lc $1 eq 'max' ? ( 1280 <= $2 ? 1 : 0 ) : ( 1280 >= $2 ? 1 : 0 );
+    }
+    if ( $inner =~ /^\s*($num)px\s*(<=|<)\s*width\s*(<=|<)\s*($num)px\s*$/i ) {
+        return ( _cmp( $1, $2, 1280 ) && _cmp( 1280, $3, $4 ) ) ? 1 : 0;
+    }
+    if ( $inner =~ /^\s*($num)px\s*(>=|>)\s*width\s*(>=|>)\s*($num)px\s*$/i ) {
+        return ( _cmp( $1, $2, 1280 ) && _cmp( 1280, $3, $4 ) ) ? 1 : 0;
+    }
+    if ( $inner =~ /^\s*width\s*(<=|>=|<|>)\s*($num)px\s*$/i ) {
+        return _cmp( 1280, $1, $2 );
+    }
+    if ( $inner =~ /^\s*($num)px\s*(<=|>=|<|>)\s*width\s*$/i ) {
+        return _cmp( $1, $2, 1280 );
+    }
+    return undef;
+}
+
 # A parenthesised width-feature expression, evaluated at the
 # check's 1280 width with the operators counting at their own
 # depth: a parenthesised group is settled as one term before
@@ -168,12 +212,6 @@ sub _feature_expr_holds {
         if ( $rest =~ s/^not\b//i ) {
             $negate = 1;
         }
-        elsif ( $rest =~ s/^\(\s*(min|max)-width\s*:\s*([0-9]+(?:\.[0-9]+)?)px\s*\)//i ) {
-            my ( $kind, $px ) = ( lc $1, $2 );
-            my $holds = $kind eq 'max' ? ( 1280 <= $px ? 1 : 0 ) : ( 1280 >= $px ? 1 : 0 );
-            push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
-            $negate = 0;
-        }
         elsif ( substr( $rest, 0, 1 ) eq '(' ) {
             my $depth = 0;
             my $i     = 0;
@@ -184,7 +222,9 @@ sub _feature_expr_holds {
                 last if $depth == 0;
                 $i++;
             }
-            my $holds = _feature_expr_holds( substr( $rest, 1, $i - 1 ) );
+            my $inner = substr( $rest, 1, $i - 1 );
+            my $leaf  = _width_leaf_holds($inner);
+            my $holds = defined $leaf ? $leaf : _feature_expr_holds($inner);
             push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
             $negate = 0;
             $rest   = substr( $rest, $i + 1 );
@@ -219,12 +259,43 @@ sub _feature_expr_holds {
 # -id, such as data-id, is not the element's ID.
 sub _served_element {
     my ( $html, $class ) = @_;
-    my $element = { tag => 'p', class => $class, id => '' };
+    my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
     if ( $html =~ /<(p)\b[^>]*\bclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
         my $tag = $&;
         $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
+        if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
+            my ( $decl, $important ) = _parse_declarations($1);
+            $element->{inline}           = $decl;
+            $element->{inline_important} = $important;
+        }
     }
     return $element;
+}
+
+# The ancestor chain of the element carrying a class, derived
+# from the served markup: the tag stack standing open at the
+# element's own tag, nearest first, each as { tag, class, id }.
+sub _ancestor_chain {
+    my ( $html, $class ) = @_;
+    my @stack;
+    while ( $html =~ /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gis ) {
+        my ( $closing, $tag, $attrs ) = ( $1, lc $2, $3 );
+        if ($closing) {
+            pop @stack while @stack && $stack[-1]{tag} ne $tag;
+            pop @stack;
+            next;
+        }
+        my %node = ( tag => $tag, class => '', id => '' );
+        $node{class} = $1 if $attrs =~ /\bclass="([^"]*)"/;
+        $node{id}    = $1 if $attrs =~ /(?:^|\s)id="([^"]*)"/;
+        if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
+            return [ reverse @stack ];
+        }
+        push @stack, \%node
+            unless $attrs =~ /\/\s*$/
+            || $tag =~ /^(?:input|br|img|meta|link|hr)$/;
+    }
+    return [];
 }
 
 # The declarations of every rule whose selector list names the
@@ -340,18 +411,26 @@ sub _decl_for_element {
             my $spec = _specificity($selector);
             for my $prop ( keys %$decl ) {
                 push @{ $candidates{$prop} },
-                    [ ( $important && $important->{$prop} ) ? 1 : 0, $spec, $order, $decl->{$prop} ];
+                    [ ( $important && $important->{$prop} ) ? 1 : 0, 0, $spec, $order, $decl->{$prop} ];
             }
+        }
+    }
+    if ( $element->{inline} ) {
+        for my $prop ( keys %{ $element->{inline} } ) {
+            push @{ $candidates{$prop} },
+                [ ( $element->{inline_important} && $element->{inline_important}{$prop} ) ? 1 : 0,
+                  1, '', $order + 1, $element->{inline}{$prop} ];
         }
     }
     my %merged;
     for my $prop ( keys %candidates ) {
         my @ranked = sort {
             $a->[0] <=> $b->[0]
-                || $a->[1] cmp $b->[1]
-                || $a->[2] <=> $b->[2]
+                || $a->[1] <=> $b->[1]
+                || $a->[2] cmp $b->[2]
+                || $a->[3] <=> $b->[3]
         } @{ $candidates{$prop} };
-        $merged{$prop} = $ranked[-1][3];
+        $merged{$prop} = $ranked[-1][4];
     }
     return \%merged;
 }
@@ -457,10 +536,7 @@ is( $ws_decl->{'min-height'} // '', '640px',
 # Requirement 4: the panel boxes' effective line-height - the
 # element's own declaration where it stands, else the panel's.
 
-my $box_chain = [
-    { tag => 'aside', class => 'editor-guide' },
-    { tag => 'body',  class => '' },
-];
+my $box_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
 for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
     my $element = _served_element( $page_html, $box->[1] );
     my $lh = _box_line_height( $top_rules, $element, $box_chain );
@@ -673,6 +749,44 @@ my $inner_not_true = _decl_for_box(
     { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
 is( $inner_not_true->{'line-height'}, '2',
     'a grouped not of a failing feature holds: not false applies' );
+
+# Round 7 (PR 367, three items): width range queries; the
+# element's inline declarations in the cascade; and the
+# ancestor chain as the served markup actually nests it.
+my $range = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width >= 1000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $range->{'line-height'}, '2',
+    'a width range query that holds at 1280 applies' );
+my $range_out = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (600px <= width <= 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $range_out->{'line-height'}, '1.5',
+    'a double-ended range query that fails at 1280 stays out' );
+my $inline = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: 2">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $inline->{'line-height'}, '2',
+    'a normal inline declaration overrides a normal stylesheet rule' );
+my $inline_important = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5 !important; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: 2">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $inline_important->{'line-height'}, '1.5',
+    'an important stylesheet rule retains precedence over a normal inline declaration' );
+my $served_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$served_chain ), 'aside,div,main,body,html',
+    'the derived ancestor chain names the aside, the workspace, main, body and html in order' );
+my $main_scoped = _decl_for_box(
+    _rules('main .editor-guide p.editor-guide-check { line-height: 2; }'),
+    _served_element( $page_html, 'editor-guide-check' ), $served_chain );
+is( $main_scoped->{'line-height'}, '2',
+    'a rule scoped under main matches through the derived chain' );
 
 done_testing();
 
