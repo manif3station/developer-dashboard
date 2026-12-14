@@ -339,8 +339,9 @@ sub _supports_leaf_holds {
             # the complete value is a supported value for
             # every property (PR 367, review 6337932478).
             $value =~ s/\s*!important\s*$//i;
+            return 0 if $value eq '';
             return 1
-              if $value =~ /^(?:inherit|initial|unset|revert|revert-layer|default)$/;
+              if $value =~ /^(?:inherit|initial|unset|revert|revert-layer)$/;
             return ( grep { !$DISPLAY_KEYWORD{$_} } split /\s+/, $value ) ? 0 : 1;
         }
         return 1;
@@ -1370,6 +1371,21 @@ my $wide_value = _decl_for_box(
     'editor-guide-check', $box_chain );
 is( $wide_value->{'line-height'}, '2',
     'a CSS-wide keyword stands as a complete display value' );
+
+# Review 6338220074: default is not a CSS-wide keyword,
+# and a value the strip leaves empty fails the test.
+my $default_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: default) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $default_value->{'line-height'}, '1.5',
+    'display default is not a CSS-wide keyword and stays rejected' );
+my $empty_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: !important) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $empty_value->{'line-height'}, '1.5',
+    'a value left empty by the annotation strip fails the test' );
 
 done_testing();
 
