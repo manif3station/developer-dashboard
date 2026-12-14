@@ -856,12 +856,15 @@ sub _check_style_hash {
 # colour.
 # An edge is drawn only when its style is visible and its
 # width is nonzero: a solid style at zero width draws nothing,
-# exactly as a none style at any width draws nothing.
+# exactly as a none style at any width draws nothing. A
+# visible style with no width declared anywhere draws at the
+# initial medium width, as the browser lays it out.
 sub _edge_drawn {
     my ( $style, $width ) = @_;
     return 0 if !defined $style || $style eq 'none' || $style eq 'hidden';
-    return 1 if defined $width && $width =~ /^(?:thin|medium|thick)$/;
-    my ($n) = defined $width ? ( $width =~ /^([0-9.]+)/ ) : ();
+    return 1 if !defined $width;
+    return 1 if $width =~ /^(?:thin|medium|thick)$/;
+    my ($n) = $width =~ /^([0-9.]+)/;
     return defined $n && $n != 0 ? 1 : 0;
 }
 
@@ -1368,10 +1371,8 @@ sub _visible_border_edge {
     my ($node) = @_;
     for my $side (qw(top right bottom left)) {
         my $style = _effective( $node, "border-$side-style" );
-        next if !defined $style;
-        next if $style eq 'none' || $style eq 'hidden';
         my $width = _effective( $node, "border-$side-width" );
-        next if defined $width && ( $width eq '0' || $width eq '0px' );
+        next if !_edge_drawn( $style, $width );
         return "border-$side: " . ( defined $width ? "$width " : '' ) . $style;
     }
     return undef;
@@ -2659,6 +2660,14 @@ subtest 'border none keeps its width, and inline borders enter the edge cascade'
         attrs => { class => 'editor-overlay', style => 'border: 2px solid red' } };
     is( _visible_border_edge($inline_node), 'border-top: 2px solid',
         'an inline border shorthand resolves into the edge cascade' );
+    my $zero_node = { tag => 'div', children => [],
+        attrs => { class => 'editor-overlay', style => 'border: 0.0px solid red' } };
+    is( _visible_border_edge($zero_node), undef,
+        'a solid style at a zero width in any unit names no visible edge' );
+    my $zero_em = { tag => 'div', children => [],
+        attrs => { class => 'editor-overlay', style => 'border-style: solid; border-width: 0em' } };
+    is( _visible_border_edge($zero_em), undef,
+        'a solid style with a separate zero width names no visible edge' );
 };
 
 subtest 'text runs and display: contents stand as the browser lays them out' => sub {
