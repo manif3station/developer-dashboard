@@ -366,6 +366,14 @@ sub _parse_dom {
             last;
         }
         _add_text( $stack[-1], substr( $html, $pos, $lt - $pos ) ) if $lt > $pos;
+        if ( substr( $html, $lt, 4 ) eq '<!--' ) {
+            # A comment is consumed through its own close; its
+            # text never opens a quote or a tag.
+            my $end = index( $html, '-->', $lt + 4 );
+            last if $end < 0;
+            $pos = $end + 3;
+            next;
+        }
         my $gt = _tag_end( $html, $lt );
         last if $gt < 0;
         my $tag_text = substr( $html, $lt + 1, $gt - $lt - 1 );
@@ -694,7 +702,18 @@ sub _font_components {
         elsif ( $t eq 'bold' || $t eq 'bolder' || $t eq 'lighter' || $t =~ /^[1-9]00$/ ) { $weight = $t; }
     }
     my ( $size, $line_height ) = split m{/}, $tokens[$size_at], 2;
-    my $family = join ' ', @tokens[ $size_at + 1 .. $#tokens ];
+    my $family_at = $size_at + 1;
+    if ( !defined $line_height && ( $tokens[$family_at] // '' ) eq '/' ) {
+        # The spaced form: 13px / 3 Menlo - the slash and the
+        # line-height stand as their own tokens.
+        $line_height = $tokens[ $family_at + 1 ];
+        $family_at += 2;
+    }
+    my $family = $family_at <= $#tokens ? join ' ', @tokens[ $family_at .. $#tokens ] : '';
+    # The family is required: without it the declaration is
+    # invalid and the browser drops it whole, so the expansion
+    # emits nothing and the standing longhands stand.
+    return () if $family =~ /^\s*$/;
     return (
         [ 'font-style',  $style ],
         [ 'font-weight', $weight ],
@@ -2208,7 +2227,10 @@ sub _check_page {
         # the visual top-to-bottom order is the reverse of the
         # sorted sequence.
         my ($main) = grep { $_->{tag} eq 'main' } _walk( $region->{body} );
-        my $direction = $main ? ( _computed($main)->{'flex-direction'} // 'row' ) : 'row';
+        my $main_style = $main ? _computed($main) : {};
+        my $display = $main_style->{display} // '';
+        if ( $display eq 'flex' || $display eq 'inline-flex' ) {
+        my $direction = $main_style->{'flex-direction'} // 'row';
         if ( $direction =~ /^row/ ) {
             _difference( 'page', 'visible region order',
                 join( ', ', @expected ),
@@ -2219,6 +2241,7 @@ sub _check_page {
         _difference( 'page', 'visible region order',
             join( ', ', @expected ), join( ', ', @visible ) )
           if join( ',', @visible ) ne join( ',', @expected );
+        }
     }
     return;
 }

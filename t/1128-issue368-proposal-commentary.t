@@ -156,16 +156,21 @@ __END__
 
 =head1 NAME
 
-t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary removal
+t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary, in the composed form
 
 =head1 PURPOSE
 
-Pin the removal of the design-proposal commentary from the
-shipped Editor Workspace page: the note strip and the
-proposal-implementation section removed, the HEAD alert and
-the Tab paragraph rewritten in user voice in the approved
-after design's words, and the alert's guidance fact still
-holding against the built page.
+Pin the shipped Editor Workspace page's text in its composed
+form: the proposal-implementation section removed from the
+guidance panel, the HEAD alert and the Tab paragraph
+rewritten in user voice in the approved after design's words,
+the alert's guidance fact still holding against the built
+page - and the note strip standing, retained under the issue
+349 composition arbitration (14 Dec 2026), its heading and
+its three labelled passages pinned as they stand. Before the
+composition this file pinned the strip's removal under issue
+368; the composed form supersedes that position, and the
+assertions in this file state the composed position.
 
 =head1 WHY IT EXISTS
 
@@ -202,9 +207,10 @@ The prove suite runs this file with the rest of t/. The issue
 
 =head1 EXAMPLES
 
-A page still carrying the note strip fails the removal pins;
-one opening straight into the workspace passes them. An
-alert reading "HEAD is hidden today" fails the rewrite pin;
+A page missing the retained note strip fails the strip pins;
+one carrying the proposal-implementation section in its
+guidance panel fails the removal pins. An alert reading
+"HEAD is hidden today" fails the rewrite pin;
 the after design's user-voice wording passes it, and the two
 fact pins beside it fail if HEAD ever leaves the section
 list or enters the Tab sequence.
