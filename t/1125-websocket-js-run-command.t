@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 65 if !$NODE || !$started;
+    skip 'node is not available', 66 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1121,6 +1121,15 @@ SKIP: {
             'refused', 'the joined call rejects as refused' );
         ok( $cell->{pageRefusals} && $cell->{pageRefusals} >= 1,
             'the page handler receives the refusal' );
+    };
+
+    subtest 'shielded retry: the queued stale refusal does not reach the retry' => sub {
+        my $cell = $obs->{runcmd_shielded_retry} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{settled}, 'the retry settles' );
+        ok( !$cell->{rejected}, 'the retry is not rejected' );
+        ok( _segments_match( $cell->{output}, 'start', 'slow end' ),
+            'the retry receives its run output' );
     };
 
     subtest 'close with a pending call: no unsubscribe is sent and the call settles locally' => sub {

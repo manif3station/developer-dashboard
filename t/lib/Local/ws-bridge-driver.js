@@ -1413,13 +1413,25 @@ async function runcmdMain() {
   {
     const lib = freshLib();
     const slow4Fixture = process.argv[9] || '';
+    // Each page action waits, bounded, for the original
+    // run's start frame: a fixed delay does not establish
+    // that the producer is up and its output exists to
+    // carry over, nor that it has read its executable.
+    const watch1 = [];
+    lib.subscribe('ws:cmd:p4:runfix.slow4',
+      (f) => { watch1.push(f.raw); });
     const a1 = rcSettle(lib.runCommand('runfix.slow4', { identity: 'p4' }));
-    await sleep(1000);
+    await rcWaitFor(() => watch1.some(
+      (x) => x.indexOf('start ') >= 0), 10000);
     lib.subscribe('ws:cmd:p4:runfix.slow4?again', () => {});
     const a1Settled = await rcAwait(a1.rec, a1.done, 12000);
     const a1Segments = rcSegments(a1.rec.resolved);
+    const watch2 = [];
+    lib.subscribe('ws:cmd:p5:runfix.slow4',
+      (f) => { watch2.push(f.raw); });
     const a2 = rcSettle(lib.runCommand('runfix.slow4', { identity: 'p5' }));
-    await sleep(1000);
+    await rcWaitFor(() => watch2.some(
+      (x) => x.indexOf('start ') >= 0), 10000);
     let removed = false;
     if (slow4Fixture) {
       try { fs.unlinkSync(slow4Fixture); } catch (err) {}
@@ -2952,6 +2964,41 @@ async function runcmdMain() {
     try { fs.copyFileSync(slow7Path + '.cr16bak', slow7Path); } catch (err) {}
     obs({ check: 'runcmd_disconnected_shield_refusal',
       bStood, settled, rejected: call.rec.rejected, pageRefusals });
+    lib.close();
+  }
+  // A same-turn retry must keep the shield its
+  // resubscribe armed: the stale leave's refusal is
+  // still queued when the retry declares, and it
+  // answers the leave, not the retry.
+  {
+    spySent = [];
+    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz5:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz5:runfix.slow7?wait2 b';
+    lib.subscribe(A, () => {});
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.resubscribe(A);
+    lib.unsubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz5' }));
+    await sleep(1200);
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const settled = await rcAwait(call.rec, call.done, 12000);
+    obs({ check: 'runcmd_shielded_retry',
+      bStood, settled, rejected: call.rec.rejected,
+      output: call.rec.resolved
+        ? rcSegments(call.rec.resolved.output) : null });
     lib.close();
   }
 }
