@@ -28,3 +28,6 @@
 ^t/lib/Local/ws-longform-driver\.js$
 ^t/1124-design-conformance-editor-workspace\.t$
 ^t/lib/Local/conformance-render-driver\.js$
+^node_modules/
+^package\.json$
+^package-lock\.json$
