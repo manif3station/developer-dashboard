@@ -1479,6 +1479,15 @@ sub _check_present_block {
                     'no placeholder text on the field' )
                   if index( _text_of($overlay), $block->{field}{placeholder} ) < 0;
             }
+            else {
+                # The design's fresh body is empty: a value
+                # beyond the bare directive is a departure in
+                # its own right, whatever the head and overlay
+                # still present.
+                _difference( 'centre_column', "$label field value",
+                    'an empty body beyond the directive line',
+                    'the value "' . $content . '"' );
+            }
         }
     }
     return;
@@ -1848,6 +1857,33 @@ sub _check_page {
                 join( ', ', @order ), 'regions out of order on the page' );
             last;
         }
+    }
+    # The visible order of the page-level regions: they are
+    # items of the page's column flex container, so a flex
+    # order value moves a region without moving it in the
+    # DOM. The three items are the top bar, the workspace
+    # (which holds the rail, centre and panel) and the note
+    # strip, sequenced by their effective order, DOM position
+    # breaking ties.
+    my %item_name = ( top_bar => 'top bar', layout => 'workspace', note_strip => 'note strip' );
+    my @items;
+    for my $name (qw(top_bar layout note_strip)) {
+        my $node = $region->{$name} or next;
+        my $item = $node;
+        while ( $item->{parent} && $item->{parent}{tag} ne 'main'
+            && $item->{parent}{tag} ne 'body' && $item->{parent}{tag} ne '#root' ) {
+            $item = $item->{parent};
+        }
+        my $ord = _computed($item)->{order};
+        $ord = 0 if !defined $ord || $ord !~ /^[+-]?\d+$/;
+        push @items, [ $ord + 0, $position->{$item} // 0, $item_name{$name} ];
+    }
+    if ( @items == 3 ) {
+        my @visible = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @items;
+        my @expected = map { $item_name{$_} } qw(top_bar layout note_strip);
+        _difference( 'page', 'visible region order',
+            join( ', ', @expected ), join( ', ', @visible ) )
+          if join( ',', @visible ) ne join( ',', @expected );
     }
     return;
 }
