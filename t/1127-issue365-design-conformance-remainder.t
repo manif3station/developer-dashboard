@@ -106,6 +106,23 @@ sub _decl_for {
     return \%merged;
 }
 
+# As _decl_for, but the rule is found by the class its selector
+# declares for - the selector's subject - rather than by the
+# selector's exact whole text: a sheet that scopes the box's
+# rule under an ancestor (as the 349 margins pass scoped the
+# check box's rule under .editor-guide) still yields the box's
+# own declarations. The judgement made from them is unchanged.
+sub _decl_for_box {
+    my ( $rules, $class ) = @_;
+    my %merged;
+    for my $rule (@$rules) {
+        my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $rule->[0];
+        next unless grep { /(?:^|\s)(?:[a-z][a-z0-9]*)?\Q$class\E\z/i } @selectors;
+        $merged{$_} = $rule->[1]{$_} for keys %{ $rule->[1] };
+    }
+    return \%merged;
+}
+
 my ( $status, $page_html ) = _get('/');
 is( $status, 200, 'the blank editor serves at the root route' );
 my ($css) = $page_html =~ /<style[^>]*>(.*?)<\/style>/s;
@@ -185,7 +202,7 @@ is( $ws_decl->{'min-height'} // '', '640px',
 # element's own declaration where it stands, else the panel's.
 my $guide_decl = _decl_for( $top_rules, '.editor-guide' );
 for my $box ( [ 'check', '.editor-guide-check' ], [ 'alert', '.editor-guide-alert' ] ) {
-    my $decl = _decl_for( $top_rules, $box->[1] );
+    my $decl = _decl_for_box( $top_rules, $box->[1] );
     my $lh = $decl->{'line-height'} // $guide_decl->{'line-height'} // '';
     is( $lh, '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
