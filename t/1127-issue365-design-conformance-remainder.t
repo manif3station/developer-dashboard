@@ -77,18 +77,43 @@ sub _get {
     return ( $r->[0], _drain( $r->[2] ) );
 }
 
-# Stylesheet rules as [selector, {prop => value}] pairs.
+# Stylesheet rules as [selector, {prop => value}, condition,
+# {prop => 1 where important}] tuples. A rule inside an @media
+# block carries the block's condition, so a caller judging one
+# medium can keep another medium's rules out; a declaration's
+# !important is split off its value and carried in the fourth
+# element, so values always read clean.
 sub _rules {
-    my ($css) = @_;
+    my ( $css, $condition ) = @_;
     my @rules;
-    while ( $css =~ /([^{}]+)\{([^{}]*)\}/gs ) {
-        my ( $selector, $body ) = ( $1, $2 );
-        $selector =~ s/^\s+|\s+$//g;
-        my %decl;
-        for my $pair ( split /;/, $body ) {
-            $decl{$1} = $2 if $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/;
+    while ( $css =~ /\G\s*([^{}]+)\{/gcs ) {
+        my $prelude = $1;
+        my $open    = pos($css) - 1;
+        my $depth   = 0;
+        my $i       = $open;
+        while ( $i < length $css ) {
+            my $ch = substr( $css, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            last if $depth == 0;
+            $i++;
         }
-        push @rules, [ $selector, \%decl ];
+        my $body = substr( $css, $open + 1, $i - $open - 1 );
+        pos($css) = $i + 1;
+        $prelude =~ s/^\s+|\s+$//g;
+        if ( $prelude =~ /^\@media\s+(.*)$/s ) {
+            push @rules, @{ _rules( $body, $1 ) };
+        }
+        else {
+            my ( %decl, %important );
+            for my $pair ( split /;/, $body ) {
+                next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
+                my ( $prop, $value ) = ( $1, $2 );
+                $important{$prop} = 1 if $value =~ s/\s*!important\s*$//i;
+                $decl{$prop} = $value;
+            }
+            push @rules, [ $prelude, \%decl, $condition, \%important ];
+        }
     }
     return \@rules;
 }
@@ -114,11 +139,14 @@ sub _decl_for {
 # ancestor compound must fit the element's ancestor chain,
 # nearest first - a child combinator fits only the immediate
 # parent, a descendant combinator any ancestor above the last
-# fit. Among the rules that match, the cascade decides:
-# specificity first (ids, then classes, then elements), source
-# order among equals. $element is a hashref { tag, class }
-# (class may carry several space-separated classes), and
-# $ancestors an arrayref of the same shape, nearest first.
+# fit. An ID named in a compound must be the node's own ID.
+# Rules confined to a print media block never reach this
+# screen judgement. Among the declarations that match, the
+# cascade decides per property: importance first, then
+# specificity (ids, classes, elements), then source order.
+# $element is a hashref { tag, class, id } (class may carry
+# several space-separated classes), and $ancestors an
+# arrayref of the same shape, nearest first.
 sub _compound_fits {
     my ( $compound, $node ) = @_;
     my $rest = $compound;
@@ -126,10 +154,17 @@ sub _compound_fits {
         return 0 unless lc $1 eq lc( $node->{tag} // '' );
     }
     my %carried = map { $_ => 1 } split /\s+/, ( $node->{class} // '' );
-    while ( $rest =~ s/^\.([a-z0-9_-]+)//i ) {
-        return 0 unless $carried{$1};
+    while ( $rest ne '' ) {
+        if ( $rest =~ s/^\.([a-z0-9_-]+)//i ) {
+            return 0 unless $carried{$1};
+        }
+        elsif ( $rest =~ s/^#([a-z0-9_-]+)//i ) {
+            return 0 unless ( $node->{id} // '' ) eq $1;
+        }
+        else {
+            return 0;
+        }
     }
-    return 0 if $rest ne '' && $rest !~ /^#[a-z0-9_-]+$/i;
     return 1;
 }
 
@@ -184,20 +219,34 @@ sub _specificity {
 
 sub _decl_for_box {
     my ( $rules, $class, $ancestors ) = @_;
-    my $element = { tag => 'p', class => $class };
-    my @standing;
+    my $element = { tag => 'p', class => $class, id => '' };
+    my %candidates;
     my $order = 0;
     for my $rule (@$rules) {
         $order++;
-        my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $rule->[0];
+        my ( $selector_text, $decl, $condition, $important ) = @$rule;
+        next
+            if defined $condition
+            && $condition =~ /\bprint\b/i
+            && $condition !~ /\b(?:screen|all)\b/i;
+        my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $selector_text;
         for my $selector (@selectors) {
             next unless _selector_matches( $selector, $element, $ancestors );
-            push @standing, [ _specificity($selector), $order, $rule->[1] ];
+            my $spec = _specificity($selector);
+            for my $prop ( keys %$decl ) {
+                push @{ $candidates{$prop} },
+                    [ ( $important && $important->{$prop} ) ? 1 : 0, $spec, $order, $decl->{$prop} ];
+            }
         }
     }
     my %merged;
-    for my $entry ( sort { $a->[0] cmp $b->[0] || $a->[1] <=> $b->[1] } @standing ) {
-        $merged{$_} = $entry->[2]{$_} for keys %{ $entry->[2] };
+    for my $prop ( keys %candidates ) {
+        my @ranked = sort {
+            $a->[0] <=> $b->[0]
+                || $a->[1] cmp $b->[1]
+                || $a->[2] <=> $b->[2]
+        } @{ $candidates{$prop} };
+        $merged{$prop} = $ranked[-1][3];
     }
     return \%merged;
 }
@@ -319,6 +368,40 @@ my $ordered = _decl_for_box(
     'editor-guide-check', $box_chain );
 is( $ordered->{'line-height'}, '1.5',
     'among equals in specificity, the later rule wins' );
+
+# Round 5 (PR 367, CodeRabbit items V6, V7, V8): an ID in a
+# selector must be the element's own ID; a rule confined to a
+# print media block never reaches the screen check; and a
+# declaration's importance ranks before specificity.
+my $ided = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' p.editor-guide-check#not-the-box { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $ided->{'line-height'}, '1.5',
+    'a selector naming another element ID does not reach the box' );
+my $printed = _decl_for_box(
+    _rules('.editor-guide > p.editor-guide-check { line-height: 1.5; }'
+          . ' @media print { .editor-guide > p.editor-guide-check { line-height: 2; } }'),
+    'editor-guide-check', $box_chain );
+is( $printed->{'line-height'}, '1.5',
+    'a print-only rule does not move the screen value, the same selector outside print stands' );
+my $print_only = _decl_for_box(
+    _rules('@media print { .editor-guide-check { line-height: 2; } }'),
+    'editor-guide-check', $box_chain );
+ok( !defined $print_only->{'line-height'},
+    'a print-only rule alone supplies no screen declaration' );
+my $important = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .editor-guide-check { line-height: 2 !important; }'),
+    'editor-guide-check', $box_chain );
+is( $important->{'line-height'}, '2',
+    'an important declaration outranks a more specific normal one, and reads clean' );
+my $both_important = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5 !important; }'),
+    'editor-guide-check', $box_chain );
+is( $both_important->{'line-height'}, '1.5',
+    'among important declarations, specificity decides' );
 
 done_testing();
 
