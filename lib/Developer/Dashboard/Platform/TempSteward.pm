@@ -238,10 +238,12 @@ sub _sweep {
         # Issue 381, as the harness steward's sweep: a
         # registration releases only its own suite's dead-owner
         # leftovers; another suite's scoped entry is left
-        # standing for its own suite's next registration, and
-        # an entry with no recorded scope keeps the standing
-        # behaviour - any sweep may reap it.
-        next if defined $scope && defined $entry->{scope} && $entry->{scope} ne $scope;
+        # standing for its own suite's next registration, a
+        # caller that cannot name its own scope skips every
+        # scoped entry the same way, and an entry with no
+        # recorded scope keeps the standing behaviour - any
+        # sweep may reap it.
+        next if defined $entry->{scope} && ( !defined $scope || $entry->{scope} ne $scope );
         _release( $entry->{path} );
     }
     # Steward error logs of dead stewards are dropped with them.

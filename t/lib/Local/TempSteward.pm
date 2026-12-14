@@ -248,10 +248,13 @@ sub _sweep {
         # Issue 381: a registration releases only its own suite's
         # dead-owner leftovers. An entry scoped to another suite
         # is left standing however dead its owner is - its own
-        # suite's next registration is its reaper. An entry with
-        # no recorded scope predates the scoping and keeps the
-        # standing behaviour: any sweep may reap it.
-        next if defined $scope && defined $entry->{scope} && $entry->{scope} ne $scope;
+        # suite's next registration is its reaper - and a caller
+        # that cannot name its own scope (its working directory
+        # is gone, so _scope read nothing) skips every scoped
+        # entry the same way: an unknown scope matches nothing.
+        # An entry with no recorded scope predates the scoping
+        # and keeps the standing behaviour: any sweep may reap it.
+        next if defined $entry->{scope} && ( !defined $scope || $entry->{scope} ne $scope );
         _release( $entry->{path} );
     }
     # Steward error logs of dead stewards are dropped with them.
