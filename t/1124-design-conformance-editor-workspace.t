@@ -328,7 +328,11 @@ sub _parse_rules {
         }
         my $inner = substr( $css, $open + 1, $i - $open - 2 );
         if ( $prelude =~ /^\@media\s+(.*)$/si ) {
-            push @rules, _parse_rules( $inner, $1 );
+            # A nested media block carries the whole chain of
+            # enclosing conditions, joined on the chain mark;
+            # the rule stands only where every link applies.
+            my $chain = defined $media ? $media . "\n@@\n" . $1 : $1;
+            push @rules, _parse_rules( $inner, $chain );
         }
         elsif ( $prelude ne '' && $prelude !~ /^@/ ) {
             my ( $decl, $imp, $dpos ) = _parse_declarations($inner);
@@ -379,7 +383,7 @@ sub _parse_dom {
         my $tag = lc $1;
         my $attr_text = substr( $tag_text, length $1 );
         my %attrs;
-        while ( $attr_text =~ /([a-zA-Z-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g ) {
+        while ( $attr_text =~ /([a-zA-Z][a-zA-Z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g ) {
             $attrs{ lc $1 } = defined $2 ? $2 : defined $3 ? $3 : defined $4 ? $4 : '';
         }
         my $node = {
@@ -436,8 +440,7 @@ sub _classes {
 
 sub _selector_compounds {
     my ($selector) = @_;
-    $selector =~ s/\s*>\s*/ /g;
-    return grep { $_ ne '' } split /\s+/, $selector;
+    return map { $_->{compound} } _selector_parts($selector);
 }
 
 sub _compound_matches {
@@ -450,6 +453,27 @@ sub _compound_matches {
     }
     $compound =~ s/:[a-z-]+(\([^)]*\))?//g;    # pseudo-classes: base state
     my $rest = $compound;
+    # Attribute conditions are extracted first and evaluated
+    # on their own terms - equality, prefix, suffix, substring,
+    # word and dash-match - so the punctuation inside a quoted
+    # value never reaches the class and id scans below.
+    my @conditions;
+    while ( $rest =~ s/\[([a-zA-Z][a-zA-Z0-9-]*)\s*(?:(\^=|\$=|\*=|~=|\|=|=)\s*(?:"([^"]*)"|'([^']*)'|([^\]"']+)))?\]// ) {
+        push @conditions,
+          { attr => lc $1, op => $2, want => defined $3 ? $3 : defined $4 ? $4 : $5 };
+    }
+    for my $cond (@conditions) {
+        return 0 if !exists $node->{attrs}{ $cond->{attr} };
+        next if !defined $cond->{op};
+        my $have = $node->{attrs}{ $cond->{attr} } // '';
+        my $want = $cond->{want} // '';
+        if    ( $cond->{op} eq '=' )  { return 0 if $have ne $want }
+        elsif ( $cond->{op} eq '^=' ) { return 0 if substr( $have, 0, length $want ) ne $want }
+        elsif ( $cond->{op} eq '$=' ) { return 0 if substr( $have, -length $want ) ne $want }
+        elsif ( $cond->{op} eq '*=' ) { return 0 if index( $have, $want ) < 0 }
+        elsif ( $cond->{op} eq '~=' ) { return 0 if !grep { $_ eq $want } split /\s+/, $have }
+        elsif ( $cond->{op} eq '|=' ) { return 0 if $have ne $want && substr( $have, 0, length($want) + 1 ) ne "$want-" }
+    }
     if ( $rest =~ s/^([a-zA-Z][a-zA-Z0-9]*)// ) {
         return 0 if $node->{tag} ne lc $1;
     }
@@ -460,14 +484,6 @@ sub _compound_matches {
     if ( $rest =~ /#([a-zA-Z0-9_-]+)/ ) {
         return 0 if ( $node->{attrs}{id} // '' ) ne $1;
     }
-    # Attribute conditions are evaluated, not passed over: a
-    # compound naming an attribute the element does not carry,
-    # or carries at another value, does not match.
-    while ( $rest =~ /\[([a-zA-Z-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]"']+)))?\]/g ) {
-        my ( $attr, $want ) = ( lc $1, defined $2 ? $2 : defined $3 ? $3 : $4 );
-        return 0 if !exists $node->{attrs}{$attr};
-        return 0 if defined $want && ( $node->{attrs}{$attr} // '' ) ne $want;
-    }
     return 1;
 }
 
@@ -476,14 +492,35 @@ sub _compound_matches {
 # immediate parent, a descendant combinator any ancestor.
 sub _selector_parts {
     my ($selector) = @_;
-    my $spaced = $selector =~ s/\s*>\s*/ > /gr;
+    # Compounds are split on combinators standing outside any
+    # attribute brackets and quotes: a quoted value may itself
+    # hold spaces and combinator characters, and those stay
+    # inside their compound.
     my @parts;
     my $combinator = ' ';
-    for my $token ( grep { $_ ne '' } split /\s+/, $spaced ) {
-        if ( $token eq '>' ) { $combinator = '>'; next }
-        push @parts, { compound => $token, combinator => $combinator };
+    my $current    = '';
+    my $depth      = 0;
+    my $quote      = '';
+    my $flush      = sub {
+        return if $current eq '';
+        push @parts, { compound => $current, combinator => $combinator };
+        $current    = '';
         $combinator = ' ';
+    };
+    for my $ch ( split //, $selector ) {
+        if ( $quote ne '' ) {
+            $current .= $ch;
+            $quote = '' if $ch eq $quote;
+            next;
+        }
+        if ( $ch eq '"' || $ch eq "'" ) { $quote = $ch; $current .= $ch; next }
+        if ( $ch eq '[' ) { $depth++; $current .= $ch; next }
+        if ( $ch eq ']' ) { $depth--; $current .= $ch; next }
+        if ( $depth == 0 && $ch eq '>' ) { $flush->(); $combinator = '>'; next }
+        if ( $depth == 0 && $ch =~ /\s/ ) { $flush->(); next }
+        $current .= $ch;
     }
+    $flush->();
     return @parts;
 }
 
@@ -533,11 +570,20 @@ sub _match_part_walk {
 
 sub _specificity {
     my ($selector) = @_;
-    my $ids     = () = $selector =~ /#/g;
-    my $classes = () = $selector =~ /\./g;
-    my $attrs   = () = $selector =~ /\[/g;
-    my $tags    = grep { /^[a-zA-Z]/ } _selector_compounds($selector);
-    return ( $ids, $classes + $attrs, $tags );
+    # Specificity counts parsed tokens: the contents of an
+    # attribute condition are removed before the class and id
+    # punctuation is counted, so a dot or hash inside a quoted
+    # value never inflates the count.
+    my ( $ids, $classes, $tags ) = ( 0, 0, 0 );
+    for my $compound ( _selector_compounds($selector) ) {
+        my $rest = $compound;
+        $classes += () = $rest =~ /\[/g;
+        $rest =~ s/\[[^\]]*\]//g;
+        $ids     += () = $rest =~ /#/g;
+        $classes += () = $rest =~ /\./g;
+        $tags++ if $rest =~ /^[a-zA-Z]/;
+    }
+    return ( $ids, $classes, $tags );
 }
 
 my @RULES;
@@ -569,6 +615,25 @@ sub _tuple_beats {
     return 1;
 }
 
+
+# One declaration as the cascade entries it contributes: the
+# border shorthands expand per edge (above), and flex-flow
+# contributes its direction and wrap longhands at its own
+# cascade position, so a later shorthand overrides an earlier
+# longhand exactly as the browser resolves it.
+sub _expand_declaration {
+    my ( $prop, $value ) = @_;
+    return _border_components( $prop, $value ) if $prop =~ /^border/;
+    if ( $prop eq 'flex-flow' ) {
+        my ( $direction, $wrap ) = split /\s+/, _norm_value( $value // '' );
+        my @out;
+        push @out, [ 'flex-direction', $direction ] if defined $direction && $direction ne '';
+        push @out, [ 'flex-wrap', $wrap ] if defined $wrap && $wrap ne '';
+        return @out;
+    }
+    return ();
+}
+
 sub _computed {
     my ( $node, $rules ) = @_;
     $rules //= \@RULES;
@@ -592,7 +657,7 @@ sub _computed {
             # initial values for omitted parts, so a later
             # shorthand resets an earlier side exactly as the
             # cascade orders them.
-            for my $comp ( _border_components( $prop, $rule->{decl}{$prop} ) ) {
+            for my $comp ( _expand_declaration( $prop, $rule->{decl}{$prop} ) ) {
                 my ( $cprop, $cval ) = @$comp;
                 my $ccand = [ @$cand[ 0 .. 6 ], $cval ];
                 $won{$cprop} = $ccand if _tuple_beats( $ccand, $won{$cprop} );
@@ -607,7 +672,7 @@ sub _computed {
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
             # Inline border declarations expand into the edge
             # cascade through the same path as stylesheet ones.
-            for my $comp ( _border_components( $prop, $inline->{$prop} ) ) {
+            for my $comp ( _expand_declaration( $prop, $inline->{$prop} ) ) {
                 my ( $cprop, $cval ) = @$comp;
                 my $ccand = [ @$cand[ 0 .. 6 ], $cval ];
                 $won{$cprop} = $ccand if _tuple_beats( $ccand, $won{$cprop} );
@@ -728,7 +793,7 @@ sub _border_parts {
     return ( width => '0', style => 'none', color => undef ) if $v eq '0' || $v eq 'none';
     my %parts;
     for my $token ( split /\s+/, $v ) {
-        if ( $token =~ /^(thin|medium|thick|\d+(\.\d+)?(px|em|rem|pt)?)$/ ) { $parts{width} = $token }
+        if ( $token =~ /^(thin|medium|thick|[+-]?\d+(\.\d+)?(px|em|rem|pt)?)$/ ) { $parts{width} = $token }
         elsif ( $token =~ /^(none|solid|dashed|dotted|double|groove|ridge|inset|outset|hidden)$/ ) { $parts{style} = $token }
         else { $parts{color} = $token }
     }
@@ -1048,6 +1113,23 @@ sub _identify_regions {
         }
     }
 
+    if ( !$region{centre_column} ) {
+        # The centre also stands where the block container
+        # stands: a document whose grid the role finder could
+        # not read (a restyled track list, in the rendered
+        # document) still carries its editor form, and the
+        # cards are identified from it rather than reported
+        # missing against a layout the finder never claimed.
+        my ($blocks) = grep { ( $_->{attrs}{id} // '' ) eq 'instruction-blocks' } @nodes;
+        if ($blocks) {
+            my $cur = $blocks;
+            while ( $cur->{parent} && $cur->{parent}{tag} ne '#root' ) {
+                $cur = $cur->{parent};
+                if ( $cur->{tag} eq 'form' ) { $region{centre_column} = $cur; last }
+            }
+        }
+    }
+
     # The note strip: a region after the layout carrying the
     # design note's heading.
     if ( $region{layout} ) {
@@ -1077,15 +1159,29 @@ sub _identify_regions {
 # ---------------------------------------------------------------------------
 # The region checkers. Each appends to @DIFFERENCES.
 
-# Whether a media condition list applies at a viewport width:
-# every width condition in it must hold there, and a print
-# condition never applies on this screen read.
+# Whether a media condition list applies at a viewport width.
+# The list is a chain of enclosing condition sets (nested media
+# blocks): every link must apply. Each link is a set of
+# comma-separated alternatives: the link applies when any one
+# alternative applies on this screen read - a print alternative
+# never does, and an alternative's width conditions must all
+# hold at the width.
 sub _media_applies_at {
     my ( $media, $width ) = @_;
     return 1 if !defined $media;
-    return 0 if $media =~ /\bprint\b/;
-    while ( $media =~ /max-width:\s*([0-9.]+)px/g ) { return 0 if $width > $1 }
-    while ( $media =~ /min-width:\s*([0-9.]+)px/g ) { return 0 if $width < $1 }
+    for my $link ( split /\n\@\@\n/, $media ) {
+        my $link_applies = 0;
+        for my $alt ( split /,/, $link ) {
+            next if $alt =~ /\bprint\b/;
+            my $ok = 1;
+            my $rest = $alt;
+            while ( $rest =~ /max-width:\s*([0-9.]+)px/g ) { $ok = 0 if $width > $1 }
+            $rest = $alt;
+            while ( $rest =~ /min-width:\s*([0-9.]+)px/g ) { $ok = 0 if $width < $1 }
+            if ($ok) { $link_applies = 1; last }
+        }
+        return 0 if !$link_applies;
+    }
     return 1;
 }
 
@@ -1116,24 +1212,38 @@ sub _check_layout {
 
     # The responsive rule: at 900px or less the layout becomes a
     # single column and the regions stack. The judgement resolves
-    # the full cascade at that width - the base rules and every
-    # media rule whose conditions apply at 900px, in source
-    # order - so an important base declaration and a wider
-    # breakpoint both count exactly as the browser counts them.
-    my @media = _rules_at_width(900);
-    my $media_style = _computed( $layout, \@media );
-    my $stacked =
-      _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
-    _difference( 'layout', 'responsive rule at 900px',
-        'grid-template-columns becomes 1fr and the regions stack', 'no such rule' )
-      if !$stacked;
-    for my $name (qw(left_rail right_guidance_panel)) {
-        my $node = $region->{$name} or next;
-        my $region_media = _computed( $node, \@media );
-        if ( ( $region_media->{display} // '' ) eq 'none' ) {
-            _difference( $name, 'responsive rule at 900px',
-                'the region stacks in the single column',
-                'the region is hidden (display: none)' );
+    # the full cascade at every width in that range where the
+    # applicable rules can change - 900px itself and every
+    # breakpoint boundary at or below it - so a narrower override
+    # restoring the desktop columns is judged where it applies,
+    # and the workspace must still be a grid there for the
+    # one-track template to mean anything.
+    my %width_seen;
+    my @widths = grep { !$width_seen{$_}++ } (
+        900,
+        map  { $_->{media} =~ /max-width:\s*([0-9.]+)px/g, $_->{media} =~ /min-width:\s*([0-9.]+)px/g }
+        grep { defined $_->{media} } @MEDIA_RULES
+    );
+    for my $width ( sort { $b <=> $a } grep { $_ <= 900 } @widths ) {
+        my @media = _rules_at_width($width);
+        my $media_style = _computed( $layout, \@media );
+        my $is_grid = ( $media_style->{display} // '' ) eq 'grid';
+        my $stacked =
+          _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+        _difference( 'layout', "responsive rule at ${width}px",
+            'grid-template-columns becomes 1fr and the regions stack',
+            !$is_grid ? 'the workspace is not a grid there (display: '
+              . ( $media_style->{display} // 'unset' ) . ')'
+            : 'no such rule' )
+          if !$is_grid || !$stacked;
+        for my $name (qw(left_rail centre_column right_guidance_panel)) {
+            my $node = $region->{$name} or next;
+            my $region_media = _computed( $node, \@media );
+            if ( ( $region_media->{display} // '' ) eq 'none' ) {
+                _difference( $name, "responsive rule at ${width}px",
+                    'the region stacks in the single column',
+                    'the region is hidden (display: none)' );
+            }
         }
     }
     return;
@@ -1813,10 +1923,10 @@ sub _check_note_strip {
     my ( $region, $rspec ) = @_;
     my $note = $region->{note_strip};
     my $spec = $rspec->{note_strip};
-    if ( $note && ( _effective( $note, 'display' ) // '' ) eq 'none' ) {
+    if ( $note && ( _effective( $note, 'display' ) // '' ) =~ /^(?:none|contents)$/ ) {
         _difference( 'note_strip', 'the note strip',
             'the strip below the layout with the heading "' . $spec->{heading}{text} . '"',
-            'display: none - the strip generates no box' );
+            'display: ' . _effective( $note, 'display' ) . ' - the strip generates no box' );
         return;
     }
     if ( !$note ) {
@@ -1984,6 +2094,12 @@ sub _check_page {
         # sorted sequence.
         my ($main) = grep { $_->{tag} eq 'main' } _walk( $region->{body} );
         my $direction = $main ? ( _computed($main)->{'flex-direction'} // 'column' ) : 'column';
+        if ( $direction =~ /^row/ ) {
+            _difference( 'page', 'visible region order',
+                join( ', ', @expected ),
+                "flex-direction: $direction - the regions stand side by side, not stacked" );
+            return;
+        }
         @visible = reverse @visible if $direction eq 'column-reverse';
         _difference( 'page', 'visible region order',
             join( ', ', @expected ), join( ', ', @visible ) )
@@ -2025,6 +2141,21 @@ sub _partition_differences {
 # Parse and region identification for a second document (the
 # rendered page), without touching the stylesheet rules or the
 # difference list of the run in progress.
+
+# The attributes of one tag text, read by the same reader the
+# document parser uses, so a synthetic node (the body of either
+# document) carries every attribute the matcher may name.
+sub _tag_attrs {
+    my ($tag_text) = @_;
+    my ($attr_text) = $tag_text =~ /^[<]?[a-zA-Z0-9]+(.*)>?$/s;
+    $attr_text //= '';
+    my %attrs;
+    while ( $attr_text =~ /([a-zA-Z][a-zA-Z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g ) {
+        $attrs{ lc $1 } = defined $2 ? $2 : defined $3 ? $3 : defined $4 ? $4 : '';
+    }
+    return %attrs;
+}
+
 sub _identify_regions_from_html {
     my ($html) = @_;
     my ($body_tag) = $html =~ /(<body[^>]*>)/s;
@@ -2032,9 +2163,7 @@ sub _identify_regions_from_html {
     $body_html //= '';
     $body_html =~ s/<script\b.*?<\/script>//gs;
     my $root = _parse_dom($body_html);
-    my %body_attrs;
-    if ( $body_tag && $body_tag =~ /class="([^"]*)"/ ) { $body_attrs{class} = $1 }
-    if ( $body_tag && $body_tag =~ /style="([^"]*)"/ ) { $body_attrs{style} = $1 }
+    my %body_attrs = $body_tag ? _tag_attrs($body_tag) : ();
     my $body_node = { tag => 'body', attrs => \%body_attrs, children => [], text => '', parent => $root };
     $body_node->{children} = $root->{children};
     $_->{parent} = $body_node for @{ $body_node->{children} };
@@ -2077,9 +2206,7 @@ sub _conformance_differences {
     $body_html //= '';
     $body_html =~ s/<script\b.*?<\/script>//gs;
     my $root = _parse_dom($body_html);
-    my %body_attrs;
-    if ( $body_tag && $body_tag =~ /class="([^"]*)"/ ) { $body_attrs{class} = $1 }
-    if ( $body_tag && $body_tag =~ /style="([^"]*)"/ ) { $body_attrs{style} = $1 }
+    my %body_attrs = $body_tag ? _tag_attrs($body_tag) : ();
     my $body_node = { tag => 'body', attrs => \%body_attrs, children => [], text => '', parent => $root };
     # The body element parents the parsed content, so inherited
     # properties resolve through it to the body rule.
@@ -2868,12 +2995,6 @@ subtest 'the region order check fires on a staged out-of-order page' => sub {
     # exchanged, so the page the checker judges carries those two
     # regions out of order.
     my ( undef, $region ) = _conformance_differences($html);
-    my $inline_grid = $rendered_html;
-    $inline_grid =~ s/<style[^>]*>.*?<\/style>/<style><\/style>/s;
-    $inline_grid =~ s/(<div class="editor-workspace">)/<div class="editor-workspace" style="display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px;">/;
-    my ($ig_d) = _conformance_differences( $html, $inline_grid );
-    ok( ( grep { /^centre_column: block TITLE \(present\) card background/ } @$ig_d ),
-        'with the rendered centre identified by its inline grid, the emptied sheet reaches the card comparison' );
     my %staged   = %$region;
     my %position = %{ $region->{position} };
     my ( $rail_node, $panel_node ) = @staged{qw(left_rail right_guidance_panel)};
@@ -2941,6 +3062,12 @@ subtest 'the rendered centre answers for present cards, identified under its own
     ok( ( grep { /^centre_column: block TITLE \(present\)/ } @$em_d ),
         'an emptied rendered stylesheet does not fall back to the served rules' );
     my ( undef, $region ) = _conformance_differences($html);
+    my $inline_grid = $rendered_html;
+    $inline_grid =~ s/<style[^>]*>.*?<\/style>/<style><\/style>/s;
+    $inline_grid =~ s/(<div class="editor-workspace">)/<div class="editor-workspace" style="display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px;">/;
+    my ($ig_d) = _conformance_differences( $html, $inline_grid );
+    ok( ( grep { /^centre_column: block TITLE \(present\) card background/ } @$ig_d ),
+        'with the rendered centre identified by its inline grid, the emptied sheet reaches the card comparison' );
     my $served = $html;
     my $card = '<div class="editor-block"><div class="editor-block-label">'
       . '<span class="editor-block-name">TITLE</span>'
