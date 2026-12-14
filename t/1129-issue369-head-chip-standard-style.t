@@ -14,6 +14,9 @@
 # missing chip carrying one identical class, and the word
 # still the state word.
 
+use strict;
+use warnings;
+
 use File::Temp qw(tempdir);
 use Test::More;
 
