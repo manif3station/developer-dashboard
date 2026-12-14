@@ -102,7 +102,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it."
+  7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
 
 ## Page-level properties
 
@@ -120,3 +120,5 @@ Update, issue 369 (13 Dec 2026): updated to the approved after mock of the desig
 Update, issue 370 (14 Dec 2026): updated to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock). The rail purpose lines for ICON, BOOKMARK and NOTE read "An icon for the page.", "A saved link that appears on the page." and "A note kept with the page." in place of the bare state restatement.
 
 Update, issue 371 (14 Dec 2026): updated to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock). The rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.
+
+Update, issue 393 (14 Dec 2026): updated to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock). The guidance panel's Tab paragraph closing sentence reads "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it." - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.
