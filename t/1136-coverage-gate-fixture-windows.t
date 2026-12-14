@@ -201,4 +201,62 @@ portable construction issue 399 requires: platform-separator PATH and
 PERL5LIB joins, and launchable .bat stub twins for native Windows,
 evidenced by a construction read of the fixtures' sources.
 
+=head1 WHY IT EXISTS
+
+The three fixtures originally built their stub PATH entries with the Unix
+separator and wrote extensionless shebang stubs. On a native Windows host
+with Devel::Cover installed, that construction cannot work: the PATH entry
+is malformed, and Windows cannot execute an extensionless script launched
+by bare name through the gate's system() call. No current leg reaches the
+failure - the team's Windows boxes carry no Devel::Cover by design, so the
+fixtures skip there before any stub is built - which is exactly why the
+defect survived unnoticed until a CodeRabbit review of the coverage-gate
+default change spotted it and it was ticketed as issue 399.
+
+A latent defect in test fixtures is still a defect: the first Windows host
+that gains Devel::Cover would meet it as a confusing launch failure inside
+three unrelated suites at once. These pins hold the portable construction
+in place so a later fixture edit cannot quietly reintroduce the literal
+colon join or drop the twin write.
+
+=head1 WHEN TO USE
+
+Run it whenever t/1133, t/148 or t/149 changes how its stubs are built or
+how PATH or PERL5LIB is assembled, and as part of the full suite. A red
+pin here means the fixture under change has drifted from the portable
+construction, whatever its own suite says.
+
+=head1 HOW TO USE
+
+    prove -lv t/1136-coverage-gate-fixture-windows.t
+
+The file reads the three fixtures' sources and needs no gate run, no
+Devel::Cover and no Windows host: the construction is judged from the
+source text, with comments stripped and each stub builder's body cut out
+by brace counting, so the pins judge the write itself and not words
+around it.
+
+=head1 WHAT USES IT
+
+The full suite via C<prove -lr t>, the all-metric coverage gate, and the
+CI workflow that runs both. Nothing at runtime calls it; it is a
+construction guard over the three fixture files named in its pins.
+
+=head1 EXAMPLES
+
+Each fixture is held to the same three pins. The join pins read, in
+substance:
+
+    ok( $source !~ /':'\s*\.\s*\$ENV\{(?:PATH|PERL5LIB)\}/,
+        "t/$key joins no PATH or PERL5LIB value with a literal colon" );
+
+    ok( $source =~ /\$Config::Config\{path_sep\}/,
+        "t/$key builds its PATH join through \$Config::Config{path_sep}" );
+
+The twin pin cuts the stub builder's body out of the fixture - the
+C<build_stub_path> sub in t/1133 and t/148, the C<_write_stub> writer in
+t/149 - and requires an actual write of a C<.bat> twin under an MSWin32
+guard inside it, so moving the write out of the builder, or leaving it as
+a comment, fails the pin.
+
 =cut
