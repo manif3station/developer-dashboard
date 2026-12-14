@@ -250,9 +250,11 @@ sub _render_page {
 
 sub _parse_declarations {
     my ($text) = @_;
-    my ( %decl, %imp );
+    my ( %decl, %imp, %pos );
+    my $position = 0;
     for my $piece ( split /;/, $text ) {
         next if $piece !~ /:/;
+        $position++;
         my ( $prop, $value ) = split /:/, $piece, 2;
         $prop =~ s/^\s+|\s+$//g;
         $value =~ s/^\s+|\s+$//g;
@@ -263,13 +265,17 @@ sub _parse_declarations {
         # Duplicate declarations resolve as they are read: a
         # later normal declaration never displaces an important
         # one; among declarations of equal importance the later
-        # value wins.
+        # value wins. The winning declaration's position is
+        # kept: order within a rule is part of the cascade, so
+        # a longhand and a shorthand in one rule are awarded to
+        # the later of the two.
         if ( !exists $decl{$key} || $important >= ( $imp{$key} // 0 ) ) {
             $decl{$key} = $value;
             $imp{$key}  = $important;
+            $pos{$key}  = $position;
         }
     }
-    return ( \%decl, \%imp );
+    return ( \%decl, \%imp, \%pos );
 }
 
 sub _parse_rules {
@@ -295,12 +301,12 @@ sub _parse_rules {
             push @rules, _parse_rules( $inner, $1 );
         }
         elsif ( $prelude ne '' && $prelude !~ /^@/ ) {
-            my ( $decl, $imp ) = _parse_declarations($inner);
+            my ( $decl, $imp, $dpos ) = _parse_declarations($inner);
             for my $selector ( split /,/, $prelude ) {
                 $selector =~ s/^\s+|\s+$//g;
                 next if $selector eq '' || $selector =~ /::/;
                 push @rules,
-                  { selector => $selector, decl => $decl, imp => $imp, media => $media };
+                  { selector => $selector, decl => $decl, imp => $imp, pos => $dpos, media => $media };
             }
         }
         $pos = $i;
@@ -442,29 +448,29 @@ sub _selector_matches {
     my ( $node, $selector ) = @_;
     my @parts = _selector_parts($selector);
     return 0 if !@parts;
-    return 0 if !_compound_matches( $node, $parts[-1]{compound} );
-    my $current = $node;
-    for my $i ( reverse 0 .. $#parts - 1 ) {
-        if ( $parts[ $i + 1 ]{combinator} eq '>' ) {
-            $current = $current->{parent};
-            return 0 if !$current || $current->{tag} eq '#root';
-            return 0 if !_compound_matches( $current, $parts[$i]{compound} );
-        }
-        else {
-            my $ancestor = $current->{parent};
-            my $found;
-            while ( $ancestor && $ancestor->{tag} ne '#root' ) {
-                if ( _compound_matches( $ancestor, $parts[$i]{compound} ) ) {
-                    $found = $ancestor;
-                    last;
-                }
-                $ancestor = $ancestor->{parent};
-            }
-            return 0 if !$found;
-            $current = $found;
-        }
+    return _match_part( $node, \@parts, $#parts );
+}
+
+# Matching walks the selector right to left with
+# backtracking: for a descendant step every matching ancestor
+# is tried against the remaining prefix, because the closest
+# one may fail a child combinator further left where a
+# farther one succeeds.
+sub _match_part {
+    my ( $node, $parts, $i ) = @_;
+    return 0 if !_compound_matches( $node, $parts->[$i]{compound} );
+    return 1 if $i == 0;
+    if ( $parts->[$i]{combinator} eq '>' ) {
+        my $parent = $node->{parent};
+        return 0 if !$parent || $parent->{tag} eq '#root';
+        return _match_part( $parent, $parts, $i - 1 );
     }
-    return 1;
+    my $ancestor = $node->{parent};
+    while ( $ancestor && $ancestor->{tag} ne '#root' ) {
+        return 1 if _match_part( $ancestor, $parts, $i - 1 );
+        $ancestor = $ancestor->{parent};
+    }
+    return 0;
 }
 
 sub _specificity {
@@ -510,15 +516,20 @@ sub _computed {
         next if !_selector_matches( $node, $rule->{selector} );
         my @spec = _specificity( $rule->{selector} );
         for my $prop ( keys %{ $rule->{decl} } ) {
-            my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $order,
+            # The rank carries the rule order and, within it,
+            # the declaration's own position, so two
+            # declarations in one rule keep their written order.
+            my $rank = $order * 1000 + ( $rule->{pos}{$prop} // 0 );
+            my $cand = [ $rule->{imp}{$prop} ? 1 : 0, 0, @spec, $rank,
                 $rule->{decl}{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
         }
     }
     if ( $node->{attrs}{style} ) {
-        my ( $inline, $iimp ) = _parse_declarations( $node->{attrs}{style} );
+        my ( $inline, $iimp, $ipos ) = _parse_declarations( $node->{attrs}{style} );
         for my $prop ( keys %$inline ) {
-            my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, 0, $inline->{$prop} ];
+            my $cand = [ $iimp->{$prop} ? 1 : 0, 1, 0, 0, 0, $ipos->{$prop} // 0,
+                $inline->{$prop} ];
             $won{$prop} = $cand if _tuple_beats( $cand, $won{$prop} );
         }
     }

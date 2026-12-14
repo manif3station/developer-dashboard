@@ -89,7 +89,7 @@ const timer = setInterval(() => {
       el.setAttribute('value', el.value);
     });
     document.querySelectorAll('textarea').forEach((el) => {
-      if (el.value) { el.textContent = el.value; }
+      el.textContent = el.value;
     });
     const out = '<!DOCTYPE html>\n' + document.documentElement.outerHTML + '\n';
     // Flush before exiting: writes to a pipe are asynchronous
