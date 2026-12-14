@@ -39,6 +39,7 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -85,6 +86,15 @@ my $ORDER_SENTENCE =
 my $MARKED_SENTENCE = 'The ones a new user needs are marked.';
 
 my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene: an inherited bookmarks directory
+# would stand in for the temporary home's page store, and a
+# saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps
+# the deletion load-bearing wherever the variable is
+# inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
 
 is( $status, 200, 'the editor page serves' );
 
@@ -153,8 +163,11 @@ its authority.
 =head1 EXAMPLES
 
 The intro as served at master read "...then CODE1 upward.
-The ones a new user needs are marked." and tests 3, 4, 5, 8,
-9 and 10 failed; at the built head the paragraph is the
-order sentence alone and the file is whole.
+The ones a new user needs are marked." and the intro and
+specification tests failed; at the built head the paragraph
+is the order sentence alone and the file is whole. With an
+inherited DEVELOPER_DASHBOARD_BOOKMARKS directory holding a
+saved index, the page answered a redirect instead of the
+blank editor until the fixture setup deleted the variable.
 
 =cut
