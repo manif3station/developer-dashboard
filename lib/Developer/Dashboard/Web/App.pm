@@ -2048,6 +2048,8 @@ sub _edit_html {
       -webkit-text-fill-color: transparent;
     }
     .editor-overlay-placeholder {
+      display: block;
+      white-space: pre-wrap;
       opacity: 0.7;
     }
     .instruction-source {
@@ -2675,6 +2677,10 @@ function ddSyncEditorOverlay(editor, highlight) {
   if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
+  if (highlight.scrollHeight > editor.offsetHeight) {
+    editor.style.height = highlight.scrollHeight + 'px';
+    highlight.style.minHeight = editor.style.height;
+  }
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
