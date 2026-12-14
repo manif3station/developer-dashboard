@@ -25,7 +25,7 @@
   "regions": {
     "top_bar": {
       "name": "top_bar",
-      "role": "Page header bar - product name, page state, and the save and preview actions",
+      "role": "Page header bar - product name, page state, and the save action",
       "mock_selector": ".topbar",
       "identification": "The full-width bar above the three-column layout, identified by role (page header with actions), not by class name",
       "placement": {
@@ -56,12 +56,6 @@
         },
         {
           "order": 3,
-          "element": "button.secondary",
-          "text": "Preview",
-          "background": "#31465c"
-        },
-        {
-          "order": 4,
           "element": "button",
           "text": "Save page",
           "background": "#2273c2"
@@ -76,9 +70,8 @@
         "font_size": "13px"
       },
       "counts": {
-        "buttons": 2,
+        "buttons": 1,
         "button_texts_in_order": [
-          "Preview",
           "Save page"
         ]
       }
@@ -473,6 +466,7 @@
     "issue_369_update": "Updated under issue 369 (13 Dec 2026) to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock): the hidden_section_entry exception is removed - HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.",
     "issue_370_update": "Updated under issue 370 (14 Dec 2026) to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock): the rail purpose lines for ICON, BOOKMARK and NOTE read \"An icon for the page.\", \"A saved link that appears on the page.\" and \"A note kept with the page.\" in place of the bare state restatement.",
     "issue_371_update": "Updated under issue 371 (14 Dec 2026) to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock): the rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.",
-    "issue_393_update": "Updated under issue 393 (14 Dec 2026) to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock): the guidance panel's Tab paragraph closing sentence reads \"Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\" - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either."
+    "issue_393_update": "Updated under issue 393 (14 Dec 2026) to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock): the guidance panel's Tab paragraph closing sentence reads \"Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\" - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.",
+    "issue_373_update": "Updated under issue 373 (14 Dec 2026) to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button."
   }
 }
