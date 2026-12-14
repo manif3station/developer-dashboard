@@ -930,6 +930,8 @@ sub _check_left_rail {
         _check_prop( 'left_rail', $entry, $label, 'padding',       $spec->{entry_style}{padding} );
         _check_prop( 'left_rail', $entry, $label, 'border_radius', $spec->{entry_style}{border_radius} );
         _check_prop( 'left_rail', $entry, $label, 'margin_bottom', $spec->{entry_style}{margin_bottom} );
+        _check_prop( 'left_rail', $entry, $label, 'display',         $spec->{entry_style}{display} );
+        _check_prop( 'left_rail', $entry, $label, 'text_decoration', $spec->{entry_style}{text_decoration} );
         _check_prop( 'left_rail', $name_el, "$label name", 'font_family', $spec->{entry_style}{font_family} );
         _check_prop( 'left_rail', $name_el, "$label name", 'font_size',   $spec->{entry_style}{font_size} );
         _check_prop( 'left_rail', $name_el, "$label name", 'color',       $spec->{entry_style}{color} )
@@ -973,6 +975,19 @@ sub _check_left_rail {
         _difference( 'left_rail', 'rail contents',
             'the heading, the intro paragraph and the eight entries only',
             'an extra button ("' . _text_of($button) . '") inside the rail' );
+    }
+    # The rail's direct contents are the heading, the intro
+    # paragraph and the entries; any other direct element is
+    # extra content the design does not carry.
+    my %want_children = ( h2 => 1, p => 1, a => scalar( @{ $spec->{entries} } ) );
+    my %seen_children;
+    for my $child ( @{ $rail->{children} } ) {
+        next if $child->{tag} eq '#text';
+        $seen_children{ $child->{tag} }++;
+        next if $seen_children{ $child->{tag} } <= ( $want_children{ $child->{tag} } // 0 );
+        _difference( 'left_rail', 'rail contents',
+            'the heading, the intro paragraph and the eight entries only',
+            'an extra ' . $child->{tag} . ' element ("' . _text_of($child) . '") inside the rail' );
     }
     return;
 }
