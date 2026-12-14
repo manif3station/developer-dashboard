@@ -1247,10 +1247,19 @@ sub _check_centre_column {
     # is staged.
     my %card_for = _block_cards($centre);
     if ($rendered_centre) {
+        # Present blocks are judged on the rendered page alone:
+        # a card the page the reader receives does not carry
+        # does not stand, whatever the served document holds.
+        # The served map keeps the missing blocks.
         my %rendered_for = _block_cards($rendered_centre);
         for my $block ( @{ $spec->{blocks} } ) {
             next if $block->{state} ne 'present';
-            $card_for{ $block->{name} } //= $rendered_for{ $block->{name} };
+            if ( $rendered_for{ $block->{name} } ) {
+                $card_for{ $block->{name} } = $rendered_for{ $block->{name} };
+            }
+            else {
+                delete $card_for{ $block->{name} };
+            }
         }
     }
     for my $block ( @{ $spec->{blocks} } ) {
@@ -1348,6 +1357,9 @@ sub _check_panel {
                     $any ? _text_of($any) : undef );
                 next;
             }
+            _check_style_hash( 'right_guidance_panel', $found, $label,
+                $spec->{text_style}{ $element->{element} } )
+              if $spec->{text_style}{ $element->{element} };
         }
         elsif ( $element->{element} =~ /^div\.(check|alert)$/ ) {
             my $background = $element->{style}{background};
@@ -1434,6 +1446,31 @@ sub _check_note_strip {
         $spec->{counts}{paragraphs} . ' paragraphs',
         scalar(@paragraphs) . ' paragraphs' )
       if @paragraphs != $spec->{counts}{paragraphs};
+    return;
+}
+
+# The grid columns the specification assigns the three
+# regions (placement.column), judged on the layout's element
+# children: the child holding each region must stand in its
+# column, so an extra grid child pushing a region across is
+# named even though the regions' relative order is unchanged.
+sub _check_grid_columns {
+    my ( $region, $rspec ) = @_;
+    my $layout = $region->{layout};
+    return if !$layout;
+    my @children = grep { $_->{tag} ne '#text' } @{ $layout->{children} };
+    for my $name (qw(left_rail centre_column right_guidance_panel)) {
+        my $node = $region->{$name};
+        next if !$node;
+        my $want = $rspec->{$name}{placement}{column};
+        next if !defined $want;
+        my ($holder) = grep { _contains( $_, $node ) } @children;
+        next if !$holder;
+        my $index = 0;
+        $index++ while $index < @children && $children[$index] != $holder;
+        _difference( $name, 'grid column', "column $want", 'column ' . ( $index + 1 ) )
+          if $index + 1 != $want;
+    }
     return;
 }
 
@@ -1532,6 +1569,7 @@ sub _conformance_differences {
     @DIFFERENCES = ();
     _check_page( $region, $spec );
     _check_layout( $region, $spec->{regions} );
+    _check_grid_columns( $region, $spec->{regions} );
     _check_top_bar( $region, $spec->{regions} );
     _check_left_rail( $region, $spec->{regions} );
     my $rendered_centre;
