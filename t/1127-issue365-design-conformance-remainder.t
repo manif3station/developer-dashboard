@@ -135,11 +135,36 @@ sub _parse_declarations {
         next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
         my ( $prop, $value ) = ( $1, $2 );
         my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
-        next if exists $decl{$prop} && ( $important{$prop} // 0 ) > $imp;
-        $decl{$prop}      = $value;
-        $important{$prop} = $imp;
+        _note_declaration( \%decl, \%important, $prop, $value, $imp );
+        if ( $prop eq 'font' ) {
+            # The font shorthand carries a line-height: the
+            # component after the size's slash, the initial
+            # value (normal) when no slash stands, and a
+            # CSS-wide keyword value carries itself. It
+            # competes as a line-height declaration at the
+            # shorthand's own position and importance, in
+            # declaration order with the explicit ones
+            # (PR 367, item BB16).
+            my $lh;
+            if    ( $value =~ /^(?:inherit|initial|unset)$/i ) { $lh = $value }
+            elsif ( $value =~ m{([^\s/]+)/([^\s]+)} )         { $lh = $2 }
+            else                                              { $lh = 'normal' }
+            _note_declaration( \%decl, \%important, 'line-height', $lh, $imp );
+        }
     }
     return ( \%decl, \%important );
+}
+
+# One declaration noted against the block's standing values:
+# a property's value and importance are replaced together
+# only when the new declaration wins - importance first, the
+# later one among equals.
+sub _note_declaration {
+    my ( $decl, $important, $prop, $value, $imp ) = @_;
+    return if exists $decl->{$prop} && ( $important->{$prop} // 0 ) > $imp;
+    $decl->{$prop}     = $value;
+    $important->{$prop} = $imp;
+    return;
 }
 
 # Whether one media condition admits the screen this check
@@ -490,13 +515,27 @@ sub _decl_for_box {
 sub _box_line_height {
     my ( $rules, $box, $ancestors ) = @_;
     my $own = _decl_for_box( $rules, $box, $ancestors );
-    return $own->{'line-height'} if defined $own->{'line-height'};
+    my $own_lh = _resolved_line_height( $own->{'line-height'} );
+    return $own_lh if defined $own_lh;
     for my $k ( 0 .. $#$ancestors ) {
         my @above = @{ $ancestors }[ $k + 1 .. $#$ancestors ];
         my $decl = _decl_for_element( $rules, $ancestors->[$k], \@above );
-        return $decl->{'line-height'} if defined $decl->{'line-height'};
+        my $lh = _resolved_line_height( $decl->{'line-height'} );
+        return $lh if defined $lh;
     }
     return undef;
+}
+
+# A line-height value as the walk may return it: the CSS-wide
+# keywords inherit and unset are not terminal values - for an
+# inherited property both name the parent's computed value,
+# so the walk continues upward until a value stands
+# (PR 367, item BB17).
+sub _resolved_line_height {
+    my ($value) = @_;
+    return undef if !defined $value;
+    return undef if $value =~ /^(?:inherit|unset)$/i;
+    return $value;
 }
 
 my ( $status, $page_html ) = _get('/');
@@ -948,6 +987,75 @@ my $styled_beaten = _box_line_height(
     'editor-guide-check', $styled_chain );
 is( $styled_beaten, '3',
     'an important rule on the wrapper beats its normal inline declaration' );
+
+# Round 11 (PR 367, items BB16 and BB17): the font shorthand
+# carries a line-height, and the CSS-wide keywords inherit
+# and unset resolve through the walk.
+my $font_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 1.5; font: 16px/2 monospace"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_after = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_chain );
+is( $font_after, '2',
+    'a font shorthand after an explicit line-height sets it from its slash component' );
+my $font_before_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="font: 16px/2 monospace; line-height: 1.5"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_before = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_before_chain );
+is( $font_before, '1.5',
+    'an explicit line-height after the font shorthand stands over its slash component' );
+my $font_reset_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 2; font: 16px monospace"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_reset = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_reset_chain );
+is( $font_reset, 'normal',
+    'a font shorthand with no slash component resets the line-height to its initial value' );
+my $font_sheet = _box_line_height(
+    _rules('.wrap { line-height: 1.5; font: 16px/2 monospace; } .editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    [ { tag => 'div',   class => 'wrap',        id => '', inline => {}, inline_important => {} },
+      { tag => 'aside', class => 'editor-guide', id => '', inline => {}, inline_important => {} },
+      { tag => 'main',  class => '',             id => '', inline => {}, inline_important => {} },
+      { tag => 'body',  class => '',             id => '', inline => {}, inline_important => {} },
+      { tag => 'html',  class => '',             id => '', inline => {}, inline_important => {} } ] );
+is( $font_sheet, '2',
+    'a stylesheet font shorthand expands into the line-height cascade the same way' );
+my $inherit_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: inherit"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $inherit_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $inherit_chain );
+is( $inherit_value, '1.5',
+    'a wrapper line-height of inherit resolves to the panel value' );
+my $unset_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: unset"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $unset_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $unset_chain );
+is( $unset_value, '1.5',
+    'a wrapper line-height of unset resolves as inherit for an inherited property' );
+my $own_inherit = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: inherit">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $own_inherit, '1.5',
+    'the box own line-height of inherit resolves through its ancestors' );
+my $chained_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div class="mid"><div style="line-height: inherit"><p class="editor-guide-check">x</p></div></div></aside>',
+    'editor-guide-check' );
+my $chained = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; } .mid { line-height: 2; }'),
+    'editor-guide-check', $chained_chain );
+is( $chained, '2',
+    'inherit resolves to the nearest computed value above it, not the farthest' );
 
 done_testing();
 
