@@ -802,6 +802,15 @@
         sub.live = true;
         sub.unsubscribed = false;
         sub.displaced = false;
+        delete sub.shieldStaleLeaveRefusal;
+        // A new declaration starts untransmitted, however
+        // the entry's earlier subscriptions went out: the
+        // mark is this declaration's to earn, at its send
+        // below or at the socket-open replay, and a stale
+        // mark would let a later withdrawal retire
+        // displaced entries this declaration never
+        // displaced.
+        sub.transmitted = false;
         if (socket && socket.readyState === 1) {
           socket.send(identity);
           sub.transmitted = true;
@@ -878,6 +887,12 @@
       }
       var wasLive = sub.live;
       var displaced = !!sub.displaced;
+      // A revival is a new declaration: it starts
+      // untransmitted, like a fresh subscribe, until its
+      // own send below or the replay earns the mark.
+      if (!wasLive) sub.transmitted = false;
+      var staleLeaveSent = displaced
+        && !!(socket && socket.readyState === 1);
       if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
       if (displaced) {
         sub.displaced = false;
@@ -886,7 +901,12 @@
         // answers the stale leave, not the subscription
         // re-sent below, and the refusal path leaves it
         // undelivered with the restarted entry standing.
-        sub.shieldStaleLeaveRefusal = true;
+        // The shield stands only where the leave actually
+        // went out: a resubscribe made while disconnected
+        // sends no leave, no stale refusal answers it,
+        // and the shield left standing would consume the
+        // genuine refusal of the replayed declaration.
+        if (staleLeaveSent) sub.shieldStaleLeaveRefusal = true;
       }
       sub.live = true;
       if (socket && socket.readyState === 1) {
