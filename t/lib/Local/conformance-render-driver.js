@@ -75,6 +75,16 @@ const timer = setInterval(() => {
   lastCount = count;
   if (built.length > 0 && stablePolls >= 3) {
     clearInterval(timer);
+    // Serialise the live field values into the document: the
+    // page script sets them as properties (input.value), which
+    // outerHTML does not carry, and the conformance read judges
+    // the field values the reader actually has.
+    document.querySelectorAll('input').forEach((el) => {
+      el.setAttribute('value', el.value);
+    });
+    document.querySelectorAll('textarea').forEach((el) => {
+      if (el.value) { el.textContent = el.value; }
+    });
     const out = '<!DOCTYPE html>\n' + document.documentElement.outerHTML + '\n';
     // Flush before exiting: writes to a pipe are asynchronous
     // and process.exit can discard a pending large write.

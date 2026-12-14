@@ -1013,6 +1013,74 @@ sub _block_cards {
     return %card_for;
 }
 
+# A present block's card is judged in full: its own style, its
+# head (the state text and the head style, with the state span
+# answering for its specified colour), and its field - the
+# element kind, the field value the specification names (the
+# input's live value, serialised into the rendered document by
+# the driver), and the field style, with the TITLE field's
+# style exception applied.
+#
+# Held for Ryan's ruling, staged with evidence, not encoded:
+# the card's margin_bottom (the product separates cards
+# through the stack's inner margin, not a card margin); the
+# monospace stack (the design's "Consolas, monospace" against
+# the product's Menlo-first stack, for the head name and the
+# field); the field line_height (undeclared on the product's
+# fields); and the STASH field's style, rows and placeholder
+# (the built field is an overlay editor - the visible text is
+# the overlay, the textarea its hidden input layer, and it
+# carries neither a rows nor a placeholder attribute).
+sub _check_present_block {
+    my ( $found, $block, $spec ) = @_;
+    my $label = "block $block->{name} (present)";
+    my %card_style = %{ $spec->{block_style} };
+    delete $card_style{margin_bottom};
+    _check_style_hash( 'centre_column', $found, "$label card", \%card_style );
+    my ($head_el) = grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-label\b/ }
+      _walk($found);
+    if ( !$head_el ) {
+        _difference( 'centre_column', "$label head", 'a block head', undef );
+    }
+    else {
+        my ($state_el) =
+          grep { ( $_->{attrs}{class} // '' ) =~ /\beditor-block-state\b/ } _walk($head_el);
+        _check_text( 'centre_column', "$label head state", $state_el, $block->{head_state_text} );
+        my %head_style = %{ $spec->{block_head_style} };
+        delete @head_style{qw(name_font_family state_color)};
+        _check_style_hash( 'centre_column', $head_el, "$label head", \%head_style );
+        _check_prop( 'centre_column', $state_el, "$label head state", 'color',
+            $spec->{block_head_style}{state_color} )
+          if $state_el;
+    }
+    my ($field_el) = grep { $_->{tag} eq 'input' || $_->{tag} eq 'textarea' } _walk($found);
+    if ( !$field_el ) {
+        _difference( 'centre_column', "$label field", "a $block->{field}{element} field", undef );
+        return;
+    }
+    if ( $field_el->{tag} ne $block->{field}{element} ) {
+        _difference( 'centre_column', "$label field",
+            "a $block->{field}{element} field", "a $field_el->{tag} field" );
+        return;
+    }
+    if ( defined $block->{field}{value} ) {
+        my $actual = $field_el->{attrs}{value};
+        _difference( 'centre_column', "$label field value", $block->{field}{value}, $actual )
+          if !defined $actual || $actual ne $block->{field}{value};
+    }
+    # The field style is judged where the field element is the
+    # field the reader sees (the TITLE input); the STASH
+    # overlay editor's style is held for the ruling above.
+    if ( $block->{name} eq 'TITLE' ) {
+        my %field_style = %{ $spec->{block_field_style} };
+        $field_style{$_} = $spec->{title_field_style_exception}{$_}
+          for keys %{ $spec->{title_field_style_exception} // {} };
+        delete @field_style{qw(line_height font_family)};
+        _check_style_hash( 'centre_column', $field_el, "$label field", \%field_style );
+    }
+    return;
+}
+
 sub _check_centre_column {
     my ( $region, $rspec, $rendered_centre, $render_staged ) = @_;
     my $centre = $region->{centre_column};
@@ -1071,7 +1139,10 @@ sub _check_centre_column {
                 undef );
             next;
         }
-        next if $block->{state} ne 'missing';
+        if ( $block->{state} eq 'present' ) {
+            _check_present_block( $found, $block, $spec );
+            next;
+        }
         _check_prop( 'centre_column', $found, "$label card", 'border',     $spec->{missing_block_style}{border} );
         _check_prop( 'centre_column', $found, "$label card", 'background', $spec->{missing_block_style}{background} );
         _difference( 'centre_column', "$label head",
