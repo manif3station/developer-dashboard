@@ -3057,6 +3057,7 @@ async function runcmdMain() {
     const A = 'ws:cmd:rz7:runfix.slow7?wait1 a';
     const B = 'ws:cmd:rz7:runfix.slow7?wait2 b';
     const C = 'ws:cmd:rz7:runfix.slow7?wait2 c';
+    const D = 'ws:cmd:rz7:runfix.slow7?wait2 d';
     const pageFrames = [];
     lib.subscribe(A, (f) => { pageFrames.push(f.raw); });
     lib.subscribe(B, () => {});
@@ -3076,9 +3077,18 @@ async function runcmdMain() {
     try { fs.unlinkSync(s1); } catch (err) {}
     lib.resubscribe(A);
     const aRestarted = await stood(s1);
+    // Drop the held A producer without a frame on the
+    // identity: a different-arguments declaration under
+    // the same id replaces it and terminates its run.
+    try { fs.unlinkSync(s2); } catch (err) {}
+    lib.subscribe(D, () => {});
+    const dStood = await stood(s2);
     const slow7Path = process.argv[14];
     try { fs.copyFileSync(slow7Path, slow7Path + '.cr21bak'); } catch (err) {}
     try { fs.unlinkSync(slow7Path); } catch (err) {}
+    // A is no longer the latest declaration, so this
+    // withdrawal sends no leave; the retry below then
+    // declares A afresh and runs the executable lookup.
     lib.unsubscribe(A);
     const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
       { identity: 'rz7' }));
@@ -3087,7 +3097,7 @@ async function runcmdMain() {
       (x) => /^(Subscription|Send) refused:/.test(x)).length;
     try { fs.copyFileSync(slow7Path + '.cr21bak', slow7Path); } catch (err) {}
     obs({ check: 'runcmd_succeeded_leave_refusal',
-      bStood, cStood, aRestarted, settled,
+      bStood, cStood, aRestarted, dStood, settled,
       rejected: call.rec.rejected, pageRefusals });
     lib.close();
   }

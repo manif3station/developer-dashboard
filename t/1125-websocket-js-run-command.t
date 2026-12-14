@@ -1147,6 +1147,8 @@ SKIP: {
         ok( $cell->{cStood}, 'the third declaration stood' );
         ok( $cell->{aRestarted},
             'the restarted producer was created before the removal' );
+        ok( $cell->{dStood},
+            'the held producer was dropped by a replacement' );
         ok( $cell->{settled}, 'the later call settles' );
         is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
             'refused', 'the later call rejects as refused' );
