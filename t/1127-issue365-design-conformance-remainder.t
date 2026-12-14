@@ -334,6 +334,13 @@ sub _supports_leaf_holds {
     if ( $inner =~ /^\s*([a-z-][a-z0-9-]*)\s*:\s*(\S.*?)\s*$/is ) {
         my ( $property, $value ) = ( lc $1, lc $2 );
         if ( $property eq 'display' ) {
+            # The annotation is stripped before the value is
+            # validated, and a CSS-wide keyword standing as
+            # the complete value is a supported value for
+            # every property (PR 367, review 6337932478).
+            $value =~ s/\s*!important\s*$//i;
+            return 1
+              if $value =~ /^(?:inherit|initial|unset|revert|revert-layer|default)$/;
             return ( grep { !$DISPLAY_KEYWORD{$_} } split /\s+/, $value ) ? 0 : 1;
         }
         return 1;
@@ -1347,6 +1354,22 @@ my $flex_value = _decl_for_box(
     'editor-guide-check', $box_chain );
 is( $flex_value->{'line-height'}, '2',
     'a further keyword from the display table stands admitted' );
+
+# Review 6337932478, items GG3 and GG4: the annotation is
+# stripped before validation, and a CSS-wide keyword is a
+# complete display value.
+my $annotated_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid !important) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $annotated_value->{'line-height'}, '2',
+    'a trailing !important annotation is stripped before the display value is validated' );
+my $wide_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: inherit) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $wide_value->{'line-height'}, '2',
+    'a CSS-wide keyword stands as a complete display value' );
 
 done_testing();
 
