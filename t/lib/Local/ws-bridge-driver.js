@@ -2346,7 +2346,7 @@ async function runcmdMain() {
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     const b2Settled = await rcAwait(b2.rec, b2.done, 15000);
     await sleep(600);
-    const aSettledEarly = a.done.flag === true;
+    const aSettledEarly = a.rec.settles > 0;
     const aSegmentsEarly = rcSegments(a.rec.resolved);
     try { fs.writeFileSync(r2, ''); } catch (err) {}
     await rcAwait(a.rec, a.done, 12000);

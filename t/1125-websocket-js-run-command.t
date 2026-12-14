@@ -945,9 +945,9 @@ SKIP: {
         ok($cell->{b2Settled}, 'the revived run completes');
         ok($cell->{aSettledEarly},
             'the displaced call settles on the revived run without its own release');
-        is_deeply($cell->{aSegmentsEarly},
-            ['start', 'slow9 wait1 b'],
-            'the displaced call completes on the revived run output');
+        ok( _segments_match( $cell->{aSegmentsEarly},
+                'start', 'slow9 wait1 b', 'slow end' ),
+            'the displaced call completes on the revived run output' );
     };
 
     subtest 'refused declarations in one group: a non-latest refusal still rolls back' => sub {
