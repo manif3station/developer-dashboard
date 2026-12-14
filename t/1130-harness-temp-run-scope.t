@@ -144,7 +144,7 @@ sub _steward_of {
         close $fh;
         next if !defined $env;
         return $pid
-          if $env =~ /\ASTEWARD_OWNER_PID=$owner\0|\0STEWARD_OWNER_PID=$owner\0/;
+          if $env =~ /\ASTEWARD_OWNER_PID=$owner(?:\0|\z)|\0STEWARD_OWNER_PID=$owner(?:\0|\z)/;
     }
     return undef;
 }
@@ -166,12 +166,20 @@ sub _crash_leftover_leg {
         'if ( $holder == 0 ) {',
         '    open my $fh, ">>", "$dir/held.log" or exit 1;',
         '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
         '    sleep 300;',
         '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
         '}',
         'open my $rf, ">", $ENV{RDV} or die $!;',
         'print {$rf} "dir=$dir\n";',
         'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
         'close $rf;',
         'sleep 300;',
     );
@@ -184,7 +192,7 @@ sub _crash_leftover_leg {
     my $holder = $r->{holder};
     push @child_pids, $holder if $holder;
     push @leaked_dirs, $dir;
-    ok( $r->{dir} && -d $dir && $holder && _alive($holder),
+    ok( $r->{dir} && $r->{holder_ready} && -d $dir && $holder && _alive($holder),
         "$label: the first run stands with its holder before the crash" );
     my $steward;
     _wait_until( 10, sub { $steward = _steward_of($pid) } );
@@ -313,12 +321,20 @@ SKIP: {
         'if ( $holder == 0 ) {',
         '    open my $fh, ">>", "$dir/held.log" or exit 1;',
         '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    open my $hf, ">", "$ENV{RDV}.ready" or exit 1;',
+        '    print {$hf} "ready\n"; close $hf;',
         '    sleep 300;',
         '    exit 0;',
+        '}',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) {',
+        '    if ( -e "$ENV{RDV}.ready" ) { $ready = 1; last; }',
+        '    select( undef, undef, undef, 0.1 );',
         '}',
         'open my $rf, ">", $ENV{RDV} or die $!;',
         'print {$rf} "dir=$dir\n";',
         'print {$rf} "holder=$holder\n";',
+        'print {$rf} "holder_ready=$ready\n";',
         'close $rf;',
         'sleep 300;',
     );
@@ -332,7 +348,7 @@ SKIP: {
     my $holder_ac = $rc->{holder};
     push @child_pids, $holder_ac if $holder_ac;
     push @leaked_dirs, $dir_ac;
-    ok( $rc->{dir} && -d $dir_ac && $holder_ac && _alive($holder_ac),
+    ok( $rc->{dir} && $rc->{holder_ready} && -d $dir_ac && $holder_ac && _alive($holder_ac),
         'leftover: suite A first run stands with its holder before the crash' );
     my $steward;
     _wait_until( 10, sub { $steward = _steward_of($a1_pid) } );
