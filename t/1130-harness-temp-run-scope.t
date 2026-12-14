@@ -149,6 +149,76 @@ sub _steward_of {
     return undef;
 }
 
+# One crash-leftover sequence, staged for a given suite root
+# and directory: a run registers and stands with its holder,
+# owner and steward are killed together, and the suite's next
+# run must reap the crashed run's directory and end its
+# holder - the sweep, not the steward, is the reaper under
+# judgement, exactly as cell 2 stages it.
+sub _crash_leftover_leg {
+    my ( $label, $name, $root, $dir ) = @_;
+    my $crash = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'Local::TempSteward::register($dir);',
+        'my $holder = fork();',
+        'if ( $holder == 0 ) {',
+        '    open my $fh, ">>", "$dir/held.log" or exit 1;',
+        '    print {$fh} "held by $$\n"; $fh->flush;',
+        '    sleep 300;',
+        '    exit 0;',
+        '}',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'print {$rf} "holder=$holder\n";',
+        'close $rf;',
+        'sleep 300;',
+    );
+    my ( $pid, $rdv );
+    {
+        local $ENV{SUITE_DIR} = $dir;
+        ( $pid, $rdv ) = _spawn_driver( $name, $root, $crash );
+    }
+    my $r = _driver_results( $rdv, 30 );
+    my $holder = $r->{holder};
+    push @child_pids, $holder if $holder;
+    push @leaked_dirs, $dir;
+    ok( $r->{dir} && -d $dir && $holder && _alive($holder),
+        "$label: the first run stands with its holder before the crash" );
+    my $steward;
+    _wait_until( 10, sub { $steward = _steward_of($pid) } );
+    ok( $steward,
+        "$label: the crashed run steward is found before the crash is staged" );
+    kill 'KILL', $pid;
+    kill 'KILL', $steward if $steward;
+    _reap($pid);
+    ok( -d $dir && $holder && _alive($holder),
+        "$label: the crashed run directory and holder stand until the next registration" );
+    my $next = join( "\n",
+        'use File::Path qw(make_path);',
+        'my $dir = "$ENV{SUITE_DIR}"; make_path($dir);',
+        'Local::TempSteward::register($dir);',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "dir=$dir\n";',
+        'close $rf;',
+        'exit 0;',
+    );
+    my $next_dir = File::Spec->catdir( $STAGE, "$name-next" );
+    my ( $n_pid, $n_rdv );
+    {
+        local $ENV{SUITE_DIR} = $next_dir;
+        ( $n_pid, $n_rdv ) = _spawn_driver( "$name-next", $root, $next );
+    }
+    my $rn = _driver_results( $n_rdv, 30 );
+    _reap($n_pid);
+    push @leaked_dirs, $rn->{dir} if $rn->{dir};
+    my $reaped = _wait_until( 10, sub { !-d $dir } );
+    ok( $reaped, "$label: the next run reaps the crashed run directory" );
+    ok( $holder && !_alive($holder),
+        "$label: the next run ends the crashed run holder" );
+    return;
+}
+
 # Cell 1 - the concurrent interleave. Suite A's setup child
 # registers dirA and exits while suite A's holder stands in it
 # and suite A's driver lives; suite B then registers twice.
@@ -478,6 +548,27 @@ SKIP: {
     kill 'KILL', $holder_u if $holder_u && _alive($holder_u);
 }
 
+# Cell 5 - the line-safe entry. The registry entry is a
+# line-based record, so a value carrying a literal newline
+# must survive the round trip whole: a suite whose working
+# root contains a newline records its scope across two
+# lines and reads back only the first, so its own next run
+# computes a scope the recorded entry does not match and
+# skips its own leftover; and a registered directory whose
+# own path contains a newline is recorded truncated, so a
+# release aims at the fragment and the real directory and
+# its holder stand. Both legs stage the crash-leftover
+# sequence of cell 2 and judge the reap.
+SKIP: {
+    skip 'the holder cases need /proc holder detection', 10 if !-d '/proc';
+    my $root_n = File::Spec->catdir( $STAGE, "suite\nnl" );
+    make_path($root_n);
+    _crash_leftover_leg( 'newline root', 'nlroot', $root_n,
+        File::Spec->catdir( $root_n, 'nl-dir' ) );
+    _crash_leftover_leg( 'newline path', 'nlpath', $ROOT_A,
+        File::Spec->catdir( $STAGE, "a\npath" ) );
+}
+
 done_testing;
 
 __END__
@@ -510,7 +601,11 @@ regression net and the standing leftover behaviour is not
 broken by it. They also stage the caller with no scope to
 read - a registration made with its working directory gone -
 which must leave other suites' scoped entries standing
-while unscoped entries stay eligible to any sweep.
+while unscoped entries stay eligible to any sweep, and the
+entry record's own line safety: a working root or a
+registered path carrying a literal newline must round-trip
+whole, or the suite's own next run cannot reap its
+leftover.
 
 =head1 WHEN TO USE
 
