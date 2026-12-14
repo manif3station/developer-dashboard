@@ -117,22 +117,6 @@
       font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
       color: #66788d;
     }
-    .editor-note {
-      background: #fffbe8;
-      border-top: 3px solid #c9a227;
-      padding: 16px 20px;
-      font-size: 14px;
-      line-height: 1.6;
-      color: #435468;
-    }
-    .editor-note h2 {
-      font-size: 15px;
-      margin: 0 0 6px;
-      color: #1c2733;
-    }
-    .editor-note p {
-      margin: 0 0 6px;
-    }
     .editor-topbar-logout {
       color: #b9c7d6;
       font-size: 13px;
@@ -267,10 +251,6 @@
       background: #31465c;
       color: #fff;
     }
-    .editor-rail-state-alert {
-      background: #c0392b;
-      color: #fff;
-    }
     .editor-rail-purpose {
       display: block;
       font-size: 12px;
@@ -353,9 +333,9 @@
 </head>
 <body>
 <main>
-  <header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button><button type="button" class="chrome-button" id="play-button" data-play-url="/?mode=render&amp;token=H4sIAIoKH2sAAwvxDPFxtVJwSS1LzckvSC1ScEkszkjKTyxK4bLSpTKw4goOcQz2sFLgAgDIaBmjdgAAAA%3D%3D">Play</button><button type="button" id="editor-save-button">Save page</button><span class="user-name-and-icon">&#128129;&#127996; root</span></div></header>
+  <header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button><button type="button" class="chrome-button" id="play-button" data-play-url="/?mode=render&amp;token=H4sIAGy6H2sAAwvxDPFxtVJwSS1LzckvSC1ScEkszkjKTyxK4bLSpTKw4goOcQz2sFLgAgDIaBmjdgAAAA%3D%3D">Play</button><button type="button" id="editor-save-button">Save page</button><span class="user-name-and-icon">&#128129;&#127996; root</span></div></header>
   <div class="editor-workspace">
-  <nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2><p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p><a class="editor-rail-entry active"><span class="editor-rail-name">TITLE</span> <span class="editor-rail-state">present</span><span class="editor-rail-purpose">Already on this page: Developer Dashboard</span></a><a class="editor-rail-entry"><span class="editor-rail-name">ICON</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry" href="#" onclick="ddAddSection('HEAD'); return false;"><span class="editor-rail-name">HEAD</span> <span class="editor-rail-state editor-rail-state-alert">missing</span><span class="editor-rail-purpose">Browser and search settings - add it here, Tab never creates it</span></a><a class="editor-rail-entry"><span class="editor-rail-name">BOOKMARK</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry"><span class="editor-rail-name">NOTE</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet</span></a><a class="editor-rail-entry"><span class="editor-rail-name">STASH</span> <span class="editor-rail-state">present and empty</span><span class="editor-rail-purpose">Already on this page, empty</span></a><a class="editor-rail-entry"><span class="editor-rail-name">HTML</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet - the visible page content</span></a><a class="editor-rail-entry"><span class="editor-rail-name">CODE1</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">First code block, then CODE2, CODE3, CODE4 upward</span></a></nav>
+  <nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2><p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p><a class="editor-rail-entry active"><span class="editor-rail-name">TITLE</span> <span class="editor-rail-state">present</span><span class="editor-rail-purpose">Already on this page: Developer Dashboard</span></a><a class="editor-rail-entry"><span class="editor-rail-name">ICON</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">An icon for the page.</span></a><a class="editor-rail-entry" href="#" onclick="ddAddSection('HEAD'); return false;"><span class="editor-rail-name">HEAD</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Browser and search settings - add it here, Tab never creates it</span></a><a class="editor-rail-entry"><span class="editor-rail-name">BOOKMARK</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A saved link that appears on the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">NOTE</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A note kept with the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">STASH</span> <span class="editor-rail-state">present and empty</span><span class="editor-rail-purpose">Already on this page, empty</span></a><a class="editor-rail-entry"><span class="editor-rail-name">HTML</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet - the visible page content</span></a><a class="editor-rail-entry"><span class="editor-rail-name">CODE1</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">First code block, then CODE2, CODE3, CODE4 upward</span></a></nav>
   <form method="post" action="/" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
     <section class="editor-intro"><h1>Start your first page - here is what you actually have</h1><p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p></section>
@@ -365,9 +345,8 @@ STASH:
 </textarea>
     <div class="editor-blocks" id="instruction-blocks"><section class="editor-block editor-block-missing" data-section="HEAD"><div class="editor-block-label"><span class="editor-block-name">HEAD</span><span class="editor-block-state">Missing - never seeded by Tab, add it from the list</span></div><p class="editor-block-placeholder">Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.</p></section><section class="editor-block editor-block-missing" data-section="HTML"><div class="editor-block-label"><span class="editor-block-name">HTML</span><span class="editor-block-state">Missing - needed for a first page</span></div><p class="editor-block-placeholder">Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.</p></section><section class="editor-block editor-block-missing" data-section="CODE1"><div class="editor-block-label"><span class="editor-block-name">CODE1</span><span class="editor-block-state">Missing - optional, then CODE2 upward</span></div><p class="editor-block-placeholder">Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.</p></section></div>
   </form>
-  <aside class="editor-guide"><h2>Getting started</h2><p class="editor-guide-check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</p><p class="editor-guide-alert"><strong>HEAD is hidden today.</strong> The Tab key never creates a HEAD block and nothing in the editor mentions it. In this proposal HEAD is named in the section list, so a new user can discover and add it.</p><h3>How Tab works</h3><p>Tab seeds the next block in this sequence:</p><ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol><p>That replaces the single hint line that is the only guidance on the page today. Every section here also carries its own purpose line and an example or placeholder.</p><h3>Self-contained</h3><p>All styling for this proposal is inline in the one page, matching how the editor is built today - there is no external editor stylesheet to depend on.</p></aside>
+  <aside class="editor-guide"><h2>Getting started</h2><p class="editor-guide-check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</p><p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p><h3>How Tab works</h3><p>Tab seeds the next block in this sequence:</p><ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol><p>Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it.</p></aside>
   </div>
-  <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
