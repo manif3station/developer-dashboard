@@ -186,14 +186,40 @@ my $off_job = {
 # toggle.status runs clean until a flag file exists, then
 # fails: it gives the live-item pin below a success-to-failure
 # transition on one entry, which a static failure cannot show.
-my $toggle_value = File::Spec->catfile( $home, 'toggle.json' );
-my $toggle_flag  = File::Spec->catfile( $home, 'toggle.fail' );
+# The toggle runs through a small Perl helper rather than a
+# shell conditional: the POSIX if shape does not parse as a
+# PowerShell script at all, so on the Windows leg the run
+# never happened and the host exited 1 (proof 829, test 5) -
+# not the exit-code collapse of the fail premise beside it,
+# but a fixture that cannot execute on that platform. The
+# helper makes the semantics identical on every platform
+# (the $^X fixture shape t/121 established): flag present,
+# the marker goes to stderr with exit 3; flag absent, the
+# value file's content goes to stdout with exit 0.
+my $toggle_value  = File::Spec->catfile( $home, 'toggle.json' );
+my $toggle_flag   = File::Spec->catfile( $home, 'toggle.fail' );
+my $toggle_script = File::Spec->catfile( $home, 'toggle.pl' );
 _write_file( $toggle_value, '{"tog":{"value":5}}' );
+_write_file( $toggle_script, <<'PERL' );
+use strict;
+use warnings;
+my ( $flag, $value ) = @ARGV;
+if ( -f $flag ) {
+    print STDERR "TOGGLE_FAILURE_MARKER\n";
+    exit 3;
+}
+open my $fh, '<', $value or die "Unable to read $value: $!";
+local $/;
+my $content = <$fh>;
+close $fh or die "Unable to close $value: $!";
+print $content;
+exit 0;
+PERL
 my $toggle_job = {
     name    => 'toggle.status',
-    command => "if [ -f $toggle_flag ]; then "
-      . "echo TOGGLE_FAILURE_MARKER >&2; exit 3; "
-      . "else cat $toggle_value; fi",
+    command => $^O eq 'MSWin32'
+      ? qq{& "$^X" "$toggle_script" "$toggle_flag" "$toggle_value"}
+      : qq{"$^X" "$toggle_script" "$toggle_flag" "$toggle_value"},
     cwd       => $home,
     indicator =>
       { macmenu => 1, icon => '[% tog.value %] TOG', label => 'Toggle' },
