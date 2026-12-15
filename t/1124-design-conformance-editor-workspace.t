@@ -851,8 +851,14 @@ sub _resolved {
         my $style = _computed($cur);
         if ( defined $style->{$prop} ) {
             return undef if $style->{$prop} eq 'initial';
+            # currentcolor declared on the color property
+            # itself is not a terminal value: it takes the
+            # inherited colour, so the walk continues past it
+            # (issue 421).
             return $style->{$prop}
-              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/;
+              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/
+              && !( $prop eq 'color'
+                && _norm_value( $style->{$prop} ) eq 'currentcolor' );
         }
         return undef if !$INHERITED{$prop};
         $cur = $cur->{parent};
@@ -924,23 +930,38 @@ sub _difference {
       defined $actual   ? "'$actual'"   : 'nothing';
 }
 
+# A value of currentcolor is compared resolved, never as the
+# literal keyword (issue 421): on the color property itself it
+# takes the inherited colour, and on any other property it
+# takes the element's own effective colour.
+sub _colour_resolved {
+    my ( $node, $prop, $value ) = @_;
+    return $value if !defined $value || _norm_value($value) ne 'currentcolor';
+    return $node->{parent} ? _resolved( $node->{parent}, 'color' ) : undef
+      if $prop eq 'color';
+    return _effective( $node, 'color' );
+}
+
 # The node's effective value for a property: its own declarations
 # first (including the font shorthand), then inheritance.
 sub _effective {
     my ( $node, $prop ) = @_;
     my $own = _computed($node);
     if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|revert|revert-layer)$/ ) {
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef;
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef );
     }
     if ( defined $own->{$prop} && $own->{$prop} eq 'unset' ) {
         # unset follows the property: an inherited property
         # inherits, any other resets to its initial value.
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef )
           if $INHERITED{$prop};
         return undef;
     }
     return undef if defined $own->{$prop} && $own->{$prop} eq 'initial';
-    return $own->{$prop} if defined $own->{$prop};
+    return _colour_resolved( $node, $prop, $own->{$prop} )
+      if defined $own->{$prop};
     if ( $prop eq 'font-size' || $prop eq 'font-family' ) {
         if ( defined $own->{font} ) {
             my $f = _norm_value( $own->{font} );
@@ -950,9 +971,10 @@ sub _effective {
         }
     }
     if ( $prop eq 'background' && defined $own->{'background-color'} ) {
-        return $own->{'background-color'};
+        return _colour_resolved( $node, $prop, $own->{'background-color'} );
     }
-    return _resolved( $node->{parent}, $prop )
+    return _colour_resolved( $node, $prop,
+        _resolved( $node->{parent}, $prop ) )
       if $INHERITED{$prop} && $node->{parent};
     return undef;
 }
