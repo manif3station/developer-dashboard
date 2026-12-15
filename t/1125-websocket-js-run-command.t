@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 76 if !$NODE || !$started;
+    skip 'node is not available', 77 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1236,6 +1236,23 @@ SKIP: {
         my $old = $cell->{oldEpoch};
         ok( defined $old && !grep { $_ eq "start $old" } @$xs,
             'the earlier run start is not in the output' );
+    };
+
+    subtest 'buffered prefix: later lines stay behind it across a replacement watch' => sub {
+        my $cell = $obs->{runcmd_buffer_order} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cStood}, 'the groupmate stood before the leave' );
+        ok( $cell->{a1Held},
+            'the first line was in flight before the release' );
+        ok( $cell->{deliveredA1},
+            'the first line reached the call while the count stood' );
+        ok( $cell->{a2Queued},
+            'the second line was queued before the replacement was declared' );
+        ok( $cell->{settledX}, 'the call settles' );
+        ok( !$cell->{xRejected}, 'the call is not rejected' );
+        my $xs = $cell->{xSegments} || [];
+        ok( @$xs >= 2 && $xs->[0] =~ /^start \d+$/ && $xs->[1] eq 'slow end',
+            'the output keeps the first line ahead of the second' );
     };
 
     subtest 'silent leave: the current run keeps its output' => sub {

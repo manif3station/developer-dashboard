@@ -3380,7 +3380,10 @@ async function runcmdMain() {
     lib.subscribe(B, () => {});
     const bStood = await stood(s2);
     lib.unsubscribe(B);
-    await sleep(400);
+    // The revived run's start must carry a later epoch
+    // than the earlier run's, so the two are told apart
+    // by the line itself, not by timing luck.
+    await sleep(1800);
     lib.resubscribe(A);
     const cx = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
       { identity: 'rz14' }));
@@ -3421,6 +3424,70 @@ async function runcmdMain() {
         ? rcSegments(cx.rec.resolved) : [] });
     lib.close();
     }
+
+    {
+    const lib = loadLibrary(HoldWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp3 = process.env.TMPDIR || '/tmp';
+    const s1 = tmp3 + '/d2-slow7-started-1';
+    const s2 = tmp3 + '/d2-slow7-started-2';
+    const r1 = tmp3 + '/d2-slow7-release-1';
+    for (const f of [s1, s2, r1, tmp3 + '/d2-slow7-release-2']) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz16:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz16:runfix.slow7?wait2 b';
+    const C = 'ws:cmd:rz16:runfix.slow7?wait2 c';
+    const B2 = 'ws:cmd:rz16:runfix.slow7?wait2 d';
+    const sock = currentSocket;
+    sock.holdInbound = true; sock.heldInbound = [];
+    lib.subscribe(A, () => {});
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    try { fs.unlinkSync(s2); } catch (err) {}
+    lib.subscribe(C, () => {});
+    const cStood = await stood(s2);
+    lib.resubscribe(A);
+    const cx = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz16' }));
+    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    const a1Held = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /start \d+/.test(ev.data)), 10000);
+    let deliveredA1 = false;
+    for (let i = 0; i < sock.heldInbound.length; i++) {
+      const ev = sock.heldInbound[i];
+      if (typeof ev.data === 'string' && ev.data.indexOf(A) >= 0
+        && /start \d+/.test(ev.data)) {
+        sock.heldInbound.splice(i, 1);
+        sock._deliver(ev);
+        deliveredA1 = true;
+        break;
+      }
+    }
+    await sleep(300);
+    const a2Queued = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /slow end/.test(ev.data)), 10000);
+    const closingQueued = sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /stream ended/.test(ev.data));
+    lib.subscribe(B2, () => {});
+    await sleep(400);
+    sock.releaseInbound();
+    await sleep(1500);
+    try { fs.writeFileSync(tmp3 + '/d2-slow7-release-2', 'go\n'); } catch (err) {}
+    const settledX = await rcAwait(cx.rec, cx.done, 12000);
+    obs({ check: 'runcmd_buffer_order', bStood, cStood, a1Held, deliveredA1, a2Queued, closingQueued,
+      settledX, xRejected: cx.rec.rejected,
+      xResolved: typeof cx.rec.resolved === 'string'
+        ? cx.rec.resolved : null,
+      xSegments: typeof cx.rec.resolved === 'string'
+        ? rcSegments(cx.rec.resolved) : [] });
+    lib.close();
+    }
+
 
     obs({ check: 'runcmd_silent_leave', bStood, cStood, settled,
       rejected: call.rec.rejected,
