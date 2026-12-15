@@ -396,7 +396,7 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     my $facts =
         'On a fresh install the blank editor contains only two blocks: '
       . 'a TITLE block and an empty STASH block. '
-      . 'There is no HTML, HEAD or CODE block yet.';
+      . 'There is no HEAD, HTML or CODE1 block yet.';
     ok( index( $fresh_text, $facts ) >= 0,
         'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
     my $sentence =
