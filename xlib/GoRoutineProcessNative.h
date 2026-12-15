@@ -855,9 +855,9 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
    start time is exact, where the ps lstart string the Perl
    layer used carries one-second granularity), and Windows
    reads no table at all - its command producers terminate over
-   their Job Object, so the table there is empty and NOT absent:
-   absence means the platform has a table and it could not be
-   read. The escalation sequence and every policy stay in Perl;
+   their Job Object, so the table there is absent, as it is on
+   every platform with no table reader: absence means the
+   platform offers no table to read. The escalation sequence and every policy stay in Perl;
    these primitives hold no policy. */
 
 typedef struct dd_proc_row {
@@ -1062,7 +1062,8 @@ static SV *dd_proc_table_sv(pTHX) {
         free(rows);
     }
 #else
-    absent = 0;
+    /* No table reader on this platform: the table stays absent,
+       with no rows collected. */
 #endif
     hv_store(table, "rows", 4, newRV_noinc((SV *)rows_av), 0);
     hv_store(table, "table_absent", 12, newSViv(absent), 0);
