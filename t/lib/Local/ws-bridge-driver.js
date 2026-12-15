@@ -33,6 +33,24 @@ const source = fs.readFileSync(libFile, 'utf8');
 function obs(obj) {
   process.stdout.write('OBS ' + JSON.stringify(obj) + '\n');
 }
+
+// PROBE SCAFFOLDING (issue 404 investigation, not a shipped
+// shape): signal traps. The macOS leg of proof 823 lost this
+// process at phase 1's kill step with no fatal line and no
+// stderr, the shape of a death by signal. Each trap writes an
+// OBS line naming the signal and the probe mark it arrived at,
+// then ends the process the way the signal would have, so the
+// wrapper's record shows both the signal and the arrival point.
+let probeMark = 'start';
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGPIPE', 'SIGUSR1', 'SIGUSR2']) {
+  process.on(sig, () => {
+    try {
+      fs.writeSync(1, 'OBS ' + JSON.stringify({ check: 'probe_signal', signal: sig, at: probeMark }) + '\n');
+      fs.writeSync(2, 'PROBE SIGNAL ' + sig + ' at ' + probeMark + '\n');
+    } catch (e) {}
+    process.exit(70);
+  });
+}
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -3778,7 +3796,14 @@ async function runcmdMain() {
   const bBeforeKill = frames.B.length;
   const sBeforeKill = frames.S.length;
   const statesBeforeKill = states.length;
+  probeMark = 'kill_close_before';
+  obs({ check: 'probe_mark', mark: 'kill_close_before' });
+  process.stderr.write('PROBE MARK kill_close_before\n');
   if (currentSocket) currentSocket.close();
+  probeMark = 'kill_close_after';
+  obs({ check: 'probe_mark', mark: 'kill_close_after' });
+  process.stderr.write('PROBE MARK kill_close_after\n');
+  probeMark = 'reconnect_wait';
   await waitFor(() => {
     const st = states.slice(statesBeforeKill).join(' ');
     return socketCount === 2 && /close/.test(st) && /reconnect/.test(st)
@@ -3792,6 +3817,7 @@ async function runcmdMain() {
     bGrew: frames.B.length - bBeforeKill,
     sGrew: frames.S.length - sBeforeKill,
   });
+  probeMark = 'reconnect_done';
   D2WS.close();
 
   // --- Phase 2: the status command through the library. --------
