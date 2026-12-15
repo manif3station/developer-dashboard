@@ -723,9 +723,15 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)processCommandQueue
 {
-    NSArray<NSDictionary *> *pending = [self.commandQueue copy];
-    [self.commandQueue removeAllObjects];
-    for (NSDictionary *command in pending) {
+    // One at a time, off the front: a command appended
+    // while an earlier one is being handled - a startup
+    // burst above all - is never caught between a copy of
+    // the queue and a clear of it and dropped unhandled.
+    // A dropped command is a silent failure, the family
+    // this ticket exists to kill.
+    while (self.commandQueue.count) {
+        NSDictionary *command = self.commandQueue.firstObject;
+        [self.commandQueue removeObjectAtIndex:0];
         [self handleCommand:command];
     }
 }
