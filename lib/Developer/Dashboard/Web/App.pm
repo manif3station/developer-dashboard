@@ -2326,6 +2326,9 @@ sub _edit_html {
     }
     @media (max-width: 900px) {
       .editor-workspace { grid-template-columns: minmax(0, 1fr); }
+      .editor-workspace { display: flex; flex-direction: column; }
+      .editor-workspace form { order: -1; }
+      .editor-workspace .editor-guide { order: 1; }
     }
   </style>
 </head>
