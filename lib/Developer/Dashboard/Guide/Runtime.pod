@@ -184,8 +184,9 @@ than lost. The bounded form has no wait window and no KILL step, so the
 exit stays the immediate exit the escape exists to buy, and the escape
 disarms itself as it runs, so a third signal takes the default disposition
 instead of re-entering it. What the escape can leave standing is therefore
-a recorded tree that survived its TERM, standing under its record until
-the next cash-out reaches it.
+a recorded tree its TERM did not fell - or, where the process listing
+could not be read at all, a tree no TERM ever reached - standing under
+its record until the next cash-out reaches it.
 The control side's kill after the wait is not that escape and needs no second
 signal: if the web process is still standing when the ten seconds run out,
 the control side kills it, and the kill can cut the web end's own ending
