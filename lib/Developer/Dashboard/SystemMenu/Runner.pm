@@ -55,13 +55,13 @@ sub new {
 # as JSON on the worker's stdin, and the parent never needs to pump an
 # engine while the foreground web service blocks in its server loop.
 # The menu is a singleton per machine (issue 436): before spawning, the
-# start claims the machine-wide instance lock below; a start that finds
-# a live instance standing yields - it returns undef and spawns
-# nothing. The claim is held for the worker's whole life and released
-# by stop, and the operating system releases it if the holding process
-# dies, so the yield is a standing check, never a latch; and the yield
-# follows the standing worker itself, so a worker that dies under its
-# live runner frees the next start to stand a new instance.
+# start claims the machine-wide instance under the takeover arbiter
+# (see _take_instance_lock); a start that finds a live instance
+# standing yields - it returns undef and spawns nothing. The arbiter
+# is held across the spawn and released only once the new worker
+# stands recorded, and the yield follows the standing worker itself,
+# so a worker that dies under its live runner frees the next start
+# to stand a new instance.
 # Input: runner object.
 # Output: worker process id when started, or undef when the menu is
 #         disabled or an instance already stands.
@@ -77,7 +77,7 @@ sub start {
     );
     return if !@{$items};
 
-    my $lock_fh = $self->_take_instance_lock;
+    my ( $arbiter_fh, $lock_fh ) = $self->_take_instance_lock;
     return if !$lock_fh;
 
     my $items_json = JSON::XS->new->utf8->canonical->encode($items);
@@ -98,12 +98,16 @@ sub start {
         my $error = $@ || "the menu worker could not be spawned\n";
         unlink $items_file;
         close $lock_fh;
+        close $arbiter_fh;
         die $error;
     }
     $self->{menu_pid}      = $pid;
     $self->{items_file}    = $items_file;
     $self->{instance_lock} = $lock_fh;
     $self->_record_instance($pid);
+    # The arbiter is released only once the worker stands
+    # recorded: a waiting taker now reads the completed record.
+    close $arbiter_fh;
     return $pid;
 }
 
@@ -122,75 +126,70 @@ sub _instance_lock_path {
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
 }
 
-# _take_instance_lock()
-# Claims the machine-wide system menu instance for this start. The
-# claim is an exclusive flock on the standing lock file, and the
-# file carries the standing worker's record - its pid and its
-# process-table start token - written by its holder. A start that
-# finds the flock held reads the record: a live worker standing
-# under it means this start yields; a record naming a worker that
-# has died (or whose pid now names another process) means the
-# instance is gone though its holder stands, and this start takes
-# the instance over by replacing the lock file; no record at all
-# means a claim is mid-start, and this start yields. A takeover
-# claim is revalidated before the start proceeds - the held
-# handle stat-matched against the file the lock path currently
-# names - because a second contender replacing the file in the
-# same window would otherwise leave two claims on two inodes.
-# The file itself is never removed by a holder - removing a lock
-# file races the next taker - only replaced by a taker-over,
-# whose unlink leaves the old holder's handle pointing at an
-# unlinked file its stop closes without touching the new claim.
-# On a successful claim the record is cleared at once, so no
-# contender can read a stale record in the window before the
-# new worker is recorded.
+# _instance_arbiter_path()
+# The takeover arbiter's home: the same fixed place as the lock
+# file's. The arbiter file is never replaced and never removed -
+# its stability is what lets it serialize the claim window.
 # Input: runner object.
-# Output: the open lock handle when this start may stand the menu,
-#         or undef when an instance already stands.
+# Output: the arbiter file's path.
+sub _instance_arbiter_path {
+    my ($self) = @_;
+    my $home = passwd_home_directory($>) || $ENV{HOME} || File::Spec->tmpdir;
+    return File::Spec->catfile( $home, '.developer-dashboard-system-menu-arbiter.lock' );
+}
+
+# _take_instance_lock()
+# Claims the machine-wide system menu instance for this start,
+# under the takeover arbiter. The claim window - reading the
+# standing worker's record, replacing the lock file when the
+# record names a dead worker, and standing the new claim - is
+# serialized on the arbiter: a stable file, never replaced,
+# whose blocking flock this start holds from its fresh record
+# read until its worker stands recorded (the caller releases
+# it, after recording). A second taker therefore waits out the
+# whole claim and then reads a completed record, where the
+# earlier constructions raced: two contenders reading the same
+# dead record before either replaced the file each claimed a
+# different inode, and no check on a replaceable file can
+# arbitrate between two takers. Inside the arbiter the record
+# is read fresh: a live worker standing as itself means this
+# start yields; a record naming a worker that has died (or
+# whose pid now names another process), or no record at all,
+# means the instance is free, and this start claims it by
+# replacing the lock file - the old holder's handle is left
+# pointing at an unlinked file its stop closes without
+# touching the new claim. The new lock file's record is
+# cleared at once, inside the arbiter, so the record a waiting
+# taker reads after the claim is either the new worker's or,
+# if this start fails before recording, an empty one it can
+# claim in its turn.
+# Input: runner object.
+# Output: the arbiter handle and the new lock handle when this
+#         start may stand the menu, or an empty list when an
+#         instance already stands.
 sub _take_instance_lock {
     my ($self) = @_;
-    my $lock_path = $self->_instance_lock_path;
+    my $lock_path    = $self->_instance_lock_path;
+    my $arbiter_path = $self->_instance_arbiter_path;
+
+    open my $arbiter_fh, '>>', $arbiter_path
+      or die "Unable to open system menu instance arbiter '$arbiter_path': $!";
+    $arbiter_fh->autoflush(1);
+    flock( $arbiter_fh, LOCK_EX )
+      or die "Unable to take system menu instance arbiter '$arbiter_path': $!";
+
+    my ( $standing_pid, $standing_token ) = $self->_read_instance_record($lock_path);
+    if ( $standing_pid && $self->_standing_instance_alive( $standing_pid, $standing_token ) ) {
+        close $arbiter_fh;
+        return;
+    }
+
+    unlink $lock_path;
     open my $lock_fh, '>>', $lock_path
       or die "Unable to open system menu instance lock '$lock_path': $!";
     $lock_fh->autoflush(1);
-    if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
-        $self->_clear_instance_record($lock_fh);
-        return $lock_fh;
-    }
-    my ( $standing_pid, $standing_token ) = $self->_read_instance_record($lock_path);
-    close $lock_fh;
-    return if !$standing_pid;
-    return if $self->_standing_instance_alive( $standing_pid, $standing_token );
-
-    # The recorded worker is gone: take the instance over.
-    unlink $lock_path;
-    open my $takeover_fh, '>>', $lock_path
-      or die "Unable to open system menu instance lock '$lock_path': $!";
-    $takeover_fh->autoflush(1);
-    if ( !flock( $takeover_fh, LOCK_EX | LOCK_NB ) ) {
-        close $takeover_fh;
-        return;
-    }
-    # Revalidate the claim before anything spawns: a second
-    # contender can read the same dead record and replace the
-    # file after this start's unlink, leaving this handle flocked
-    # on an orphaned inode the path no longer names - two claims
-    # and two instances. The claim stands only while the held
-    # handle is the very file the lock path currently names, by
-    # device and inode; on a mismatch this start yields to the
-    # claim the path names.
-    my @held_stat  = stat($takeover_fh);
-    my @named_stat = stat($lock_path);
-    if (   !@held_stat
-        || !@named_stat
-        || $held_stat[0] != $named_stat[0]
-        || $held_stat[1] != $named_stat[1] )
-    {
-        close $takeover_fh;
-        return;
-    }
-    $self->_clear_instance_record($takeover_fh);
-    return $takeover_fh;
+    $self->_clear_instance_record($lock_fh);
+    return ( $arbiter_fh, $lock_fh );
 }
 
 # _read_instance_record($lock_path)
