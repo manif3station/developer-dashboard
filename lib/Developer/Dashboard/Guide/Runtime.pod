@@ -175,7 +175,17 @@ spawned trees itself, on its natural endings as well as on a stop, and the
 control side of the stop waits for that ending - up to ten seconds - before
 it forces anything. A second signal while the ending is under way takes the
 immediate exit instead, so a stop can never trap the operator in a process
-that will not die; on that escape path the spawned trees can be left running.
+that will not die. The escape does not abandon the recorded trees on its
+way out: before it shuts the web down, it cashes them out in a bounded
+form - the recorded ending's TERM sweep, then one fresh listing. A record
+whose tree the TERM felled is consumed; a tree still standing keeps its
+record, its KILL deferred to the next cash-out of the same records rather
+than lost. The bounded form has no wait window and no KILL step, so the
+exit stays the immediate exit the escape exists to buy, and the escape
+disarms itself as it runs, so a third signal takes the default disposition
+instead of re-entering it. What the escape can leave standing is therefore
+a recorded tree that survived its TERM, standing under its record until
+the next cash-out reaches it.
 The control side's kill after the wait is not that escape and needs no second
 signal: if the web process is still standing when the ten seconds run out,
 the control side kills it, and the kill can cut the web end's own ending
