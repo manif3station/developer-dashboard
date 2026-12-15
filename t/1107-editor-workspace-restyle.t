@@ -465,6 +465,30 @@ ok( _rule_pairs( $saved_rules, 'background', '#1f2f42' ),
 ok( _rule_pairs( $saved_rules, 'background', '#16212e' ),
     'the header bar stands on the mock dark ground on the saved page too' );
 
+# Issue 380: the guidance panel speaks in the page's own form.
+# On an existing page its heading reads This page and its summary
+# names the page's blocks - the counts, the present list and the
+# missing list computed from the page as it stands. The saved
+# fixture stands at the mock's state: seven blocks present, ICON
+# and HEAD not created yet. On the fresh page the panel keeps its
+# fresh-install voice entire.
+{
+    ok( index( $saved, '<h2>This page</h2>' ) >= 0,
+        'the guidance panel on an existing page is headed This page' );
+    ok( index( $saved, '<h2>Getting started</h2>' ) < 0,
+        'the guidance panel on an existing page drops the fresh-install heading' );
+    ok( index( $saved,
+            '<strong>On this page:</strong> 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.' ) >= 0,
+        'the guidance summary on an existing page names the present and missing blocks' );
+    ok( index( $saved, 'Your starting point' ) < 0,
+        'the guidance summary on an existing page drops the starting point voice' );
+    ok( index( $fresh, '<h2>Getting started</h2>' ) >= 0,
+        'the guidance panel on a fresh install keeps its Getting started heading' );
+    ok( index( $fresh,
+            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.' ) >= 0,
+        'the guidance summary on a fresh install keeps its starting point text' );
+}
+
 done_testing();
 
 __END__
