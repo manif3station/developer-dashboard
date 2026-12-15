@@ -31,7 +31,11 @@ use Developer::Dashboard::GoRoutine qw(process_running spawn terminate_process w
 # start yields"): a second Runner start, in this process and
 # across a process boundary, yields while an instance stands,
 # and a fresh start succeeds once it stops, so the yield is a
-# standing check and not a latch. Part B judges the worker's
+# standing check and not a latch - not even when the holding
+# process is killed outright, and the check itself must not
+# follow the caller's environment: a start under a different
+# temp directory still yields, and a start stands again once
+# the standing worker has died under its live runner. Part B judges the worker's
 # ending in source pins on the core's system-menu-foreground
 # branch, in t/1085's manner, because the foreground process
 # cannot run its menu in a test on this platform: the branch
@@ -105,7 +109,7 @@ sub _new_runner {
 }
 
 SKIP: {
-    skip 'system-menu runner is not implemented yet', 13 if !$runner_loaded;
+    skip 'system-menu runner is not implemented yet', 20 if !$runner_loaded;
 
     # Part A, same process: a second start yields.
     my $dir_a = tempdir( CLEANUP => 1 );
@@ -225,6 +229,85 @@ HOLDER
     ok( $pid_e && _wait_for_file( File::Spec->catfile( $dir_e, 'entered.json' ), 10 ),
         'a start succeeds once the other process releases the instance' );
     $e->stop;
+
+    # Hostile case: the holding process is killed outright, with
+    # no stop and no handler - the yield must still not latch.
+    my $child2_dir = tempdir( CLEANUP => 1 );
+    my $child2_worker_dir = tempdir( CLEANUP => 1 );
+    my $child2_script = File::Spec->catfile( $child2_dir, 'holder.pl' );
+    open my $c2fh, '>', $child2_script or die "Unable to write holder '$child2_script': $!";
+    print {$c2fh} do { local $/; open my $sfh, '<', $child_script or die $!; <$sfh> }
+      or die "Unable to copy holder '$child2_script': $!";
+    close $c2fh or die "Unable to close holder '$child2_script': $!";
+    my $child2_pid = spawn(
+        [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch", $child2_script, $child2_dir, $child2_worker_dir ],
+        {},
+    );
+    ok( _wait_for_file( File::Spec->catfile( $child2_dir, 'holding' ), 15 )
+          && _wait_for_file( File::Spec->catfile( $child2_worker_dir, 'entered.json' ), 15 ),
+        'a second holder stands its instance (premise)' );
+    kill 9, $child2_pid;
+    wait_process($child2_pid);
+    # The killed holder never stops its worker: stop the worker
+    # by the pid the holder recorded, or it outlives the file.
+    my $holding_text = do {
+        local $/;
+        open my $hfh, '<', File::Spec->catfile( $child2_dir, 'holding' ) or die $!;
+        <$hfh>;
+    };
+    if ( $holding_text && $holding_text =~ /holding ([0-9]+)/ ) {
+        terminate_process( $1, 'TERM' );
+    }
+    my $dir_f = tempdir( CLEANUP => 1 );
+    my $f = _new_runner($dir_f);
+    my $pid_f = $f->start;
+    ok( $pid_f && _wait_for_file( File::Spec->catfile( $dir_f, 'entered.json' ), 10 ),
+        'a start succeeds after the holding process is killed outright' );
+    $f->stop;
+
+    # Hostile case: the instance check must not follow the
+    # caller's environment. A start whose temp directory
+    # differs from the standing start's still finds the
+    # instance standing and yields.
+    my $dir_i = tempdir( CLEANUP => 1 );
+    my $i = _new_runner($dir_i);
+    my $pid_i = $i->start;
+    ok( $pid_i && _wait_for_file( File::Spec->catfile( $dir_i, 'entered.json' ), 10 ),
+        'an instance stands before the environment varies (premise)' );
+    my $other_tmp = tempdir( CLEANUP => 1 );
+    my $dir_j = tempdir( CLEANUP => 1 );
+    my $j = _new_runner($dir_j);
+    my $pid_j;
+    {
+        local $ENV{TMPDIR} = $other_tmp;
+        $pid_j = eval { $j->start };
+    }
+    ok( !$@ && !$pid_j, 'a start under a different temp directory still yields' );
+    ok( !_wait_for_file( File::Spec->catfile( $dir_j, 'entered.json' ), 3 ),
+        'the varied-environment yield spawns no worker that enters' );
+    eval { $j->stop };
+    $i->stop;
+
+    # Hostile case: the standing worker dies under its live
+    # runner (the rig's M2b staging proved a worker can die
+    # while its service stands). No instance stands then, so a
+    # fresh start must stand one - a yield that outlives the
+    # instance leaves the machine with no menu at all. This
+    # case runs last in the block: the dead worker's runner is
+    # left unstopped, and its state dies with this process.
+    my $dir_g = tempdir( CLEANUP => 1 );
+    my $g = _new_runner($dir_g);
+    my $pid_g = $g->start;
+    ok( $pid_g && _wait_for_file( File::Spec->catfile( $dir_g, 'entered.json' ), 10 ),
+        'an instance stands before its worker is killed (premise)' );
+    kill 9, $pid_g;
+    wait_process($pid_g);
+    my $dir_h = tempdir( CLEANUP => 1 );
+    my $h = _new_runner($dir_h);
+    my $pid_h = eval { $h->start };
+    ok( $pid_h && _wait_for_file( File::Spec->catfile( $dir_h, 'entered.json' ), 10 ),
+        'a start stands a new instance when the standing worker has died' );
+    $h->stop if $pid_h;
 }
 
 # Part B: source pins on the core's system-menu-foreground branch.
