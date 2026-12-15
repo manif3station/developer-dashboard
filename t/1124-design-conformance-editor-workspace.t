@@ -3814,7 +3814,47 @@ setTimeout(function () {
     }
 }
 
+
+subtest 'review pins: the flex message anchoring and the unresolved border colour' => sub {
+    # Q on PR 460: the message branch /^flex|inline-flex$/
+    # reads as (^flex) or (inline-flex$), so a display that
+    # merely starts or ends with the word is described as a
+    # flex workspace. The verdict is eq-guarded; the named
+    # text is the defect.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flexible; flex-direction: column; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^layout: responsive/ } @$fx_diffs ),
+        'flex pin premise: a non-stacking phone form names a layout difference' );
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx_diffs ),
+        'flex pin: a display merely starting with flex is not described as a flex workspace' );
+    ok( ( grep { /^layout: responsive.*neither a one-track grid nor a flex column/ } @$fx_diffs ),
+        'flex pin: the difference names the neither form' );
+    my $fx2 = $html;
+    $fx2 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: -webkit-inline-flex; flex-direction: column; } }\n$1/;
+    my ($fx2_diffs) = _conformance_differences($fx2);
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx2_diffs ),
+        'flex pin: a display merely ending with inline-flex is not described as a flex workspace' );
+
+    # CodeRabbit on PR 460: a border colour declared as
+    # currentcolor whose colour resolves to no value (the
+    # colour stands at initial, on the element or up the
+    # walk) is skipped by the defined guard - the required
+    # comparison must be named unresolved instead.
+    my $uc = $html;
+    $uc =~ s/(<\/style>)/.editor-note { color: initial; border-top-color: currentcolor; }\n$1/;
+    my ($uc_diffs) = _conformance_differences($uc);
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc_diffs ),
+        'unresolved pin: a currentcolor border on an initial colour is named unresolved, not skipped' );
+    my $uc2 = $html;
+    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { border-top-color: currentcolor; }\n$1/;
+    my ($uc2_diffs) = _conformance_differences($uc2);
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc2_diffs ),
+        'unresolved pin: the walk reaching an initial colour is named unresolved too' );
+};
+
 done_testing();
+
 
 __END__
 
