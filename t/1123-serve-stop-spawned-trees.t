@@ -517,6 +517,23 @@ if ( _env('DD1123_CHILD') eq 'watchpair' ) {
     exit 0;
 }
 
+if ( _env('DD1123_CHILD') eq 'webendescape' ) {
+    # The escape cash-out pin's child (finding
+    # 4923131945): runs the web-end sequence in this
+    # process on the escape probe, whose termination
+    # call raises TERM against its own process
+    # mid-call. The escape's exit is a real POSIX
+    # exit, so the sequence can only be taken
+    # honestly in a child; the events file the probe
+    # appends to is the parent's evidence.
+    $D2WebEndEscapeProbe::EVENTS = _env('DD1123_EVENTS');
+    my $probe = bless { websocket_server => undef },
+      'D2WebEndEscapeProbe';
+    $probe->_stop_companion_before_web_end;
+    D2WebEndEscapeProbe::_note('OUTER-RETURNED');
+    exit 0;
+}
+
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -3411,6 +3428,46 @@ sub _terminate_recorded_ajax_trees {
 
 sub _stop_websocket_companion { return 1; }
 
+package D2WebEndEscapeProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+# The escape cash-out probe (finding 4923131945):
+# the termination call appends its events, raises
+# TERM against its own process on the first call
+# only, and the shutdown path's pre-exit steps are
+# recorders, so the events file shows whether the
+# escape cashed the recorded trees out before the
+# real _shutdown_web reaches its POSIX exit.
+our $EVENTS;
+our $CALLS = 0;
+
+sub _note {
+    my ($what) = @_;
+    if ( $EVENTS && open my $fh, '>>', $EVENTS ) {
+        print {$fh} "$what\n";
+        close $fh;
+    }
+}
+
+sub _terminate_recorded_ajax_trees {
+    _note('TERM-CALL');
+    $CALLS++;
+    if ( $CALLS == 1 ) { kill 'TERM', $$; }
+    _note('TERM-RETURNED');
+    return 1;
+}
+
+sub _stop_websocket_companion { return 1; }
+
+sub _terminate_serve_children_before_exit {
+    _note('SERVE-CHILDREN');
+    return 1;
+}
+
+sub _write_web_state { _note('STATE-WRITE'); return 1; }
+
+sub web_state { return {}; }
+
 package D2RecordRereadProbe;
 use parent 'Developer::Dashboard::RuntimeManager';
 
@@ -3444,6 +3501,39 @@ package main;
     $wc->_stop_companion_before_web_end;
     ok( $wc->{_probe_escape},
         'web end escape: the companion branch runs under the signal escape (control)' );
+}
+
+{
+    # Finding 4923131945 (Q, review 6343004255): the
+    # escape installed for the fix above routes a
+    # second signal through _shutdown_web, which
+    # terminates the serve children and exits without
+    # ever cashing out the recorded Ajax trees - so a
+    # signal landing inside the no-companion branch's
+    # termination abandons the records it had not
+    # reached. The staging runs in a child, because
+    # the escape's exit is a real POSIX exit: the
+    # child's probe termination raises TERM against
+    # its own process mid-call, and the events file
+    # shows the order the escape took.
+    my $ehome   = File::Temp::tempdir( CLEANUP => 1 );
+    my $eevents = File::Spec->catfile( $ehome, 'escape-events.txt' );
+    my $elog    = File::Spec->catfile( $ehome, 'escape-child.log' );
+    my $epid    = _spawn_self( $ehome, $elog,
+        DD1123_CHILD => 'webendescape', DD1123_EVENTS => $eevents );
+    my $edone = _await_exit( $epid, 60 );
+    my $estatus = $edone ? eval { wait_process($epid) } : undef;
+    my @eevents;
+    if ( open my $ef, '<', $eevents ) {
+        @eevents = map { my $l = $_; $l =~ s/\s+\z//; $l } <$ef>;
+        close $ef;
+    }
+    ok( $edone && defined $estatus && $estatus == 0,
+        'web end escape cash-out: the child took the escape exit (control)' );
+    ok( ( grep { $_ eq 'SERVE-CHILDREN' } @eevents ) == 1,
+        'web end escape cash-out: the mid-termination signal reached the escape (premise)' );
+    is( scalar( grep { $_ eq 'TERM-CALL' } @eevents ), 2,
+        'web end escape cash-out: the escape cashes out the recorded trees before exiting' );
 }
 
 {
