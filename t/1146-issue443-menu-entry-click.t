@@ -1421,6 +1421,10 @@ is( scalar(@l2_listed), 0,
       . 'remains' );
 my ($l1_record) = grep { ( $_->{name} // '' ) eq 'l1.status' }
   $store->list_indicators;
+ok( $l1_record && ( $l1_record->{name} // '' ) eq 'l1.status',
+    'manufactured-write premise: the l1 record stands '
+      . 'before the rewrite - the rewrite acts on the '
+      . 'standing record, not a created one' );
 $store->set_indicator( 'l1.status', %{$l1_record},
     status => 'ok' );
 my ($l1_record_file) = grep { -f $_ }
@@ -1431,7 +1435,8 @@ require Time::HiRes;
 ok( ( Time::HiRes::stat($l1_record_file) )[9]
       > ( Time::HiRes::stat($lll_capture_file) )[9],
     'manufactured-write premise: the entry record\'s '
-      . 'only following write is the rewrite itself' );
+      . 'write stands after the capture, moved there by '
+      . 'the rewrite' );
 is( _count_lines($lll_counter), 2,
     'manufactured-write premise: the rewrite was not a '
       . 'run - the counter stands at two' );
