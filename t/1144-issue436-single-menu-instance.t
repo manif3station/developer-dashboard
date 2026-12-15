@@ -1076,6 +1076,14 @@ my $real_table = Developer::Dashboard::GoRoutine->can('process_table');
             my $wpid = 0;
             if ( open my $pf, '<', $pid_file ) { my $x = <$pf>; close $pf; $wpid = $x ? $x + 0 : 0; }
             for my $row ( @{ $t->{rows} || [] } ) {
+                if ( $wpid && $row->{pid} && $row->{pid} == $wpid && $row->{state} && $row->{state} eq 'Z' ) {
+                    # The fixture's own record, taken at the
+                    # completion's lookup, before any cleanup
+                    # can reap the worker: the worker stood
+                    # at Z, actually unreaped, in the real
+                    # table while the completion judged.
+                    if ( open my $zf, '>', "$state_dir/realz" ) { print {$zf} "z\n"; close $zf; }
+                }
                 $row->{state} = 'Z'
                   if $row->{pid} && $row->{pid} != $$ && ( ( $row->{ppid} && $row->{ppid} == $$ ) || ( $wpid && $row->{pid} == $wpid ) );
             }
@@ -1150,19 +1158,8 @@ ZCHILD
         my $text = _slurp( File::Spec->catfile( $zb_dir, 'worker-pid' ) );
         $text =~ /([0-9]+)/ ? $1 + 0 : 0;
     };
-    my $zb_real_z = 0;
-    for ( 1 .. 150 ) {
-        if ($zb_dead) {
-            my $real_now = Developer::Dashboard::GoRoutine::process_table();
-            for my $row ( @{ $real_now->{rows} || [] } ) {
-                $zb_real_z = 1 if $row->{pid} && $row->{pid} == $zb_dead && $row->{state} && $row->{state} eq 'Z';
-            }
-        }
-        last if $zb_real_z && -e $zb_result;
-        last if -e $zb_result && !$zb_real_z && !process_running($zb_child);
-        select undef, undef, undef, 0.02;
-    }
     _wait_for_file( $zb_result, 30 );
+    my $zb_real_z = -e File::Spec->catfile( $zb_dir, 'realz' ) ? 1 : 0;
     my %zb_out;
     for my $line ( split /
 /, _slurp($zb_result) ) {
@@ -1442,8 +1439,10 @@ F1CHILD
         'the failed start does not leave the arbiter held across its wait (AC2)' );
     ok( _slurp($f1_lock) eq '',
         'a rollback whose worker is confirmed gone clears its claim (AC2)' );
-    if ( process_running($f1_child) ) { terminate_process( $f1_child, 'KILL' ); wait_process($f1_child); }
     my $f1_wpid = _slurp( File::Spec->catfile( $f1_dir, 'worker-pid' ) );
+    ok( $f1_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
+        'the rollback leaves its worker exited, not merely its error reported (AC2)' );
+    if ( process_running($f1_child) ) { terminate_process( $f1_child, 'KILL' ); wait_process($f1_child); }
     if ( $f1_wpid =~ /([0-9]+)/ ) { terminate_process( $1, 'KILL' ); wait_process($1); }
 }
 
@@ -1489,8 +1488,11 @@ F1CHILD
         if ( process_exited($f2_worker) ) { $f2_ended = 1; last; }
         select undef, undef, undef, 0.25;
     }
-    wait_process($f2_worker) if $f2_ended;
+    my $f2_status;
+    if ($f2_ended) { waitpid( $f2_worker, 0 ); $f2_status = $?; }
     ok( $f2_ended, 'a worker whose publish is refused ends instead of running on (AC1)' );
+    ok( $f2_ended && defined $f2_status && $f2_status == 0,
+        'the ended worker exited at its publication refusal, not before it ran (AC1)' );
     my $f2_err_text = _slurp($f2_err);
     ok( $f2_err_text !~ /system_menu_helper|System::Menu/,
         'the refused worker never reaches menu construction (AC1)' );
@@ -1769,23 +1771,35 @@ F1CHILD
 # the degraded takeover.
 {
     my $g2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    require Config;
+    my $g2_prctl = $Config::Config{archname} =~ /x86_64/ ? 157
+      : $Config::Config{archname} =~ /aarch64|arm64/ ? 167
+      : undef;
+    my $g2_zombie;
+  SKIP: {
+        skip 'no prctl syscall number for this architecture', 2 if !defined $g2_prctl;
     my $g2_script = File::Spec->catfile( $g2_dir, 'named.pl' );
     open my $nfh, '>', $g2_script or die "Unable to write G2 worker '$g2_script': $!";
-    print {$nfh} "my \$name = \"a\\nb)\\x01c\\0\";\nsyscall( 157, 15, \$name, 0, 0, 0 );\n"
+    print {$nfh} "my \$name = \"a\\nb)\\x01c\\0\";\nsyscall( $g2_prctl, 15, \$name, 0, 0, 0 );\n"
       . "open my \$efh, '>', '" . File::Spec->catfile( $g2_dir, 'worker-pid' ) . "' or die \$!;\n"
       . "print {\$efh} \$\$; close \$efh;\n"
       or die "Unable to write G2 worker '$g2_script': $!";
     close $nfh or die "Unable to close G2 worker '$g2_script': $!";
-    my $g2_zombie = spawn( [ $^X, $g2_script ], {} );
+    $g2_zombie = spawn( [ $^X, $g2_script ], {} );
     _wait_for_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
     select undef, undef, undef, 0.5;
     require Developer::Dashboard::CollectorRunner;
     my $g2_ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($g2_zombie);
     my $g2_raw = _slurp("/proc/$g2_zombie/stat");
-  SKIP: {
+    my $g2_open = index( $g2_raw, '(' );
+    my $g2_close = rindex( $g2_raw, ')' );
+    my $g2_name = ( $g2_open >= 0 && $g2_close > $g2_open )
+      ? substr( $g2_raw, $g2_open + 1, $g2_close - $g2_open - 1 ) : '';
+    my ($g2_state) = substr( $g2_raw, $g2_close + 1 ) =~ /\A\s*(\S+)/;
+    my $g2_staged = index( $g2_name, "\n" ) >= 0 && defined $g2_state && $g2_state eq 'Z' && defined $g2_ticks;
         skip 'the newline-named staging did not take on this platform', 2
-          if $g2_raw !~ /\n/ || !defined $g2_ticks;
-        ok( $g2_raw =~ /\n/ && defined $g2_ticks,
+          if !$g2_staged;
+        ok( $g2_staged,
             'the newline-named zombie staging is established (fixture)' );
         _write_lock("$g2_zombie $g2_ticks\n");
         my $g2_pid;
