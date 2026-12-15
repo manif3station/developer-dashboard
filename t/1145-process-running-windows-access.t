@@ -45,13 +45,15 @@ sub code_only {
 my $win_code   = code_only($win);
 my $posix_code = code_only($posix);
 
-# The first RETVAL assignment following a named constant, or undef when the
-# constant or the assignment is absent. Judging the first assignment after
-# the constant is what keeps pins 2 and 3 honest: each can pass only on the
-# value its own constant's handling assigns.
-sub first_retval_after {
+# The comparison and the first RETVAL assignment that follows it, judged
+# together as one string ("== 1"), or undef when either is absent. Judging
+# the comparison with its assignment is what keeps pins 2 and 3 honest:
+# each can pass only on its own constant compared with == and assigning
+# its own value - a polarity mutation that flips == to != while leaving
+# the assignments in place fails, as does a swapped assignment.
+sub comparison_assignment_after {
     my ( $code, $constant ) = @_;
-    return $1 if $code =~ /\Q$constant\E.*?RETVAL\s*=\s*(\d)/s;
+    return "$1 $2" if $code =~ /(==|!=)\s*\Q$constant\E.*?RETVAL\s*=\s*(\d)/s;
     return undef;
 }
 
@@ -81,11 +83,11 @@ if ( $win_code =~ /process\s*==\s*NULL\s*/g ) {
 ok( $failure_segment =~ /GetLastError\s*\(/,
     'the Windows branch consults GetLastError on the OpenProcess failure path' );
 
-is( first_retval_after( $win_code, 'ERROR_ACCESS_DENIED' ), 1,
-    'an access-denied OpenProcess failure reads as running (RETVAL = 1)' );
+is( comparison_assignment_after( $win_code, 'ERROR_ACCESS_DENIED' ), '== 1',
+    'an access-denied OpenProcess failure reads as running (compared with ==, RETVAL = 1)' );
 
-is( first_retval_after( $win_code, 'ERROR_INVALID_PARAMETER' ), 0,
-    'a no-such-process OpenProcess failure reads as not running (RETVAL = 0)' );
+is( comparison_assignment_after( $win_code, 'ERROR_INVALID_PARAMETER' ), '== 0',
+    'a no-such-process OpenProcess failure reads as not running (compared with ==, RETVAL = 0)' );
 
 # --- The standing Windows behaviour: green at master ----------------------
 
@@ -124,11 +126,11 @@ SKIP: {
     is( Developer::Dashboard::GoRoutine::process_running($$), 1,
         'live: this running process reads as running' );
 
-    my $child = fork();
-    if ( $child == 0 ) { exit 0; }
-    waitpid( $child, 0 );
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 0' ], {} );
+    Developer::Dashboard::GoRoutine::wait_process($child);
     is( Developer::Dashboard::GoRoutine::process_running($child), 0,
-        'live: a waited-for child reads as not running' );
+        'live: a spawned and waited-for child reads as not running' );
 }
 
 done_testing();
@@ -177,9 +179,10 @@ Run it with prove from the repository root:
 The construction pins read xlib/GoRoutineProcess.xs relative to the test
 file, extract the process_running entry whole (the extraction premises are
 asserted first), strip C comments, and judge the Windows and POSIX branches
-separately. The first RETVAL assignment after each named error constant is
-the value judged, so the access-denied and no-such-process pins can only
-pass together under a genuine split of the failure path.
+separately. The comparison and the first RETVAL assignment after it are
+judged together for each named error constant, so the access-denied and
+no-such-process pins can only pass together under a genuine split of the
+failure path, with each constant compared by == to its own value.
 
 =head1 WHAT USES IT
 
@@ -193,8 +196,8 @@ At the master the ticket was raised from, the three distinction pins fail
 and every other pin passes:
 
   not ok - the Windows branch consults GetLastError on the OpenProcess failure path
-  not ok - an access-denied OpenProcess failure reads as running (RETVAL = 1)
-  not ok - a no-such-process OpenProcess failure reads as not running (RETVAL = 0)
+  not ok - an access-denied OpenProcess failure reads as running (compared with ==, RETVAL = 1)
+  not ok - a no-such-process OpenProcess failure reads as not running (compared with ==, RETVAL = 0)
 
 Once the Windows branch splits the failure path on GetLastError, the whole
 file passes, with the POSIX pins green throughout.
