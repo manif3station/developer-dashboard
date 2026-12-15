@@ -4235,7 +4235,23 @@ SCRIPT
     local $/;
     my $taskkill_args = <$taskkill_args_fh>;
     close $taskkill_args_fh or die "Unable to close $args_file: $!";
-    like( $taskkill_args, qr{/PID 2372 /PID 5868 /T /F}, '_send_signal shells out to Windows taskkill with every requested pid plus tree and force flags' );
+    # A TERM is the graceful request (issue 343, CodeRabbit
+    # finding 4915494939): the tree flag without the force
+    # flag, so the tree sees the same first step as a POSIX
+    # TERM. The force flag is the KILL step's alone, pinned
+    # on the KILL send below (finding 4922409347).
+    like( $taskkill_args, qr{/PID 2372 /PID 5868 /T\s*\z}, '_send_signal shells out to Windows taskkill with every requested pid plus the tree flag for a TERM' );
+    unlike( $taskkill_args, qr{/F}, '_send_signal sends a Windows TERM without the force flag' );
+    is(
+        $manager->_send_signal( 'KILL', 2372, 5868 ),
+        2,
+        '_send_signal returns the number of requested Windows process ids when the KILL taskkill succeeds',
+    );
+    open my $kill_args_fh, '<', $args_file
+      or die "Unable to read $args_file: $!";
+    my $kill_args = <$kill_args_fh>;
+    close $kill_args_fh or die "Unable to close $args_file: $!";
+    like( $kill_args, qr{/PID 2372 /PID 5868 /T /F}, '_send_signal shells out to Windows taskkill with every requested pid plus tree and force flags for a KILL' );
 }
 
 {
@@ -4303,8 +4319,15 @@ SCRIPT
     # still alive. Pin the target alive here, or the assertion depends on
     # whether pid 4002 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
-    my $send_ok = eval { $manager->_send_signal( 'TERM', 4002 ); 1 };
-    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for shutdown signals' );
+    # A refused graceful TERM is the caller's escalation
+    # to make, not this send's failure: the TERM send
+    # returns zero with the target standing (CodeRabbit
+    # review 6342170682, third Major), and the die below
+    # is the KILL step's alone.
+    is( $manager->_send_signal( 'TERM', 4002 ), 0,
+        '_send_signal returns zero on a refused Windows TERM so the caller can escalate' );
+    my $send_ok = eval { $manager->_send_signal( 'KILL', 4002 ); 1 };
+    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for the KILL step' );
     like( $@, qr/Failed to stop Windows process ids 4002: taskkill hard failure/, '_send_signal surfaces unexpected Windows taskkill failures explicitly' );
 }
 

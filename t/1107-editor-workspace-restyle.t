@@ -320,6 +320,54 @@ ok( _rule_pairs( $fresh_rules, 'background', '#eef6ee' ),
 ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     'the narrow fold stands at the mock breakpoint, 900px' );
 
+# Issue 377: at phone width the editing column stacks first.
+# Inside the 900px fold the workspace becomes a flex column, the
+# form (the editing column) takes order -1 and the guidance takes
+# order 1, so the stack runs editing column, rail, guidance - the
+# rail keeps the middle place from the document order. Outside
+# the fold the desktop rendering stands unchanged: no order rule
+# on the form out there.
+{
+    my @media_inners;
+    my $scan = $fresh_style;
+    while ( $scan =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/gs ) {
+        push @media_inners, $1;
+    }
+    my ( $flex_column, $form_first, $guide_last ) = ( 0, 0, 0 );
+    for my $inner (@media_inners) {
+        for my $rule ( @{ _rules($inner) } ) {
+            my ( $selector, $body ) = @$rule;
+            $flex_column = 1
+              if $selector =~ /\.editor-workspace\s*$/
+              && $body =~ /display:\s*flex/
+              && $body =~ /flex-direction:\s*column/;
+            $form_first = 1
+              if $selector =~ /\.editor-workspace\s+form\s*$/
+              && $body =~ /order:\s*-1\b/;
+            $guide_last = 1
+              if $selector =~ /\.editor-guide\s*$/
+              && $body =~ /order:\s*1\b/;
+        }
+    }
+    ok( $flex_column,
+        'inside the 900px fold the workspace stacks as a flex column' );
+    ok( $form_first,
+        'inside the 900px fold the editing column stacks first (the form takes order -1)' );
+    ok( $guide_last,
+        'inside the 900px fold the guidance stacks last (the guide takes order 1)' );
+
+    my $desktop = $fresh_style;
+    $desktop =~ s/\@media[^{]*\(\s*max-width:\s*900px\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}//gs;
+    my $form_order_outside = 0;
+    for my $rule ( @{ _rules($desktop) } ) {
+        $form_order_outside = 1
+          if $rule->[0] =~ /\.editor-workspace\s+form\s*$/
+          && $rule->[1] =~ /order\s*:/;
+    }
+    ok( !$form_order_outside,
+        'outside the fold the editing column carries no order rule (desktop unchanged)' );
+}
+
 # The header bar: an element at the head of the page, before the
 # workspace, carrying the page's title.
 {
@@ -396,7 +444,7 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     my $facts =
         'On a fresh install the blank editor contains only two blocks: '
       . 'a TITLE block and an empty STASH block. '
-      . 'There is no HTML, HEAD or CODE block yet.';
+      . 'There is no HEAD, HTML or CODE1 block yet.';
     ok( index( $fresh_text, $facts ) >= 0,
         'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
     my $sentence =
@@ -416,6 +464,30 @@ ok( _rule_pairs( $saved_rules, 'background', '#1f2f42' ),
     'the rail stands on the mock dark ground on the saved page too' );
 ok( _rule_pairs( $saved_rules, 'background', '#16212e' ),
     'the header bar stands on the mock dark ground on the saved page too' );
+
+# Issue 380: the guidance panel speaks in the page's own form.
+# On an existing page its heading reads This page and its summary
+# names the page's blocks - the counts, the present list and the
+# missing list computed from the page as it stands. The saved
+# fixture stands at the mock's state: seven blocks present, ICON
+# and HEAD not created yet. On the fresh page the panel keeps its
+# fresh-install voice entire.
+{
+    ok( index( $saved, '<h2>This page</h2>' ) >= 0,
+        'the guidance panel on an existing page is headed This page' );
+    ok( index( $saved, '<h2>Getting started</h2>' ) < 0,
+        'the guidance panel on an existing page drops the fresh-install heading' );
+    ok( index( $saved,
+            '<strong>On this page:</strong> 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.' ) >= 0,
+        'the guidance summary on an existing page names the present and missing blocks' );
+    ok( index( $saved, 'Your starting point' ) < 0,
+        'the guidance summary on an existing page drops the starting point voice' );
+    ok( index( $fresh, '<h2>Getting started</h2>' ) >= 0,
+        'the guidance panel on a fresh install keeps its Getting started heading' );
+    ok( index( $fresh,
+            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.' ) >= 0,
+        'the guidance summary on a fresh install keeps its starting point text' );
+}
 
 done_testing();
 

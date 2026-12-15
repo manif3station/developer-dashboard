@@ -68,11 +68,20 @@ if ( _env('DD1123_CHILD') eq 'wsdrive' ) {
             # form under judgement ever runs. A one-byte
             # peek tells them apart - it returns 0 at end
             # of file and would-block on a live socket.
+            # The peek carries MSG_DONTWAIT (64) beside
+            # MSG_PEEK (2): a blocking peek on a silent
+            # live socket could wait past the hold's own
+            # deadline. And recv returns the sender
+            # address, not a byte count - the EOF test is
+            # the payload: a defined return with zero
+            # payload bytes is the closed socket
+            # (CodeRabbit finding 4915495094).
             my $peek = q{};
-            my $n = recv( $sock, $peek, 1, 2 );
-            last if defined $n && $n == 0;
+            my $n = recv( $sock, $peek, 1, 2 | 64 );
+            last if defined $n && length($peek) == 0;
             next;
         }
+        last if $opcode == 8;
         next if $opcode != 1 || !defined $payload;
         $frames++;
         if ( $frames == 1 ) {
@@ -337,6 +346,7 @@ if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
     # throws, and the record call made on the worker.
     my $record_died  = 'no';
     my $record_error = '';
+    my $record_file  = 'unknown';
     my $limit_set    = 'no';
     {
         require Developer::Dashboard::GoRoutine;
@@ -379,6 +389,20 @@ if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
                 $record_error = $@ || 'unknown error';
                 chomp $record_error;
             }
+            # The throw's trace (CodeRabbit finding
+            # 4915495111, the surviving limb): the record
+            # call is one eval - a token lookup that
+            # throws is contained with no record written,
+            # while a lookup that never reached the
+            # fallback leaves the record standing. Read
+            # before any later record call can sweep.
+            require Developer::Dashboard::FileRegistry;
+            my $rdir = Developer::Dashboard::FileRegistry->new( paths => $paths )
+              ->ajax_spawn_records_dir;
+            $record_file
+              = ( grep { -f $_ } glob("$rdir/$sw.record"), glob("$rdir/$sw-*.record") )
+              ? 'yes'
+              : 'no';
             kill 'KILL', $sw;
             Developer::Dashboard::GoRoutine::wait_process($sw);
         }
@@ -390,6 +414,7 @@ if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
         print {$of} "worker=" . ( $wpid || 'none' ) . "\n";
         print {$of} "worker_standing=" . ( $standing ? 'yes' : 'no' ) . "\n";
         print {$of} "record_died=$record_died\n";
+        print {$of} "record_file=$record_file\n";
         print {$of} "limit_set=$limit_set\n";
         print {$of} "record_error=$record_error\n";
         print {$of} "body=$body\n";
@@ -408,6 +433,7 @@ if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
     # later passes read is the recycled world.
     my $from  = _env('DD1123_SWAP_FROM');
     my $to    = _env('DD1123_SWAP_TO');
+    my $donef = _env('DD1123_SWAP_DONE');
     my $delay = _env('DD1123_DELAY') || 2;
     select undef, undef, undef, $delay;
     if ( opendir my $dh, $from ) {
@@ -423,9 +449,18 @@ if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
                     print {$df} $text;
                     close $df;
                 }
+                # The done marker (CodeRabbit finding
+                # 4915495254): the copying is complete
+                # when this stands, and the cells judge
+                # the cash-out outlasted it, so a later
+                # listing provably consumed the swap.
             }
         }
         closedir $dh;
+    }
+    if ( $donef && open my $mf, '>', $donef ) {
+        print {$mf} "done\n";
+        close $mf;
     }
     exit 0;
 }
@@ -479,6 +514,23 @@ if ( _env('DD1123_CHILD') eq 'watchpair' ) {
         }
         select undef, undef, undef, 0.1;
     }
+    exit 0;
+}
+
+if ( _env('DD1123_CHILD') eq 'webendescape' ) {
+    # The escape cash-out pin's child (finding
+    # 4923131945): runs the web-end sequence in this
+    # process on the escape probe, whose termination
+    # call raises TERM against its own process
+    # mid-call. The escape's exit is a real POSIX
+    # exit, so the sequence can only be taken
+    # honestly in a child; the events file the probe
+    # appends to is the parent's evidence.
+    $D2WebEndEscapeProbe::EVENTS = _env('DD1123_EVENTS');
+    my $probe = bless { websocket_server => undef },
+      'D2WebEndEscapeProbe';
+    $probe->_stop_companion_before_web_end;
+    D2WebEndEscapeProbe::_note('OUTER-RETURNED');
     exit 0;
 }
 
@@ -592,7 +644,7 @@ $AJAX_BODY{'wide.pl'} = join( "\n",
 $AJAX_BODY{'stubborn-root.pl'} = join( "\n",
     '$SIG{TERM} = \'IGNORE\';',
     'my $c = fork(); die if !defined $c;',
-    'if ($c == 0) { open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-root.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
+    'if ($c == 0) { $SIG{TERM} = \'DEFAULT\'; open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-root.txt" or die $!; print {$fh} "B $$\\n"; close $fh; sleep 600; exit 0; }',
     'open my $fh, \'>>\', "$ENV{HOME}/census/stubborn-root.txt" or die $!; print {$fh} "A $$\\n"; close $fh;',
     'print "stubborn root standing\\n";',
     'sleep 600;',
@@ -1385,18 +1437,55 @@ sub _await_census {
     return _census_pairs( $home, $case );
 }
 
+# The census's pid list without the pair registration:
+# _census_pairs registers every row it reads into the
+# file's known-pairs registry, which the port clearing
+# and the cleanup treat as fixture-owned - a baseline
+# snapshot must not register pairs it does not judge
+# (CodeRabbit finding 4915495155).
+sub _census_pids {
+    my ( $home, $case ) = @_;
+    my $file = File::Spec->catfile( $home, 'census', "$case.txt" );
+    my @pids;
+    if ( open my $fh, '<', $file ) {
+        while ( my $line = <$fh> ) {
+            push @pids, $2 if $line =~ /^(\S+) (\d+)\s*$/;
+        }
+        close $fh;
+    }
+    return \@pids;
+}
+
 sub _drive_ajax {
     my ( $home, $port, $file, $query, $case, $want ) = @_;
     # The handlers write to one census file per case for
     # the whole run, so a drive reads only the pids that
     # are new since its own snapshot: pairs from an earlier
     # section are dead or another section's, and judging
-    # them would judge the wrong set.
-    my $prior = _census_pairs( $home, $case );
-    my %seen = map { $_->[0] => 1 } @$prior;
+    # them would judge the wrong set. The snapshot reads
+    # pids only, through _census_pids: registering the
+    # baseline's rows as known pairs would hand the port
+    # clearing and the cleanup pairs this drive never
+    # staged.
+    my $prior = _census_pids( $home, $case );
+    my %seen = map { $_ => 1 } @$prior;
     my $out = File::Spec->catfile( $home, 'wscratch', "ajax-$case.out" );
     my $log = File::Spec->catfile( $home, 'wscratch', "ajax-$case.log" );
     my $url = "http://127.0.0.1:$port/ajax/$file" . ( $query ? "?$query" : q{} );
+    # The bounded record wait (CodeRabbit finding
+    # 4915495237): a worker can write its census before
+    # the spawning parent publishes the spawn record,
+    # and a cell that proceeds from the census to a stop
+    # or a kill can act before the record stands. The
+    # records standing at entry are snapshotted here and
+    # the drive returns only once a new record stands,
+    # or the bound runs out - the wait removes the race;
+    # the downstream judgements judge the outcomes.
+    require Developer::Dashboard::PathRegistry;
+    my $rdir = File::Spec->catdir(
+        Developer::Dashboard::PathRegistry->new( home => $home )->state_root,
+        'ajax-spawns' );
+    my %rbefore = map { $_ => 1 } glob("$rdir/*.record");
     my $pid = _spawn_self( $home, $log,
         DD1123_CHILD => 'httpdrive', DD1123_URL => $url, DD1123_OUT => $out );
     my $pairs    = [];
@@ -1405,6 +1494,12 @@ sub _drive_ajax {
         my $all = _census_pairs( $home, $case );
         $pairs = [ grep { !$seen{ $_->[0] } } @$all ];
         last if @$pairs >= $want;
+        Time::HiRes::sleep(0.25);
+    }
+    my $rdeadline = time() + 10;
+    while ( time() < $rdeadline ) {
+        my @rnow = grep { !$rbefore{$_} } glob("$rdir/*.record");
+        last if @rnow;
         Time::HiRes::sleep(0.25);
     }
     return ( $pid, $pairs );
@@ -1899,6 +1994,8 @@ my $orphan_pairs;
 my $restart_extra = sub {
     my ( $h, $p, $wp ) = @_;
     my ( $dpid, $pairs ) = _drive_ws( $h, $wp, 'ws:cmd@wsk6.parent', 'orphanfam', 'ou1', 'restartx' );
+    ok( @$pairs >= 2, 'restart: the subscription family is staged before the restart' );
+    _judge_alive( 'restart: the subscription family stands before the restart', $pairs );
     $orphan_pairs = $pairs;
     return sub {
         _judge_dead( 'restart: the subscription family is terminated by the restart itself, never orphaned to the new serve',
@@ -2037,6 +2134,9 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         my ( $wdpid, $wfam ) = _drive_ws( $home, $wsport, 'ws:cmd@wsk1.parent',
             "fg$tag", "fu-$tag", "fg-$tag" );
         ok( @$wfam >= 2, "fg-$tag: the producer family is staged" );
+        ok( @$pairs >= 3, "fg-$tag: the Ajax tree is staged" );
+        _judge_alive( "fg-$tag: the Ajax tree stands before the signal", $pairs );
+        _judge_alive( "fg-$tag: the producer family stands before the signal", $wfam );
         my $master_pair = _pair( $master, "fg-$tag:master" );
         kill $sig, $master;
         _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
@@ -2076,8 +2176,16 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         ok( _alive( $master, $master_pair->[1] ),
             'second signal: the teardown is still pending one second into the first signal' );
         kill 'TERM', $master if _alive( $master, $master_pair->[1] );
+        # The attribution bound (CodeRabbit finding
+        # 4915495195): the cash-out's TERM window is five
+        # seconds, so the first TERM's escalation cannot
+        # complete before five seconds from that signal.
+        # The exit is required within three seconds of
+        # the second - four from the first - so an exit
+        # inside the bound is the second signal's own
+        # work, not the first's KILL step landing.
         _judge_dead( 'a second signal during the teardown takes the immediate exit',
-            [$master_pair], 5 );
+            [$master_pair], 3 );
         diag('the tree on the second-signal path is not judged: its survival there is the documented cost of the escape hatch');
         _kill_pairs($pairs);
         _stop_quietly($home) if _http_status($port);
@@ -2733,7 +2841,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             if ( -f $th_out && open my $of, '<', $th_out ) {
                 while ( my $line = <$of> ) {
                     chomp $line;
-                    $th{$1} = $2 if $line =~ /^(status|error|worker|worker_standing|record_died|limit_set|body)=(.*)$/;
+                    $th{$1} = $2 if $line =~ /^(status|error|worker|worker_standing|record_died|record_file|limit_set|body)=(.*)$/;
                 }
                 close $of;
                 last if defined $th{record_died};
@@ -2754,6 +2862,9 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     ok( ( $th{record_died} || 'yes' ) eq 'no',
         'token lookup throw: a token lookup that throws does not escape the record call' )
       or diag( 'the record call threw under descriptor exhaustion staged for the lookup' );
+    ok( ( $th{record_file} || 'yes' ) eq 'no',
+        'token lookup throw: the contained throw left no record for the staged worker, so the lookup was reached (evidence)' )
+      or diag( 'a record stands for the staged worker: the lookup never reached the fallback throw' );
     kill 'KILL', $driver;
     _await_exit( $driver, 15 );
 }
@@ -3058,21 +3169,30 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper.log' );
+    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper.log' );
+    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle-swap.done' );
+    unlink $swap_done;
     my $helper = _spawn_self( $rc_home, $swap_log,
         DD1123_CHILD     => 'recyclehelper',
         DD1123_SWAP_FROM => $payload,
         DD1123_SWAP_TO   => $sroot,
+        DD1123_SWAP_DONE => $swap_done,
         DD1123_DELAY     => 2 );
     require Developer::Dashboard::FileRegistry;
     require Developer::Dashboard::RuntimeManager;
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
     my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    my $cash_start = time();
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
+    my $cash_end = time();
     _await_exit( $helper, 15 );
+    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+        'recycled pid: a later listing consumed the swapped table before the judgements (evidence)' )
+      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
+          . ", cash-out ran $cash_start to $cash_end" );
     _judge_alive( 'recycled pid: the child presented under the recycled pid is not signalled',
         [$c_pair], 5 );
     _judge_alive( 'recycled pid: the unrelated process is not signalled',
@@ -3168,11 +3288,14 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
+    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
+    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle7-swap.done' );
+    unlink $swap_done;
     my $helper = _spawn_self( $rc_home, $swap_log,
         DD1123_CHILD     => 'recyclehelper',
         DD1123_SWAP_FROM => $payload,
         DD1123_SWAP_TO   => $sroot,
+        DD1123_SWAP_DONE => $swap_done,
         DD1123_DELAY     => 2 );
     my $watch_out = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.out' );
     my $watch_start = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.start' );
@@ -3189,11 +3312,17 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
     my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
     _write( $watch_start, sprintf( "%.3f\n", Time::HiRes::time() ) );
+    my $cash_start = time();
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
+    my $cash_end = time();
     _await_exit( $helper, 15 );
+    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+        'wait-loop admission: a later listing consumed the swapped table before the judgements (evidence)' )
+      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
+          . ", cash-out ran $cash_start to $cash_end" );
     _await_exit( $watcher, 30 );
     my %death;
     if ( open my $wf, '<', $watch_out ) {
@@ -3250,7 +3379,18 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         { pid => $q_pid, ppid => 1, pgid => $q_pid, state => 'S',
           started => $admitted },
     ];
-    my $rec = { pid => 999998, pgid => 999999, starttime => $admitted - 100 };
+    # The record's own pid and group name a dead
+    # generation staged for the purpose (CodeRabbit
+    # finding 4915495273): the signal step fires a real
+    # KILL at the record's group when its state reads
+    # gone, and a fabricated number could be a live
+    # group's - a reaped pid's group has no members by
+    # construction.
+    my $gone_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    kill 'KILL', $gone_pid;
+    eval { Developer::Dashboard::GoRoutine::wait_process($gone_pid) };
+    my $rec = { pid => $gone_pid, pgid => $gone_pid, starttime => $admitted - 100 };
     my $targets = [ [ $p_pid, $admitted - 100 ], [ $q_pid, $admitted ] ];
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
     $rm->_signal_ajax_record( $rows, $rec, $targets, 'KILL', getpgrp() );
@@ -3268,6 +3408,306 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         'signal revalidation: a target still standing under its admitted token is signalled',
         [$q_pair], 5 );
     _kill_pairs( [ $p_pair, $q_pair ] );
+}
+
+# The composed round's product pins (CodeRabbit
+# review 6333737492, the surviving findings staged
+# against the composed tree): four behaviours the
+# composed product still owes, each pinned ahead of
+# its fix.
+
+package D2WebEndProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _terminate_recorded_ajax_trees {
+    my $self = shift;
+    $self->{_probe_escape}
+      = ( $SIG{TERM} && ref $SIG{TERM} eq 'CODE' ) ? 1 : 0;
+    return 1;
+}
+
+sub _stop_websocket_companion { return 1; }
+
+package D2WebEndEscapeProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+# The escape cash-out probe (finding 4923131945):
+# the termination call appends its events, raises
+# TERM against its own process on the first call
+# only, and the shutdown path's pre-exit steps are
+# recorders, so the events file shows whether the
+# escape cashed the recorded trees out before the
+# real _shutdown_web reaches its POSIX exit.
+our $EVENTS;
+our $CALLS = 0;
+
+sub _note {
+    my ($what) = @_;
+    if ( $EVENTS && open my $fh, '>>', $EVENTS ) {
+        print {$fh} "$what\n";
+        close $fh;
+    }
+}
+
+sub _terminate_recorded_ajax_trees {
+    _note('TERM-CALL');
+    $CALLS++;
+    if ( $CALLS == 1 ) { kill 'TERM', $$; }
+    _note('TERM-RETURNED');
+    return 1;
+}
+
+sub _stop_websocket_companion { return 1; }
+
+sub _terminate_serve_children_before_exit {
+    _note('SERVE-CHILDREN');
+    return 1;
+}
+
+sub _write_web_state { _note('STATE-WRITE'); return 1; }
+
+sub web_state { return {}; }
+
+package D2RecordRereadProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _proc_tree_rows {
+    my $self = shift;
+    $self->{_probe_listings} = ( $self->{_probe_listings} || 0 ) + 1;
+    if ( $self->{_probe_listings} == 2 && $self->{_probe_record_b} ) {
+        my $rec = delete $self->{_probe_record_b};
+        if ( open my $rf, '>', $rec->{file} ) {
+            print {$rf} $rec->{text};
+            close $rf;
+        }
+    }
+    return $self->SUPER::_proc_tree_rows;
+}
+
+package main;
+
+{
+    # Finding 4915494862: the companion branch of the
+    # web end installs its signal escape before the
+    # tree termination; the no-companion branch runs
+    # the same termination with no escape installed,
+    # so a TERM landing inside it takes the default
+    # disposition instead of the graceful shutdown.
+    my $nc = bless {}, 'D2WebEndProbe';
+    $nc->_stop_companion_before_web_end;
+    ok( $nc->{_probe_escape},
+        'web end escape: the no-companion branch runs the tree termination under the signal escape' );
+    my $wc = bless { websocket_server => 1 }, 'D2WebEndProbe';
+    $wc->_stop_companion_before_web_end;
+    ok( $wc->{_probe_escape},
+        'web end escape: the companion branch runs under the signal escape (control)' );
+}
+
+{
+    # Finding 4923131945 (Q, review 6343004255): the
+    # escape installed for the fix above routes a
+    # second signal through _shutdown_web, which
+    # terminates the serve children and exits without
+    # ever cashing out the recorded Ajax trees - so a
+    # signal landing inside the no-companion branch's
+    # termination abandons the records it had not
+    # reached. The staging runs in a child, because
+    # the escape's exit is a real POSIX exit: the
+    # child's probe termination raises TERM against
+    # its own process mid-call, and the events file
+    # shows the order the escape took.
+    my $ehome   = File::Temp::tempdir( CLEANUP => 1 );
+    my $eevents = File::Spec->catfile( $ehome, 'escape-events.txt' );
+    my $elog    = File::Spec->catfile( $ehome, 'escape-child.log' );
+    my $epid    = _spawn_self( $ehome, $elog,
+        DD1123_CHILD => 'webendescape', DD1123_EVENTS => $eevents );
+    my $edone = _await_exit( $epid, 60 );
+    my $estatus = $edone ? eval { wait_process($epid) } : undef;
+    my @eevents;
+    if ( open my $ef, '<', $eevents ) {
+        @eevents = map { my $l = $_; $l =~ s/\s+\z//; $l } <$ef>;
+        close $ef;
+    }
+    ok( $edone && defined $estatus && $estatus == 0,
+        'web end escape cash-out: the child took the escape exit (control)' );
+    ok( ( grep { $_ eq 'SERVE-CHILDREN' } @eevents ) == 1,
+        'web end escape cash-out: the mid-termination signal reached the escape (premise)' );
+    is( scalar( grep { $_ eq 'TERM-CALL' } @eevents ), 2,
+        'web end escape cash-out: the escape cashes out the recorded trees before exiting' );
+}
+
+{
+    # Finding 4915494921: the tree termination reads
+    # the record directory once at entry. A record
+    # published after entry - a spawn inside the stop
+    # window - is never acted on by the call, however
+    # long the escalation runs. Worker A ignores TERM
+    # so the escalation runs its full window with the
+    # listing re-read inside it; the probe publishes
+    # record B on the second listing.
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    my $pdir = Developer::Dashboard::FileRegistry->new( paths => $paths )
+      ->ajax_spawn_records_dir;
+    File::Path::make_path($pdir) if !-d $pdir;
+    my $apid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', '$SIG{TERM} = q{IGNORE}; sleep 600;' ],
+        { process_group => 1 } );
+    my $apair = _pair( $apid, 'reread:A' );
+    my $aepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($apid) );
+    my $afile = File::Spec->catfile( $pdir, "$apid.record" );
+    if ( open my $af, '>', $afile ) {
+        print {$af} "pid=$apid\npgid=$apid\nstarttime=$aepoch\nroot=$apid\nsingleton=\n";
+        close $af;
+    }
+    my $bpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $bpair = _pair( $bpid, 'reread:B' );
+    my $bepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($bpid) );
+    my $bfile = File::Spec->catfile( $pdir, "$bpid.record" );
+    my $prm = bless {
+        paths => $paths,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        _probe_record_b => {
+            file => $bfile,
+            text => "pid=$bpid\npgid=$bpid\nstarttime=$bepoch\nroot=$bpid\nsingleton=\n",
+        },
+      },
+      'D2RecordRereadProbe';
+    $prm->_terminate_recorded_ajax_trees;
+    _judge_dead(
+        'record re-read: the tree standing at entry is terminated (control)',
+        [$apair], 10 );
+    _judge_dead(
+        'record re-read: a record published after the termination began is acted on in the same call',
+        [$bpair], 10 );
+    _kill_pairs( [ $apair, $bpair ] );
+    unlink $afile;
+    unlink $bfile;
+}
+
+{
+    # Finding 4915495003: the record state reads a
+    # zombie row as gone with no token comparison, so
+    # a record whose pid was recycled - the zombie
+    # standing there being a later generation that
+    # already exited - is consumed as gone and its
+    # retained pairs are never reached.
+    my $zpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    require Developer::Dashboard::CollectorRunner;
+    my $zepoch = int( Developer::Dashboard::CollectorRunner
+          ->_process_creation_epoch_posix($zpid) );
+    kill 'KILL', $zpid;
+    # The bounded wait for the zombie state (CodeRabbit
+    # finding 4921651417): a fixed sleep establishes
+    # nothing about when the kill lands, and on a loaded
+    # box the listing can still show the child live,
+    # failing the premise below and inverting the two
+    # assertions' evidence. Poll the listing until the
+    # row shows Z; the child stays unreaped until both
+    # assertions finish, and the reap stands after them.
+    my $zrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $zrows;
+    my ($zrow);
+    my $zdeadline = time() + 10;
+    while ( time() < $zdeadline ) {
+        $zrows = $zrm->_proc_tree_rows;
+        ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
+        last if $zrow && ( $zrow->{state} || q{} ) eq 'Z';
+        Time::HiRes::sleep(0.25);
+    }
+    ok( $zrow && ( $zrow->{state} || q{} ) eq 'Z',
+        'zombie state: the killed worker stands as a zombie in the listing (premise)' );
+    ok( $zrm->_ajax_record_state( $zrows,
+            { pid => $zpid, starttime => $zepoch } ) eq 'gone',
+        'zombie state: a zombie of the recorded generation reads gone (control)' );
+    ok( $zrm->_ajax_record_state( $zrows,
+            { pid => $zpid, starttime => $zepoch + 5000 } ) ne 'gone',
+        'zombie state: a zombie whose token fails the record does not read gone' );
+    eval { Developer::Dashboard::GoRoutine::wait_process($zpid) };
+}
+
+{
+    # Finding 4915494939: on Windows every signal the
+    # product sends runs the forced taskkill, TERM
+    # included, so no Windows tree ever sees the
+    # graceful step. The platform is faked at the
+    # product's own seam and the command is a planted
+    # recorder on the path, so the pin judges the
+    # arguments each signal is sent with.
+    my $tkdir = File::Temp::tempdir( CLEANUP => 1 );
+    my $tklog = File::Spec->catfile( $tkdir, 'taskkill.args' );
+    my $tkbin = File::Spec->catfile( $tkdir, 'taskkill' );
+    if ( open my $tf, '>', $tkbin ) {
+        print {$tf} "#!/bin/sh\necho \"\$@\" >> \"$tklog\"\nexit 0\n";
+        close $tf;
+    }
+    chmod 0755, $tkbin;
+    my $wpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $wpair = _pair( $wpid, 'winsig:target' );
+    my $wrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    {
+        local $ENV{PATH} = "$tkdir:$ENV{PATH}";
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+        $wrm->_send_signal( 'TERM', $wpid );
+        $wrm->_send_signal( 'KILL', $wpid );
+    }
+    my @tklines = split /\n/, ( _slurp($tklog) || q{} );
+    ok( @tklines == 2,
+        'windows signal: both sends reached the taskkill path (premise)' );
+    ok( ( $tklines[0] || q{} ) !~ /\/F/,
+        'windows signal: a TERM is not sent as a forced taskkill' );
+    ok( ( $tklines[1] || q{} ) =~ /\/F/,
+        'windows signal: a KILL is sent as a forced taskkill (control)' );
+    _kill_pairs( [$wpair] );
+}
+
+{
+    # The refused-TERM pin (CodeRabbit review 6342170682,
+    # third Major): on the Windows path a graceful TERM
+    # the target refuses - taskkill exits non-zero and
+    # the target still stands after the bounded wait -
+    # dies out of the send, so the caller's own liveness
+    # check and KILL escalation never run; on POSIX the
+    # TERM send cannot die that way. The planted taskkill
+    # refuses every send; the TERM send must return, and
+    # the KILL send must keep its failure behaviour.
+    my $rfdir = File::Temp::tempdir( CLEANUP => 1 );
+    my $rflog = File::Spec->catfile( $rfdir, 'taskkill.args' );
+    my $rfbin = File::Spec->catfile( $rfdir, 'taskkill' );
+    if ( open my $tf, '>', $rfbin ) {
+        print {$tf} "#!/bin/sh\n"
+          . "echo \"\$@\" >> \"$rflog\"\n"
+          . "echo 'ERROR: the process refused the request' >&2\n"
+          . "exit 1\n";
+        close $tf;
+    }
+    chmod 0755, $rfbin;
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rpair = _pair( $rpid, 'winrefuse:target' );
+    my $rrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my ( $term_returned, $kill_died );
+    {
+        local $ENV{PATH} = "$rfdir:$ENV{PATH}";
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+        $term_returned = eval { $rrm->_send_signal( 'TERM', $rpid ); 1 } ? 1 : 0;
+        my $kill_returned = eval { $rrm->_send_signal( 'KILL', $rpid ); 1 } ? 1 : 0;
+        $kill_died = ( !$kill_returned && $@ =~ /Failed to stop Windows process ids/ )
+          ? 1 : 0;
+    }
+    my @rflines = split /\n/, ( _slurp($rflog) || q{} );
+    ok( @rflines == 2 && ( $rflines[0] || q{} ) !~ /\/F/,
+        'windows refusal: both sends reached the refusing taskkill, the TERM graceful (premise)' );
+    ok( $term_returned,
+        'windows refusal: a TERM the target refuses returns, so the caller can escalate' );
+    ok( $kill_died,
+        'windows refusal: a KILL the target refuses still dies (control)' );
+    _kill_pairs( [$rpair] );
 }
 
 # The TERM-ignoring producer family under the
