@@ -1160,6 +1160,7 @@ SKIP: {
     subtest 'late declaration: the stale-leave refusal stays with the leave' => sub {
         my $cell = $obs->{runcmd_late_declaration} || {};
         ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cStood}, 'the late declaration stood on its own marker' );
         ok( $cell->{aRefusalHeld},
             'the leave refusal was in flight before the release' );
         ok( $cell->{settled}, 'the joined call settles' );

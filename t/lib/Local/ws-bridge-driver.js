@@ -3169,14 +3169,23 @@ async function runcmdMain() {
     lib.resubscribe(A);
     const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
       { identity: 'rz9' }));
+    // C's declaration replaces A's run and carries the
+    // joined call to C's own run, so it is C's channel
+    // the release below must open. C is declared in
+    // this same turn, before the refusal is delivered;
+    // its start is waited for on its own marker, the
+    // shared channel marker cleared first.
+    try { fs.unlinkSync(s2); } catch (err) {}
     lib.subscribe(C, () => {});
+    const cStood = await stood(s2);
     const aRefusalHeld = await rcWaitFor(() => sock.heldInbound.some(
       (ev) => typeof ev.data === 'string'
         && ev.data.indexOf(A) >= 0 && /refused/.test(ev.data)), 10000);
     sock.releaseInbound();
-    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    const r2 = tmp3 + '/d2-slow7-release-2';
+    try { fs.writeFileSync(r2, 'go\n'); } catch (err) {}
     const settled = await rcAwait(call.rec, call.done, 9000);
-    obs({ check: 'runcmd_late_declaration', bStood, aRefusalHeld,
+    obs({ check: 'runcmd_late_declaration', bStood, cStood, aRefusalHeld,
       settled, rejected: call.rec.rejected,
       segments: typeof call.rec.resolved === 'string'
         ? rcSegments(call.rec.resolved) : [] });
