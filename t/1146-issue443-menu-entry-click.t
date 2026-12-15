@@ -1354,6 +1354,102 @@ is( _count_lines($kkk_counter), 3,
     'removed-owner guard: the k1 click still runs the '
       . 'current collector exactly once' );
 
+# --- Re-verification of the shape I fix (38bf7241): ---------
+# --- shape K, shapes I and H composed - the owner record ----
+# --- removed and the entry record rewritten ------------------
+#
+# The tie now requires a following write. The composition it
+# names as unstaged: shape I's state (the owner record
+# removed, so no genuine following write stands) with shape
+# H's move added - a content-preserving rewrite of the entry
+# record, which manufactures a following write that is not
+# a run's write. The premises assert each fact: the owner
+# record gone, the standing capture the second name's, and
+# the entry record's file write standing after the capture
+# solely because of the rewrite.
+
+my $lll_counter = File::Spec->catfile( $home, 'lll.runs' );
+my $lll_job_v1  = {
+    name    => 'lll',
+    command => "echo run >> $lll_counter; echo L_UNO_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'l1.status',
+        macmenu => 1,
+        icon    => 'l',
+        label   => 'Ell'
+    },
+};
+my $lll_run_v1 = $runner->run_once($lll_job_v1);
+is( $lll_run_v1->{exit_code}, 0,
+    'manufactured-write premise: the l1 run succeeds' );
+push @{ $config->{collectors} }, $lll_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $lll_job_v2 = {
+    name    => 'lll',
+    command => "echo run >> $lll_counter; echo L_DOS_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'l2.status',
+        macmenu => 1,
+        icon    => 'l',
+        label   => 'Ell'
+    },
+};
+$collectors->write_job( 'lll', $lll_job_v2 );
+my $lll_run_v2 = $runner->run_once($lll_job_v2);
+is( $lll_run_v2->{exit_code}, 0,
+    'manufactured-write premise: the l2 run succeeds' );
+$collectors->write_job( 'lll', $lll_job_v1 );
+$store->sync_collectors( $config->{collectors} );
+like( $collectors->read_output('lll')->{combined} // '',
+    qr/L_DOS_MARKER/,
+    'manufactured-write premise: the standing capture is '
+      . 'the l2 run\'s output' );
+my ($l2_record_dir) = grep { -d $_ }
+  map { File::Spec->catdir( $_, 'l2.status' ) }
+  $paths->indicators_roots;
+ok( $l2_record_dir, 'manufactured-write premise: the l2 '
+      . 'record directory stands before the removal' );
+require File::Path;
+File::Path::remove_tree($l2_record_dir);
+my @l2_listed = grep { ( $_->{name} // '' ) eq 'l2.status' }
+  $store->list_indicators;
+is( scalar(@l2_listed), 0,
+    'manufactured-write premise: the owner record no '
+      . 'longer stands - no genuine following write '
+      . 'remains' );
+my ($l1_record) = grep { ( $_->{name} // '' ) eq 'l1.status' }
+  $store->list_indicators;
+$store->set_indicator( 'l1.status', %{$l1_record},
+    status => 'ok' );
+my ($l1_record_file) = grep { -f $_ }
+  map { File::Spec->catfile( $_, 'l1.status', 'status.json' ) }
+  $paths->indicators_roots;
+my $lll_capture_file = $collectors->collector_paths('lll')->{last_run};
+require Time::HiRes;
+ok( ( Time::HiRes::stat($l1_record_file) )[9]
+      > ( Time::HiRes::stat($lll_capture_file) )[9],
+    'manufactured-write premise: the entry record\'s '
+      . 'only following write is the rewrite itself' );
+is( _count_lines($lll_counter), 2,
+    'manufactured-write premise: the rewrite was not a '
+      . 'run - the counter stands at two' );
+my ( undef, $entry_l1 ) = _wire();
+like( _payload( $entry_l1->{'l1.status'} ),
+    qr/No captured result yet/,
+    'manufactured-write defect: the l1 payload reads as '
+      . 'no capture - a following write manufactured by a '
+      . 'rewrite is not the evidence of a run' );
+unlike( _payload( $entry_l1->{'l1.status'} ), qr/L_DOS_MARKER/,
+    'manufactured-write defect: the l1 payload carries '
+      . 'no output from the removed record\'s run' );
+my ( $wire_l1, undef ) = _wire();
+_drive_click( $wire_l1, 'l1.status' );
+is( _count_lines($lll_counter), 3,
+    'manufactured-write guard: the l1 click still runs '
+      . 'the current collector exactly once' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
