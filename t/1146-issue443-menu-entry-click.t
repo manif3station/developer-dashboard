@@ -893,6 +893,71 @@ is( _count_lines($ccc2_counter), 1,
     'renamed-again: the trio click did not run the moved '
       . 'collector either - the final guard holds' );
 
+# --- Re-verification of the shape C fix (de4b02f0): ---------
+# --- shape E, the filing job removed, its capture standing ---
+#
+# The payload re-test reads the filing job before settling
+# its capture. The combination it names as unstaged: the
+# filing job's definition is removed after its run, while
+# its capture directory stands untouched - a partial cleanup
+# or a hand-removed job. The re-test then finds no job at
+# all; the pins judge that the standing capture does not
+# settle the entry, on either read point.
+
+my $eee_counter = File::Spec->catfile( $home, 'eee.runs' );
+my $eee_job     = {
+    name    => 'eee',
+    command => "echo run >> $eee_counter; echo EEE_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'gone2.status',
+        macmenu => 1,
+        icon    => 'e',
+        label   => 'Gone2'
+    },
+};
+my $eee_run = $runner->run_once($eee_job);
+is( $eee_run->{exit_code}, 0,
+    'removed-job premise: the filing run succeeds' );
+is( _count_lines($eee_counter), 1,
+    'removed-job premise: the filing collector has run '
+      . 'exactly once' );
+push @{ $config->{collectors} }, $eee_job;
+$store->sync_collectors( $config->{collectors} );
+my ($gone2_record) = grep { ( $_->{name} // '' ) eq 'gone2.status' }
+  $store->list_indicators;
+is( $gone2_record->{collector_name} // '', 'eee',
+    'removed-job premise: the gone2 record names eee as '
+      . 'its configured owner' );
+like( $collectors->read_output('eee')->{combined} // '',
+    qr/EEE_MARKER/,
+    'removed-job premise: the capture stands under the '
+      . 'filing name before the job is removed' );
+my $eee_job_file = $collectors->collector_paths('eee')->{job};
+ok( unlink($eee_job_file),
+    'removed-job premise: the filing job definition is '
+      . 'removed while its capture stands' );
+ok( !$collectors->read_job('eee'),
+    'removed-job premise: no job stands under the filing '
+      . 'name after the removal' );
+like( $collectors->read_output('eee')->{combined} // '',
+    qr/EEE_MARKER/,
+    'removed-job premise: the capture still stands after '
+      . 'the removal' );
+my ( undef, $entry_gone2 ) = _wire();
+like( _payload( $entry_gone2->{'gone2.status'} ),
+    qr/No captured result yet/,
+    'removed-job: the gone2 payload reads as no capture - '
+      . 'a standing capture does not settle an entry whose '
+      . 'filing job is gone' );
+unlike( _payload( $entry_gone2->{'gone2.status'} ), qr/EEE_MARKER/,
+    'removed-job: the gone2 payload carries no output from '
+      . 'the removed job' );
+my ( $wire_gone2, undef ) = _wire();
+_drive_click( $wire_gone2, 'gone2.status' );
+is( _count_lines($eee_counter), 1,
+    'removed-job: the gone2 click ran nothing' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
