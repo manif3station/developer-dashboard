@@ -1509,6 +1509,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # Where the platform has no table (or the token cannot be read),
     # the watch falls back to the existence check alone.
     require Developer::Dashboard::GoRoutine;
+    require Errno;
     my $service_start_token;
     if ( defined $service_pid && $service_pid != $$ ) {
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
@@ -1522,7 +1523,14 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     }
     my $service_ended = sub {
         return 0 if !defined $service_pid || $service_pid == $$;
-        return 1 if !kill 0, $service_pid;
+        if ( !kill 0, $service_pid ) {
+            # A failed kill 0 conflates two facts: ESRCH names a
+            # process that is gone, and EPERM names one that stands
+            # under another user, which this process may not signal.
+            # Only the first ends the service.
+            return 0 if $! == Errno::EPERM();
+            return 1;
+        }
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
         return 0 if !$table || $table->{table_absent};
         for my $row ( @{ $table->{rows} || [] } ) {
