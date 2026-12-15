@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 73 if !$NODE || !$started;
+    skip 'node is not available', 75 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1183,6 +1183,36 @@ SKIP: {
         my $segs = $cell->{segments} || [];
         ok( @$segs == 2 && $segs->[0] =~ /^start \d+$/ && $segs->[1] eq 'slow end',
             'the joined call receives its run output' );
+    };
+
+    subtest 'two joined calls: both discard the earlier frame' => sub {
+        my $cell = $obs->{runcmd_two_joined} || {};
+        ok( $cell->{aStood}, 'the earlier run stood' );
+        ok( $cell->{oldFrameHeld},
+            'the earlier frame was in flight before the leave' );
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{refusalHeld},
+            'the leave refusal was in flight before the release' );
+        ok( $cell->{settledX} && $cell->{settledY}, 'both calls settle' );
+        ok( !$cell->{xRejected} && !$cell->{yRejected},
+            'neither call is rejected' );
+        my $xs = $cell->{xSegments} || [];
+        ok( @$xs == 2 && $xs->[0] =~ /^start \d+$/ && $xs->[1] eq 'slow end',
+            'the first call returns only its own run output' );
+        my $ys = $cell->{ySegments} || [];
+        ok( @$ys == 2 && $ys->[0] =~ /^start \d+$/ && $ys->[1] eq 'slow end',
+            'the second call returns only its own run output' );
+    };
+
+    subtest 'held line and a cancellation: the rejection carries decided output only' => sub {
+        my $cell = $obs->{runcmd_held_line_cancel} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cStood}, 'the groupmate stood before the leave' );
+        ok( $cell->{settled}, 'the call settles' );
+        my $rej = $cell->{rejected} || {};
+        is( $rej->{kind} || '', 'cancelled', 'the call rejects as cancelled' );
+        is( $rej->{output} // 'x', '',
+            'the held line is not in the rejection output' );
     };
 
     subtest 'silent leave: the current run keeps its output' => sub {

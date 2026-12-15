@@ -3272,6 +3272,83 @@ async function runcmdMain() {
       { identity: 'rz11' }));
     try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
     const settled = await rcAwait(call.rec, call.done, 12000);
+    {
+    const lib = loadLibrary(HoldWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp3 = process.env.TMPDIR || '/tmp';
+    const s1 = tmp3 + '/d2-slow7-started-1';
+    const s2 = tmp3 + '/d2-slow7-started-2';
+    const r1 = tmp3 + '/d2-slow7-release-1';
+    for (const f of [s1, s2, r1, tmp3 + '/d2-slow7-release-2']) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz12:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz12:runfix.slow7?wait2 b';
+    const sock = currentSocket;
+    sock.holdInbound = true; sock.heldInbound = [];
+    lib.subscribe(A, () => {});
+    const aStood = await stood(s1);
+    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    const oldFrameHeld = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /start \d+/.test(ev.data)), 10000);
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.resubscribe(A);
+    const cx = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz12' }));
+    const cy = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz12' }));
+    const refusalHeld = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /refused/.test(ev.data)), 10000);
+    sock.releaseInbound();
+    const settledX = await rcAwait(cx.rec, cx.done, 12000);
+    const settledY = await rcAwait(cy.rec, cy.done, 12000);
+    obs({ check: 'runcmd_two_joined', aStood, oldFrameHeld, bStood,
+      refusalHeld, settledX, settledY,
+      xRejected: cx.rec.rejected, yRejected: cy.rec.rejected,
+      xSegments: typeof cx.rec.resolved === 'string'
+        ? rcSegments(cx.rec.resolved) : [],
+      ySegments: typeof cy.rec.resolved === 'string'
+        ? rcSegments(cy.rec.resolved) : [] });
+    lib.close();
+    }
+
+    {
+    const lib = loadLibrary(WebSocket, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp3 = process.env.TMPDIR || '/tmp';
+    const s1 = tmp3 + '/d2-slow7-started-1';
+    const s2 = tmp3 + '/d2-slow7-started-2';
+    const r1 = tmp3 + '/d2-slow7-release-1';
+    for (const f of [s1, s2, r1, tmp3 + '/d2-slow7-release-2']) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz13:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz13:runfix.slow7?wait2 b';
+    const C = 'ws:cmd:rz13:runfix.slow7?wait2 c';
+    lib.subscribe(A, () => {});
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    try { fs.unlinkSync(s2); } catch (err) {}
+    lib.subscribe(C, () => {});
+    const cStood = await stood(s2);
+    lib.resubscribe(A);
+    const ac = new AbortController();
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz13', signal: ac.signal }));
+    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    await sleep(2500);
+    ac.abort();
+    const settled = await rcAwait(call.rec, call.done, 9000);
+    obs({ check: 'runcmd_held_line_cancel', bStood, cStood, settled,
+      rejected: call.rec.rejected });
+    lib.close();
+    }
+
     obs({ check: 'runcmd_silent_leave', bStood, cStood, settled,
       rejected: call.rec.rejected,
       segments: typeof call.rec.resolved === 'string'
