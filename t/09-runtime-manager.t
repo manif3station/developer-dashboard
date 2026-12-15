@@ -4319,8 +4319,15 @@ SCRIPT
     # still alive. Pin the target alive here, or the assertion depends on
     # whether pid 4002 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
-    my $send_ok = eval { $manager->_send_signal( 'TERM', 4002 ); 1 };
-    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for shutdown signals' );
+    # A refused graceful TERM is the caller's escalation
+    # to make, not this send's failure: the TERM send
+    # returns zero with the target standing (CodeRabbit
+    # review 6342170682, third Major), and the die below
+    # is the KILL step's alone.
+    is( $manager->_send_signal( 'TERM', 4002 ), 0,
+        '_send_signal returns zero on a refused Windows TERM so the caller can escalate' );
+    my $send_ok = eval { $manager->_send_signal( 'KILL', 4002 ); 1 };
+    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for the KILL step' );
     like( $@, qr/Failed to stop Windows process ids 4002: taskkill hard failure/, '_send_signal surfaces unexpected Windows taskkill failures explicitly' );
 }
 
