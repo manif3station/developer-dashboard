@@ -1220,11 +1220,16 @@ SKIP: {
         ok( $cell->{settledX} && $cell->{settledY}, 'both calls settle' );
         ok( !$cell->{xRejected} && !$cell->{yRejected},
             'neither call is rejected' );
+        ok( $cell->{revivedHeld},
+            'the current run start was queued before the release' );
+        my $cur = $cell->{currentMarker};
         my $xs = $cell->{xSegments} || [];
-        ok( @$xs == 2 && $xs->[0] =~ /^start \d+$/ && $xs->[1] eq 'slow end',
+        ok( defined $cur && @$xs == 2 && $xs->[0] eq "start $cur"
+              && $xs->[1] eq 'slow end',
             'the first call returns only its own run output' );
         my $ys = $cell->{ySegments} || [];
-        ok( @$ys == 2 && $ys->[0] =~ /^start \d+$/ && $ys->[1] eq 'slow end',
+        ok( defined $cur && @$ys == 2 && $ys->[0] eq "start $cur"
+              && $ys->[1] eq 'slow end',
             'the second call returns only its own run output' );
     };
 
