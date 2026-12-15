@@ -3361,56 +3361,59 @@ async function runcmdMain() {
     lib.connect({ url });
     await sleep(800);
     const tmp3 = process.env.TMPDIR || '/tmp';
-    const s1 = tmp3 + '/d2-slow7-started-1';
-    const s2 = tmp3 + '/d2-slow7-started-2';
-    const r1 = tmp3 + '/d2-slow7-release-1';
-    const r2 = tmp3 + '/d2-slow7-release-2';
+    const s1 = tmp3 + '/d2-slow10-started-1';
+    const s2 = tmp3 + '/d2-slow10-started-2';
+    const r1 = tmp3 + '/d2-slow10-release-1';
+    const r2 = tmp3 + '/d2-slow10-release-2';
     for (const f of [s1, s2, r1, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
-    const A = 'ws:cmd:rz14:runfix.slow7?wait1 a';
-    const B = 'ws:cmd:rz14:runfix.slow7?wait2 b';
-    const A2 = 'ws:cmd:rz14:runfix.slow7?wait2 c';
+    const A = 'ws:cmd:rz14:runfix.slow10?wait1 a';
+    const B = 'ws:cmd:rz14:runfix.slow10?wait2 b';
+    const A2 = 'ws:cmd:rz14:runfix.slow10?wait2 c';
     const sock = currentSocket;
     sock.holdInbound = true; sock.heldInbound = [];
+    const startMarker = (identity, except) => {
+      for (const ev of sock.heldInbound) {
+        if (typeof ev.data !== 'string') continue;
+        try {
+          const j = JSON.parse(ev.data);
+          if (j.identity !== identity) continue;
+          const m = /^start (\d+)$/.exec(j.payload || '');
+          if (m && parseInt(m[1], 10) !== except) return parseInt(m[1], 10);
+        } catch (err) {}
+      }
+      return null;
+    };
     lib.subscribe(A, () => {});
     const aStood = await stood(s1);
     try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
-    const oldFrameHeld = await rcWaitFor(() => sock.heldInbound.some(
-      (ev) => typeof ev.data === 'string'
-        && ev.data.indexOf(A) >= 0 && /start \d+/.test(ev.data)), 10000);
+    const oldFrameHeld = await rcWaitFor(
+      () => startMarker(A, null) !== null, 10000);
+    const oldMarker = startMarker(A, null);
     lib.subscribe(B, () => {});
     const bStood = await stood(s2);
     lib.unsubscribe(B);
-    // The revived run's start must carry a later epoch
-    // than the earlier run's, so the two are told apart
-    // by the line itself, not by timing luck.
-    await sleep(1800);
+    await sleep(400);
     lib.resubscribe(A);
-    const cx = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+    const cx = rcSettle(lib.runCommand('runfix.slow10 wait1 a',
       { identity: 'rz14' }));
     const refusalHeld = await rcWaitFor(() => sock.heldInbound.some(
       (ev) => typeof ev.data === 'string'
         && ev.data.indexOf(A) >= 0 && /refused/.test(ev.data)), 10000);
-    let oldEpoch = null;
-    for (const ev of sock.heldInbound) {
-      if (typeof ev.data !== 'string') continue;
-      try {
-        const j = JSON.parse(ev.data);
-        const m = /^start (\d+)$/.exec(j.payload || '');
-        if (j.identity === A && m) { oldEpoch = parseInt(m[1], 10); break; }
-      } catch (err) {}
-    }
     let deliveredOld = false;
-    for (let i = 0; i < sock.heldInbound.length; i++) {
-      const ev = sock.heldInbound[i];
+    for (let i2 = 0; i2 < sock.heldInbound.length; i2++) {
+      const ev = sock.heldInbound[i2];
       if (typeof ev.data === 'string' && ev.data.indexOf(A) >= 0
         && /start \d+/.test(ev.data)) {
-        sock.heldInbound.splice(i, 1);
+        sock.heldInbound.splice(i2, 1);
         sock._deliver(ev);
         deliveredOld = true;
         break;
       }
     }
     await sleep(300);
+    const revivedHeld = await rcWaitFor(
+      () => startMarker(A, oldMarker) !== null, 10000);
+    const revivedMarker = startMarker(A, oldMarker);
     try { fs.unlinkSync(s2); } catch (err) {}
     lib.subscribe(A2, () => {});
     const a2Stood = await stood(s2);
@@ -3418,7 +3421,8 @@ async function runcmdMain() {
     try { fs.writeFileSync(r2, 'go\n'); } catch (err) {}
     const settledX = await rcAwait(cx.rec, cx.done, 12000);
     obs({ check: 'runcmd_promoted_shield', aStood, oldFrameHeld, bStood,
-      refusalHeld, oldEpoch, deliveredOld, a2Stood, settledX,
+      refusalHeld, oldMarker, deliveredOld, revivedHeld, revivedMarker,
+      a2Stood, settledX,
       xRejected: cx.rec.rejected,
       xSegments: typeof cx.rec.resolved === 'string'
         ? rcSegments(cx.rec.resolved) : [] });

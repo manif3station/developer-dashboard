@@ -228,6 +228,30 @@ select( undef, undef, undef, 3.0 );
 print "slow end\n";
 PERL
 
+# slow10 gates on two channels like slow7 and prints
+# its own process id in the start line, so each
+# producer invocation's start carries a marker unique
+# to that invocation, and two runs of the same
+# command are told apart by the line itself.
+_write_cmd( 'slow10', <<'PERL' );
+use File::Spec ();
+if ( @ARGV && $ARGV[0] =~ /\Await([12])\z/ ) {
+    my $ch  = $1;
+    my $dir = File::Spec->tmpdir;
+    open my $sig, '>', File::Spec->catfile( $dir, "d2-slow10-started-$ch" )
+      or die "signal: $!";
+    close $sig;
+    my $release = File::Spec->catfile( $dir, "d2-slow10-release-$ch" );
+    for ( 1 .. 300 ) {
+        last if -e $release;
+        select( undef, undef, undef, 0.1 );
+    }
+}
+print 'start ' . $$ . "\n";
+select( undef, undef, undef, 3.0 );
+print "slow end\n";
+PERL
+
 # slow8 is a gated copy owned by the round-7 deferred-leave
 # staging, which removes its executable mid-cell; it signals
 # and holds on its own pair of files, like slow6.
@@ -1217,7 +1241,7 @@ SKIP: {
             'the held line is not in the rejection output' );
     };
 
-        subtest 'promoted shield: the earlier frame stays out across promotion' => sub {
+            subtest 'promoted shield: the earlier frame stays out across promotion' => sub {
         my $cell = $obs->{runcmd_promoted_shield} || {};
         ok( $cell->{aStood}, 'the earlier run stood' );
         ok( $cell->{oldFrameHeld},
@@ -1227,15 +1251,20 @@ SKIP: {
             'the leave refusal was in flight before the release' );
         ok( $cell->{deliveredOld},
             'the earlier frame reached the call while the count stood' );
+        ok( $cell->{revivedHeld},
+            'the revived run start was queued before the promotion' );
         ok( $cell->{a2Stood}, 'the promoting run stood' );
         ok( $cell->{settledX}, 'the call settles' );
         ok( !$cell->{xRejected}, 'the call is not rejected' );
         my $xs = $cell->{xSegments} || [];
         ok( @$xs == 3 && $xs->[2] eq 'slow end',
             'the call returns the revived run and the promoting run output' );
-        my $old = $cell->{oldEpoch};
+        my $old = $cell->{oldMarker};
         ok( defined $old && !grep { $_ eq "start $old" } @$xs,
             'the earlier run start is not in the output' );
+        my $rev = $cell->{revivedMarker};
+        ok( defined $rev && @$xs >= 1 && $xs->[0] eq "start $rev",
+            'the revived run start leads the output' );
     };
 
     subtest 'buffered prefix: later lines stay behind it across a replacement watch' => sub {
