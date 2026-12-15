@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 72 if !$NODE || !$started;
+    skip 'node is not available', 73 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1178,6 +1178,17 @@ SKIP: {
         ok( $cell->{bStood}, 'the replacement stood' );
         ok( $cell->{refusalHeld},
             'the leave refusal was in flight before the release' );
+        ok( $cell->{settled}, 'the joined call settles' );
+        ok( !$cell->{rejected}, 'the joined call is not rejected' );
+        my $segs = $cell->{segments} || [];
+        ok( @$segs == 2 && $segs->[0] =~ /^start \d+$/ && $segs->[1] eq 'slow end',
+            'the joined call receives its run output' );
+    };
+
+    subtest 'silent leave: the current run keeps its output' => sub {
+        my $cell = $obs->{runcmd_silent_leave} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cStood}, 'the groupmate stood before the leave' );
         ok( $cell->{settled}, 'the joined call settles' );
         ok( !$cell->{rejected}, 'the joined call is not rejected' );
         my $segs = $cell->{segments} || [];
