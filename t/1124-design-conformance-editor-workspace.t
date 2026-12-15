@@ -3396,10 +3396,19 @@ subtest 'the rendered centre answers for present cards, identified under its own
 
 subtest 'media chains, alternatives and the responsive range' => sub {
     my $nest = $html;
-    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
     my ($nest_d) = _conformance_differences($nest);
-    ok( !( grep { /^layout: responsive/ } @$nest_d ),
+    ok( !( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_d ),
         'a nested rule whose outer condition excludes the width stays out' );
+    my $nest_in = $html;
+    $nest_in =~ s/(<\/style>)/\@media (max-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    my ($nest_in_d) = _conformance_differences($nest_in);
+    ok( ( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_in_d ),
+        'the same nested payload under a chain that admits the width is named' );
+    ok( !_media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 900 ),
+        'the chain itself excludes the judged width on its outer link' );
+    ok( _media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 950 ),
+        'the chain applies where both links hold, so the exclusion is the outer link at work' );
     my $alt = $html;
     $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($alt_d) = _conformance_differences($alt);
