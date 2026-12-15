@@ -490,6 +490,335 @@ my $reread_pos = $arbiter_pos >= 0
 ok( $reread_pos > $arbiter_pos,
     'the record is read fresh inside the arbiter (AC1)' );
 
+# Part D: the reviewer round on the arbiter head. Three
+# holdings, staged by Maya and settled by Ryan: a record
+# standing without a token must never widen a judgement to
+# existence alone - at the claim, where a tokenless record
+# naming a live unrelated process made every later start
+# yield to it forever, and in the service watch, whose
+# EPERM early return concludes the service stands before
+# the identity judgement is ever reached; a crash between
+# the spawn and the record leaves a standing worker no
+# record names, closed by a two-phase record - the claim
+# writes a spawning marker carrying the spawner's own pid
+# and token before the spawn, and the worker completes the
+# record with its own identity as its first act; and a
+# takeover whose lock-file replacement fails must abort
+# before opening or clearing, or the old and new holders
+# share one inode and the old holder's stop clears the new
+# worker's record. The pins below hold those contracts.
+my $d_repo = File::Spec->rel2abs( File::Spec->catdir( $RealBin, '..' ) );
+my $d_lock_dir = tempdir( CLEANUP => 1 );
+my $d_lock = File::Spec->catfile( $d_lock_dir, 'menu.lock' );
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $d_lock;
+
+my $sleeper_script = File::Spec->catfile( $d_lock_dir, 'sleeper.pl' );
+open my $sfh, '>', $sleeper_script or die "Unable to write sleeper '$sleeper_script': $!";
+print {$sfh} "sleep 1 while 1;\n" or die "Unable to write sleeper '$sleeper_script': $!";
+close $sfh or die "Unable to close sleeper '$sleeper_script': $!";
+
+sub _spawn_sleeper {
+    return spawn( [ $^X, $sleeper_script ], {} );
+}
+
+sub _standing_token {
+    my ($pid) = @_;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return undef if !$table || $table->{table_absent};
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || $row->{pid} != $pid;
+        return $row->{start_token};
+    }
+    return undef;
+}
+
+sub _write_lock {
+    my ($text) = @_;
+    open my $fh, '>', $d_lock or die "Unable to write suite lock '$d_lock': $!";
+    print {$fh} $text or die "Unable to write suite lock '$d_lock': $!";
+    close $fh or die "Unable to close suite lock '$d_lock': $!";
+}
+
+sub _read_lock {
+    open my $fh, '<', $d_lock or return '';
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+# The claim half, contender end: a tokenless record naming
+# a live unrelated process is unproven, not standing.
+my $impostor = _spawn_sleeper();
+ok( _wait_for_file( $sleeper_script, 1 ) && process_running($impostor),
+    'an unrelated live process stands for the tokenless record (premise)' );
+_write_lock("$impostor\n");
+my $dir_t1 = tempdir( CLEANUP => 1 );
+my $t1 = _new_runner($dir_t1);
+my $pid_t1 = eval { $t1->start };
+ok( $pid_t1 && _wait_for_file( File::Spec->catfile( $dir_t1, 'entered.json' ), 10 ),
+    'a tokenless record naming a live unrelated process does not hold the instance: the start takes over (AC1)' );
+eval { $t1->stop } if $pid_t1;
+
+# The guard on that pin: a record naming the same process
+# WITH its true token is a standing instance and yields.
+my $impostor_token = _standing_token($impostor);
+_write_lock("$impostor $impostor_token\n");
+my $dir_t2 = tempdir( CLEANUP => 1 );
+my $t2 = _new_runner($dir_t2);
+my $pid_t2 = eval { $t2->start };
+ok( !$pid_t2 && !_wait_for_file( File::Spec->catfile( $dir_t2, 'entered.json' ), 3 ),
+    'a record naming a live process with its true token still yields (AC1 guard)' );
+eval { $t2->stop } if $pid_t2;
+terminate_process( $impostor, 'TERM' );
+wait_process($impostor);
+
+# The claim half, holder end: a start whose worker's token
+# cannot be captured must not leave a tokenless record
+# standing - the record either lands with its token or the
+# start unwinds. The capture is staged by emptying the
+# process table the record read consults.
+_write_lock('');
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    my $dir_t3 = tempdir( CLEANUP => 1 );
+    my $t3 = _new_runner($dir_t3);
+    my $pid_t3 = eval { $t3->start };
+    my $record_t3 = _read_lock();
+    ok( !$pid_t3 || $record_t3 =~ /\A[0-9]+ \S+\n?\z/,
+        'a start that cannot capture its worker token leaves no tokenless record standing (AC1)' );
+    eval { $t3->stop } if $pid_t3;
+}
+_write_lock('');
+
+# The watch half: EPERM alone must not conclude the service
+# stands - the identity judgement speaks on that path too.
+unlike( $ended_span, qr/return\s+0\s+if\s+\$!\s*==\s*Errno::EPERM/,
+    'the watch does not conclude the service stands on EPERM alone, before the identity judgement (AC2)' );
+
+# The watch half, live where the suite's privileges allow a
+# cross-user process: the extracted service_ended, judged
+# from another user against a service pid recycled by this
+# user's process, must call the service ended.
+SKIP: {
+    skip 'the cross-user watch judgement needs a root suite', 1 if $> != 0;
+    my $foreign = _spawn_sleeper();
+    my $judge_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    chmod 0777, $judge_dir or die "Unable to open judge dir: $!";
+    my $verdict_path = File::Spec->catfile( $judge_dir, 'verdict' );
+    open my $vf, '>', $verdict_path or die "Unable to create verdict '$verdict_path': $!";
+    close $vf or die "Unable to close verdict '$verdict_path': $!";
+    chmod 0666, $verdict_path or die "Unable to open verdict '$verdict_path': $!";
+    my $judge_script = File::Spec->catfile( $judge_dir, 'judge.pl' );
+    open my $jfh, '>', $judge_script or die "Unable to write judge '$judge_script': $!";
+    print {$jfh} <<'JUDGE' or die "Unable to write judge '$judge_script': $!";
+use strict;
+use warnings;
+use POSIX ();
+my ( $core_path, $service_pid, $held_token, $out_path ) = @ARGV;
+require Developer::Dashboard::GoRoutine;
+require Errno;
+open my $cfh, '<', $core_path or die "core: $!";
+my $core = do { local $/; <$cfh> };
+close $cfh;
+my ($span) = $core =~ /(my \$service_ended = sub \{.*?\n    \};)/s;
+die "span not found" if !$span;
+POSIX::setuid(65534);
+my $service_start_token = $held_token;
+my $ended = eval $span . '; $service_ended';
+die "eval: $@" if !$ended;
+my $verdict = $ended->() ? 1 : 0;
+open my $ofh, '>', $out_path or die "out: $!";
+print {$ofh} "$verdict\n";
+close $ofh or die "out close: $!";
+JUDGE
+    close $jfh or die "Unable to close judge '$judge_script': $!";
+    my $judge_pid = spawn(
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $judge_script, $core_path, $foreign, 'a-dead-services-token', $verdict_path ],
+        {},
+    );
+    wait_process($judge_pid);
+    my $verdict = do {
+        open my $rfh, '<', $verdict_path or die "Unable to read verdict '$verdict_path': $!";
+        my $text = <$rfh>;
+        close $rfh;
+        defined $text ? $text : '';
+    };
+    ok( $verdict =~ /\A1/, 'the watch ends the worker when the service pid stands recycled under another user (AC2)' );
+    terminate_process( $foreign, 'TERM' );
+    wait_process($foreign);
+}
+
+# The two-phase record: the contender contract in its
+# shapes. A spawning marker naming a live spawner is a
+# claim, and a start yields to it.
+my $spawner = _spawn_sleeper();
+my $spawner_token = _standing_token($spawner);
+_write_lock("spawning $spawner $spawner_token\n");
+my $dir_m1 = tempdir( CLEANUP => 1 );
+my $m1 = _new_runner($dir_m1);
+my $pid_m1 = eval { $m1->start };
+ok( !$pid_m1 && !_wait_for_file( File::Spec->catfile( $dir_m1, 'entered.json' ), 3 ),
+    'a spawning marker naming a live spawner is a claim: the start yields (AC1)' );
+eval { $m1->stop } if $pid_m1;
+terminate_process( $spawner, 'TERM' );
+wait_process($spawner);
+
+# A marker whose spawner has died, where the spawned
+# worker completes the record inside the bound: the start
+# yields to the completed record's worker.
+my $dead_spawner = _spawn_sleeper();
+my $dead_spawner_token = _standing_token($dead_spawner);
+terminate_process( $dead_spawner, 'TERM' );
+wait_process($dead_spawner);
+my $self_recorder = _spawn_sleeper();
+my $self_token = _standing_token($self_recorder);
+_write_lock("spawning $dead_spawner $dead_spawner_token\n");
+my $completer_script = File::Spec->catfile( $d_lock_dir, 'completer.pl' );
+open my $cmf, '>', $completer_script or die "Unable to write completer '$completer_script': $!";
+print {$cmf} <<'COMPLETER' or die "Unable to write completer '$completer_script': $!";
+use strict;
+use warnings;
+my ( $lock_path, $text, $delay ) = @ARGV;
+sleep $delay;
+my $tmp = "$lock_path.completing-$$";
+open my $fh, '>', $tmp or die "completer: $!";
+print {$fh} $text or die "completer: $!";
+close $fh or die "completer: $!";
+rename $tmp, $lock_path or die "completer rename: $!";
+COMPLETER
+close $cmf or die "Unable to close completer '$completer_script': $!";
+my $completer_pid = spawn(
+    [ $^X, $completer_script, $d_lock, "$self_recorder $self_token\n", 1 ], {} );
+my $dir_m2 = tempdir( CLEANUP => 1 );
+my $m2 = _new_runner($dir_m2);
+my $pid_m2 = eval { $m2->start };
+ok( !$pid_m2 && !_wait_for_file( File::Spec->catfile( $dir_m2, 'entered.json' ), 3 ),
+    'a dead spawner marker whose record completes inside the bound yields to the completed record (AC1)' );
+eval { $m2->stop } if $pid_m2;
+wait_process($completer_pid);
+terminate_process( $self_recorder, 'TERM' );
+wait_process($self_recorder);
+
+# A marker whose spawner has died and no completion lands:
+# the start takes over - a dead claim does not latch.
+_write_lock("spawning $dead_spawner $dead_spawner_token\n");
+my $dir_m3 = tempdir( CLEANUP => 1 );
+my $m3 = _new_runner($dir_m3);
+my $pid_m3 = eval { $m3->start };
+ok( $pid_m3 && _wait_for_file( File::Spec->catfile( $dir_m3, 'entered.json' ), 10 ),
+    'a dead spawner marker with no completion does not latch the instance: the start takes over (AC1)' );
+eval { $m3->stop } if $pid_m3;
+_write_lock('');
+
+# The takeover abort: a lock-file replacement that fails
+# must abort the claim before the file is opened or its
+# record cleared. The staging gives the claim a directory
+# it cannot unlink in - the lock file stands writable
+# inside a directory with no write permission - and runs
+# the start in a child, dropped to an unprivileged user
+# where the suite itself runs privileged, so the refusal
+# bites in either seat.
+my $abort_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+my $abort_lock = File::Spec->catfile( $abort_dir, 'menu.lock' );
+open my $afh, '>', $abort_lock or die "Unable to write abort lock '$abort_lock': $!";
+print {$afh} "999999 111111111\n" or die "Unable to write abort lock '$abort_lock': $!";
+close $afh or die "Unable to close abort lock '$abort_lock': $!";
+my $abort_arbiter = "$abort_lock-arbiter";
+open my $aaf, '>', $abort_arbiter or die "Unable to write abort arbiter '$abort_arbiter': $!";
+close $aaf or die "Unable to close abort arbiter '$abort_arbiter': $!";
+chmod 0666, $abort_lock, $abort_arbiter or die "Unable to open abort files: $!";
+my $abort_inode = ( stat $abort_lock )[1];
+my $abort_worker_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+chmod 0777, $abort_worker_dir or die "Unable to open abort worker dir: $!";
+my $abort_result = File::Spec->catfile( $abort_worker_dir, 'result' );
+open my $arf, '>', $abort_result or die "Unable to create abort result '$abort_result': $!";
+close $arf or die "Unable to close abort result '$abort_result': $!";
+chmod 0666, $abort_result or die "Unable to open abort result '$abort_result': $!";
+my $abort_script = File::Spec->catfile( $d_lock_dir, 'abort-start.pl' );
+open my $asf, '>', $abort_script or die "Unable to write abort start '$abort_script': $!";
+print {$asf} <<'ABORT' or die "Unable to write abort start '$abort_script': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+use POSIX ();
+my ( $lock_path, $worker_dir, $result_path ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+require Developer::Dashboard::SystemMenu::Runner;
+my $worker = "$worker_dir/fake-menu-worker.pl";
+open my $wfh, '>', $worker or die "fake worker: $!";
+print {$wfh} <<'WORKER';
+use strict;
+use warnings;
+use JSON::XS ();
+my ($state_dir) = @ARGV;
+local $/;
+my $json = <STDIN>;
+my $items = JSON::XS->new->utf8->decode($json);
+my $entered_tmp = "$state_dir/entered.json.tmp-$$";
+open my $fh, '>', $entered_tmp or die $!;
+print {$fh} JSON::XS->new->utf8->canonical->encode($items);
+close $fh or die $!;
+rename $entered_tmp, "$state_dir/entered.json" or die $!;
+while (1) { sleep 1; }
+WORKER
+close $wfh or die $!;
+POSIX::setuid(65534) if $> == 0;
+$ENV{TMPDIR} = $worker_dir;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::AbortTestStore->new,
+    worker_command => [ $^X, $worker, $worker_dir ],
+);
+my $pid = eval { $runner->start };
+my $outcome = $pid ? "stood $pid" : $@ ? "died" : "yielded";
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "$outcome\n";
+close $rfh or die "result close: $!";
+package Local::AbortTestStore;
+sub new { bless {}, shift }
+sub list_indicators {
+    return ( { name => 'build', icon => "B", status => 'ok' } );
+}
+1;
+ABORT
+close $asf or die "Unable to close abort start '$abort_script': $!";
+chmod 0555, $abort_dir or die "Unable to seal abort dir: $!";
+my $abort_child = spawn(
+    [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+      $abort_script, $abort_lock, $abort_worker_dir, $abort_result ],
+    {},
+);
+wait_process($abort_child);
+my $abort_outcome = do {
+    open my $rfh, '<', $abort_result or die "Unable to read abort result '$abort_result': $!";
+    my $text = <$rfh>;
+    close $rfh;
+    defined $text ? $text : '';
+};
+chomp $abort_outcome;
+ok( $abort_outcome eq 'died',
+    'a takeover whose lock-file replacement fails aborts before opening or clearing (AC1)' );
+my $abort_record_after = do {
+    open my $rfh, '<', $abort_lock or die "Unable to read abort lock '$abort_lock': $!";
+    my $text = do { local $/; <$rfh> };
+    close $rfh;
+    defined $text ? $text : '';
+};
+ok( $abort_record_after eq "999999 111111111\n" && ( stat $abort_lock )[1] == $abort_inode,
+    'the aborted takeover leaves the standing record and its file untouched (AC1)' );
+ok( !_wait_for_file( File::Spec->catfile( $abort_worker_dir, 'entered.json' ), 3 ),
+    'the aborted takeover stands no worker (AC1)' );
+if ( $abort_outcome =~ /\Astood ([0-9]+)\z/ ) {
+    terminate_process( $1, 'TERM' );
+}
+chmod 0755, $abort_dir or die "Unable to unseal abort dir: $!";
+
 done_testing;
 
 package Local::SystemMenuTestStore;
@@ -527,7 +856,7 @@ Run when changing SystemMenu::Runner, the core's system-menu-foreground or web-f
 
     prove -Ilib -Iblib/lib -Iblib/arch t/1144-issue436-single-menu-instance.t
 
-Part A drives real Runner starts against fake workers, in this process and across a spawned holder process. Part B reads the core script's worker branch as source, in t/1085's manner, because the foreground process cannot run its menu in a test on this platform.
+Part A drives real Runner starts against fake workers, in this process and across a spawned holder process. Part B reads the core script's worker branch as source, in t/1085's manner, because the foreground process cannot run its menu in a test on this platform. Part D carries the reviewer round on the arbiter head: tokenless records at the claim and in the watch, the two-phase record's contender contract, and the takeover abort, staged against live processes, an emptied process table, an extracted watch judgement run under another user, and a directory that refuses the claim's unlink.
 
 =head1 WHAT USES IT
 
