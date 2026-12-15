@@ -2462,7 +2462,13 @@ sub _conformance_differences {
     _check_centre_column( $region, $spec->{regions}, $rendered_centre,
         defined $rendered_html );
     _check_panel( $region, $spec->{regions} );
-    _check_note_strip( $region, $spec->{regions} );
+    # The note strip is judged only when the specification
+    # carries the region (issue 374): a specification without
+    # the region reports nothing for it, and a specification
+    # carrying it still reports the strip missing from a page
+    # that has none.
+    _check_note_strip( $region, $spec->{regions} )
+      if $spec->{regions}{note_strip};
     return ( \@DIFFERENCES, $region );
 }
 
@@ -2622,7 +2628,7 @@ subtest 'the present blocks are judged on the rendered page' => sub {
         'the present input value is compared' );
 
     my $state = $rendered_html;
-    my $done2 = $state =~ s/Present - empty/Present - full/;
+    my $done2 = $state =~ s/Present - empty, first line labels the block/Present - full/;
     ok( $done2, 'the STASH head state drift is staged in the rendered page' );
     my ($state_diffs) = _conformance_differences( $html, $state );
     ok( ( grep { /^centre_column: block STASH \(present\) head state/ } @$state_diffs ),
@@ -2685,6 +2691,53 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
     my ($note_diffs) = _conformance_differences($extra_note);
     ok( ( grep { /^note_strip: paragraph count/ } @$note_diffs ),
         'an extra note paragraph is named' );
+};
+
+subtest 'the note strip is judged only when the specification carries it' => sub {
+    # Issue 374, as re-scoped: the note-strip check follows the
+    # specification. It judges the strip only when the
+    # specification carries the region - reporting it absent
+    # from the page when the region is specified - and reports
+    # nothing when the region is not specified, which is the
+    # specification's shape as corrected under this ticket.
+    my $no_strip = $html;
+    my $cut = $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
+    ok( $cut, 'the strip-less page is staged' );
+    ok( $no_strip !~ /<section class="editor-note">/,
+        'the staged page carries no note strip section' );
+
+    # The specification without the region: a deep copy of the
+    # loaded specification with the region deleted and the page
+    # order carrying no strip, the corrected shape.
+    my $spec_without = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
+    delete $spec_without->{regions}{note_strip};
+    $spec_without->{page}{region_order} =
+      [ grep { $_ ne 'note_strip' } @{ $spec_without->{page}{region_order} } ];
+
+    # The loaded specification is a file-scope lexical the
+    # checker closes over, and a lexical cannot be localized
+    # from inside a subtest: swap it by assignment and restore
+    # it on every path out.
+    my $loaded_spec = $spec;
+    $spec = $spec_without;
+    my $without_diffs;
+    my $eval_ok = eval { ($without_diffs) = _conformance_differences($no_strip); 1 };
+    $spec = $loaded_spec;
+    ok( $eval_ok, 'the region-less specification run completes' );
+    ok( $eval_ok && !( grep { /^note_strip:/ } @$without_diffs ),
+        'a specification without the region reports no note strip difference' );
+
+    # The specification carrying the region, read against the
+    # same strip-less page: the strip is still reported missing.
+    my ($carried_diffs) = _conformance_differences($no_strip);
+    ok( ( grep { /^note_strip: the note strip/ } @$carried_diffs ),
+        'a specification carrying the region still reports the strip missing' );
+
+    # And with the strip standing on the page, the carried
+    # region judges it present: no note strip difference.
+    my ($present_diffs) = _conformance_differences($html);
+    ok( !( grep { /^note_strip:/ } @$present_diffs ),
+        'the standing strip is judged present under the carried region' );
 };
 
 subtest 'the held present-block mappings are judged as ruled' => sub {
@@ -2809,7 +2862,7 @@ subtest 'present blocks are judged on the rendered page alone' => sub {
     my ( undef, $region ) = _conformance_differences($served);
     my $stash_card = '<div class="editor-block"><div class="editor-block-label">'
       . '<span class="editor-block-name">STASH</span>'
-      . '<span class="editor-block-state">Present - empty</span></div>'
+      . '<span class="editor-block-state">Present - empty, first line labels the block</span></div>'
       . '<div class="editor-stack"><div class="editor-overlay-viewport">'
       . '<pre class="editor-overlay">STASH:</pre>'
       . '<textarea class="instruction-block-editor">STASH:</textarea>'
@@ -3673,7 +3726,7 @@ beside it and leaves its comparison as a filed artefact.
 
 A difference line, as the first run printed them:
 
-  top_bar: buttons - design says '2 (Preview, Save page)', page has '0'
+  top_bar: buttons - design says '1 (Save page)', page has '2 (Play, Save page)'
 
 Differences are grouped by region - page, layout, top_bar,
 left_rail, centre_column, right_guidance_panel, note_strip - and

@@ -57,7 +57,14 @@ The server's lifecycle follows the web's. Starting the web
 service starts the stream server on its port; stopping the web
 releases the listener; a restart is a stop and a start, so the
 listener is released and rebound with the web's. There is no
-separate start or stop for it.
+separate start or stop for it. The companion runs as a routine
+inside the web process, not as a child process, and ends when
+the web process exits. Its listener is held by the web's
+pre-forked workers, inherited at fork, and the web ends those
+workers before an immediate exit, so the port is freed with the
+web's own - unless the process listing cannot be read, when the
+cleanup signals nothing and a worker can keep the listener past
+the exit.
 
 Inside that lifecycle, serving looks after itself. An error
 thrown while the server is accepting, reading, writing or

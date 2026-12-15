@@ -34,7 +34,16 @@ On POSIX, background web startup launches the private C<web-foreground>
 helper through GoRoutine's shell-free process API. The runtime records the
 listener only after the configured port accepts connections; if readiness
 times out, it terminates and reaps the child and reports its exit status and
-log paths.
+log paths. The accepting listener must be the spawned serve's own: if the
+port is already held by processes that are not part of the spawned serve -
+a previous serve's surviving processes, above all - staging refuses the
+port and dies with a named staging failure that names the holders, rather
+than reporting the new serve staged on their answers. The refusal rests on
+the holder's ancestry being readable - from the process table, or, only
+when the whole table read fails, from the platform's own process listing;
+a table that reads but omits the holder leaves it unjudged, the listing is
+not tried, and when neither read succeeds, the check judges nothing and
+staging proceeds on the listener it finds.
 
 =item *
 
@@ -142,6 +151,16 @@ The shutdown path now also follows the saved managed
 listener port back to the real listener pid when the live web process has
 renamed itself into a C<starman master> shape, so minimal Docker runs still
 stop the actual serving process instead of leaving the listener behind.
+Where no serve stands on record - a foreground serve writes no web state,
+and a failed start can erase the state a previous serve left - the stop
+takes the configured port's listeners instead and adopts the master among
+them where the listeners' ownership is proven: by the serve's environment
+marker, by a d2 web title, or by family evidence from the process table.
+On a host with no process table to read, a foreground serve's master
+offers none of those proofs - the marker and the family evidence are read
+from the table, and the master stands under the web server's own title,
+not the dashboard's - so the adoption does not name it there, and the
+stopped-whole promise does not extend to such a host.
 
 Stopping or restarting the serve now also ends everything the serve itself
 started. The command producers behind live websocket subscriptions and the
@@ -161,6 +180,20 @@ The control side's kill after the wait is not that escape and needs no second
 signal: if the web process is still standing when the ten seconds run out,
 the control side kills it, and the kill can cut the web end's own ending
 short in the same way, leaving spawned trees running.
+Before that immediate exit the web process ends its own children - the
+pre-forked workers, which hold the web listening port and carry the
+realtime companion's listener inherited at fork - so a worker does not
+survive the exit holding a port; the companion itself runs as a routine
+inside the web process and ends with the process's exit. Where the
+process listing cannot be read, nothing is signalled and the exit
+proceeds either way. After the ending, the stop watches the serve's
+port: where its entry read showed a serve in transition, the watch runs
+up to the teardown bound and signals a further generation that stages
+behind the stop - a TERM at once, and a KILL once the generation has
+stood two seconds past it, so a generation first seen near the bound may
+receive the TERM and still stand when the watch returns - and can itself
+end after 20 consecutive clear polls; where it
+did not, one clear poll ends the watch.
 At the other end, every worker a saved Ajax handler spawned is on record, and
 a recorded worker is verified before anything is signalled to it - and
 verified again at every later step of the ending, so a process that merely
@@ -218,7 +251,13 @@ starts the web service, prints the final lifecycle summary as a terminal table
 by default or JSON with C<-o json>, and only reports success after the
 replacement collector loops and web runtime become visible and survive a short
 post-ready confirmation window, with the web side still holding a live managed
-pid and an accepting listener on the requested port.
+pid and an accepting listener on the requested port. That listener must be
+the replacement's own: on POSIX, staging refuses a port held by processes
+outside the spawned serve and dies naming the holders, where the holders'
+ancestry can be read, so a restart cannot report success on a previous
+serve's answers; when the ancestry cannot be read, the check judges
+nothing. The Windows start applies no
+such check and accepts any listener on the port.
 
 Restart now also reuses
 the saved listener port to recover the real serving pid when the web process
