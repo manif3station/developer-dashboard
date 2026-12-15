@@ -1339,13 +1339,14 @@ sub _check_layout {
         $rspec->{left_rail}{placement}{parent}{min_height} );
 
     # The responsive rule: at 900px or less the layout becomes a
-    # single column and the regions stack. The judgement resolves
-    # the full cascade at every width in that range where the
-    # applicable rules can change - 900px itself and every
-    # breakpoint boundary at or below it - so a narrower override
-    # restoring the desktop columns is judged where it applies,
-    # and the workspace must still be a grid there for the
-    # one-track template to mean anything.
+    # single column and the regions stack. Two forms carry the
+    # ruled stack: the grid form (one 1fr track) and, since issue
+    # 377 stacked the editing column first at phone width, the
+    # flex form (a flex column). The judgement resolves the full
+    # cascade at every width in that range where the applicable
+    # rules can change - 900px itself and every breakpoint
+    # boundary at or below it - so a narrower override restoring
+    # the desktop columns is judged where it applies.
     my %width_seen;
     my @widths = grep { !$width_seen{$_}++ } (
         900,
@@ -1367,15 +1368,23 @@ sub _check_layout {
     for my $width ( sort { $b <=> $a } grep { $_ <= 900 } @widths ) {
         my @media = _rules_at_width($width);
         my $media_style = _computed( $layout, \@media );
-        my $is_grid = ( $media_style->{display} // '' ) eq 'grid';
+        my $display = $media_style->{display} // '';
+        my $is_grid = $display eq 'grid';
         my $stacked =
           _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+        my $is_flex_column =
+          ( $display eq 'flex' || $display eq 'inline-flex' )
+          && ( _norm_value( $media_style->{'flex-direction'} // 'row' ) eq 'column'
+            || _norm_value( $media_style->{'flex-direction'} // 'row' ) eq 'column-reverse' );
         _difference( 'layout', "responsive rule at ${width}px",
-            'grid-template-columns becomes 1fr and the regions stack',
-            !$is_grid ? 'the workspace is not a grid there (display: '
-              . ( $media_style->{display} // 'unset' ) . ')'
-            : 'no such rule' )
-          if !$is_grid || !$stacked;
+            'the regions stack in a single column',
+            $is_grid ? 'the grid keeps more than one track there'
+            : $display =~ /^flex|inline-flex$/
+            ? 'the flex workspace does not stack (flex-direction: '
+              . ( $media_style->{'flex-direction'} // 'row' ) . ')'
+            : 'the workspace is neither a one-track grid nor a flex column there (display: '
+              . ( $display eq '' ? 'unset' : $display ) . ')' )
+          if !( $is_grid && $stacked ) && !$is_flex_column;
         for my $name (qw(left_rail centre_column right_guidance_panel)) {
             my $node = $region->{$name} or next;
             my $region_media = _computed( $node, \@media );
@@ -1385,7 +1394,8 @@ sub _check_layout {
                     'the region is hidden (display: none)' );
             }
         }
-        _check_responsive_placement( $layout, $width, \@media );
+        _check_responsive_placement( $layout, $width, \@media )
+          if $is_grid;
     }
     return;
 }
