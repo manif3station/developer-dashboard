@@ -356,17 +356,24 @@ ok( $zombie_pos >= 0 && $token_pos > $zombie_pos,
 ok( $ended_span =~ /EPERM/,
     'the watch consults EPERM before judging the service ended (AC2)' );
 
-# Part C: the takeover revalidation, judged on the Runner's
+# Part C: the takeover serialization, judged on the Runner's
 # source because the interleaving that needs it - two
 # contenders reading the same dead-worker record before
-# either unlinks, then each flocking a different replacement
+# either unlinks, then each claiming a different replacement
 # inode - cannot be scheduled deterministically in a test.
 # (It fires live under a barrier release: eight contenders
 # against a dead record produced two standing instances in
-# one round of ten.) After a takeover claim the claim must be
-# revalidated before anything spawns: the held handle must
-# be the file the lock path currently names, or the path's
-# standing record must be re-read and yielded to.
+# one round of ten at the first implementation, and two in
+# ten again at the stat-matched revalidation - a check on
+# the replacement file validates each claim at its own
+# moment, and the second unlink destroys the file the first
+# claim stood on, so no check on that file can arbitrate
+# between two takers.) The settled construction serializes
+# the takeover window on a stable arbiter file that is never
+# replaced: a blocking flock, held from a fresh record read
+# made inside the arbiter until the new worker stands
+# recorded, so a second taker waits out the first's whole
+# claim and re-reads a completed record.
 my $runner_path = File::Spec->catfile( $RealBin, File::Spec->updir,
     'lib', 'Developer', 'Dashboard', 'SystemMenu', 'Runner.pm' );
 open my $runner_fh, '<', $runner_path
@@ -374,16 +381,26 @@ open my $runner_fh, '<', $runner_path
 my $runner_source = do { local $/; <$runner_fh> };
 close $runner_fh or die "Unable to close system menu runner '$runner_path': $!";
 my $claim_span = '';
-if ( $runner_source =~ /(sub _take_instance_lock \{.*?\n\})/s ) {
+if ( $runner_source =~ /(sub _take_instance_lock \{.*)/s ) {
     $claim_span = $1;
 }
 ok( length $claim_span > 0, 'the instance claim is found (premise)' );
-my $takeover_span = '';
-if ( $claim_span =~ /(unlink \$lock_path;.*)/s ) {
-    $takeover_span = $1;
+my $arbiter_pos = -1;
+while ( $claim_span =~ /flock\s*\(\s*\$?\w+,\s*([^)]*)\)/g ) {
+    my $flags = $1;
+    if ( $flags =~ /LOCK_EX/ && $flags !~ /LOCK_NB/ ) {
+        $arbiter_pos = $-[0];
+        last;
+    }
 }
-ok( $takeover_span =~ /\bstat\s*\(/ || $takeover_span =~ /_read_instance_record/,
-    'a takeover claim is revalidated before the start proceeds (AC1)' );
+my $unlink_pos = index( $claim_span, 'unlink $lock_path' );
+ok( $arbiter_pos >= 0 && $unlink_pos > $arbiter_pos,
+    'the takeover window opens under a blocking flock, before any replacement (AC1)' );
+my $reread_pos = $arbiter_pos >= 0
+  ? index( $claim_span, '_read_instance_record', $arbiter_pos )
+  : -1;
+ok( $reread_pos > $arbiter_pos,
+    'the record is read fresh inside the arbiter (AC1)' );
 
 done_testing;
 
