@@ -3738,7 +3738,7 @@ async function runcmdMain() {
   const aAtUnsub = frames.A.length;
   const bAtUnsub = frames.B.length;
   const unsubAt = Date.now();
-  await waitFor(() => frames.B.length - bAtUnsub >= 2, 15000);
+  await waitFor(() => frames.B.length - bAtUnsub >= 2, 10000);
   obs({
     check: 'unsubscribe_stops_delivery',
     aGrew: frames.A.length - aAtUnsub,
@@ -3757,7 +3757,7 @@ async function runcmdMain() {
     const m = f.raw.match(/flowA tick (\d+)/);
     return m && parseInt(m[1], 10) >= unsubWindowStart
       && parseInt(m[1], 10) * 1000 < resubAt - 1000;
-  }), 20000);
+  }), 12000);
   const newA = frames.A.slice(aBeforeResub);
   const primedEpochs = newA
     .map((f) => {
@@ -3784,7 +3784,7 @@ async function runcmdMain() {
     return socketCount === 2 && /close/.test(st) && /reconnect/.test(st)
       && frames.B.length - bBeforeKill >= 1
       && frames.S.length - sBeforeKill >= 1;
-  }, 30000);
+  }, 15000);
   obs({
     check: 'reconnect_after_drop',
     sockets: socketCount,
@@ -3952,7 +3952,7 @@ async function runcmdMain() {
     await waitFor(
       () => healthy.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1
         && st6.length >= 1,
-      15000);
+      10000);
     obs({
       check: 'handler_isolation',
       healthyTicks: healthy.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
@@ -3975,13 +3975,13 @@ async function runcmdMain() {
       await waitFor(() => {
         const st = stErr.join(' ');
         return socketCount - before >= 2 && /close/.test(st) && /reconnect/.test(st);
-      }, 20000);
+      }, 12000);
       const attemptsAtResub = socketCount - before;
       // Resubscribe while no socket is open: the verb's
       // open-a-socket arm, exercised against the dead endpoint -
       // the library must keep retrying, not wedge or throw.
       libErr.resubscribe('ws:collector:flowA');
-      await waitFor(() => socketCount - before > attemptsAtResub, 20000);
+      await waitFor(() => socketCount - before > attemptsAtResub, 12000);
       obs({
         check: 'error_path',
         attempts: socketCount - before,
@@ -3999,11 +3999,11 @@ async function runcmdMain() {
     const b = [];
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
     lib.connect({ url });
-    await waitFor(() => currentSocket && currentSocket.readyState === 1, 15000);
+    await waitFor(() => currentSocket && currentSocket.readyState === 1, 10000);
     const socketsBefore = socketCount;
     lib.subscribe('ws:collector:flowB', recorder(b));
     await waitFor(
-      () => b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length >= 1, 15000);
+      () => b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length >= 1, 10000);
     const recA = recorder(a1);
     lib.subscribe('ws:collector:flowA', recA);
     lib.subscribe('ws:collector:flowA', recA);
@@ -4011,7 +4011,7 @@ async function runcmdMain() {
     await waitFor(
       () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1
         && a2.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1,
-      15000);
+      10000);
     const a1Ticks = a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
     const a2Ticks = a2.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
     lib.unsubscribe('ws:collector:never-held');
@@ -4021,7 +4021,7 @@ async function runcmdMain() {
     await waitFor(
       () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length > a1Ticks
         && b.length > bAt,
-      15000);
+      10000);
     obs({
       check: 'verb_arms',
       openSubscribeTicks: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,
