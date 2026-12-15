@@ -255,52 +255,67 @@ sub _row_for {
 # --- E. Validate-and-signal ------------------------------------------------
 
 {
-    my ($table) = _table();
-    my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() };
-    my $expected_form = $caps && $caps->{pidfd} ? 'pidfd' : 'fallback';
+    # The section's subject is token validation, and a platform with
+    # no table reader offers no token: its capabilities report names
+    # token_source 'none', and validate_and_signal returns its
+    # designed refusal there - signalled 0, form 'fallback', the
+    # no-process-table-token error - before any signal is attempted.
+    # The first cell cannot stage its captured token without a table
+    # row, its consequence cell falls with it, and the refusal and
+    # exited-pid cells behind them would pass on that platform
+    # refusal rather than the token semantics they name, so all four
+    # cells stand down together off the collecting platforms.
+  SKIP: {
+        skip 'the token cells judge a collecting platform (linux or darwin)', 4
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $target = _spawn_sleeper();
-    ($table) = _table();
-    my $row = _row_for( $table, $target );
-    my $result = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $target, $row ? $row->{start_token} : 'missing', 15 );
-    };
-    ok( $result && $result->{signalled} && $result->{form} eq $expected_form,
-        'a live pid with its correct token is signalled, in the reported form' )
-      or diag( $@ || 'no result' );
-    my $reaped = 0;
-    for ( 1 .. 40 ) {
-        my $done = waitpid( $target, POSIX::WNOHANG() );
-        if ( $done == $target ) { $reaped = 1; last; }
-        select( undef, undef, undef, 0.05 );
+        my ($table) = _table();
+        my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() };
+        my $expected_form = $caps && $caps->{pidfd} ? 'pidfd' : 'fallback';
+
+        my $target = _spawn_sleeper();
+        ($table) = _table();
+        my $row = _row_for( $table, $target );
+        my $result = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $target, $row ? $row->{start_token} : 'missing', 15 );
+        };
+        ok( $result && $result->{signalled} && $result->{form} eq $expected_form,
+            'a live pid with its correct token is signalled, in the reported form' )
+          or diag( $@ || 'no result' );
+        my $reaped = 0;
+        for ( 1 .. 40 ) {
+            my $done = waitpid( $target, POSIX::WNOHANG() );
+            if ( $done == $target ) { $reaped = 1; last; }
+            select( undef, undef, undef, 0.05 );
+        }
+        ok( $reaped && ( $? & 127 ) == 15,
+            'the signalled process died by that signal' );
+        _reap($target) if !$reaped;
+
+        my $guarded = _spawn_sleeper();
+        ($table) = _table();
+        my $own_row = _row_for( $table, $$ );
+        my $refused = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $guarded, $own_row ? $own_row->{start_token} : 'missing', 15 );
+        };
+        ok( $refused && !$refused->{signalled} && kill( 0, $guarded ),
+            'a live pid with another process token is refused and not signalled' );
+        _reap($guarded);
+
+        my $gone = _spawn_sleeper();
+        ($table) = _table();
+        my $gone_row = _row_for( $table, $gone );
+        _reap($gone);
+        my $late = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $gone, $gone_row ? $gone_row->{start_token} : 'missing', 15 );
+        };
+        ok( $late && !$late->{signalled} && defined $late->{error} && $late->{error} ne '',
+            'an exited pid fails cleanly, signals nothing, and names its error' );
     }
-    ok( $reaped && ( $? & 127 ) == 15,
-        'the signalled process died by that signal' );
-    _reap($target) if !$reaped;
-
-    my $guarded = _spawn_sleeper();
-    ($table) = _table();
-    my $own_row = _row_for( $table, $$ );
-    my $refused = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $guarded, $own_row ? $own_row->{start_token} : 'missing', 15 );
-    };
-    ok( $refused && !$refused->{signalled} && kill( 0, $guarded ),
-        'a live pid with another process token is refused and not signalled' );
-    _reap($guarded);
-
-    my $gone = _spawn_sleeper();
-    ($table) = _table();
-    my $gone_row = _row_for( $table, $gone );
-    _reap($gone);
-    my $late = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $gone, $gone_row ? $gone_row->{start_token} : 'missing', 15 );
-    };
-    ok( $late && !$late->{signalled} && defined $late->{error} && $late->{error} ne '',
-        'an exited pid fails cleanly, signals nothing, and names its error' );
-}
+    }
 
 # --- F. The process-table-absent degradation warns, once per termination --
 
