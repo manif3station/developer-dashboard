@@ -128,28 +128,39 @@ sub _row_for {
 
 {
     my ($table) = _table();
-    my $sleep_bin = -x '/bin/sleep' ? '/bin/sleep' : '/usr/bin/sleep';
+    # The parse anchors judge the collecting platforms' parsers
+    # reading a populated table, and their staging copies a POSIX
+    # sleep binary by path, which a platform with no table reader
+    # does not have: at ee25827a the Windows leg died on that copy
+    # (proof 806) before the first anchor could run. The anchors
+    # stand down whole off the collecting platforms.
+  SKIP: {
+        skip 'the parse anchors judge a collecting platform (linux or darwin)', 3
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $paren = _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
-    ($table) = _table();
-    my $paren_row = _row_for( $table, $paren );
-    ok( $paren_row && $paren_row->{ppid} == $$ && defined $paren_row->{start_token},
-        'a name carrying a parenthesis and a space parses to the true fields' );
-    _reap($paren);
+        my $sleep_bin = -x '/bin/sleep' ? '/bin/sleep' : '/usr/bin/sleep';
 
-    my $truncated = _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
-    ($table) = _table();
-    my $trunc_row = _row_for( $table, $truncated );
-    ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
-        'a name truncated at the kernel limit ending in a parenthesis still parses' );
-    _reap($truncated);
+        my $paren = _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
+        ($table) = _table();
+        my $paren_row = _row_for( $table, $paren );
+        ok( $paren_row && $paren_row->{ppid} == $$ && defined $paren_row->{start_token},
+            'a name carrying a parenthesis and a space parses to the true fields' );
+        _reap($paren);
 
-    my $spaced = _spawn_named_sleeper( $sleep_bin, 'my sleep' );
-    ($table) = _table();
-    my $spaced_row = _row_for( $table, $spaced );
-    ok( $spaced_row && $spaced_row->{ppid} == $$,
-        'a name carrying spaces parses to the true parent' );
-    _reap($spaced);
+        my $truncated = _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
+        ($table) = _table();
+        my $trunc_row = _row_for( $table, $truncated );
+        ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
+            'a name truncated at the kernel limit ending in a parenthesis still parses' );
+        _reap($truncated);
+
+        my $spaced = _spawn_named_sleeper( $sleep_bin, 'my sleep' );
+        ($table) = _table();
+        my $spaced_row = _row_for( $table, $spaced );
+        ok( $spaced_row && $spaced_row->{ppid} == $$,
+            'a name carrying spaces parses to the true parent' );
+        _reap($spaced);
+    }
 }
 
 # --- C. The walk over synthetic rows --------------------------------------
@@ -196,31 +207,41 @@ sub _row_for {
     # The tree is built by a helper script the test writes and
     # spawns, the shape the other websocket pin files use: the
     # script's own child is the grandchild the walk must find.
-    my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
-    open my $tree_fh, '>', $tree_script
-      or die "Unable to write the tree helper '$tree_script': $!";
-    print {$tree_fh} join( "\n",
-        'use strict;',
-        'use warnings;',
-        'use POSIX ();',
-        'my $grand = fork();',
-        'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
-        'sleep 300;',
-        'POSIX::_exit(0);',
-        '' );
-    close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
-    my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
-    select( undef, undef, undef, 0.3 );
-    my ($table) = _table();
-    my $walk = eval {
-        Developer::Dashboard::GoRoutine::descendants_of( $table->{rows}, $tree_pid );
-    };
-    ok( $walk && grep { $_ != $tree_pid } @{$walk},
-        'the live walk finds the spawned tree below its root' );
-    ok( $walk && !grep { $_ == $tree_pid } @{$walk},
-        'the live walk excludes the root itself' );
-    kill 'KILL', -$tree_pid;
-    waitpid( $tree_pid, 0 );
+    # The live-walk cells judge the walk over a populated table and
+    # stand down with the rest of the live-table family off the
+    # collecting platforms; the tree staging exists only to serve
+    # them, so it stands down with them. The read-after-exit cell
+    # below passes truthfully on the absent shape and stays live.
+  SKIP: {
+        skip 'the live-walk cells judge a collecting platform (linux or darwin)', 2
+          if $^O ne 'linux' && $^O ne 'darwin';
+
+        my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
+        open my $tree_fh, '>', $tree_script
+          or die "Unable to write the tree helper '$tree_script': $!";
+        print {$tree_fh} join( "\n",
+            'use strict;',
+            'use warnings;',
+            'use POSIX ();',
+            'my $grand = fork();',
+            'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
+            'sleep 300;',
+            'POSIX::_exit(0);',
+            '' );
+        close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
+        my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
+        select( undef, undef, undef, 0.3 );
+        my ($table) = _table();
+        my $walk = eval {
+            Developer::Dashboard::GoRoutine::descendants_of( $table->{rows}, $tree_pid );
+        };
+        ok( $walk && grep { $_ != $tree_pid } @{$walk},
+            'the live walk finds the spawned tree below its root' );
+        ok( $walk && !grep { $_ == $tree_pid } @{$walk},
+            'the live walk excludes the root itself' );
+        kill 'KILL', -$tree_pid;
+        waitpid( $tree_pid, 0 );
+    }
 
     my $brief = _spawn_sleeper();
     my ($before) = _table();
