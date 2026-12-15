@@ -1,0 +1,215 @@
+# Issue 433 pins: the HEAD card field text speaks to the
+# user page only.
+#
+# The HEAD card's field text on the fresh view ends with a
+# clause about the design rather than the user page: "Add a
+# HEAD block here for the browser title and meta information.
+# Most first pages can leave it empty, but it should never be
+# invisible." The last clause states a design principle; it
+# names no action the user can take and no fact about their
+# page, and how to add HEAD already stands in the card's
+# state line. The ticket removes the clause so the field
+# reads exactly: "Add a HEAD block here for the browser
+# title and meta information. Most first pages can leave it
+# empty." The conformance specification carries the field
+# text in both its forms, so both are pinned to the same
+# words here and updated in the same change. The sibling
+# cards' field texts and the HEAD state line stand as built
+# and are pinned as guards.
+
+use strict;
+use warnings;
+
+use File::Temp qw(tempdir);
+use JSON::PP   ();
+use Test::More;
+
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $store,
+    sessions => $sessions,
+);
+
+sub _drain {
+    my ($body) = @_;
+    return $body if ref($body) ne 'HASH' || ref( $body->{stream} ) ne 'CODE';
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    return $out;
+}
+
+sub _get {
+    my ($path) = @_;
+    my $r = $app->handle(
+        path        => $path,
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1' },
+    );
+    return ( $r->[0], _drain( $r->[2] ) );
+}
+
+my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
+is( $status, 200, 'the blank editor serves at the root route' );
+
+my $new_text = 'Add a HEAD block here for the browser title and meta information.'
+  . ' Most first pages can leave it empty.';
+my $old_clause = 'but it should never be invisible';
+
+# The parse guard: the HEAD field text is read whole before
+# it is judged, so the pins below can never pass on a
+# partial read.
+my ($field) = $html =~ /data-section="HEAD".*?<p class="editor-block-placeholder">(.*?)<\/p>/s;
+ok( defined $field && $field =~ /\.\z/,
+    'the parse reads the HEAD field text complete' );
+
+is( $field, $new_text,
+    'the HEAD field text stands word for word, the design clause removed' );
+
+ok( index( $html, $old_clause ) < 0,
+    'the design clause stands nowhere on the page' );
+
+# Guards: the sibling field texts and the HEAD state line
+# stand exactly as built; the ticket changes nothing else.
+my ($html_field) = $html =~ /data-section="HTML".*?<p class="editor-block-placeholder">(.*?)<\/p>/s;
+is( $html_field,
+    'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
+    'the HTML field text stands as built' );
+my ($code_field) = $html =~ /data-section="CODE1".*?<p class="editor-block-placeholder">(.*?)<\/p>/s;
+is( $code_field,
+    'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
+    'the CODE1 field text stands as built' );
+ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
+    'the HEAD state line stands as built' );
+
+# The specification: both forms carry the field text, and
+# both are pinned to the same words.
+my $spec_dir = "$Bin/../design/issue349";
+my $json_text = do {
+    open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.json"
+      or die "Unable to read the specification JSON: $!";
+    local $/;
+    <$fh>;
+};
+my $spec = JSON::PP->new->decode($json_text);
+is( $spec->{regions}{centre_column}{blocks}[1]{field}{text},
+    $new_text,
+    'the specification JSON carries the field text in its shortened form' );
+ok( index( $json_text, $old_clause ) < 0,
+    'the specification JSON carries the design clause nowhere' );
+
+my $md_text = do {
+    open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
+      or die "Unable to read the specification MD: $!";
+    local $/;
+    <$fh>;
+};
+ok( index( $md_text, $new_text ) >= 0,
+    'the specification MD carries the shortened field text' );
+ok( index( $md_text, $old_clause ) < 0,
+    'the specification MD carries the design clause nowhere' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1143-issue433-head-card-field-text.t - the HEAD card field text speaks to the user page only
+
+=head1 PURPOSE
+
+Pin issue 433's one change: the HEAD card's field text loses
+its closing design clause and reads exactly "Add a HEAD
+block here for the browser title and meta information. Most
+first pages can leave it empty.", on the served page and in
+the conformance specification's two forms.
+
+=head1 WHY IT EXISTS
+
+The clause the ticket removes stated a design principle -
+that the block should never be invisible - in text addressed
+to the user about their own page, where it names no action
+they can take and no fact about the page. A text-only drift
+like this is invisible to the structural suites; these pins
+hold the field text, the specification's two forms, and the
+sibling texts the ticket leaves alone.
+
+=head1 WHEN TO USE
+
+Run it when the HEAD card's field text or the specification's
+HEAD block placeholder changes, and beside the editor
+workspace suites in any branch proof that touches them.
+
+=head1 HOW TO USE
+
+Run it with prove in the usual way:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1143-issue433-head-card-field-text.t
+
+It serves the blank editor from a temporary home and reads
+the specification from the repository's design directory.
+
+=head1 WHAT USES IT
+
+Nothing in the product uses it; it is a test-suite instrument
+for the issue 433 change, in the family of the editor
+workspace pin files.
+
+=head1 EXAMPLES
+
+The field text, as the corrected page carries it:
+
+  Add a HEAD block here for the browser title and meta information.
+  Most first pages can leave it empty.
+
+And the state line above it, unchanged:
+
+  Missing - never seeded by Tab, add it from the list
+
+=cut
