@@ -2655,11 +2655,30 @@ H10CHILD
     my $l1_pid;
     my $l1_error = '';
     my $l1_ref;
+    my $l1_exit_confirmed = 0;
     {
         no warnings 'redefine';
         my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
         local *Developer::Dashboard::GoRoutine::process_table = sub {
-            die "process table unavailable\n" if -e $l1_flag;
+            if ( -e $l1_flag ) {
+                # The failed table is served only once
+                # the publisher's exit stands positively
+                # observed through the real check: the
+                # flag proves the publication, and the
+                # arbiter's release does not prove the
+                # exit - on some platforms the
+                # descriptors close before the child
+                # stands waitable (review 6362168788).
+                if ( !$l1_exit_confirmed ) {
+                    my ($pub_pid) = _read_lock() =~ /\A([0-9]+)/;
+                    for ( 1 .. 40 ) {
+                        if ( $pub_pid && $real_exited->($pub_pid) ) { $l1_exit_confirmed = 1; last; }
+                        select undef, undef, undef, 0.25;
+                    }
+                }
+                die "process table unavailable\n";
+            }
             return $real_table->(@_);
         };
         my $l1 = _new_runner( $l1_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l1_worker ] );
@@ -2667,6 +2686,8 @@ H10CHILD
         $l1_error = $@ || '';
         $l1_ref = $l1;
     }
+    ok( $l1_exit_confirmed,
+        'the publisher exit stands positively observed before validation faces the failed table (L1 fixture)' );
     ok( !$l1_pid && !$l1_error,
         'a start whose publisher exited reports none standing even when validation cannot read the table (AC1)' );
     ok( _read_lock() eq '',
@@ -2693,8 +2714,8 @@ H10CHILD
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
       . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
       . "rename \$tmp, \$lock or die \$!;\n"
-      . "close \$af;\n"
       . "open my \$ff, '>', '$l1c_flag' or die \$!; print {\$ff} 'gone'; close \$ff or die \$!;\n"
+      . "close \$af;\n"
       . "sleep 1 while 1;\n"
       or die "Unable to write L1 control worker '$l1c_worker': $!";
     close $pwf or die "Unable to close L1 control worker '$l1c_worker': $!";
@@ -2702,17 +2723,20 @@ H10CHILD
     my $l1c_pid;
     my $l1c_error = '';
     my $l1c;
+    my $l1c_table_died = 0;
     {
         no warnings 'redefine';
         my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
         local *Developer::Dashboard::GoRoutine::process_table = sub {
-            die "process table unavailable\n" if -e $l1c_flag;
+            if ( -e $l1c_flag ) { $l1c_table_died++; die "process table unavailable\n"; }
             return $real_table->(@_);
         };
         $l1c = _new_runner( $l1c_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l1c_worker ] );
         $l1c_pid = eval { $l1c->start };
         $l1c_error = $@ || '';
     }
+    ok( $l1c_table_died >= 1,
+        'validation faced the unavailable table during the live publisher start (L1 control fixture)' );
     ok( $l1c_pid && !$l1c_error,
         'a live publisher is accepted when validation cannot read the table (L1 control)' );
     eval { $l1c->stop } if $l1c_pid;
@@ -2726,6 +2750,7 @@ H10CHILD
 # shutdown staged unconfirmable.
 {
     my $l2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l2_pid_file = File::Spec->catfile( $l2_dir, 'publisher-pid' );
     my $l2_worker = File::Spec->catfile( $l2_dir, 'publishes-dies.pl' );
     open my $pwf, '>', $l2_worker or die "Unable to write L2 worker '$l2_worker': $!";
     print {$pwf} "use Fcntl qw(:flock);\n"
@@ -2735,6 +2760,7 @@ H10CHILD
       . "my \$token = \$row ? \$row->{start_token} : undef;\n"
       . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
       . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "open my \$pf, '>', '$l2_pid_file' or die \$!; print {\$pf} \$\$; close \$pf or die \$!;\n"
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
       . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
       . "rename \$tmp, \$lock or die \$!;\n"
@@ -2745,13 +2771,33 @@ H10CHILD
     my $l2 = _new_runner( $l2_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l2_worker ] );
     my $l2_pid;
     my $l2_error = '';
+    my $l2_exit_confirmed = 0;
     {
         no warnings 'redefine';
+        # The real exit check, captured before the mocks
+        # are installed: the mocks govern what the code
+        # under test believes, and the fixture confirms
+        # the publisher's actual exit through the real
+        # check at the shutdown boundary, so the staged
+        # unconfirmable exit belongs to a worker that
+        # truly stands exited (review 6362168788).
+        my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
         local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub {
+            if ( !$l2_exit_confirmed ) {
+                my $pub_pid = -e $l2_pid_file ? _slurp($l2_pid_file) : undef;
+                for ( 1 .. 40 ) {
+                    if ( $pub_pid && $real_exited->($pub_pid) ) { $l2_exit_confirmed = 1; last; }
+                    select undef, undef, undef, 0.25;
+                }
+            }
+            return 1;
+        };
         $l2_pid = eval { $l2->start };
         $l2_error = $@ || '';
     }
+    ok( $l2_exit_confirmed,
+        'the publisher stands positively exited behind the staged unconfirmable shutdown (L2 fixture)' );
     ok( $l2_error =~ /confirm|shutdown|exit/i && !$l2_pid,
         'a rollback that cannot confirm the worker exit reports an error, not a normal yield (AC2)' );
     ok( _read_lock() =~ /\A[0-9]+ \S+/,
