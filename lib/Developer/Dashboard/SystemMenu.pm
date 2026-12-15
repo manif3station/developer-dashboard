@@ -236,8 +236,18 @@ sub _entry_payloads {
     if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
         my $filing = _filing_name_for( $collector, $entry->{name} );
         if ( $filing ne $entry->{name} ) {
-            my $filed = eval { $collector->read_output($filing) } // {};
-            $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+            # The bridged capture settles only while the filing
+            # job still records under the entry's name - the
+            # same re-test the click path applies to the bridged
+            # job. An owner renamed again leaves its latest
+            # capture under the filing name belonging to the
+            # moved record; that capture is not this entry's,
+            # and the payload reads as no capture instead.
+            my $fjob = eval { $collector->read_job($filing) };
+            if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
+                my $filed = eval { $collector->read_output($filing) } // {};
+                $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+            }
         }
     }
     my $last_run = $output->{last_run};
