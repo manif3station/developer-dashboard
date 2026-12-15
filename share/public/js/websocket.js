@@ -209,33 +209,31 @@
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
       var shield = shielded.staleLeaveRefusals;
-      // The correlation: a stale leave's refusal is owed
-      // only where the connection holds no run under the
-      // name, and that is judged as the refusal arrives -
-      // where another entry of the group stands live, a
-      // run is held under the name, the leave resolved to
-      // it and detached it in silence, and this refusal
-      // belongs to the standing declaration. Where no
-      // groupmate stands live, the connection holds
-      // nothing the leave could have resolved to, and
-      // the refusal answers the leave itself.
-      var order = (identity.indexOf('ws:cmd:') === 0
-        ? groupDeclarations[identity.split(':')[2] + '\n'
-          + identityBaseCommand(identity)] : null) || [];
-      var groupHeld = order.some(function (other) {
-        return other !== identity
-          && subscriptions[other] && subscriptions[other].live;
-      });
-      if (shield.socket === socket && shield.count > 0 && !groupHeld) {
+      // The correlation is the response's own shape, so
+      // it cannot be flipped by anything the group does
+      // after the leave was sent: the answer to a leave
+      // for a run this connection does not hold is the
+      // not-subscribed refusal naming the identity the
+      // leave named, and no subscription verb draws that
+      // answer - a declaration's own refusal carries its
+      // own reason. A refusal of that shape, while
+      // counts stand on this socket, answers one of the
+      // outstanding leaves and consumes one count.
+      var answersLeave = shield.socket === socket && shield.count > 0
+        && frame.raw.indexOf(
+          "Subscription refused: this connection is not subscribed to '"
+            + identity + "'") === 0;
+      if (answersLeave) {
         shield.count -= 1;
         if (shield.count <= 0) delete shielded.staleLeaveRefusals;
         return;
       }
-      // The counts have no response left to answer: they
-      // were staged on a replaced socket, or their
-      // leaves resolved silently to a held run. They
-      // lapse, and this refusal is the standing
-      // declaration's own.
+      // This refusal is the standing declaration's own:
+      // it answers the declaration the counts were staged
+      // against, so the staging is spent - a leave that
+      // resolved silently to a held run has no response
+      // left to come, and its counts lapse with the
+      // declaration they belonged to.
       delete shielded.staleLeaveRefusals;
     }
     // A refusal delivered on an identity rolls its
@@ -929,16 +927,13 @@
         // outstanding refusal on this socket, so two
         // stale leaves in one turn are both answered for.
         // Whether a given leave's refusal is in fact owed
-        // cannot be judged here: a groupmate entry
-        // standing live may be a held subscription the
-        // leave silently resolves to, or only an
-        // unanswered declaration the server refused,
-        // leaving the connection holding nothing and the
-        // leave refused. The refusal path correlates the
-        // outstanding leave with its response when the
-        // response arrives, against the group's state as
-        // it stands then. A leave never transmitted owes
-        // nothing and counts nothing.
+        // cannot be judged here: the leave may resolve
+        // silently to a held run, or be refused. The
+        // refusal path correlates the outstanding leave
+        // with its response by the response's own shape
+        // when it arrives, independently of anything the
+        // group does in between. A leave never
+        // transmitted owes nothing and counts nothing.
         if (staleLeaveSent) {
           if (sub.staleLeaveRefusals
             && sub.staleLeaveRefusals.socket === socket) {
