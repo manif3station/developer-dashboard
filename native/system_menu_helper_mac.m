@@ -356,22 +356,40 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         else if ([spec[@"click"] isKindOfClass:[NSString class]] || hint.length || detail.length) {
             item.enabled = YES;
-            if (clickStay || hint.length || detail.length) {
-                // The entry carries a view when it must stay open
-                // on a click, or when it carries hover payloads:
-                // the view forwards the entry's own click, and the
-                // payloads ride the submenu built below. Entries
-                // with neither keep the standard item, unchanged.
+            if ([spec[@"click"] isKindOfClass:[NSString class]]) {
+                // The entry's activation rides the item's standard
+                // target and action, with the entry name held on
+                // the item itself - the path proven to fire for
+                // payload-carrying items (the hint item below is
+                // built exactly this way, and the plain entry item
+                // performs its action on the rig every time). The
+                // custom view no longer owns an entry's press: the
+                // 287 rig record stands that a custom view inside
+                // a menu item is hit-tested on hover but never sent
+                // the press, and its frame is sized from its own
+                // title text, so a click on the row beyond the text
+                // reached nothing and the menu simply closed
+                // (issue 443). Payloads do not change this: the
+                // hint and detail ride the submenu built below,
+                // not the view.
+                item.target = self;
+                item.action = @selector(menuItemClicked:);
+                item.representedObject = name;
+            }
+            if (clickStay) {
+                // The view is carried only where the entry must
+                // stay open on a click: a standard selection
+                // closes the menu chain, so the stay shape keeps
+                // its view, whose mouseDown forwards the click
+                // without cancelling tracking, exactly as before.
+                // Display for a non-stay entry rides the item's
+                // own title, which setIcon:forName: already
+                // updates on items carrying no view.
                 DDStayMenuItemView *view = [[DDStayMenuItemView alloc]
                     initWithName:name title:icon controller:self];
                 view.clickStay = clickStay;
                 view.hasClick = [spec[@"click"] isKindOfClass:[NSString class]];
                 item.view = view;
-            }
-            else {
-                item.target = self;
-                item.action = @selector(menuItemClicked:);
-                item.representedObject = name;
             }
             if (hint.length || detail.length) {
                 // The hint surface: a one-item submenu whose

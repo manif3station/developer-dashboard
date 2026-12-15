@@ -118,6 +118,44 @@ sub _capture_collector {
     );
 }
 
+# _filing_name_for($collector, $record_name)
+# The bridge for the record-name / filing-name split (issue 443):
+# a collector whose indicator carries its own name stands in the
+# menu under that record name, while its job and its captures are
+# filed under the collector's own name. Records are read under the
+# record name; jobs and captures are read under the filing name,
+# resolved at each read point - never by renaming the entry. The
+# resolution reads the persisted job store the read point already
+# works through: a job filed under the record name itself settles
+# the ordinary shape at once, and otherwise the filed jobs are
+# scanned for the one whose own record name (see _record_name_for)
+# is the name handed in. A name nothing filed resolves to itself,
+# so an unknown entry keeps its standing no-job, no-capture shape.
+# Input: the collector store and a record name string.
+# Output: the filing name string.
+sub _filing_name_for {
+    my ( $collector, $record_name ) = @_;
+    return $record_name if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $direct = eval { $collector->read_job($record_name) };
+    return $record_name
+      if ref($direct) eq 'HASH' && _record_name_for($direct) eq $record_name;
+    my $paths = eval { $collector->{paths} };
+    return $record_name if !$paths || !$paths->can('collectors_roots');
+    for my $root ( $paths->collectors_roots ) {
+        next if !defined $root || !-d $root;
+        opendir my $dh, $root or next;
+        my @candidates = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $candidate (@candidates) {
+            next if $candidate eq $record_name;
+            my $job = eval { $collector->read_job($candidate) };
+            next if ref($job) ne 'HASH';
+            return $candidate if _record_name_for($job) eq $record_name;
+        }
+    }
+    return $record_name;
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
@@ -125,12 +163,22 @@ sub _capture_collector {
 # stderr appended, the collector store's own combined shape); the
 # hint is a summary naming the entry's status and capture time
 # with the first captured line. A collector with no capture yet
-# gets one plain statement for both payloads.
+# gets one plain statement for both payloads. The capture is read
+# under the collector's filing name (see _filing_name_for): the
+# entry stands under its record name, and a separately-named
+# indicator's capture does not stand under that name at all.
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
     my ( $entry, $collector ) = @_;
     my $output = eval { $collector->read_output( $entry->{name} ) } // {};
+    if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
+        my $filing = _filing_name_for( $collector, $entry->{name} );
+        if ( $filing ne $entry->{name} ) {
+            my $filed = eval { $collector->read_output($filing) } // {};
+            $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+        }
+    }
     my $last_run = $output->{last_run};
     if ( !defined $last_run || $last_run eq '' ) {
         my $statement = 'No captured result yet.';
@@ -174,6 +222,10 @@ sub _entry_payloads {
 # same pass, recomposed from the fresh capture by the same
 # _entry_payloads the wire build uses, so the live entry's
 # hover and detail are as fresh as its text.
+# The job is read under the collector's filing name, resolved
+# from the entry's record name at this read point (see
+# _filing_name_for); the indicator state the handler recomposes
+# from is a record, and stays read under the record name.
 # The run changes nothing about the collector's schedule or
 # configuration, and a collector with no persisted job has
 # nothing to run. System::Menu's dispatch already guards the
@@ -192,6 +244,15 @@ sub _entry_click {
             paths => $paths,
         );
         my $job = $collectors->read_job($name);
+        if ( !$job ) {
+            # The entry stands under its record name; the job is
+            # filed under the collector's filing name (see
+            # _filing_name_for). A separately-named indicator's
+            # entry resolves across that bridge, or its click
+            # would read an empty store and return silently.
+            my $filing = _filing_name_for( $collectors, $name );
+            $job = $collectors->read_job($filing) if $filing ne $name;
+        }
         return if !$job;
         my $indicators = Developer::Dashboard::IndicatorStore->new(
             files => $files,
