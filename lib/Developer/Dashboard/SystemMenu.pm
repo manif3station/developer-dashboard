@@ -235,6 +235,28 @@ sub _sibling_records {
     } @records;
 }
 
+# _job_file_mtime($collector, $filing_name)
+# The last-write time of a filing collector's job file, across
+# the collector roots in lookup order, at sub-second precision.
+# A run persists the job it read at its start, so a job file
+# written after a capture was not the job that run read.
+# Input: the collector store and a filing name string.
+# Output: epoch seconds, or undef when no job file stands.
+sub _job_file_mtime {
+    my ( $collector, $filing_name ) = @_;
+    return undef
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('collectors_roots');
+    require Time::HiRes;
+    for my $root ( $paths->collectors_roots ) {
+        my $file = File::Spec->catfile( $root, $filing_name, 'job.json' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
 # _capture_file_mtime($collector, $filing_name)
 # The last-write time of a filing collector's capture stamp,
 # across the collector roots in lookup order, at sub-second
@@ -396,7 +418,27 @@ sub _entry_payloads {
                     {
                         my $capture_mtime =
                           _capture_file_mtime( $collector, $filing );
-                        if ( defined $capture_mtime ) {
+                        # The run that took the capture read the
+                        # job as it stood at that run: a job file
+                        # rewritten after the capture - the
+                        # rename-back's restoration, say - means
+                        # the standing job is not that run's job,
+                        # and no record write after such a
+                        # rewrite is that run's write, however it
+                        # orders against the capture. The tie
+                        # therefore also requires the standing
+                        # job to predate the capture it is tied
+                        # to; a rewrite preserves the record's
+                        # own stamp, so this is judged on the
+                        # run's identity, not on write order
+                        # alone.
+                        my $job_mtime =
+                          _job_file_mtime( $collector, $filing );
+                        $capture_is_own = 0
+                          if defined $job_mtime
+                          && defined $capture_mtime
+                          && $job_mtime > $capture_mtime;
+                        if ( $capture_is_own && defined $capture_mtime ) {
                             my @timed =
                               grep { defined $_->[0] }
                               map {
