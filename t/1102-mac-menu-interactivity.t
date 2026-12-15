@@ -213,7 +213,20 @@ is( $cpu_run->{exit_code}, 0, 'premise: the cpu collector run succeeds' );
 my $lines_run = $runner->run_once($lines_job);
 is( $lines_run->{exit_code}, 0, 'premise: the lines collector run succeeds' );
 my $fail_run = $runner->run_once($fail_job);
-is( $fail_run->{exit_code}, 3, 'premise: the failing collector run fails' );
+# The premise is that the failing collector fails; the exact
+# code is a platform contract. On the POSIX legs the script's
+# own exit 3 is the run's code. On Windows the command runs
+# as a PowerShell script, and powershell.exe does not
+# propagate a script's own exit code: CommandRunner's
+# _windows_powershell_argv records (probe526, on the Windows
+# node) that run_once reported 1 for a command exiting 2,
+# and that a script ending in its own 'exit N' never reaches
+# the wrapper's appended $LASTEXITCODE exit. Proof 826's
+# Windows leg read 1 for this fixture - exactly that
+# collapse - while the other three legs read 3.
+my $fail_exit = $^O eq 'MSWin32' ? 1 : 3;
+is( $fail_run->{exit_code}, $fail_exit,
+    'premise: the failing collector run fails' );
 my $off_run = $runner->run_once($off_job);
 is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
 my $toggle_run = $runner->run_once($toggle_job);
