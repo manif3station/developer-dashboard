@@ -2559,7 +2559,7 @@ function ddBlockBody(text) {
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty' : 'Present - first line labels the block';
+  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');

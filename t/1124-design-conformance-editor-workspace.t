@@ -2628,7 +2628,7 @@ subtest 'the present blocks are judged on the rendered page' => sub {
         'the present input value is compared' );
 
     my $state = $rendered_html;
-    my $done2 = $state =~ s/Present - empty/Present - full/;
+    my $done2 = $state =~ s/Present - empty, first line labels the block/Present - full/;
     ok( $done2, 'the STASH head state drift is staged in the rendered page' );
     my ($state_diffs) = _conformance_differences( $html, $state );
     ok( ( grep { /^centre_column: block STASH \(present\) head state/ } @$state_diffs ),
@@ -2862,7 +2862,7 @@ subtest 'present blocks are judged on the rendered page alone' => sub {
     my ( undef, $region ) = _conformance_differences($served);
     my $stash_card = '<div class="editor-block"><div class="editor-block-label">'
       . '<span class="editor-block-name">STASH</span>'
-      . '<span class="editor-block-state">Present - empty</span></div>'
+      . '<span class="editor-block-state">Present - empty, first line labels the block</span></div>'
       . '<div class="editor-stack"><div class="editor-overlay-viewport">'
       . '<pre class="editor-overlay">STASH:</pre>'
       . '<textarea class="instruction-block-editor">STASH:</textarea>'
