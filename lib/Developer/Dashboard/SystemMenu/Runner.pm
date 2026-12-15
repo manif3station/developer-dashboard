@@ -188,11 +188,38 @@ sub start {
     my $published = $self->_record_completed_by_worker( $pid, $mode );
     if ($published) {
         # The published path judges the worker's life as the
-        # fallback path does: a worker that published and died
-        # inside the grace is not a standing instance - its
-        # claim clears and the start reports none standing.
+        # fallback path does, and judges it under the
+        # validation arbiter: a publisher holds that arbiter
+        # across its rename, so the check can only run once
+        # the publisher has ended or released it - never in
+        # the window between its publish and its exit, where
+        # a worker that published and died inside the grace
+        # would still read as standing. A worker the check
+        # finds ended is not a standing instance: its claim
+        # clears and the start reports none standing. A
+        # record that no longer names this worker under the
+        # arbiter is a successor's, and the start unwinds.
+        my $validate_fh;
+        if ( !open $validate_fh, '>>', $self->_instance_arbiter_path ) {
+            my $error = "$!";
+            $self->_shutdown_worker;
+            die "Unable to open system menu instance arbiter: $error\n";
+        }
+        if ( !flock( $validate_fh, LOCK_EX ) ) {
+            my $error = "$!";
+            close $validate_fh;
+            $self->_shutdown_worker;
+            die "Unable to take system menu instance arbiter: $error\n";
+        }
         my ( $p_pid, $p_token, $p_spawning ) = $self->_read_instance_record($lock_path);
-        my $alive = $self->_standing_instance_alive( $pid, $p_token );
+        my $names_worker = ( $p_pid && $p_pid == $pid && !$p_spawning ) ? 1 : 0;
+        my $alive = $names_worker ? $self->_standing_instance_alive( $pid, $p_token ) : undef;
+        close $validate_fh;
+        if ( !$names_worker ) {
+            $self->_shutdown_worker;
+            $self->_clear_own_claim($pid);
+            return;
+        }
         if ( defined $alive && !$alive ) {
             $self->_shutdown_worker;
             $self->_clear_own_claim($pid);
@@ -229,14 +256,6 @@ sub start {
         if ( defined $status && $status eq 'error' ) {
             my $gone = $self->_shutdown_worker;
             $self->_clear_own_claim($pid) if $gone;
-            die "Unable to record the system menu instance in '$lock_path': $error\n";
-        }
-        if ( defined $status && $status eq 'write-error' ) {
-            # The completion's write failed: the claim stands
-            # exactly as it stood - the publish left the
-            # marker untouched, and the unwind does not
-            # clear what the failed write preserved.
-            $self->_shutdown_worker;
             die "Unable to record the system menu instance in '$lock_path': $error\n";
         }
     }
@@ -345,7 +364,7 @@ sub _complete_instance_record {
     return ('superseded') if !$own;
     my $record = defined $token ? "$pid $token\n" : "$pid\n";
     return ('done') if $self->_publish_instance_record($record);
-    return ( 'write-error', "$!" );
+    return ( 'error', "$!" );
 }
 
 # _instance_lock_path()
