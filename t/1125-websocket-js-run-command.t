@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 75 if !$NODE || !$started;
+    skip 'node is not available', 76 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1215,6 +1215,27 @@ SKIP: {
         is( $rej->{kind} || '', 'cancelled', 'the call rejects as cancelled' );
         is( $rej->{output} // 'x', '',
             'the held line is not in the rejection output' );
+    };
+
+        subtest 'promoted shield: the earlier frame stays out across promotion' => sub {
+        my $cell = $obs->{runcmd_promoted_shield} || {};
+        ok( $cell->{aStood}, 'the earlier run stood' );
+        ok( $cell->{oldFrameHeld},
+            'the earlier frame was in flight before the leave' );
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{refusalHeld},
+            'the leave refusal was in flight before the release' );
+        ok( $cell->{deliveredOld},
+            'the earlier frame reached the call while the count stood' );
+        ok( $cell->{a2Stood}, 'the promoting run stood' );
+        ok( $cell->{settledX}, 'the call settles' );
+        ok( !$cell->{xRejected}, 'the call is not rejected' );
+        my $xs = $cell->{xSegments} || [];
+        ok( @$xs == 3 && $xs->[2] eq 'slow end',
+            'the call returns the revived run and the promoting run output' );
+        my $old = $cell->{oldEpoch};
+        ok( defined $old && !grep { $_ eq "start $old" } @$xs,
+            'the earlier run start is not in the output' );
     };
 
     subtest 'silent leave: the current run keeps its output' => sub {
