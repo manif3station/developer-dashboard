@@ -320,6 +320,54 @@ ok( _rule_pairs( $fresh_rules, 'background', '#eef6ee' ),
 ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     'the narrow fold stands at the mock breakpoint, 900px' );
 
+# Issue 377: at phone width the editing column stacks first.
+# Inside the 900px fold the workspace becomes a flex column, the
+# form (the editing column) takes order -1 and the guidance takes
+# order 1, so the stack runs editing column, rail, guidance - the
+# rail keeps the middle place from the document order. Outside
+# the fold the desktop rendering stands unchanged: no order rule
+# on the form out there.
+{
+    my @media_inners;
+    my $scan = $fresh_style;
+    while ( $scan =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/gs ) {
+        push @media_inners, $1;
+    }
+    my ( $flex_column, $form_first, $guide_last ) = ( 0, 0, 0 );
+    for my $inner (@media_inners) {
+        for my $rule ( @{ _rules($inner) } ) {
+            my ( $selector, $body ) = @$rule;
+            $flex_column = 1
+              if $selector =~ /\.editor-workspace\s*$/
+              && $body =~ /display:\s*flex/
+              && $body =~ /flex-direction:\s*column/;
+            $form_first = 1
+              if $selector =~ /\.editor-workspace\s+form\s*$/
+              && $body =~ /order:\s*-1\b/;
+            $guide_last = 1
+              if $selector =~ /\.editor-guide\s*$/
+              && $body =~ /order:\s*1\b/;
+        }
+    }
+    ok( $flex_column,
+        'inside the 900px fold the workspace stacks as a flex column' );
+    ok( $form_first,
+        'inside the 900px fold the editing column stacks first (the form takes order -1)' );
+    ok( $guide_last,
+        'inside the 900px fold the guidance stacks last (the guide takes order 1)' );
+
+    my $desktop = $fresh_style;
+    $desktop =~ s/\@media[^{]*\(\s*max-width:\s*900px\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}//gs;
+    my $form_order_outside = 0;
+    for my $rule ( @{ _rules($desktop) } ) {
+        $form_order_outside = 1
+          if $rule->[0] =~ /\.editor-workspace\s+form\s*$/
+          && $rule->[1] =~ /order\s*:/;
+    }
+    ok( !$form_order_outside,
+        'outside the fold the editing column carries no order rule (desktop unchanged)' );
+}
+
 # The header bar: an element at the head of the page, before the
 # workspace, carrying the page's title.
 {
