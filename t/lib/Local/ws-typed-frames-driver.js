@@ -366,7 +366,21 @@ function recorder(bucket) {
   await sleep(20);
   wsK.receive(env(mA, mEnd, { kind: 'closing' }));
   await sleep(50);
+  // The preservation arm recreates the displacement
+  // before its call: beta is subscribed again so its
+  // unsubscribe withdraws against alpha, and the
+  // resubscribe arms the stale-leave count the call
+  // inherits. (Corrected under review 6361814694: as
+  // first built, beta was already withdrawn, the second
+  // unsubscribe displaced nothing, no count stood, and
+  // the arm's line was delivered directly - the flush
+  // was never exercised. Staged with a settlement-timing
+  // probe: as built the probe refusal rejected at once;
+  // with the displacement recreated it stayed buffered
+  // until the closing.)
   D2WS.subscribe(mA, mNoop);
+  await sleep(20);
+  D2WS.subscribe(mB, mNoop);
   await sleep(20);
   D2WS.unsubscribe(mB);
   await sleep(20);
