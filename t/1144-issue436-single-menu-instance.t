@@ -2860,6 +2860,37 @@ H10CHILD
     terminate_process( $l5c_service, 'TERM' ); wait_process($l5c_service);
 }
 
+# Part M - Q's blocking defect at 041e3e6a, staged
+# inside the hostile read: stop never clears the
+# lock record on a none-token platform. The snapshot
+# match demands a defined token on both sides, so on
+# the tokenless shape (the Windows platform as it
+# stands) the completed pid-only record a start left
+# is never this stop's to clear and stands past the
+# stop. (Q's second defect, the arbiter flock held
+# across a die in the branch, is answered with
+# staging evidence in the re-run report and carries
+# no pin: the die unwinds the block's lexical handle
+# and the process exits, and the arbiter was
+# immediately acquirable after a staged publish die.)
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
+    _write_lock('');
+    my $m1_dir = tempdir( CLEANUP => 1 );
+    my $m1 = _new_runner($m1_dir);
+    my $m1_pid = eval { $m1->start };
+    ok( $m1_pid && _read_lock() =~ /\A[0-9]+\n\z/,
+        'the tokenless start leaves its completed pid-only record standing (M1 fixture)' );
+    my $m1_stopped = eval { $m1->stop } if $m1_pid;
+    ok( $m1_stopped && _read_lock() eq '',
+        'stop clears the record it left on a none-token platform (AC2)' );
+    _write_lock('');
+}
+
 done_testing;
 
 package Local::SystemMenuTestStore;
