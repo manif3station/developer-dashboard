@@ -101,11 +101,22 @@ sub _write_file {
 sub _count_lines {
     my ($path) = @_;
     return 0 if !-e $path;
-    open my $fh, '<', $path or die "Unable to read $path: $!";
-    my $n = 0;
-    $n++ while <$fh>;
+    # Count records by their newline bytes, not by Perl lines.
+    # On Windows the collector command runs under PowerShell
+    # 5.1, whose >> append writes UTF-16LE: one appended record
+    # is 'run' plus CRLF in two-byte units, and the NUL byte
+    # after the final LF reads back as a phantom second line -
+    # proof 817's Windows leg counted 2 for a single premise
+    # run, on both collectors, while the other legs counted 1.
+    # Each run appends exactly one newline-terminated record in
+    # either encoding, so the newline-byte count is the run
+    # count on every platform.
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $bytes = <$fh>;
     close $fh or die "Unable to close $path: $!";
-    return $n;
+    return 0 if !defined $bytes;
+    return scalar( () = $bytes =~ /\n/g );
 }
 
 # Fixture collectors. builds is the separately-named shape: the
