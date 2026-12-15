@@ -132,13 +132,18 @@ sub _instance_lock_path {
 # has died (or whose pid now names another process) means the
 # instance is gone though its holder stands, and this start takes
 # the instance over by replacing the lock file; no record at all
-# means a claim is mid-start, and this start yields. The file
-# itself is never removed by a holder - removing a lock file races
-# the next taker - only replaced by a taker-over, whose unlink
-# leaves the old holder's handle pointing at an unlinked file its
-# stop closes without touching the new claim. On a successful
-# claim the record is cleared at once, so no contender can read a
-# stale record in the window before the new worker is recorded.
+# means a claim is mid-start, and this start yields. A takeover
+# claim is revalidated before the start proceeds - the held
+# handle stat-matched against the file the lock path currently
+# names - because a second contender replacing the file in the
+# same window would otherwise leave two claims on two inodes.
+# The file itself is never removed by a holder - removing a lock
+# file races the next taker - only replaced by a taker-over,
+# whose unlink leaves the old holder's handle pointing at an
+# unlinked file its stop closes without touching the new claim.
+# On a successful claim the record is cleared at once, so no
+# contender can read a stale record in the window before the
+# new worker is recorded.
 # Input: runner object.
 # Output: the open lock handle when this start may stand the menu,
 #         or undef when an instance already stands.
@@ -163,6 +168,24 @@ sub _take_instance_lock {
       or die "Unable to open system menu instance lock '$lock_path': $!";
     $takeover_fh->autoflush(1);
     if ( !flock( $takeover_fh, LOCK_EX | LOCK_NB ) ) {
+        close $takeover_fh;
+        return;
+    }
+    # Revalidate the claim before anything spawns: a second
+    # contender can read the same dead record and replace the
+    # file after this start's unlink, leaving this handle flocked
+    # on an orphaned inode the path no longer names - two claims
+    # and two instances. The claim stands only while the held
+    # handle is the very file the lock path currently names, by
+    # device and inode; on a mismatch this start yields to the
+    # claim the path names.
+    my @held_stat  = stat($takeover_fh);
+    my @named_stat = stat($lock_path);
+    if (   !@held_stat
+        || !@named_stat
+        || $held_stat[0] != $named_stat[0]
+        || $held_stat[1] != $named_stat[1] )
+    {
         close $takeover_fh;
         return;
     }
