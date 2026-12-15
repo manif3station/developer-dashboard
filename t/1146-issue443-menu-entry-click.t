@@ -1039,6 +1039,87 @@ is( _count_lines($fff_counter), 2,
       . 'runs the current collector exactly once - the '
       . 'defect is on the capture side only' );
 
+# --- Re-verification of the capture-identity fix ------------
+# --- (367ac695): shape G, the rename-back --------------------
+#
+# The identity test asks whether the record standing under
+# the entry's name shows a run. The combination it names as
+# unstaged: the collector is renamed back. ggg runs under
+# first.status, is renamed and runs under second.status,
+# then its job is rewritten back to first.status with no
+# further run. The first record does show a run - its own,
+# from before the rename - but the capture standing under
+# the filing name is now the second name's run. The pins
+# judge whether the first entry may show it.
+
+my $ggg_counter = File::Spec->catfile( $home, 'ggg.runs' );
+my $ggg_job_v1  = {
+    name    => 'ggg',
+    command => "echo run >> $ggg_counter; echo FIRST_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'first.status',
+        macmenu => 1,
+        icon    => 'g',
+        label   => 'Gee'
+    },
+};
+my $ggg_run_v1 = $runner->run_once($ggg_job_v1);
+is( $ggg_run_v1->{exit_code}, 0,
+    'rename-back premise: the first-name run succeeds' );
+push @{ $config->{collectors} }, $ggg_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $ggg_job_v2 = {
+    name    => 'ggg',
+    command => "echo run >> $ggg_counter; echo SECOND_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'second.status',
+        macmenu => 1,
+        icon    => 'g',
+        label   => 'Gee'
+    },
+};
+$collectors->write_job( 'ggg', $ggg_job_v2 );
+my $ggg_run_v2 = $runner->run_once($ggg_job_v2);
+is( $ggg_run_v2->{exit_code}, 0,
+    'rename-back premise: the second-name run succeeds' );
+is( _count_lines($ggg_counter), 2,
+    'rename-back premise: the collector has run once '
+      . 'under each name' );
+like( $collectors->read_output('ggg')->{combined} // '',
+    qr/SECOND_MARKER/,
+    'rename-back premise: the capture standing under the '
+      . 'filing name is now the second name\'s output' );
+$collectors->write_job( 'ggg', $ggg_job_v1 );
+$store->sync_collectors( $config->{collectors} );
+my ($first_record) = grep { ( $_->{name} // '' ) eq 'first.status' }
+  $store->list_indicators;
+is( $first_record->{collector_name} // '', 'ggg',
+    'rename-back premise: the first record still names '
+      . 'ggg as its configured owner' );
+my $ggg_job_now = $collectors->read_job('ggg');
+is( $ggg_job_now->{indicator}{name} // '', 'first.status',
+    'rename-back premise: the current job records under '
+      . 'the first name again, so the job-side re-test '
+      . 'passes' );
+my ( undef, $entry_first ) = _wire();
+like( _payload( $entry_first->{'first.status'} ),
+    qr/No captured result yet/,
+    'rename-back defect: the first entry payload reads '
+      . 'as no capture - its own run\'s output was '
+      . 'superseded under another name, and the standing '
+      . 'capture is that name\'s' );
+unlike( _payload( $entry_first->{'first.status'} ), qr/SECOND_MARKER/,
+    'rename-back defect: the first entry payload carries '
+      . 'no output from the second name\'s run' );
+my ( $wire_first, undef ) = _wire();
+_drive_click( $wire_first, 'first.status' );
+is( _count_lines($ggg_counter), 3,
+    'rename-back guard: the first entry click still runs '
+      . 'the current collector exactly once - the defect '
+      . 'is on the capture side only' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
