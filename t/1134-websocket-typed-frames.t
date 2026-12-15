@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 30 if !$served;
-    skip 'node is not available on this machine', 30 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 30 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 30 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 33 if !$served;
+    skip 'node is not available on this machine', 33 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 33 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 33 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -421,6 +421,13 @@ SKIP: {
         'client short-form exactness: the held variant stays live after the other variant refusal - its own output still arrives' );
     ok( $pl->{namedFallbackDelivered},
         'client short-form exactness, control: a named identity keeps its replacement fallback - a frame under the spelling the named run was replaced by still resolves to the held key' );
+    my $pm = $obs{phaseM} || {};
+    ok( ( $pm->{controlRejected} // '' ) eq 'refused',
+        'client shield buffer, control: a typed send refusal with no shield inherited rejects the call as refused at once' );
+    ok( ( $pm->{stagedRejected} // '' ) eq 'refused' && !$pm->{stagedResolved},
+        'client shield buffer: a typed send refusal arriving while the inherited shield stands keeps its classification - the call fails as refused when the closing retires the shield, and never resolves with the refusal text as output' );
+    ok( ( $pm->{preserveResolved} // '' ) =~ /buffered genuine line/,
+        'client shield buffer, preservation: an ordinary output line held in the same buffer still flushes ahead of the closing and the call resolves with it' );
 }
 
 $server->stop;

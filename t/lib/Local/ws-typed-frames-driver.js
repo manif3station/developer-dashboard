@@ -321,6 +321,66 @@ function recorder(bucket) {
   wsK.receive(env(lNamedNew, 'migrated run line', { kind: 'output' }));
   const lNamedFallback = ln.some((x) => x.raw === 'migrated run line');
   obs('phaseL', { premiseDelivered: lPremise, betaOutputAtAlpha: lBetaOutputAtAlpha, betaRefusalAtAlpha: lBetaRefusalAtAlpha, alphaAfterRefusal: lAlphaAfterRefusal, namedFallbackDelivered: lNamedFallback });
+  // Phase M: a refusal keeps its classification inside
+  // the shield buffer (review 6361528292, staged and
+  // adjudicated in). A runCommand call that inherits a
+  // stale-leave count holds its frames undecided in the
+  // shield buffer until the count resolves. A typed send
+  // refusal arriving in that window is a refusal, not
+  // output: when the closing frame retires the shield,
+  // the call must fail as refused, never resolve with the
+  // refusal text among its lines. The control arm runs
+  // the same refusal with no shield inherited - it
+  // rejects as refused at once. The preservation arm
+  // holds an ordinary output line in the same buffer:
+  // it still flushes ahead of the closing and the call
+  // resolves with it, so the shield's designed collection
+  // survives the classification.
+  const mA = 'ws:cmd:demo:wsfixture.lines?alpha';
+  const mB = 'ws:cmd:demo:wsfixture.lines?beta';
+  const mC = 'ws:cmd:demo:wsfixture.lines?gamma';
+  const mEnd = "Command 'wsfixture.lines' finished - stream ended";
+  const mRefusal = 'Send refused: input queue is full';
+  const mNoop = () => {};
+  let mControl = null;
+  const pControl = D2WS.runCommand('wsfixture.lines alpha', { identity: 'democtl' });
+  pControl.then((v) => { mControl = { resolved: v }; }, (e) => { mControl = { rejected: e && e.kind }; });
+  await sleep(30);
+  wsK.receive(env('ws:cmd:democtl:wsfixture.lines?alpha', mRefusal, { kind: 'refusal', refusal_kind: 'send' }));
+  await sleep(30);
+  D2WS.subscribe(mA, mNoop);
+  await sleep(20);
+  D2WS.subscribe(mB, mNoop);
+  await sleep(20);
+  D2WS.unsubscribe(mB);
+  await sleep(20);
+  D2WS.subscribe(mC, mNoop);
+  await sleep(20);
+  D2WS.resubscribe(mA);
+  await sleep(20);
+  let mStaged = null;
+  const pStaged = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo' });
+  pStaged.then((v) => { mStaged = { resolved: v }; }, (e) => { mStaged = { rejected: e && e.kind }; });
+  await sleep(30);
+  wsK.receive(env(mA, mRefusal, { kind: 'refusal', refusal_kind: 'send' }));
+  await sleep(20);
+  wsK.receive(env(mA, mEnd, { kind: 'closing' }));
+  await sleep(50);
+  D2WS.subscribe(mA, mNoop);
+  await sleep(20);
+  D2WS.unsubscribe(mB);
+  await sleep(20);
+  D2WS.resubscribe(mA);
+  await sleep(20);
+  let mPreserve = null;
+  const pPreserve = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo' });
+  pPreserve.then((v) => { mPreserve = { resolved: v }; }, (e) => { mPreserve = { rejected: e && e.kind }; });
+  await sleep(30);
+  wsK.receive(env(mA, 'buffered genuine line', { kind: 'output' }));
+  await sleep(20);
+  wsK.receive(env(mA, mEnd, { kind: 'closing' }));
+  await sleep(50);
+  obs('phaseM', { controlRejected: mControl && mControl.rejected, stagedResolved: mStaged && mStaged.resolved, stagedRejected: mStaged && mStaged.rejected, preserveResolved: mPreserve && mPreserve.resolved });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
