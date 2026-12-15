@@ -3206,8 +3206,9 @@ Returns: a hash reference with C<rows>, an array reference of
 row hash references each carrying C<pid>, C<ppid>, C<state> (one
 letter, C<Z> for a zombie) and C<start_token> (the process's
 start time as text, the identity token the descendant census
-validates against), and C<table_absent>, true when the platform
-has a table and it could not be read.
+validates against), and C<table_absent>, true when no table
+could be read - the platform offers no table reader, or the
+read failed.
 
 =head2 descendants_of
 
