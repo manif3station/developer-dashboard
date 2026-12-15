@@ -7,7 +7,7 @@ use parent qw(Plack::Handler::Starman);
 
 use Developer::Dashboard::Web::StarmanServer ();
 
-our $VERSION = '6.58';
+our $VERSION = '6.59';
 
 # run($app)
 # Serves the application through the dashboard's Starman

@@ -78,65 +78,89 @@ sub _row_for {
         ok( 1, 'pidfd offer cell stands for the platform report above' );
     }
 
-    my ( $table, $error ) = _table();
-    ok( $table && !$table->{table_absent} && ref( $table->{rows} ) eq 'ARRAY',
-        'the live table read reports rows and no absence' )
-      or diag( $error || 'no table' );
-    my $own = _row_for( $table, $$ );
-    ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
-        'the table carries this process with its true parent and a start token' );
-    my $all_shaped = $table && !grep {
-        !defined $_->{pid} || !defined $_->{ppid} || !defined $_->{state}
-          || !defined $_->{start_token}
-    } @{ $table->{rows} || [] };
-    ok( $all_shaped, 'every row carries pid, ppid, state and start token' );
+    # The live-table cells judge a populated table, so they stand only
+    # where the platform collects one. On a platform with no table
+    # reader the builder truthfully reports the table absent (issue
+    # 442), and a cell that expects rows there can never be satisfied:
+    # the absence itself is what the absence family below judges. At
+    # master these cells ran on Windows against the fallback's
+    # present-but-empty table - the first passed on that misread, and
+    # the row cells could not pass at any head.
+  SKIP: {
+        skip 'the live-table cells judge a collecting platform (linux or darwin)', 5
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $sleeper = _spawn_sleeper();
-    my ($table2) = _table();
-    my $sleeper_row = _row_for( $table2, $sleeper );
-    ok( $sleeper_row && $sleeper_row->{ppid} == $$,
-        'a spawned child appears in the table under its true parent' );
-    _reap($sleeper);
+        my ( $table, $error ) = _table();
+        ok( $table && !$table->{table_absent} && ref( $table->{rows} ) eq 'ARRAY',
+            'the live table read reports rows and no absence' )
+          or diag( $error || 'no table' );
+        my $own = _row_for( $table, $$ );
+        ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
+            'the table carries this process with its true parent and a start token' );
+        my $all_shaped = $table && !grep {
+            !defined $_->{pid} || !defined $_->{ppid} || !defined $_->{state}
+              || !defined $_->{start_token}
+        } @{ $table->{rows} || [] };
+        ok( $all_shaped, 'every row carries pid, ppid, state and start token' );
 
-    my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
-    my $zombie_row;
-    for ( 1 .. 40 ) {
-        my ($table3) = _table();
-        $zombie_row = _row_for( $table3, $zombie );
-        last if $zombie_row && $zombie_row->{state} eq 'Z';
-        select( undef, undef, undef, 0.05 );
+        my $sleeper = _spawn_sleeper();
+        my ($table2) = _table();
+        my $sleeper_row = _row_for( $table2, $sleeper );
+        ok( $sleeper_row && $sleeper_row->{ppid} == $$,
+            'a spawned child appears in the table under its true parent' );
+        _reap($sleeper);
+
+        my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
+        my $zombie_row;
+        for ( 1 .. 40 ) {
+            my ($table3) = _table();
+            $zombie_row = _row_for( $table3, $zombie );
+            last if $zombie_row && $zombie_row->{state} eq 'Z';
+            select( undef, undef, undef, 0.05 );
+        }
+        ok( $zombie_row && $zombie_row->{state} eq 'Z',
+            'an unreaped exited child is surfaced as a zombie row' );
+        waitpid( $zombie, 0 );
     }
-    ok( $zombie_row && $zombie_row->{state} eq 'Z',
-        'an unreaped exited child is surfaced as a zombie row' );
-    waitpid( $zombie, 0 );
 }
 
 # --- B. The native parse anchors -----------------------------------------
 
 {
     my ($table) = _table();
-    my $sleep_bin = -x '/bin/sleep' ? '/bin/sleep' : '/usr/bin/sleep';
+    # The parse anchors judge the collecting platforms' parsers
+    # reading a populated table, and their staging copies a POSIX
+    # sleep binary by path, which a platform with no table reader
+    # does not have: at ee25827a the Windows leg died on that copy
+    # (proof 806) before the first anchor could run. The anchors
+    # stand down whole off the collecting platforms.
+  SKIP: {
+        skip 'the parse anchors judge a collecting platform (linux or darwin)', 3
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $paren = _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
-    ($table) = _table();
-    my $paren_row = _row_for( $table, $paren );
-    ok( $paren_row && $paren_row->{ppid} == $$ && defined $paren_row->{start_token},
-        'a name carrying a parenthesis and a space parses to the true fields' );
-    _reap($paren);
+        my $sleep_bin = -x '/bin/sleep' ? '/bin/sleep' : '/usr/bin/sleep';
 
-    my $truncated = _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
-    ($table) = _table();
-    my $trunc_row = _row_for( $table, $truncated );
-    ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
-        'a name truncated at the kernel limit ending in a parenthesis still parses' );
-    _reap($truncated);
+        my $paren = _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
+        ($table) = _table();
+        my $paren_row = _row_for( $table, $paren );
+        ok( $paren_row && $paren_row->{ppid} == $$ && defined $paren_row->{start_token},
+            'a name carrying a parenthesis and a space parses to the true fields' );
+        _reap($paren);
 
-    my $spaced = _spawn_named_sleeper( $sleep_bin, 'my sleep' );
-    ($table) = _table();
-    my $spaced_row = _row_for( $table, $spaced );
-    ok( $spaced_row && $spaced_row->{ppid} == $$,
-        'a name carrying spaces parses to the true parent' );
-    _reap($spaced);
+        my $truncated = _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
+        ($table) = _table();
+        my $trunc_row = _row_for( $table, $truncated );
+        ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
+            'a name truncated at the kernel limit ending in a parenthesis still parses' );
+        _reap($truncated);
+
+        my $spaced = _spawn_named_sleeper( $sleep_bin, 'my sleep' );
+        ($table) = _table();
+        my $spaced_row = _row_for( $table, $spaced );
+        ok( $spaced_row && $spaced_row->{ppid} == $$,
+            'a name carrying spaces parses to the true parent' );
+        _reap($spaced);
+    }
 }
 
 # --- C. The walk over synthetic rows --------------------------------------
@@ -183,31 +207,41 @@ sub _row_for {
     # The tree is built by a helper script the test writes and
     # spawns, the shape the other websocket pin files use: the
     # script's own child is the grandchild the walk must find.
-    my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
-    open my $tree_fh, '>', $tree_script
-      or die "Unable to write the tree helper '$tree_script': $!";
-    print {$tree_fh} join( "\n",
-        'use strict;',
-        'use warnings;',
-        'use POSIX ();',
-        'my $grand = fork();',
-        'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
-        'sleep 300;',
-        'POSIX::_exit(0);',
-        '' );
-    close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
-    my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
-    select( undef, undef, undef, 0.3 );
-    my ($table) = _table();
-    my $walk = eval {
-        Developer::Dashboard::GoRoutine::descendants_of( $table->{rows}, $tree_pid );
-    };
-    ok( $walk && grep { $_ != $tree_pid } @{$walk},
-        'the live walk finds the spawned tree below its root' );
-    ok( $walk && !grep { $_ == $tree_pid } @{$walk},
-        'the live walk excludes the root itself' );
-    kill 'KILL', -$tree_pid;
-    waitpid( $tree_pid, 0 );
+    # The live-walk cells judge the walk over a populated table and
+    # stand down with the rest of the live-table family off the
+    # collecting platforms; the tree staging exists only to serve
+    # them, so it stands down with them. The read-after-exit cell
+    # below passes truthfully on the absent shape and stays live.
+  SKIP: {
+        skip 'the live-walk cells judge a collecting platform (linux or darwin)', 2
+          if $^O ne 'linux' && $^O ne 'darwin';
+
+        my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
+        open my $tree_fh, '>', $tree_script
+          or die "Unable to write the tree helper '$tree_script': $!";
+        print {$tree_fh} join( "\n",
+            'use strict;',
+            'use warnings;',
+            'use POSIX ();',
+            'my $grand = fork();',
+            'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
+            'sleep 300;',
+            'POSIX::_exit(0);',
+            '' );
+        close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
+        my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
+        select( undef, undef, undef, 0.3 );
+        my ($table) = _table();
+        my $walk = eval {
+            Developer::Dashboard::GoRoutine::descendants_of( $table->{rows}, $tree_pid );
+        };
+        ok( $walk && grep { $_ != $tree_pid } @{$walk},
+            'the live walk finds the spawned tree below its root' );
+        ok( $walk && !grep { $_ == $tree_pid } @{$walk},
+            'the live walk excludes the root itself' );
+        kill 'KILL', -$tree_pid;
+        waitpid( $tree_pid, 0 );
+    }
 
     my $brief = _spawn_sleeper();
     my ($before) = _table();
@@ -221,52 +255,67 @@ sub _row_for {
 # --- E. Validate-and-signal ------------------------------------------------
 
 {
-    my ($table) = _table();
-    my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() };
-    my $expected_form = $caps && $caps->{pidfd} ? 'pidfd' : 'fallback';
+    # The section's subject is token validation, and a platform with
+    # no table reader offers no token: its capabilities report names
+    # token_source 'none', and validate_and_signal returns its
+    # designed refusal there - signalled 0, form 'fallback', the
+    # no-process-table-token error - before any signal is attempted.
+    # The first cell cannot stage its captured token without a table
+    # row, its consequence cell falls with it, and the refusal and
+    # exited-pid cells behind them would pass on that platform
+    # refusal rather than the token semantics they name, so all four
+    # cells stand down together off the collecting platforms.
+  SKIP: {
+        skip 'the token cells judge a collecting platform (linux or darwin)', 4
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $target = _spawn_sleeper();
-    ($table) = _table();
-    my $row = _row_for( $table, $target );
-    my $result = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $target, $row ? $row->{start_token} : 'missing', 15 );
-    };
-    ok( $result && $result->{signalled} && $result->{form} eq $expected_form,
-        'a live pid with its correct token is signalled, in the reported form' )
-      or diag( $@ || 'no result' );
-    my $reaped = 0;
-    for ( 1 .. 40 ) {
-        my $done = waitpid( $target, POSIX::WNOHANG() );
-        if ( $done == $target ) { $reaped = 1; last; }
-        select( undef, undef, undef, 0.05 );
+        my ($table) = _table();
+        my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() };
+        my $expected_form = $caps && $caps->{pidfd} ? 'pidfd' : 'fallback';
+
+        my $target = _spawn_sleeper();
+        ($table) = _table();
+        my $row = _row_for( $table, $target );
+        my $result = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $target, $row ? $row->{start_token} : 'missing', 15 );
+        };
+        ok( $result && $result->{signalled} && $result->{form} eq $expected_form,
+            'a live pid with its correct token is signalled, in the reported form' )
+          or diag( $@ || 'no result' );
+        my $reaped = 0;
+        for ( 1 .. 40 ) {
+            my $done = waitpid( $target, POSIX::WNOHANG() );
+            if ( $done == $target ) { $reaped = 1; last; }
+            select( undef, undef, undef, 0.05 );
+        }
+        ok( $reaped && ( $? & 127 ) == 15,
+            'the signalled process died by that signal' );
+        _reap($target) if !$reaped;
+
+        my $guarded = _spawn_sleeper();
+        ($table) = _table();
+        my $own_row = _row_for( $table, $$ );
+        my $refused = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $guarded, $own_row ? $own_row->{start_token} : 'missing', 15 );
+        };
+        ok( $refused && !$refused->{signalled} && kill( 0, $guarded ),
+            'a live pid with another process token is refused and not signalled' );
+        _reap($guarded);
+
+        my $gone = _spawn_sleeper();
+        ($table) = _table();
+        my $gone_row = _row_for( $table, $gone );
+        _reap($gone);
+        my $late = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal(
+                $gone, $gone_row ? $gone_row->{start_token} : 'missing', 15 );
+        };
+        ok( $late && !$late->{signalled} && defined $late->{error} && $late->{error} ne '',
+            'an exited pid fails cleanly, signals nothing, and names its error' );
     }
-    ok( $reaped && ( $? & 127 ) == 15,
-        'the signalled process died by that signal' );
-    _reap($target) if !$reaped;
-
-    my $guarded = _spawn_sleeper();
-    ($table) = _table();
-    my $own_row = _row_for( $table, $$ );
-    my $refused = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $guarded, $own_row ? $own_row->{start_token} : 'missing', 15 );
-    };
-    ok( $refused && !$refused->{signalled} && kill( 0, $guarded ),
-        'a live pid with another process token is refused and not signalled' );
-    _reap($guarded);
-
-    my $gone = _spawn_sleeper();
-    ($table) = _table();
-    my $gone_row = _row_for( $table, $gone );
-    _reap($gone);
-    my $late = eval {
-        Developer::Dashboard::GoRoutine::validate_and_signal(
-            $gone, $gone_row ? $gone_row->{start_token} : 'missing', 15 );
-    };
-    ok( $late && !$late->{signalled} && defined $late->{error} && $late->{error} ne '',
-        'an exited pid fails cleanly, signals nothing, and names its error' );
-}
+    }
 
 # --- F. The process-table-absent degradation warns, once per termination --
 

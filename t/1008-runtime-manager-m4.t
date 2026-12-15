@@ -722,7 +722,10 @@ SKIP: {
         }
         is( $manager->_pid_is_running($spared), 1,
             'the web is still alive: the fake taskkill ends nothing' );
-        is( _read_file($taskkill_args), "/PID $spared /T /F\n/PID $spared /T /F\n",
+        # Issue 343's ruled sequence: the TERM send carries /T
+        # only, and /F joins only on the KILL send for the pids
+        # still standing (the t/1123 pins state the same rule).
+        is( _read_file($taskkill_args), "/PID $spared /T\n/PID $spared /T /F\n",
             'the fallback TERMd then KILLd the web through the fake taskkill' );
         like( _read_file($log_path), qr/web tree not listed: the process tree of web pid $spared/,
             'the fallback logs that the web tree was not listed' );
@@ -1089,7 +1092,12 @@ CHILD
     # assertion, so the file still has 107 checks.
     my $kills_text = _read_file($taskkill_args) // '';
     my @kills = split /\n/, $kills_text;
-    my ( $worker_a, $worker_b )
+    # Issue 343's ruled sequence: the TERM round's sends carry
+    # /T only; /F joins only on the KILL round, for the pids
+    # still standing (the t/1123 pins state the same rule).
+    my ( $term_a, $term_b )
+        = sort "/PID $ajax /T", "/PID $legacy /T";
+    my ( $kill_a, $kill_b )
         = sort "/PID $ajax /T /F", "/PID $legacy /T /F";
     if ( scalar(@kills) == 6 ) {
         $kills_text = join( "\n",
@@ -1106,7 +1114,7 @@ CHILD
         skip 'the stop_web kills need the ajax worker found through /proc', 1
           unless $manager->_procfs_available;
         is( $kills_text,
-            "/PID $legacy /T /F\n$worker_a\n$worker_b\n/PID $legacy /T /F\n$worker_a\n$worker_b\n",
+            "/PID $legacy /T\n$term_a\n$term_b\n/PID $legacy /T /F\n$kill_a\n$kill_b\n",
             'stop_web TERMs the web, the ajax and legacy workers, then KILLs the lingering ones' );
     }
     # On Windows the fake powershell IS found on PATH, but it is a

@@ -2326,6 +2326,9 @@ sub _edit_html {
     }
     @media (max-width: 900px) {
       .editor-workspace { grid-template-columns: minmax(0, 1fr); }
+      .editor-workspace { display: flex; flex-direction: column; }
+      .editor-workspace form { order: -1; }
+      .editor-workspace .editor-guide { order: 1; }
     }
   </style>
 </head>
@@ -2559,7 +2562,7 @@ function ddBlockBody(text) {
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty' : 'Present - first line labels the block';
+  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
@@ -2993,7 +2996,7 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
 );
@@ -3203,7 +3206,7 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order.</p>';
     }
     else {
         $text =
@@ -3215,8 +3218,11 @@ sub _editor_intro_html {
 
 # _editor_guide_html($states)
 # Renders the Editor Workspace guidance panel as the mock
-# stands: the Getting started heading, the starting point box in
-# the mock's words, the HEAD alert before How Tab works, and the
+# stands: the heading and the summary box in the form the page
+# takes - the Getting started heading and the starting point box
+# on the blank starting point, the This page heading and the
+# on-this-page summary on a page that already holds its own
+# blocks - then the HEAD alert before How Tab works, and the
 # Tab sequence as an ordered list with its closing paragraph.
 # The HEAD alert stands only while HEAD is missing.
 # Input: section states hash reference.
@@ -3234,29 +3240,47 @@ sub _editor_guide_html {
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
     my $count   = scalar @present;
-    my $list    = '';
-    if ( @present == 1 ) {
-        $list = $present[0];
+    my $list_for = sub {
+        my (@items) = @_;
+        return '' if !@items;
+        return $items[0] if @items == 1;
+        return $items[0] . ' and ' . $items[1] if @items == 2;
+        return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
+    };
+    my $list = $list_for->(@present);
+    my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
+    my $blank =
+         ( $states->{TITLE} || '' ) eq 'present'
+      && ( $states->{STASH} || '' ) eq 'present and empty'
+      && !grep { ( $states->{$_} || 'missing' ) ne 'missing' } @others;
+    my ( $heading, $starting );
+    if ($blank) {
+        $heading  = 'Getting started';
+        $starting =
+            '<strong>Your starting point:</strong> '
+          . $count
+          . ( $count == 1 ? ' block present' : ' blocks present' )
+          . ( $count ? " ($list)" : '' )
+          . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
     }
-    elsif ( @present == 2 ) {
-        $list = $present[0] . ' and ' . $present[1];
+    else {
+        $heading  = 'This page';
+        $starting =
+            '<strong>On this page:</strong> '
+          . $count
+          . ( $count == 1 ? ' block present' : ' blocks present' )
+          . ( $count ? " ($list)" : '' )
+          . ( @missing
+              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              : ' - every section is on this page.' );
     }
-    elsif ( @present > 2 ) {
-        $list = join( ', ', @present[ 0 .. $#present - 1 ] ) . ' and ' . $present[-1];
-    }
-    my $starting =
-        '<strong>Your starting point:</strong> '
-      . $count
-      . ( $count == 1 ? ' block present' : ' blocks present' )
-      . ( $count ? " ($list)" : '' )
-      . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
             '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p>';
     }
     return
-        '<aside class="editor-guide"><h2>Getting started</h2>'
+        '<aside class="editor-guide"><h2>' . $heading . '</h2>'
       . '<p class="editor-guide-check">' . $starting . '</p>'
       . $alert
       . '<h3>How Tab works</h3>'

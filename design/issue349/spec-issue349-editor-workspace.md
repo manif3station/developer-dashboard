@@ -77,15 +77,15 @@ Role: the page header bar - product name, page state, and the save action. Mock 
 Role: the page blocks themselves. Mock selector: .main. It is column 2 of the layout grid, the flexible 1fr column between the 240px rail and the 270px panel.
 
 - Box: padding 20px, background #f7f9fb.
-- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. The missing sections are shown below in place, so you can add them in order."
+- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order."
 - Then five blocks, in this order, and no others: TITLE (present), HEAD (missing), STASH (present), HTML (missing), CODE1 (missing).
 - Block style: background #fff, border 1px solid #d5dde5, margin below 12px. A missing block instead has a dashed border, 1px dashed #2273c2, background #f4f9ff, and its head background is #e3eefb.
 - Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
 - Block field: full width, no border, padding 12px 14px, Consolas, monospace, 13px, colour #e6edf3, transparent background, line height 1.55. Exception: the TITLE input is Arial, Helvetica, sans-serif, 15px, colour #1c2733.
 - The blocks in detail:
   - TITLE, head state text "Present - first line labels the block". Field: an input with the value "Developer Dashboard".
-  - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
-  - STASH, head state text "Present - empty". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
+  - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty."
+  - STASH, head state text "Present - empty, first line labels the block". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
   - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
   - CODE1, head state text "Missing - optional, then CODE2 upward". Field: placeholder text "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right."
 
@@ -98,8 +98,8 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
 - Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
 - Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
 - Elements in order, seven in all:
-  1. h2: "Getting started".
-  2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
+  1. h2: "Getting started". On an existing page the heading reads "This page".
+  2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet." On an existing page the text reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands.
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
@@ -133,8 +133,12 @@ Update, issue 371 (14 Dec 2026): updated to the approved after mock of the desig
 
 Update, issue 393 (14 Dec 2026): updated to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock). The guidance panel's Tab paragraph closing sentence reads "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it." - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.
 
+Update, issue 378 (15 Dec 2026): updated to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes.
+
 Update, issue 373 (14 Dec 2026): updated to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.
 
 Update, issue 375 (14 Dec 2026): updated to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock). The welcome card paragraph closes with "The missing sections are shown below in place, so you can add them in order." - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.
 
 Update, composition (14 Dec 2026): this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top bar, left rail and right guidance panel take the master form, while the region order, the note strip and the centre column keep the branch form. This specification therefore retains the note strip region (Region 5 above): the issue 368 update above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it.
+
+Update, issue 380 (15 Dec 2026): updated to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock). The guidance panel gains its existing-page form: the heading reads "This page" and the summary reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands. The fresh-install form's heading and summary stand untouched.
