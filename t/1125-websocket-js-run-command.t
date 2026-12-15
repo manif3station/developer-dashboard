@@ -1262,7 +1262,7 @@ SKIP: {
             'the held line is not in the rejection output' );
     };
 
-            subtest 'promoted shield: the earlier frame stays out across promotion' => sub {
+    subtest 'promoted shield: the earlier frame stays out across promotion' => sub {
         my $cell = $obs->{runcmd_promoted_shield} || {};
         ok( $cell->{aStood}, 'the earlier run stood' );
         ok( $cell->{oldFrameHeld},
