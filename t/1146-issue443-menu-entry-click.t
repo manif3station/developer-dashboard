@@ -1120,6 +1120,97 @@ is( _count_lines($ggg_counter), 3,
       . 'the current collector exactly once - the defect '
       . 'is on the capture side only' );
 
+# --- Re-verification of the shape G fix (a944a9ff): ---------
+# --- shape H, the record rewritten after the alien capture --
+#
+# The time test reads the record file's last write as the
+# moment the record last stood for a run. The combination
+# it names as unstaged: the rename-back state of shape G,
+# followed by a content-preserving rewrite of the first
+# record - a refresh of the kind any status write performs -
+# which moves the record file's write time past the alien
+# capture's without the record standing for any new run.
+# The premises assert the file times themselves, so the
+# dangerous ordering is proven staged, not assumed.
+
+require Time::HiRes;
+my $hhh_counter = File::Spec->catfile( $home, 'hhh.runs' );
+my $hhh_job_v1  = {
+    name    => 'hhh',
+    command => "echo run >> $hhh_counter; echo UNO_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'uno.status',
+        macmenu => 1,
+        icon    => 'h',
+        label   => 'Aitch'
+    },
+};
+my $hhh_run_v1 = $runner->run_once($hhh_job_v1);
+is( $hhh_run_v1->{exit_code}, 0,
+    'record-rewrite premise: the first-name run succeeds' );
+push @{ $config->{collectors} }, $hhh_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $hhh_job_v2 = {
+    name    => 'hhh',
+    command => "echo run >> $hhh_counter; echo DOS_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'dos.status',
+        macmenu => 1,
+        icon    => 'h',
+        label   => 'Aitch'
+    },
+};
+$collectors->write_job( 'hhh', $hhh_job_v2 );
+my $hhh_run_v2 = $runner->run_once($hhh_job_v2);
+is( $hhh_run_v2->{exit_code}, 0,
+    'record-rewrite premise: the second-name run '
+      . 'succeeds' );
+$collectors->write_job( 'hhh', $hhh_job_v1 );
+$store->sync_collectors( $config->{collectors} );
+is( _count_lines($hhh_counter), 2,
+    'record-rewrite premise: the collector has run once '
+      . 'under each name and not again since' );
+my ($uno_record_file) = grep { -f $_ }
+  map { File::Spec->catfile( $_, 'uno.status', 'status.json' ) }
+  $paths->indicators_roots;
+ok( $uno_record_file,
+    'record-rewrite premise: the uno record file stands' );
+my $hhh_capture_file = $collectors->collector_paths('hhh')->{last_run};
+my $uno_mtime_before = ( Time::HiRes::stat($uno_record_file) )[9];
+my $hhh_capture_mtime = ( Time::HiRes::stat($hhh_capture_file) )[9];
+ok( $hhh_capture_mtime > $uno_mtime_before,
+    'record-rewrite premise: before the rewrite, the '
+      . 'standing capture is newer than the uno record '
+      . 'file - the shape G ordering' );
+my ($uno_record) = grep { ( $_->{name} // '' ) eq 'uno.status' }
+  $store->list_indicators;
+$store->set_indicator( 'uno.status', %{$uno_record},
+    status => 'ok' );
+my $uno_mtime_after = ( Time::HiRes::stat($uno_record_file) )[9];
+ok( $uno_mtime_after > $hhh_capture_mtime,
+    'record-rewrite premise: the content-preserving '
+      . 'rewrite moved the record file\'s write time past '
+      . 'the capture\'s, with no new run' );
+is( _count_lines($hhh_counter), 2,
+    'record-rewrite premise: the rewrite was not a run - '
+      . 'the counter stands at two' );
+my ( undef, $entry_uno ) = _wire();
+like( _payload( $entry_uno->{'uno.status'} ),
+    qr/No captured result yet/,
+    'record-rewrite defect: the uno payload reads as no '
+      . 'capture - a record rewrite is not a run, and the '
+      . 'standing capture is still the second name\'s' );
+unlike( _payload( $entry_uno->{'uno.status'} ), qr/DOS_MARKER/,
+    'record-rewrite defect: the uno payload carries no '
+      . 'output from the second name\'s run' );
+my ( $wire_uno, undef ) = _wire();
+_drive_click( $wire_uno, 'uno.status' );
+is( _count_lines($hhh_counter), 3,
+    'record-rewrite guard: the uno click still runs the '
+      . 'current collector exactly once' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
