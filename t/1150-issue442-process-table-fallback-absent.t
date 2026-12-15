@@ -154,7 +154,7 @@ or macOS.
 
 Run it with prove from the repository root:
 
-  prove -l t/1150-issue442-process-table-fallback-absent.t
+  prove -l -b t/1150-issue442-process-table-fallback-absent.t
 
 The construction pins read xlib/GoRoutineProcessNative.h relative to the
 test file, extract dd_proc_table_sv whole by brace counting (the
