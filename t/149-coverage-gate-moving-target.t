@@ -6,6 +6,7 @@ use utf8;
 
 use Test::More;
 use Capture::Tiny qw(capture_merged);
+use Config ();
 use Cwd qw(getcwd);
 use Fcntl qw(:flock);
 use File::Spec;
@@ -143,6 +144,24 @@ sub _write_stub {
     close $handle or die "Unable to close the stub $path: $!";
     chmod 0755, $path or die "Unable to make the stub $path executable: $!";
 
+    if ( $^O eq 'MSWin32' ) {
+
+        # A native Windows launch cannot run an extensionless sh script by
+        # bare name, so each stub also gets a launchable .bat twin carrying
+        # the same behaviour in cmd terms for the bodies this file writes:
+        # write the moved marker to the probe when the body does, then exit 0.
+        my $twin = "\@echo off\n";
+        if ( $body =~ /printf 'moved\\n' > '([^']+)'/ ) {
+            $twin .= "echo moved> \"$1\"\n";
+        }
+        $twin .= "exit /b 0\n";
+
+        open my $twin_handle, '>', "$path.bat"
+          or die "Unable to write the stub twin $path.bat: $!";
+        print {$twin_handle} $twin;
+        close $twin_handle or die "Unable to close the stub twin $path.bat: $!";
+    }
+
     return;
 }
 
@@ -152,7 +171,7 @@ sub _write_stub {
 sub _run_gate {
     my ( $directory, @arguments ) = @_;
 
-    local $ENV{PATH} = $directory . ':' . $ENV{PATH};
+    local $ENV{PATH} = $directory . $Config::Config{path_sep} . $ENV{PATH};
     local $ENV{HARNESS_PERL_SWITCHES};
     delete $ENV{HARNESS_PERL_SWITCHES};
 

@@ -1,0 +1,22 @@
+The editor-served home page carrying the shared top chrome
+(issue 401), captured from master at 17b207bb9:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 37,674 bytes - the editor-served home
+  page as it stands on master after issue 401 merged (PR 411,
+  abe323af): the shared top chrome stands on the editor page
+  as it does on rendered pages - the bar with the page title,
+  the one wired Play button and Save page, and below it the
+  status strip with the local username, the host or IP link
+  and the live date and time. The served body carries
+  id="status-on-top", id="status-server" and
+  id="status-datetime" once each and exactly one
+  id="play-button". No share link stands on this fresh page:
+  the chrome's share is guarded, and with transient token
+  URLs disabled no token share href is advertised (pinned by
+  t/1138).
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the chrome itself at
+1280 x 100.

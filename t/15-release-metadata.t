@@ -585,6 +585,9 @@ my @operator_local_files = qw(
         t/lib/Local/header-label-driver.js
         t/1095-websocket-js-longform-routing.t
         t/lib/Local/ws-longform-driver.js
+        t/1125-websocket-js-run-command.t
+        t/1124-design-conformance-editor-workspace.t
+        t/lib/Local/conformance-render-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
@@ -639,6 +642,43 @@ my @operator_local_files = qw(
         ok(
             ( scalar grep { "$spelling/config/auth.json" =~ $_ } @skip_pattern ),
             "MANIFEST.SKIP patterns actually match $spelling/config/auth.json, not merely name it",
+        );
+    }
+
+    # The staged jsdom tree and the npm files it brings are
+    # excluded on this path too: the coupling loop below derives
+    # only test-shaped paths from dist.ini, so these lines carry
+    # their own pin - a future edit dropping one fails here
+    # instead of silently splitting the two packaging paths.
+    like( $manifest_skip, qr/^\^node_modules\/$/m, 'MANIFEST.SKIP excludes the staged node_modules tree from a MANIFEST-built tarball' );
+    like( $manifest_skip, qr/^\^package\\\.json\$$/m, 'MANIFEST.SKIP excludes the npm package file from a MANIFEST-built tarball' );
+    like( $manifest_skip, qr/^\^package-lock\\\.json\$$/m, 'MANIFEST.SKIP excludes the npm lock file from a MANIFEST-built tarball' );
+    for my $path ( 'node_modules/jsdom/package.json', 'package.json', 'package-lock.json' ) {
+        ok(
+            ( scalar grep { $path =~ $_ } @skip_pattern ),
+            "MANIFEST.SKIP patterns actually match $path, not merely name it",
+        );
+    }
+
+    # The browser-automation exclusions must hold on this path too. Every
+    # test-shaped exclude_match in dist.ini names one literal path, and
+    # each such path must also be matched by a MANIFEST.SKIP pattern, so
+    # a dist built through MakeMaker admits none of them either. The
+    # paths are derived from dist.ini itself, so a new exclusion landed
+    # without its skip line FAILS here instead of silently splitting
+    # the two lists.
+    my $dist_ini_text = _slurp( _repo_path('dist.ini') );
+    my @ini_pattern = ( $dist_ini_text =~ /^exclude_match = (.+)$/mg );
+    for my $pat (@ini_pattern) {
+        next unless $pat =~ /^\^t\//;
+        my $path = $pat;
+        $path =~ s/^\^//;
+        $path =~ s/\$$//;
+        $path =~ s/\\\././g;
+        next if $path =~ /[^A-Za-z0-9\/._-]/;
+        ok(
+            ( scalar grep { $path =~ $_ } @skip_pattern ),
+            "MANIFEST.SKIP patterns exclude $path, holding the MakeMaker path in step with dist.ini",
         );
     }
 }

@@ -10,6 +10,8 @@ use Test::More;
 my $HOME = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $HOME;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 
 chdir $HOME or die "Unable to chdir to $HOME: $!";
 mkdir File::Spec->catdir( $HOME, '.developer-dashboard' )
@@ -56,6 +58,21 @@ my $plain = $app->legacy_ajax_response(
     remote_addr => '127.0.0.1',
     headers     => {},
 );
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's dashboards directory stands in
+# the page lookup path this fixture's store resolves through,
+# so an inherited layer can stand in for content the fixture
+# judges. The setup deletes this variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $plain->[0], 403, 'control: a bare tokenized /ajax request is denied while transient URLs are disabled' );
 unlike( _executed_output($plain), qr/\Q$MARKER\E/, 'control: the denied bare token payload never executes' );
 

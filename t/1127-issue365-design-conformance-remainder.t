@@ -22,6 +22,9 @@
 # panel's check box and alert box stand at line-height 1.5,
 # judged as the effective value the elements carry (2).
 
+use strict;
+use warnings;
+
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
@@ -44,6 +47,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -77,20 +82,395 @@ sub _get {
     return ( $r->[0], _drain( $r->[2] ) );
 }
 
-# Stylesheet rules as [selector, {prop => value}] pairs.
+# Stylesheet rules as [selector, {prop => value}, conditions,
+# {prop => 1 where important}] tuples. A rule inside @media
+# blocks carries every enclosing block's condition, so a caller
+# judging one medium admits it only when all of them match; a
+# declaration's !important is split off its value and carried
+# in the fourth element, so values always read clean. Within
+# one rule a property's value and importance stay paired: a
+# later declaration replaces them together only when it wins -
+# importance first, the later one among equals.
 sub _rules {
-    my ($css) = @_;
+    my ( $css, $conditions ) = @_;
+    $conditions = defined $conditions ? $conditions : [];
+    # Comments are removed before any prelude is classified:
+    # a comment standing before an @media block would
+    # otherwise be read as part of its prelude, the block
+    # would not be recognised as a media block, and its
+    # declarations would be lost (PR 367, item AA13).
+    $css =~ s{/\*.*?\*/}{}gs;
     my @rules;
-    while ( $css =~ /([^{}]+)\{([^{}]*)\}/gs ) {
-        my ( $selector, $body ) = ( $1, $2 );
-        $selector =~ s/^\s+|\s+$//g;
-        my %decl;
-        for my $pair ( split /;/, $body ) {
-            $decl{$1} = $2 if $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/;
+    while ( $css =~ /\G\s*([^{}]+)\{/gcs ) {
+        my $prelude = $1;
+        my $open    = pos($css) - 1;
+        my $depth   = 0;
+        my $i       = $open;
+        while ( $i < length $css ) {
+            my $ch = substr( $css, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            last if $depth == 0;
+            $i++;
         }
-        push @rules, [ $selector, \%decl ];
+        my $body = substr( $css, $open + 1, $i - $open - 1 );
+        pos($css) = $i + 1;
+        $prelude =~ s/^\s+|\s+$//g;
+        if ( $prelude =~ /^\@media\s+(.*)$/s ) {
+            push @rules, @{ _rules( $body, [ @$conditions, $1 ] ) };
+        }
+        elsif ( $prelude =~ /^\@supports\s+(.*)$/s ) {
+            # A supports block recurses on the same footing
+            # as a media block, its condition carried tagged
+            # so admission can evaluate it as a supports
+            # condition (PR 367, item FF3).
+            push @rules, @{ _rules( $body, [ @$conditions, '@supports ' . $1 ] ) };
+        }
+        else {
+            my ( $decl, $important ) = _parse_declarations($body);
+            push @rules, [ $prelude, $decl, $conditions, $important ];
+        }
     }
     return \@rules;
+}
+
+# A declaration block's pairs as ({prop => value},
+# {prop => 1 where important}): each value split from its
+# !important, and a duplicate property's value and importance
+# replaced together only when the later declaration wins.
+sub _parse_declarations {
+    my ($body) = @_;
+    my ( %decl, %important );
+    for my $pair ( split /;/, $body ) {
+        next unless $pair =~ /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/s;
+        my ( $prop, $value ) = ( $1, $2 );
+        my $imp = $value =~ s/\s*!important\s*$//i ? 1 : 0;
+        _note_declaration( \%decl, \%important, $prop, $value, $imp );
+        if ( $prop eq 'font' ) {
+            # The font shorthand carries a line-height,
+            # derived by _font_line_height once the
+            # shorthand validates. It competes as a
+            # line-height declaration at the shorthand's
+            # own position and importance, in declaration
+            # order with the explicit ones (PR 367, item
+            # BB16). A CSS-wide keyword standing as the
+            # whole value carries itself.
+            if ( $value =~ /^(?:inherit|initial|unset)$/i ) {
+                _note_declaration( \%decl, \%important, 'line-height', $value, $imp );
+            }
+            else {
+                my $lh = _font_line_height($value);
+                _note_declaration( \%decl, \%important, 'line-height', $lh, $imp )
+                  if defined $lh;
+            }
+        }
+    }
+    return ( \%decl, \%important );
+}
+
+# The line-height a font shorthand value carries, or undef
+# when the shorthand does not stand. The component after the
+# size's slash (the slash may stand spaced, on either side)
+# where one is written; the initial value (normal) where the
+# size carries none. The shorthand validates before it
+# expands (PR 367, comment 4915914349): a size and at least
+# one family must stand, and no CSS-wide keyword may stand
+# as an unquoted family component - a browser discards such
+# a declaration whole, while a quoted keyword is an ordinary
+# family name.
+sub _font_line_height {
+    my ($value) = @_;
+    my @tokens = _font_tokens($value);
+    my ( $size_at, $lh );
+    for my $i ( 0 .. $#tokens ) {
+        my ( $text, $quoted ) = @{ $tokens[$i] };
+        next if $quoted;
+        if ( $text =~ /^(?:(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vh|vw|vmin|vmax|%)
+                        |xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)
+                       (?:\/(.+))?$/x ) {
+            ( $size_at, $lh ) = ( $i, $1 );
+            last;
+        }
+    }
+    return undef if !defined $size_at;
+    my @family = @tokens[ $size_at + 1 .. $#tokens ];
+    return undef if !@family;
+    for my $token (@family) {
+        my ( $text, $quoted ) = @$token;
+        return undef
+          if !$quoted
+          && $text =~ /^(?:inherit|initial|unset|revert|revert-layer|default)$/i;
+    }
+    return defined $lh ? $lh : 'normal';
+}
+
+# A font shorthand value as its tokens, each [text, quoted]:
+# quoted strings stand whole as one token, commas separate
+# families without joining a token, and whitespace around a
+# slash is folded away so the slash component reads the
+# same spaced or compact (PR 367, comment 4915914332).
+sub _font_tokens {
+    my ($value) = @_;
+    $value =~ s{\s*/\s*}{/}g;
+    my @tokens;
+    while ( $value =~ /\G\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))/g ) {
+        if ( defined $3 ) { push @tokens, [ $3, 0 ] }
+        else              { push @tokens, [ $1 // $2, 1 ] }
+    }
+    return @tokens;
+}
+
+# One declaration noted against the block's standing values:
+# a property's value and importance are replaced together
+# only when the new declaration wins - importance first, the
+# later one among equals.
+sub _note_declaration {
+    my ( $decl, $important, $prop, $value, $imp ) = @_;
+    return if exists $decl->{$prop} && ( $important->{$prop} // 0 ) > $imp;
+    $decl->{$prop}     = $value;
+    $important->{$prop} = $imp;
+    return;
+}
+
+# Whether one media condition admits the screen this check
+# judges - the wide screen rendering, 1280 wide as the
+# captures run. A comma list admits when any of its queries
+# does. A query holds when its medium fits the screen (a named
+# medium other than screen or all fails it, no named medium
+# leaves it to the features) and its width-feature expression
+# holds at 1280, parentheses grouping as written; a leading
+# not negates the whole query, features included, so
+# not-screen-and-a-failing-feature applies.
+sub _condition_admits_screen {
+    my ($condition) = @_;
+    return 1 unless defined $condition;
+    if ( $condition =~ /^\@supports\s+(.*)$/s ) {
+        return _supports_holds($1) ? 1 : 0;
+    }
+    for my $query ( split /,/, $condition ) {
+        my $negated = $query =~ /^\s*not\b/i ? 1 : 0;
+        my %media   = map { lc $_ => 1 } ( $query =~ /\b(screen|print|all|speech)\b/gi );
+        my $base    = 1;
+        $base = 0 if ( $media{print} || $media{speech} ) && !$media{screen} && !$media{all};
+        if ( $query =~ /\(/ ) {
+            my $expr = substr( $query, index( $query, '(' ) );
+            $base = 0 unless _feature_expr_holds($expr);
+        }
+        return 1 if $negated ? !$base : $base;
+    }
+    return 0;
+}
+
+# One width leaf's truth at the check's 1280 width, or undef
+# when the text is no width leaf: the min-width and max-width
+# forms, the range forms with the width on either side, and
+# the double-ended range.
+sub _cmp {
+    my ( $a, $op, $b ) = @_;
+    return $a < $b ? 1 : 0 if $op eq '<';
+    return $a <= $b ? 1 : 0 if $op eq '<=';
+    return $a > $b ? 1 : 0 if $op eq '>';
+    return $a >= $b ? 1 : 0 if $op eq '>=';
+    return 0;
+}
+
+sub _width_leaf_holds {
+    my ($inner) = @_;
+    my $num = qr/[0-9]+(?:\.[0-9]+)?/;
+    if ( $inner =~ /^\s*(min|max)-width\s*:\s*($num)px\s*$/i ) {
+        return lc $1 eq 'max' ? ( 1280 <= $2 ? 1 : 0 ) : ( 1280 >= $2 ? 1 : 0 );
+    }
+    if ( $inner =~ /^\s*width\s*:\s*($num)px\s*$/i ) {
+        return 1280 == $1 ? 1 : 0;
+    }
+    if ( $inner =~ /^\s*($num)px\s*(<=|<)\s*width\s*(<=|<)\s*($num)px\s*$/i ) {
+        return ( _cmp( $1, $2, 1280 ) && _cmp( 1280, $3, $4 ) ) ? 1 : 0;
+    }
+    if ( $inner =~ /^\s*($num)px\s*(>=|>)\s*width\s*(>=|>)\s*($num)px\s*$/i ) {
+        return ( _cmp( $1, $2, 1280 ) && _cmp( 1280, $3, $4 ) ) ? 1 : 0;
+    }
+    if ( $inner =~ /^\s*width\s*(<=|>=|<|>)\s*($num)px\s*$/i ) {
+        return _cmp( 1280, $1, $2 );
+    }
+    if ( $inner =~ /^\s*($num)px\s*(<=|>=|<|>)\s*width\s*$/i ) {
+        return _cmp( $1, $2, 1280 );
+    }
+    return undef;
+}
+
+# A parenthesised width-feature expression, evaluated at the
+# check's 1280 width with the operators counting at their own
+# depth: a parenthesised group is settled as one term before
+# the connectors around it, a not before a term negates that
+# term alone, widths may be fractional, and within a level and
+# binds its terms before or joins them.
+# Whether an @supports condition holds for the engine this
+# check judges against: the expression machinery of the
+# media evaluator with a supports leaf - a declaration test
+# (property: value) holds, since the engine the page is
+# judged in supports the properties such tests name; a
+# function test this checker cannot evaluate does not.
+sub _supports_holds {
+    my ($condition) = @_;
+    return _feature_expr_holds( $condition, \&_supports_leaf_holds );
+}
+
+# The display keywords a supports test may name: support is
+# for the property and value pair, so a display test holds
+# only when every keyword of its value stands in the table
+# (PR 367, comment 4918545874).
+my %DISPLAY_KEYWORD = map { $_ => 1 } qw(
+  block inline run-in flow flow-root list-item contents none
+  inline-block inline-table inline-flex inline-grid
+  flex grid ruby table
+  table-row-group table-header-group table-footer-group
+  table-row table-cell table-column-group table-column
+  table-caption ruby-base ruby-text ruby-base-container
+  ruby-text-container
+);
+
+sub _supports_leaf_holds {
+    my ($inner) = @_;
+    if ( $inner =~ /^\s*([a-z-][a-z0-9-]*)\s*:\s*(\S.*?)\s*$/is ) {
+        my ( $property, $value ) = ( lc $1, lc $2 );
+        if ( $property eq 'display' ) {
+            # The annotation is stripped before the value is
+            # validated, and a CSS-wide keyword standing as
+            # the complete value is a supported value for
+            # every property (PR 367, review 6337932478).
+            $value =~ s/\s*!important\s*$//i;
+            return 0 if $value eq '';
+            return 1
+              if $value =~ /^(?:inherit|initial|unset|revert|revert-layer)$/;
+            return ( grep { !$DISPLAY_KEYWORD{$_} } split /\s+/, $value ) ? 0 : 1;
+        }
+        return 1;
+    }
+    return 0 if $inner =~ /^\s*(?:selector|font-tech|font-format)\s*\(/i;
+    return undef;
+}
+
+sub _feature_expr_holds {
+    my ( $expr, $leaf ) = @_;
+    $leaf = $leaf || \&_width_leaf_holds;
+    my @items;
+    my @conns;
+    my $rest   = $expr;
+    my $negate = 0;
+    while (1) {
+        $rest =~ s/^\s+//;
+        last unless length $rest;
+        if ( $rest =~ s/^not\b//i ) {
+            $negate = 1;
+        }
+        elsif ( substr( $rest, 0, 1 ) eq '(' ) {
+            my $depth = 0;
+            my $i     = 0;
+            while ( $i < length $rest ) {
+                my $ch = substr( $rest, $i, 1 );
+                $depth++ if $ch eq '(';
+                $depth-- if $ch eq ')';
+                last if $depth == 0;
+                $i++;
+            }
+            my $inner = substr( $rest, 1, $i - 1 );
+            my $leaf_v = $leaf->($inner);
+            my $holds = defined $leaf_v ? $leaf_v : _feature_expr_holds( $inner, $leaf );
+            push @items, $negate ? ( $holds ? 0 : 1 ) : $holds;
+            $negate = 0;
+            $rest   = substr( $rest, $i + 1 );
+        }
+        elsif ( $rest =~ s/^(and|or)\b//i ) {
+            push @conns, lc $1;
+        }
+        else {
+            $rest =~ s/^\S+//;
+            push @items, 0;
+            $negate = 0;
+        }
+    }
+    return 1 unless @items;
+    my $result = 0;
+    my $group  = shift @items;
+    for my $i ( 0 .. $#conns ) {
+        if ( $conns[$i] eq 'or' ) {
+            $result = $result || $group;
+            $group  = $items[$i];
+        }
+        else {
+            $group = $group && $items[$i];
+        }
+    }
+    return ( $result || $group ) ? 1 : 0;
+}
+
+# The element as served for a guidance box class: the p tag
+# carrying the class in the page, with the ID from its own id
+# attribute where it stands - an attribute merely ending in
+# -id, such as data-id, is not the element's ID.
+sub _served_element {
+    my ( $html, $class ) = @_;
+    my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
+    if ( $html =~ /<(p)\b[^>]*?\sclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
+        my $tag = $&;
+        # The element keeps its complete class list, not only
+        # the sought class: a rule naming a further class it
+        # carries must be able to match it (PR 367, item AA14).
+        # The attribute is read by its whole name, at an
+        # attribute-name boundary as the id reader below: the
+        # tail of a longer name, data-class, is not the class
+        # attribute (PR 367, comment 4915063907).
+        $element->{class} = $1 if $tag =~ /(?:^|\s)class="([^"]*)"/;
+        $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
+        if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
+            my ( $decl, $important ) = _parse_declarations($1);
+            $element->{inline}           = $decl;
+            $element->{inline_important} = $important;
+        }
+    }
+    return $element;
+}
+
+# The HTML void elements, which never have contents or an end
+# tag; the same list the conformance harness carries.
+my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
+  param source track wbr);
+
+# The ancestor chain of the element carrying a class, derived
+# from the served markup: the tag stack standing open at the
+# element's own tag, nearest first, each as { tag, class, id }
+# with its inline declarations carried beside them.
+sub _ancestor_chain {
+    my ( $html, $class ) = @_;
+    my @stack;
+    while ( $html =~ /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gis ) {
+        my ( $closing, $tag, $attrs ) = ( $1, lc $2, $3 );
+        if ($closing) {
+            pop @stack while @stack && $stack[-1]{tag} ne $tag;
+            pop @stack;
+            next;
+        }
+        my %node = ( tag => $tag, class => '', id => '', inline => {}, inline_important => {} );
+        $node{class} = $1 if $attrs =~ /(?:^|\s)class="([^"]*)"/;
+        $node{id}    = $1 if $attrs =~ /(?:^|\s)id="([^"]*)"/;
+        # The node carries its inline declarations, parsed by
+        # the file's own declaration parser, so the
+        # inheritance walk resolves a styled ancestor as
+        # written instead of passing it as unstyled
+        # (PR 367, comment 4915063923).
+        if ( $attrs =~ /(?:^|\s)style="([^"]*)"/ ) {
+            my ( $decl, $important ) = _parse_declarations($1);
+            $node{inline}           = $decl;
+            $node{inline_important} = $important;
+        }
+        if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
+            return [ reverse @stack ];
+        }
+        push @stack, \%node
+            unless $attrs =~ /\/\s*$/
+            || $VOID{$tag};
+    }
+    return [];
 }
 
 # The declarations of every rule whose selector list names the
@@ -106,7 +486,199 @@ sub _decl_for {
     return \%merged;
 }
 
+# The declarations that stand on one served element, resolved
+# as the browser resolves them. A rule counts only when its
+# selector matches the element as served: the selector's
+# subject compound must fit the element itself (its tag where
+# the compound names one, and every class it names), and each
+# ancestor compound must fit the element's ancestor chain,
+# nearest first - a child combinator fits only the immediate
+# parent, a descendant combinator any ancestor above the last
+# fit. An ID named in a compound must be the node's own ID.
+# Rules confined to a print media block never reach this
+# screen judgement. Among the declarations that match, the
+# cascade decides per property: importance first, then
+# specificity (ids, classes, elements), then source order.
+# $element is a hashref { tag, class, id } (class may carry
+# several space-separated classes), and $ancestors an
+# arrayref of the same shape, nearest first.
+sub _compound_fits {
+    my ( $compound, $node ) = @_;
+    my $rest = $compound;
+    if ( $rest =~ s/^([a-z][a-z0-9]*)//i ) {
+        return 0 unless lc $1 eq lc( $node->{tag} // '' );
+    }
+    my %carried = map { $_ => 1 } split /\s+/, ( $node->{class} // '' );
+    while ( $rest ne '' ) {
+        if ( $rest =~ s/^\.([a-z0-9_-]+)//i ) {
+            return 0 unless $carried{$1};
+        }
+        elsif ( $rest =~ s/^#([a-z0-9_-]+)//i ) {
+            return 0 unless ( $node->{id} // '' ) eq $1;
+        }
+        else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+sub _selector_matches {
+    my ( $selector, $element, $ancestors ) = @_;
+    my @tokens = split /\s*(>)\s*|\s+/, $selector;
+    my @parts;
+    my $combinator = ' ';
+    for my $tok (@tokens) {
+        if ( defined $tok && $tok eq '>' ) { $combinator = '>'; next; }
+        next unless defined $tok && $tok ne '';
+        push @parts, [ $combinator, $tok ];
+        $combinator = ' ';
+    }
+    return 0 unless @parts;
+    return 0 unless _compound_fits( $parts[-1][1], $element );
+    return _match_parts( \@parts, $#parts - 1, $ancestors, 0 );
+}
+
+# The parts left of the element, matched right to left against
+# the ancestor chain: a child link fixes the next ancestor, a
+# descendant link tries each fitting ancestor in turn and
+# retries farther ones when the rest of the selector fails
+# against the nearer (PR 367, item AA15) - committing to the
+# nearest fitting ancestor would reject a selector that
+# matches through a farther one.
+sub _match_parts {
+    my ( $parts, $i, $ancestors, $next ) = @_;
+    return 1 if $i < 0;
+    my $compound = $parts->[$i][1];
+    my $link     = $parts->[ $i + 1 ][0];
+    if ( $link eq '>' ) {
+        return 0 if $next > $#$ancestors;
+        return 0 unless _compound_fits( $compound, $ancestors->[$next] );
+        return _match_parts( $parts, $i - 1, $ancestors, $next + 1 );
+    }
+    for ( my $j = $next; $j <= $#$ancestors; $j++ ) {
+        next unless _compound_fits( $compound, $ancestors->[$j] );
+        return 1 if _match_parts( $parts, $i - 1, $ancestors, $j + 1 );
+    }
+    return 0;
+}
+
+sub _specificity {
+    my ($selector) = @_;
+    my $ids      = () = $selector =~ /#[a-z0-9_-]+/gi;
+    my $classes  = () = $selector =~ /\.[a-z0-9_-]+/gi;
+    my $elements = 0;
+    for my $compound ( split /\s*>\s*|\s+/, $selector ) {
+        $elements++ if $compound =~ /^[a-z][a-z0-9]*/i;
+    }
+    return sprintf '%04d-%04d-%04d', $ids, $classes, $elements;
+}
+
+sub _decl_for_element {
+    my ( $rules, $element, $ancestors ) = @_;
+    my %candidates;
+    my $order = 0;
+    for my $rule (@$rules) {
+        $order++;
+        my ( $selector_text, $decl, $conditions, $important ) = @$rule;
+        next if grep { !_condition_admits_screen($_) } @{ $conditions // [] };
+        my @selectors = map { my $s = $_; $s =~ s/^\s+|\s+$//g; $s } split /,/, $selector_text;
+        for my $selector (@selectors) {
+            next unless _selector_matches( $selector, $element, $ancestors );
+            my $spec = _specificity($selector);
+            for my $prop ( keys %$decl ) {
+                push @{ $candidates{$prop} },
+                    [ ( $important && $important->{$prop} ) ? 1 : 0, 0, $spec, $order, $decl->{$prop} ];
+            }
+        }
+    }
+    if ( $element->{inline} ) {
+        for my $prop ( keys %{ $element->{inline} } ) {
+            push @{ $candidates{$prop} },
+                [ ( $element->{inline_important} && $element->{inline_important}{$prop} ) ? 1 : 0,
+                  1, '', $order + 1, $element->{inline}{$prop} ];
+        }
+    }
+    my %merged;
+    for my $prop ( keys %candidates ) {
+        my @ranked = sort {
+            $a->[0] <=> $b->[0]
+                || $a->[1] <=> $b->[1]
+                || $a->[2] cmp $b->[2]
+                || $a->[3] <=> $b->[3]
+        } @{ $candidates{$prop} };
+        $merged{$prop} = $ranked[-1][4];
+    }
+    return \%merged;
+}
+
+# The guidance panel's boxes as served are p elements; the
+# caller passes either the box's class (its ID read as none,
+# the shape the earlier pins judge) or the served element
+# itself as { tag, class, id }.
+sub _decl_for_box {
+    my ( $rules, $box, $ancestors ) = @_;
+    # The string path builds its element with the inline
+    # keys initialised, as the served-element path does, so
+    # the inline cascade is entered the same way on both
+    # paths (PR 367, Q finding 4917358155).
+    my $element = ref $box eq 'HASH'
+      ? $box
+      : { tag => 'p', class => $box, id => '', inline => {}, inline_important => {} };
+    return _decl_for_element( $rules, $element, $ancestors );
+}
+
+# A box's effective line-height: its own winning declaration,
+# else the value it inherits - the ancestors resolved in
+# order, nearest first, each through the same screen cascade
+# with the rest of the chain above it, until one declares a
+# line-height. The panel that carries the box is its first
+# ancestor, so the standing panel fallback is the walk's
+# first step; an unstyled ancestor no longer ends it
+# (PR 367, item AA16).
+sub _box_line_height {
+    my ( $rules, $box, $ancestors ) = @_;
+    my $own = _decl_for_box( $rules, $box, $ancestors );
+    my $own_lh = _resolved_line_height( $own->{'line-height'} );
+    return $own_lh if defined $own_lh;
+    for my $k ( 0 .. $#$ancestors ) {
+        my @above = @{ $ancestors }[ $k + 1 .. $#$ancestors ];
+        my $decl = _decl_for_element( $rules, $ancestors->[$k], \@above );
+        my $lh = _resolved_line_height( $decl->{'line-height'} );
+        return $lh if defined $lh;
+    }
+    return undef;
+}
+
+# A line-height value as the walk may return it: the CSS-wide
+# keywords inherit and unset are not terminal values - for an
+# inherited property both name the parent's computed value,
+# so the walk continues upward until a value stands
+# (PR 367, item BB17).
+sub _resolved_line_height {
+    my ($value) = @_;
+    return undef if !defined $value;
+    return undef if $value =~ /^(?:inherit|unset)$/i;
+    return $value;
+}
+
 my ( $status, $page_html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $status, 200, 'the blank editor serves at the root route' );
 my ($css) = $page_html =~ /<style[^>]*>(.*?)<\/style>/s;
 $css = defined $css ? $css : '';
@@ -183,12 +755,637 @@ is( $ws_decl->{'min-height'} // '', '640px',
 
 # Requirement 4: the panel boxes' effective line-height - the
 # element's own declaration where it stands, else the panel's.
-my $guide_decl = _decl_for( $top_rules, '.editor-guide' );
-for my $box ( [ 'check', '.editor-guide-check' ], [ 'alert', '.editor-guide-alert' ] ) {
-    my $decl = _decl_for( $top_rules, $box->[1] );
-    my $lh = $decl->{'line-height'} // $guide_decl->{'line-height'} // '';
-    is( $lh, '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
+
+for my $box ( [ 'check', 'editor-guide-check' ], [ 'alert', 'editor-guide-alert' ] ) {
+    my $element = _served_element( $page_html, $box->[1] );
+    # The chain is derived for each box from its own place
+    # in the page: a wrapper standing on one box alone is
+    # invisible to a chain borrowed from the other
+    # (PR 367, item FF5).
+    my $box_chain = _ancestor_chain( $page_html, $box->[1] );
+    my $lh = _box_line_height( $top_rules, $element, $box_chain );
+    is( $lh // '', '1.5', "the guidance panel's $box->[0] box stands at line-height 1.5" );
 }
+
+my $box_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
+
+# The box resolution itself, judged on synthetic sheets (PR 367,
+# CodeRabbit round 4, items U10 and U11): a rule counts for the
+# box only when its selector matches the box as served - a p
+# carrying the box class directly inside the aside - and among
+# the rules that match, the cascade decides: specificity first,
+# source order among equals.
+my $scoped = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .not-on-this-page .editor-guide p.editor-guide-check { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $scoped->{'line-height'}, '1.5',
+    'a rule scoped under an ancestor the page does not carry does not reach the box' );
+my $child = _decl_for_box(
+    _rules('.editor-guide > p.editor-guide-check { line-height: 1.5; }'),
+    'editor-guide-check', $box_chain );
+is( $child->{'line-height'}, '1.5',
+    'a child-combinator rule for the box is read, not missed' );
+my $specific = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .editor-guide-check { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $specific->{'line-height'}, '1.5',
+    'the more specific rule wins over a later, plainer one' );
+my $ordered = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2; }'
+          . ' .editor-guide-check { line-height: 1.5; }'),
+    'editor-guide-check', $box_chain );
+is( $ordered->{'line-height'}, '1.5',
+    'among equals in specificity, the later rule wins' );
+
+# Round 5 (PR 367, CodeRabbit items V6, V7, V8): an ID in a
+# selector must be the element's own ID; a rule confined to a
+# print media block never reaches the screen check; and a
+# declaration's importance ranks before specificity.
+my $ided = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' p.editor-guide-check#not-the-box { line-height: 2; }'),
+    'editor-guide-check', $box_chain );
+is( $ided->{'line-height'}, '1.5',
+    'a selector naming another element ID does not reach the box' );
+my $printed = _decl_for_box(
+    _rules('.editor-guide > p.editor-guide-check { line-height: 1.5; }'
+          . ' @media print { .editor-guide > p.editor-guide-check { line-height: 2; } }'),
+    'editor-guide-check', $box_chain );
+is( $printed->{'line-height'}, '1.5',
+    'a print-only rule does not move the screen value, the same selector outside print stands' );
+my $print_only = _decl_for_box(
+    _rules('@media print { .editor-guide-check { line-height: 2; } }'),
+    'editor-guide-check', $box_chain );
+ok( !defined $print_only->{'line-height'},
+    'a print-only rule alone supplies no screen declaration' );
+my $important = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' .editor-guide-check { line-height: 2 !important; }'),
+    'editor-guide-check', $box_chain );
+is( $important->{'line-height'}, '2',
+    'an important declaration outranks a more specific normal one, and reads clean' );
+my $both_important = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5 !important; }'),
+    'editor-guide-check', $box_chain );
+is( $both_important->{'line-height'}, '1.5',
+    'among important declarations, specificity decides' );
+
+# Round 6 (PR 367, CodeRabbit items W1 to W5, as staged): nested
+# media conditions accumulate; a duplicate declaration's value
+# and importance stay paired; the inherited panel fallback is
+# resolved through the same screen cascade; the matcher is
+# supplied the served element's own ID; and a not-screen block
+# stays out of the screen check.
+my $nested = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media print { @media (min-width: 1px) { .editor-guide p.editor-guide-check { line-height: 2; } } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested->{'line-height'}, '1.5',
+    'a rule nested inside print under a width condition stays out of the screen check' );
+my $dup_kept = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $dup_kept->{'line-height'}, '2',
+    'within one rule, the important declaration keeps its own value against a later normal one' );
+my $dup_replaced = _decl_for_box(
+    _rules('.editor-guide-check { line-height: 2 !important; line-height: 1.5 !important; }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $dup_replaced->{'line-height'}, '1.5',
+    'within one rule, a later declaration of equal importance replaces value and importance together' );
+my $fallback = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'
+          . ' @media print { .editor-guide { line-height: 1.5 !important; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fallback, '1.55',
+    'the inherited panel value is resolved through the screen cascade, print kept out' );
+my $own_id = _decl_for_box(
+    _rules('#starting-check { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => 'starting-check' }, $box_chain );
+is( $own_id->{'line-height'}, '2',
+    'an ID selector matching the served element ID reaches the box' );
+my $other_id = _decl_for_box(
+    _rules('#starting-check { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    { tag => 'p', class => 'editor-guide-check', id => 'another-box' }, $box_chain );
+is( $other_id->{'line-height'}, '1.5',
+    'an ID selector naming a different ID does not reach the box' );
+my $not_screen = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $not_screen->{'line-height'}, '1.5',
+    'a not-screen block stays out of the screen check' );
+my $screen_block = _decl_for_box(
+    _rules('@media screen { .editor-guide-check { line-height: 1.5; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $screen_block->{'line-height'}, '1.5',
+    'a screen block is admitted to the screen check' );
+
+# Delta pass (PR 367, CodeRabbit 04:07, two items): a negated
+# query is the negation of its whole query, features included;
+# and the served element's ID is the id attribute, never a
+# data-id.
+my $negated_feature = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen and (max-width: 0px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $negated_feature->{'line-height'}, '2',
+    'a not-screen query whose width feature fails on the wide screen applies there' );
+my $negated_plain = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media not screen and (min-width: 1px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $negated_plain->{'line-height'}, '1.5',
+    'a not-screen query whose whole query holds on the wide screen stays out' );
+my $data_id = _served_element(
+    '<p class="editor-guide-check" data-id="not-the-id">x</p>', 'editor-guide-check' );
+is( $data_id->{id}, '', 'a data-id attribute is not read as the element ID' );
+my $real_id = _served_element(
+    '<p data-id="not-the-id" class="editor-guide-check" id="starting-check">x</p>',
+    'editor-guide-check' );
+is( $real_id->{id}, 'starting-check', 'the id attribute is read where it stands among the others' );
+
+# The 04:25 pass (PR 367, one item): width features joined by
+# or keep their Boolean shape at the check's width - a true
+# branch carries the query although another branch fails.
+my $or_true_branch = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 600px) or (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $or_true_branch->{'line-height'}, '2',
+    'an or query whose min-width branch holds at 1280 applies although its max-width branch fails' );
+my $or_no_branch = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 2000px) or (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $or_no_branch->{'line-height'}, '1.5',
+    'an or query with no branch holding at 1280 stays out' );
+my $and_chain = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 600px) and (max-width: 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $and_chain->{'line-height'}, '1.5',
+    'an and chain still fails whole when one feature fails' );
+
+# The 04:35 pass (PR 367, one item): parentheses group width
+# conditions - the operators count at their own depth, so an
+# or inside parentheses is settled before the and outside it.
+my $nested_or = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media ((min-width: 600px) or (max-width: 900px)) and (min-width: 2000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested_or->{'line-height'}, '1.5',
+    'a parenthesised or settled first: (true or false) and false stays out' );
+my $nested_and = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media ((min-width: 600px) and (max-width: 900px)) or (min-width: 100px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $nested_and->{'line-height'}, '2',
+    'a parenthesised and settled first: (true and false) or true applies' );
+
+# The 04:54 pass (PR 367, two items): fractional pixel widths
+# are valid widths, and a not inside a parenthesised group
+# negates at its own depth - only a leading not negates the
+# whole query.
+my $fractional = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (min-width: 1000.5px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fractional->{'line-height'}, '2',
+    'a fractional min-width of 1000.5px holds at 1280 and its rule applies' );
+my $fractional_max = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (max-width: 1000.5px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $fractional_max->{'line-height'}, '1.5',
+    'a fractional max-width of 1000.5px fails at 1280 and its rule stays out' );
+my $inner_not = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (not (min-width: 600px)) or (min-width: 2000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $inner_not->{'line-height'}, '1.5',
+    'a not inside its group negates at its own depth: (not true) or false is false at 1280' );
+my $inner_not_true = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (not (min-width: 2000px)) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $inner_not_true->{'line-height'}, '2',
+    'a grouped not of a failing feature holds: not false applies' );
+
+# Round 7 (PR 367, three items): width range queries; the
+# element's inline declarations in the cascade; and the
+# ancestor chain as the served markup actually nests it.
+my $range = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width >= 1000px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $range->{'line-height'}, '2',
+    'a width range query that holds at 1280 applies' );
+my $range_out = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (600px <= width <= 900px) { .editor-guide p.editor-guide-check { line-height: 2; } }'),
+    { tag => 'p', class => 'editor-guide-check', id => '' }, $box_chain );
+is( $range_out->{'line-height'}, '1.5',
+    'a double-ended range query that fails at 1280 stays out' );
+my $inline = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: 2">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $inline->{'line-height'}, '2',
+    'a normal inline declaration overrides a normal stylesheet rule' );
+my $inline_important = _decl_for_box(
+    _rules('.editor-guide p.editor-guide-check { line-height: 1.5 !important; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: 2">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $inline_important->{'line-height'}, '1.5',
+    'an important stylesheet rule retains precedence over a normal inline declaration' );
+my $served_chain = _ancestor_chain( $page_html, 'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$served_chain ), 'aside,div,main,body,html',
+    'the derived ancestor chain names the aside, the workspace, main, body and html in order' );
+my $main_scoped = _decl_for_box(
+    _rules('main .editor-guide p.editor-guide-check { line-height: 2; }'),
+    _served_element( $page_html, 'editor-guide-check' ), $served_chain );
+is( $main_scoped->{'line-height'}, '2',
+    'a rule scoped under main matches through the derived chain' );
+
+# Round 8 (PR 367, item Z1): the ancestor stack excludes every
+# HTML void element, mirroring the list the conformance
+# harness carries - a void element never closes, so one left
+# on the stack would pose as the paragraph's parent.
+my $void_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace"><aside class="editor-guide">'
+      . '<wbr><source><col><p class="editor-guide-check">x</p></aside></div></main></body></html>',
+    'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$void_chain ), 'aside,div,main,body,html',
+    'void elements standing open before the paragraph never enter the chain' );
+my $void_chain_two = _ancestor_chain(
+    '<html><body><base><main><div class="editor-workspace"><embed>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div></main></body></html>',
+    'editor-guide-check' );
+is( join( ',', map { $_->{tag} } @$void_chain_two ), 'aside,div,main,body,html',
+    'a base and an embed are likewise left out of the chain' );
+
+# The 14:38 pass (PR 367, items AA13 to AA16): four more
+# shapes of the served page and its sheets that the cascade
+# must read as written.
+my $commented_media = _decl_for_box(
+    _rules( '.editor-guide-check { line-height: 1.5; }'
+          . ' /* screen override */'
+          . ' @media (min-width: 1000px) { .editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $commented_media->{'line-height'}, '2',
+    'a media block preceded by a comment keeps its declarations' );
+my $extra_classed = _served_element(
+    '<p class="editor-guide-check extra">x</p>', 'editor-guide-check' );
+is( $extra_classed->{class}, 'editor-guide-check extra',
+    'the served element keeps its complete class list' );
+my $extra_matched = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check.extra { line-height: 2; }'
+          . ' .editor-guide p.editor-guide-check { line-height: 1.5; }' ),
+    $extra_classed, $box_chain );
+is( $extra_matched->{'line-height'}, '2',
+    'a rule naming the extra class matches the element that carries it' );
+my $fork_chain = [
+    { tag => 'aside', class => 'editor-guide', id => '' },
+    { tag => 'div',   class => 'editor-guide', id => '' },
+    { tag => 'main',  class => '',             id => '' },
+    { tag => 'body',  class => '',             id => '' },
+    { tag => 'html',  class => '',             id => '' },
+];
+my $backtracked = _decl_for_box(
+    _rules( '.editor-guide-check { line-height: 1.5; }'
+          . ' main > .editor-guide p.editor-guide-check { line-height: 2; }' ),
+    'editor-guide-check', $fork_chain );
+is( $backtracked->{'line-height'}, '2',
+    'a descendant step retries farther ancestors when the child check fails' );
+my $wrapped_chain = [
+    { tag => 'div',   class => '',             id => '' },
+    { tag => 'aside', class => 'editor-guide', id => '' },
+    { tag => 'main',  class => '',             id => '' },
+    { tag => 'body',  class => '',             id => '' },
+    { tag => 'html',  class => '',             id => '' },
+];
+my $inherited = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $wrapped_chain );
+is( $inherited, '1.5',
+    'inheritance walks past an unstyled ancestor to the panel declaration' );
+my $nearest_styled = _box_line_height(
+    _rules('.wrap { line-height: 2; } .editor-guide { line-height: 1.5; }'),
+    'editor-guide-check',
+    [ { tag => 'div',   class => 'wrap',        id => '' },
+      { tag => 'aside', class => 'editor-guide', id => '' },
+      { tag => 'main',  class => '',             id => '' },
+      { tag => 'body',  class => '',             id => '' },
+      { tag => 'html',  class => '',             id => '' } ] );
+is( $nearest_styled, '2', 'inheritance stops at the nearest styled ancestor' );
+
+# The 15:18 pass (PR 367, comments 4915063907 and
+# 4915063923): the class readers take an attribute's name
+# whole, and the ancestor chain carries inline styles.
+my $named_class = _served_element(
+    '<p data-class="example" class="editor-guide-alert extra">x</p>',
+    'editor-guide-alert' );
+is( $named_class->{class}, 'editor-guide-alert extra',
+    'the class reader takes the attribute by its whole name, not the tail of data-class' );
+my $not_sought = _served_element(
+    '<p data-class="editor-guide-check" class="other" id="real-id">x</p>',
+    'editor-guide-check' );
+is( $not_sought->{id}, '',
+    'a sought class named only inside data-class does not claim the tag' );
+my $named_chain = _ancestor_chain(
+    '<div data-class="wrong" class="editor-guide"><p class="editor-guide-check">x</p></div>',
+    'editor-guide-check' );
+is( $named_chain->[0]{class}, 'editor-guide',
+    'the chain class reader takes the attribute by its whole name' );
+my $styled_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 2"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $styled_wrap = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $styled_chain );
+is( $styled_wrap, '2',
+    'an ancestor inline declaration governs before the panel rule' );
+my $styled_beaten = _box_line_height(
+    _rules('div { line-height: 3 !important; } .editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $styled_chain );
+is( $styled_beaten, '3',
+    'an important rule on the wrapper beats its normal inline declaration' );
+
+# Round 11 (PR 367, items BB16 and BB17): the font shorthand
+# carries a line-height, and the CSS-wide keywords inherit
+# and unset resolve through the walk.
+my $font_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 1.5; font: 16px/2 monospace"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_after = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_chain );
+is( $font_after, '2',
+    'a font shorthand after an explicit line-height sets it from its slash component' );
+my $font_before_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="font: 16px/2 monospace; line-height: 1.5"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_before = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_before_chain );
+is( $font_before, '1.5',
+    'an explicit line-height after the font shorthand stands over its slash component' );
+my $font_reset_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: 2; font: 16px monospace"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $font_reset = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check', $font_reset_chain );
+is( $font_reset, 'normal',
+    'a font shorthand with no slash component resets the line-height to its initial value' );
+my $font_sheet = _box_line_height(
+    _rules('.wrap { line-height: 1.5; font: 16px/2 monospace; } .editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    [ { tag => 'div',   class => 'wrap',        id => '', inline => {}, inline_important => {} },
+      { tag => 'aside', class => 'editor-guide', id => '', inline => {}, inline_important => {} },
+      { tag => 'main',  class => '',             id => '', inline => {}, inline_important => {} },
+      { tag => 'body',  class => '',             id => '', inline => {}, inline_important => {} },
+      { tag => 'html',  class => '',             id => '', inline => {}, inline_important => {} } ] );
+is( $font_sheet, '2',
+    'a stylesheet font shorthand expands into the line-height cascade the same way' );
+my $inherit_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: inherit"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $inherit_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $inherit_chain );
+is( $inherit_value, '1.5',
+    'a wrapper line-height of inherit resolves to the panel value' );
+my $unset_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div style="line-height: unset"><p class="editor-guide-check">x</p></div></aside>',
+    'editor-guide-check' );
+my $unset_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check', $unset_chain );
+is( $unset_value, '1.5',
+    'a wrapper line-height of unset resolves as inherit for an inherited property' );
+my $own_inherit = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    _served_element( '<p class="editor-guide-check" style="line-height: inherit">x</p>',
+        'editor-guide-check' ),
+    $box_chain );
+is( $own_inherit, '1.5',
+    'the box own line-height of inherit resolves through its ancestors' );
+my $chained_chain = _ancestor_chain(
+    '<aside class="editor-guide"><div class="mid"><div style="line-height: inherit"><p class="editor-guide-check">x</p></div></div></aside>',
+    'editor-guide-check' );
+my $chained = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; } .mid { line-height: 2; }'),
+    'editor-guide-check', $chained_chain );
+is( $chained, '2',
+    'inherit resolves to the nearest computed value above it, not the farthest' );
+
+# The adjudicated Minors on BB16 (PR 367, comments
+# 4915914332 and 4915914349): the slash may stand spaced,
+# and the shorthand is validated before it expands.
+my $spaced_slash = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 16px / 1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $spaced_slash, '1.5',
+    'a spaced slash in the font shorthand still yields its line-height component' );
+my $half_spaced = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="font: 16px /2 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $half_spaced, '2',
+    'a slash spaced on one side only still yields its component' );
+my $keyword_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 16px/1.5 inherit"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $keyword_family, '2',
+    'a shorthand naming a CSS-wide keyword as its family is discarded whole' );
+my $unset_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 1.5; font: 16px/2 unset"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $unset_family, '1.5',
+    'unset as the family voids the shorthand the same way' );
+my $quoted_family = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        q{<aside class="editor-guide"><div style="line-height: 2; font: 16px/1.5 'inherit'"><p class="editor-guide-check">x</p></div></aside>},
+        'editor-guide-check' ) );
+is( $quoted_family, '1.5',
+    'a quoted keyword is a family name, and the shorthand stands' );
+my $whole_value = _box_line_height(
+    _rules('.editor-guide { line-height: 1.5; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="font: inherit"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $whole_value, '1.5',
+    'whole-value font inherit still resolves through the walk' );
+
+# Comment 4916116128: a font size may stand as a
+# leading-dot decimal.
+my $dot_size = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: .875rem/1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $dot_size, '1.5',
+    'a leading-dot decimal size yields its slash component' );
+my $zero_size = _box_line_height(
+    _rules('.editor-guide { line-height: 1.55; }'),
+    'editor-guide-check',
+    _ancestor_chain(
+        '<aside class="editor-guide"><div style="line-height: 2; font: 0.875rem/1.5 monospace"><p class="editor-guide-check">x</p></div></aside>',
+        'editor-guide-check' ) );
+is( $zero_size, '1.5',
+    'the leading-zero form of the same size yields the same component' );
+
+# Q finding 4917358155, ruled in as a latent fix: the string
+# path into the cascade builds its element with the inline
+# keys initialised, in step with the keyed path.
+my $step_rules = _rules(
+    '.editor-guide p.editor-guide-check { line-height: 1.5; }');
+my $via_string_path
+  = _decl_for_box( $step_rules, 'editor-guide-check', $box_chain );
+my $via_keyed_empty = _decl_for_box( $step_rules,
+    { tag => 'p', class => 'editor-guide-check', id => '',
+      inline => {}, inline_important => {} },
+    $box_chain );
+is( $via_string_path->{'line-height'}, $via_keyed_empty->{'line-height'},
+    'a string call and a keyed element with no inline declarations agree' );
+my $via_keyed_inline = _decl_for_box( $step_rules,
+    { tag => 'p', class => 'editor-guide-check', id => '',
+      inline => { 'line-height' => '2' }, inline_important => {} },
+    $box_chain );
+is( $via_keyed_inline->{'line-height'}, '2',
+    'the keyed element beside it enters the inline cascade as before' );
+my $own_source = do {
+    my $self = File::Spec->catfile( $Bin,
+        '1127-issue365-design-conformance-remainder.t' );
+    open my $fh, '<', $self or die "cannot read $self: $!";
+    local $/;
+    <$fh>;
+};
+my ($box_sub) = $own_source =~ /(sub _decl_for_box \{.*?\n\})/s;
+ok( $box_sub =~ /inline => \{\}/ && $box_sub =~ /inline_important => \{\}/,
+    'the string path initialises both inline keys on the element it builds' );
+
+# Review 6337241672, items FF3 to FF5: @supports blocks
+# recurse, the exact-width condition is recognised, and
+# the ancestor chain is derived per box.
+my $supports_basic = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_basic->{'line-height'}, '2',
+    'a rule inside an applicable @supports block stands in the cascade' );
+my $supports_and = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid) and (aspect-ratio: 1/1) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_and->{'line-height'}, '2',
+    'an @supports condition joined by and applies when every test holds' );
+my $supports_not = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports not (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_not->{'line-height'}, '1.5',
+    'a negated @supports condition keeps its block out' );
+my $supports_nested = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media screen { @supports (display: grid) { .editor-guide p.editor-guide-check { line-height: 2; } } }' ),
+    'editor-guide-check', $box_chain );
+is( $supports_nested->{'line-height'}, '2',
+    'an @supports block nested in a media block carries both conditions' );
+my $exact_width = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width: 1280px) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $exact_width->{'line-height'}, '2',
+    'an exact-width media condition matching the check width applies' );
+my $exact_width_off = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @media (width: 1024px) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $exact_width_off->{'line-height'}, '1.5',
+    'an exact-width media condition away from the check width stays out' );
+my $wrapped_html = '<aside class="editor-guide">'
+  . '<p class="editor-guide-check">x</p>'
+  . '<div class="special"><p class="editor-guide-alert">x</p></div></aside>';
+my $wrapped_rules = _rules(
+    '.editor-guide { line-height: 1.5; } .special .editor-guide-alert { line-height: 2; }' );
+my $alert_own_chain = _box_line_height( $wrapped_rules,
+    _served_element( $wrapped_html, 'editor-guide-alert' ),
+    _ancestor_chain( $wrapped_html, 'editor-guide-alert' ) );
+is( $alert_own_chain, '2',
+    'a wrapper standing on the alert alone governs it through its own chain' );
+my ($loop_span) = $own_source =~ /(for my \$box \(.*?editor-guide-alert.*?^})/ms;
+ok( $loop_span && $loop_span =~ /_ancestor_chain\(\s*\$page_html,\s*\$box->\[1\]\s*\)/,
+    'the panel judgement derives the ancestor chain per box inside its loop' );
+
+# Comment 4918545874: a supports test is a property and
+# value pair, not declaration-shaped text.
+my $unsupported_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: definitely-not-a-display) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $unsupported_value->{'line-height'}, '1.5',
+    'an unsupported display value keeps the @supports block out' );
+my $flex_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: flex) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $flex_value->{'line-height'}, '2',
+    'a further keyword from the display table stands admitted' );
+
+# Review 6337932478, items GG3 and GG4: the annotation is
+# stripped before validation, and a CSS-wide keyword is a
+# complete display value.
+my $annotated_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: grid !important) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $annotated_value->{'line-height'}, '2',
+    'a trailing !important annotation is stripped before the display value is validated' );
+my $wide_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: inherit) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $wide_value->{'line-height'}, '2',
+    'a CSS-wide keyword stands as a complete display value' );
+
+# Review 6338220074: default is not a CSS-wide keyword,
+# and a value the strip leaves empty fails the test.
+my $default_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: default) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $default_value->{'line-height'}, '1.5',
+    'display default is not a CSS-wide keyword and stays rejected' );
+my $empty_value = _decl_for_box(
+    _rules( '.editor-guide p.editor-guide-check { line-height: 1.5; }'
+          . ' @supports (display: !important) { .editor-guide p.editor-guide-check { line-height: 2; } }' ),
+    'editor-guide-check', $box_chain );
+is( $empty_value->{'line-height'}, '1.5',
+    'a value left empty by the annotation strip fails the test' );
 
 done_testing();
 

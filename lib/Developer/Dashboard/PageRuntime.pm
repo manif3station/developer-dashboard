@@ -727,6 +727,11 @@ sub stream_saved_ajax_file {
     }
     close $stdin;
     my $process_group = $self->_own_saved_ajax_process_group($pid);
+    $self->_record_saved_ajax_spawn(
+        pid           => $pid,
+        process_group => $process_group,
+        singleton     => $singleton,
+    );
 
     my $select = is_windows() ? undef : IO::Select->new( $stdout, $stderr );
     my $stream_error = '';
@@ -1042,6 +1047,221 @@ sub _own_saved_ajax_process_group {
     return 0 if is_windows();
     die "Missing saved ajax process id\n" if !$pid;
     return $pid;
+}
+
+# _saved_ajax_start_token($pid)
+# Reads one process's start token: its creation epoch in
+# whole seconds from the collector's portable source
+# (Developer::Dashboard::CollectorRunner's
+# _process_creation_epoch_posix - the process table read
+# through its configurable root where the table exists,
+# the start time ps reports where it does not), the token
+# the stop paths validate a spawn record against, so a
+# recycled pid never validates as the worker the record
+# names, on every platform the product serves.
+# Input: process id integer.
+# Output: start token string, or undef when it cannot be read.
+sub _saved_ajax_start_token {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    require Developer::Dashboard::CollectorRunner;
+    my $epoch =
+      Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
+    return defined $epoch ? int($epoch) : undef;
+}
+
+# _saved_ajax_start_ticks($pid)
+# Reads one process's raw start ticks from the collector's
+# portable source (Developer::Dashboard::CollectorRunner's
+# _process_start_ticks_posix): the boot-time-independent
+# half of the identity the spawn record carries beside the
+# start token, so a stop whose boot time has shifted since
+# the spawn still validates the record on the ticks both
+# sides hold. Undef where the table read cannot supply
+# them - the record then carries the token alone and
+# validates on it, exactly as before.
+# Input: process id integer.
+# Output: start ticks integer, or undef when they cannot be read.
+sub _saved_ajax_start_ticks {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    require Developer::Dashboard::CollectorRunner;
+    return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+}
+
+# _record_saved_ajax_spawn(%args)
+# Writes the spawn record for one saved-Ajax worker (issue
+# 343): the record the stop paths read to terminate everything
+# the serve spawned. One file per spawn in the runtime's
+# ajax-spawns directory, named for the worker pid and holding
+# the worker's pid, its process group, its start token, the
+# raw start ticks beside the token where the table read
+# supplied them, and the subreaper root - the worker itself,
+# which the launcher
+# made a subreaper for its subtree before the exec, so the
+# record names the root the validated census walks from. The
+# record is a POSIX shape: the launcher establishes the
+# process group there, while the Windows spawn carries no
+# group and its stop paths keep their existing reaches.
+# Writing is best-effort beside the request itself - a record
+# that cannot be written leaves the stop paths with their
+# title and marker finders, exactly the coverage the product
+# had before the record existed - and never fails the Ajax
+# call the worker was spawned for. The start-token lookups
+# run inside the same protection: a lookup can itself throw
+# (the portable source's ps fallback captures a subprocess,
+# which fails hard under descriptor exhaustion), and a throw
+# escaping from here would kill the request after the spawn
+# and before the streaming, leaving the worker to no one's
+# cleanup (issue 343, CodeRabbit finding 4903789164). Each
+# write also sweeps
+# the directory for records whose worker is fully gone (no
+# process under its pid and nothing standing in its group),
+# so the store holds only spawns a stop could still reach.
+# Input: hash with pid, process_group and singleton keys.
+# Output: true value.
+sub _record_saved_ajax_spawn {
+    my ( $self, %args ) = @_;
+    return 1 if is_windows();
+    my $pid = $args{pid};
+    return 1 if !defined $pid || $pid !~ /^\d+$/;
+    my $paths = $self->{paths} or return 1;
+    eval {
+        my $token = _saved_ajax_start_token($pid);
+        return 1 if !defined $token || $token !~ /^\d+$/;
+        my $ticks = _saved_ajax_start_ticks($pid);
+        require Developer::Dashboard::FileRegistry;
+        my $files = $self->{files}
+          || Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $dir = $files->ajax_spawn_records_dir;
+        if ( !-d $dir ) {
+            require File::Path;
+            File::Path::make_path($dir);
+        }
+        $self->_sweep_saved_ajax_spawn_records($dir);
+        my $singleton = defined $args{singleton} ? $args{singleton} : '';
+        $singleton =~ s/[\r\n]//g;
+        my $record = join( "\n",
+            "pid=$pid",
+            'pgid=' . ( $args{process_group} || $pid ),
+            "starttime=$token",
+            ( defined $ticks ? ("startticks=$ticks") : () ),
+            "root=$pid",
+            "singleton=$singleton",
+            '' );
+        my $final = File::Spec->catfile( $dir, "$pid.record" );
+        # Issue 384, third CodeRabbit round, finding
+        # 4911214087, as ruled: records are keyed by pid plus
+        # the worker's start ticks. A pid-only file whose
+        # start token is not this worker's belongs to an
+        # earlier generation of the pid - it can carry that
+        # generation's retained pairs, and writing this
+        # generation's record over it would discard them -
+        # so this generation writes under its own key, and
+        # the readers accept both key shapes.
+        if ( defined $ticks && -f $final ) {
+            my $owner_token;
+            if ( open my $existing, '<', $final ) {
+                while ( my $line = <$existing> ) {
+                    chomp $line;
+                    if ( $line =~ /\Astarttime=(\d+)\z/ ) {
+                        $owner_token = $1 + 0;
+                        last;
+                    }
+                }
+                close $existing;
+            }
+            if ( defined $owner_token && $owner_token != $token ) {
+                $final = File::Spec->catfile( $dir, "$pid-$ticks.record" );
+            }
+        }
+        my $tmp   = File::Spec->catfile( $dir, ".$pid.$$.tmp" );
+        open my $fh, '>', $tmp or die "cannot write $tmp: $!";
+        print {$fh} $record;
+        close $fh or die "cannot close $tmp: $!";
+        rename $tmp, $final or die "cannot rename $tmp to $final: $!";
+        1;
+    };
+    return 1;
+}
+
+# _sweep_saved_ajax_spawn_records($dir)
+# Drops the spawn records in one directory whose worker is
+# fully gone: no process stands under the recorded pid (a
+# pid recycled onto a new process fails the start-token
+# check and is left for the stop paths' own validation to
+# refuse) and nothing stands in the recorded process group.
+# A record whose set could still be reached is never swept:
+# a record carrying retained pairs (pair= lines an earlier
+# stop's cash-out wrote into it) is the only link to a
+# child that left the worker's group, so a record with a
+# retained pair still standing under its own start token
+# is left for the runtime manager's record cleanup, pairs
+# and all (issue 384, CodeRabbit finding 4909683972).
+# Input: records directory path.
+# Output: true value.
+sub _sweep_saved_ajax_spawn_records {
+    my ( $self, $dir ) = @_;
+    opendir my $dh, $dir or return 1;
+    my @names = grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh;
+    closedir $dh;
+    for my $name (@names) {
+        my $path = File::Spec->catfile( $dir, $name );
+        open my $fh, '<', $path or next;
+        my $content = do { local $/; <$fh> };
+        close $fh;
+        next if !defined $content;
+        my %rec;
+        my @pairs;
+        for my $line ( split /\n/, $content ) {
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime)=(.*)\z/;
+            if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
+                push @pairs,
+                  [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
+            }
+        }
+        next if !defined $rec{pid} || $rec{pid} !~ /^\d+$/;
+        next if defined _saved_ajax_start_token( $rec{pid} );
+        my $pgid = defined $rec{pgid} && $rec{pgid} =~ /^\d+$/ ? $rec{pgid} : $rec{pid};
+        next if kill 0, -$pgid;
+        my $pair_standing = 0;
+        for my $pair (@pairs) {
+            # The pair's dual identity (finding 4911214097):
+            # its raw start ticks where the pair carries
+            # them - they never ride on the boot time, so a
+            # boot time that shifted since the pair was
+            # retained cannot read the descendant as gone -
+            # and its boot-carried epoch otherwise.
+            if ( defined $pair->[2] ) {
+                my $ticks = _saved_ajax_start_ticks( $pair->[0] );
+                if ( defined $ticks ) {
+                    if ( $ticks == $pair->[2] ) {
+                        $pair_standing = 1;
+                        last;
+                    }
+                    next;
+                }
+            }
+            my $token = _saved_ajax_start_token( $pair->[0] );
+            if ( defined $token && $token == $pair->[1] ) {
+                $pair_standing = 1;
+                last;
+            }
+        }
+        next if $pair_standing;
+        # Issue 384, third CodeRabbit round, finding
+        # 4911214110, as ruled: the sweep unlinks only the
+        # record version it read. A census can publish new
+        # retained pairs into the record by rename between
+        # this read and the unlink; a version that no longer
+        # matches what was read is left for the next sweep.
+        open my $check, '<', $path or next;
+        my $current = do { local $/; <$check> };
+        close $check;
+        next if !defined $current || $current ne $content;
+        unlink $path;
+    }
+    return 1;
 }
 
 # _drain_saved_ajax_post_exit_handles(%args)
@@ -1526,7 +1746,40 @@ sub _exec_saved_ajax_command {
     die "Missing saved ajax command\n" if !@command;
     defined $SETPGID->()
       or die "Unable to isolate saved ajax process $$: $!\n";
+    $class->_become_saved_ajax_subreaper;
     die "Unable to exec saved ajax command $command[0]: $!\n" if !$class->_exec_command(@command);
+}
+
+# _become_saved_ajax_subreaper()
+# Runs inside the launcher child, after the process group is
+# established and before the exec: sets the child-subreaper
+# flag on this process (issue 343), the same treatment the
+# websocket producers' wrapper applies (see
+# WebSocket::_subreaper_prefix), so this worker is the
+# subreaper root for its own subtree and a descendant orphaned
+# mid-run is adopted by the worker instead of escaping to
+# init, where neither the group reach nor the census at stop
+# could see it in time. The flag is preserved across the exec
+# into the worker. The flag can only be set by the process
+# that is to hold it, and the spawn offers no pre-exec hook,
+# so the call is made here, in the code that runs in the
+# spawned process before the command. The numbers come from
+# the native layer (GoRoutine::subreaper_syscall); where it
+# returns nothing this step is a no-op. A failed call is not
+# fatal: the worker still runs, and the stop path's group and
+# census reaches stand as they were.
+# Input: none.
+# Output: true value.
+sub _become_saved_ajax_subreaper {
+    my ($class) = @_;
+    my ( $number, $constant ) = eval {
+        require Developer::Dashboard::GoRoutine;
+        Developer::Dashboard::GoRoutine::subreaper_syscall();
+    };
+    if ( defined $number && defined $constant ) {
+        eval { syscall( $number, $constant, 1 ); 1 };
+    }
+    return 1;
 }
 
 # _exec_command(@command)

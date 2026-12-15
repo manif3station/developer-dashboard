@@ -244,7 +244,12 @@ process_running(pid)
 #ifdef _WIN32
     {
         HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-        if (process == NULL) RETVAL = 0;
+        if (process == NULL) {
+            DWORD error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED) RETVAL = 1;
+            else if (error == ERROR_INVALID_PARAMETER) RETVAL = 0;
+            else RETVAL = 0;
+        }
         else {
             DWORD result = WaitForSingleObject(process, 0);
             CloseHandle(process);

@@ -18,14 +18,15 @@
       "top_bar",
       "left_rail",
       "centre_column",
-      "right_guidance_panel"
+      "right_guidance_panel",
+      "note_strip"
     ],
     "layout_note": "top_bar sits above the three-column layout; left_rail, centre_column and right_guidance_panel are its columns 1, 2 and 3; note_strip sits below the layout."
   },
   "regions": {
     "top_bar": {
       "name": "top_bar",
-      "role": "Page header bar - product name, page state, and the save and preview actions",
+      "role": "Page header bar - product name, page state, and the save action",
       "mock_selector": ".topbar",
       "identification": "The full-width bar above the three-column layout, identified by role (page header with actions), not by class name",
       "placement": {
@@ -56,12 +57,6 @@
         },
         {
           "order": 3,
-          "element": "button.secondary",
-          "text": "Preview",
-          "background": "#31465c"
-        },
-        {
-          "order": 4,
           "element": "button",
           "text": "Save page",
           "background": "#2273c2"
@@ -76,9 +71,8 @@
         "font_size": "13px"
       },
       "counts": {
-        "buttons": 2,
+        "buttons": 1,
         "button_texts_in_order": [
-          "Preview",
           "Save page"
         ]
       }
@@ -128,7 +122,7 @@
         "font_size": "12px",
         "line_height": "1.5",
         "margin": "0 8px 12px",
-        "text": "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked."
+        "text": "Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward."
       },
       "entry_style": {
         "border_radius": "4px",
@@ -259,7 +253,7 @@
         },
         "paragraph": {
           "element": "p",
-          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.",
+          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order.",
           "font_size": "14px",
           "line_height": "1.55",
           "color": "#435468",
@@ -292,9 +286,14 @@
         "padding": "12px 14px",
         "font_family": "Consolas, monospace",
         "font_size": "13px",
-        "color": "#66788d",
+        "color": "#e6edf3",
         "background": "transparent",
         "line_height": "1.55"
+      },
+      "field_color_update": {
+        "date": "2026-12-14",
+        "subject": "Block field colour on the dark editor overlay",
+        "ruling": "The mock drew the block field colour #66788d on the block's white background, where it reads properly; the real editor field renders on the dark overlay surface (#1f2328, the editor stack), where #66788d reads at about 3.5 to 1 and the STASH text is the named harm in the 349 gate. The design's block field colour is #e6edf3, the dark editor surface's own text colour (the overlay text colour the built editor already uses on that stack), reading at 13.37 to 1 on #1f2328. Every other specified value stands as read from the mock."
       },
       "title_field_style_exception": {
         "font_family": "Arial, Helvetica, sans-serif",
@@ -319,14 +318,14 @@
           "head_state_text": "Missing - never seeded by Tab, add it from the list",
           "field": {
             "element": "placeholder",
-            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
+            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty."
           }
         },
         {
           "order": 3,
           "name": "STASH",
           "state": "present",
-          "head_state_text": "Present - empty",
+          "head_state_text": "Present - empty, first line labels the block",
           "field": {
             "element": "textarea",
             "rows": 2,
@@ -405,7 +404,8 @@
         {
           "order": 1,
           "element": "h2",
-          "text": "Getting started"
+          "text": "Getting started",
+          "existing_page_text": "This page"
         },
         {
           "order": 2,
@@ -418,7 +418,8 @@
             "line_height": "1.5",
             "margin_bottom": "12px"
           },
-          "text": "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
+          "text": "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet.",
+          "existing_page_text": "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet."
         },
         {
           "order": 3,
@@ -458,9 +459,54 @@
         {
           "order": 7,
           "element": "p",
-          "text": "Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it."
+          "text": "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
         }
       ]
+    },
+    "note_strip": {
+      "name": "note_strip",
+      "role": "The design note strip under the layout - what the design changes, what it keeps, and its cost or risk",
+      "mock_selector": "section.note",
+      "identification": "The full-width strip below the three-column layout, identified by role (the design note), not by class name",
+      "placement": {
+        "position": "Below the layout, full width",
+        "order_on_page": "after the layout"
+      },
+      "box": {
+        "background": "#fffbe8",
+        "border_top": "3px solid #c9a227",
+        "padding": "16px 20px",
+        "font_size": "14px",
+        "line_height": "1.6"
+      },
+      "heading": {
+        "element": "h2",
+        "text": "Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)",
+        "font_size": "15px",
+        "margin": "0 0 6px"
+      },
+      "paragraphs": [
+        {
+          "label": "What it changes:",
+          "text": "Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it."
+        },
+        {
+          "label": "What it keeps:",
+          "text": "Block editing, blocks labelled from the first line directive, the full section model, and a single save action."
+        },
+        {
+          "label": "Cost or risk:",
+          "text": "The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail."
+        }
+      ],
+      "counts": {
+        "paragraphs": 3,
+        "paragraph_labels_in_order": [
+          "What it changes:",
+          "What it keeps:",
+          "Cost or risk:"
+        ]
+      }
     }
   },
   "check_notes": {
@@ -471,6 +517,13 @@
     "geometry": "Exact pixel values as listed for rail width (the 240px first grid column), padding, font sizes, letter spacing, border radii and margins.",
     "issue_368_update": "Updated under issue 368 (13 Dec 2026) to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock): the note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.",
     "issue_369_update": "Updated under issue 369 (13 Dec 2026) to the approved after mock of the design loop pass 2 (design/issue369/after.html, branch design/issue369-after-mock): the hidden_section_entry exception is removed - HEAD's missing chip is judged by the standard entry_tag_style like every other missing section's chip, and HEAD's entry state reads normal.",
-    "issue_370_update": "Updated under issue 370 (14 Dec 2026) to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock): the rail purpose lines for ICON, BOOKMARK and NOTE read \"An icon for the page.\", \"A saved link that appears on the page.\" and \"A note kept with the page.\" in place of the bare state restatement."
+    "issue_370_update": "Updated under issue 370 (14 Dec 2026) to the approved after mock of the design loop pass 3 (design/issue370/after.html, branch design/issue370-after-mock): the rail purpose lines for ICON, BOOKMARK and NOTE read \"An icon for the page.\", \"A saved link that appears on the page.\" and \"A note kept with the page.\" in place of the bare state restatement.",
+    "issue_371_update": "Updated under issue 371 (14 Dec 2026) to the approved after mock of the design loop pass 4 (design/issue371/after.html, branch design/issue371-after-mock): the rail intro paragraph is the one order sentence; the sentence claiming the needed sections are marked is removed, with nothing in its place.",
+    "issue_393_update": "Updated under issue 393 (14 Dec 2026) to the approved after mock of the design autopilot pass 12 (design/issue393/after.html, branch design/issue393-after-mock): the guidance panel's Tab paragraph closing sentence reads \"Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\" - the claim that every section also carries an example or placeholder is removed, as no rail entry carries either.",
+    "issue_373_update": "Updated under issue 373 (14 Dec 2026) to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.",
+    "issue_375_update": "Updated under issue 375 (14 Dec 2026) to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock): the welcome card paragraph closes with \"The missing sections are shown below in place, so you can add them in order.\" - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.",
+    "issue_380_update": "Updated under issue 380 (15 Dec 2026) to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock): the guidance panel gains its existing-page form - the heading reads \"This page\" and the summary reads \"On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.\", with the count, the present list and the missing list computed from the page as it stands; the fresh-install form's heading and summary stand untouched.",
+    "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it.",
+    "issue_378_update": "Updated under issue 378 (15 Dec 2026) to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes."
   }
 }
