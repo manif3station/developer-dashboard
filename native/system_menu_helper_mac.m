@@ -33,6 +33,7 @@
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
@@ -157,6 +158,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _objectsByName = [NSMutableDictionary dictionary];
     _topLevelNames = [NSMutableSet set];
     _detailsByName = [NSMutableDictionary dictionary];
+    _commandQueue = [NSMutableArray array];
     return self;
 }
 
@@ -586,6 +588,20 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     [self.detailsByName removeObjectForKey:name];
 }
 
+- (void)presentDetailCommand:(NSString *)name
+{
+    if (self.detailModalActive) {
+        // The standing modal has not unwound yet: defer
+        // again rather than present inside its session.
+        [self performSelector:@selector(presentDetailCommand:)
+                   withObject:name
+                   afterDelay:0.0
+                      inModes:@[ NSRunLoopCommonModes ]];
+        return;
+    }
+    [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
+}
+
 - (void)handleCommand:(NSDictionary *)command
 {
     NSString *op = [command[@"op"] isKindOfClass:[NSString class]] ? command[@"op"] : @"";
@@ -623,6 +639,21 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 @"name" : (name ?: @""),
                 @"reason" : @"no item is held under that name",
             }];
+            return;
+        }
+        if (self.detailModalActive) {
+            // A presentation is standing modal: it ends
+            // before the new one is handled - the window
+            // closes, which stops the modal - and the new
+            // presentation is deferred to a later pass,
+            // once the standing modal has unwound, so no
+            // presentation is ever begun inside another
+            // presentation's modal session.
+            [self.detailWindow close];
+            [self performSelector:@selector(presentDetailCommand:)
+                       withObject:name
+                       afterDelay:0.0
+                          inModes:@[ NSRunLoopCommonModes ]];
             return;
         }
         [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
@@ -671,9 +702,31 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         id json = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:&error];
         if (error || ![json isKindOfClass:[NSDictionary class]]) continue;
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self handleCommand:(NSDictionary *)json];
-        });
+        // Commands are handled from the main run loop in
+        // the default and the modal-panel modes, not from
+        // the main dispatch queue: a presentation's modal
+        // session services its run loop in the modal mode
+        // and does not drain the dispatch queue, so a
+        // command handed over through the queue - a
+        // detail-close above all - would wait behind a
+        // modal that only that command can end (issue 452,
+        // proof 827: the queued close never ran, the first
+        // modal never ended, and the next detail command
+        // was never dispatched).
+        [self.commandQueue addObject:(NSDictionary *)json];
+        [self performSelectorOnMainThread:@selector(processCommandQueue)
+                               withObject:nil
+                            waitUntilDone:NO
+                                    modes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
+    }
+}
+
+- (void)processCommandQueue
+{
+    NSArray<NSDictionary *> *pending = [self.commandQueue copy];
+    [self.commandQueue removeAllObjects];
+    for (NSDictionary *command in pending) {
+        [self handleCommand:command];
     }
 }
 
