@@ -660,6 +660,159 @@ is( _count_lines($alpha_counter), 1,
     'renamed defect: the shared click did not run the stale '
       . 'predecessor' );
 
+# --- Re-verification of the renamed fix (0af27645): ---------
+# --- guard pass on the configured preference, and the -------
+# --- combinations it names as unstaged ----------------------
+#
+# The preference reads the collector_name the indicator
+# record itself carries. Two combinations attack it:
+#
+# Shape A: three jobs record under one name - a stale file
+# sorting first, the configured collector in the middle, a
+# stale file sorting last. A scan in either direction picks
+# a stale file; only the configured preference picks the
+# collector the record names.
+#
+# Shape B: the record names a configured collector whose
+# job was never persisted (synced, never run), while a stale
+# predecessor's job file stands recording under the same
+# name. The preference's own test fails - no configured job
+# on disk - and the question is what the fallthrough scan
+# may settle on: the renamed defect's principle, as staged,
+# is never a job the configuration no longer holds.
+
+my $aaa_counter = File::Spec->catfile( $home, 'aaa.runs' );
+my $mmm_counter = File::Spec->catfile( $home, 'mmm.runs' );
+my $zzz_counter = File::Spec->catfile( $home, 'zzz.runs' );
+my %dual_jobs = (
+    aaa => {
+        name    => 'aaa',
+        command => "echo run >> $aaa_counter; echo AAA_MARKER",
+        cwd     => $home,
+        indicator => {
+            name    => 'dual.status',
+            macmenu => 1,
+            icon    => 'a',
+            label   => 'Dual'
+        },
+    },
+    mmm => {
+        name    => 'mmm',
+        command => "echo run >> $mmm_counter; echo MMM_MARKER",
+        cwd     => $home,
+        indicator => {
+            name    => 'dual.status',
+            macmenu => 1,
+            icon    => 'm',
+            label   => 'Dual'
+        },
+    },
+    zzz => {
+        name    => 'zzz',
+        command => "echo run >> $zzz_counter; echo ZZZ_MARKER",
+        cwd     => $home,
+        indicator => {
+            name    => 'dual.status',
+            macmenu => 1,
+            icon    => 'z',
+            label   => 'Dual'
+        },
+    },
+);
+for my $key (qw(aaa zzz mmm)) {
+    my $run = $runner->run_once( $dual_jobs{$key} );
+    is( $run->{exit_code}, 0,
+        "preference premise: the $key run succeeds" );
+}
+is( _count_lines($aaa_counter), 1,
+    'preference premise: the first stale file has run once' );
+is( _count_lines($mmm_counter), 1,
+    'preference premise: the configured collector ran once' );
+is( _count_lines($zzz_counter), 1,
+    'preference premise: the last stale file has run once' );
+push @{ $config->{collectors} }, $dual_jobs{mmm};
+$store->sync_collectors( $config->{collectors} );
+my ($dual_record) = grep { ( $_->{name} // '' ) eq 'dual.status' }
+  $store->list_indicators;
+is( $dual_record->{collector_name} // '', 'mmm',
+    'preference premise: the dual record names the '
+      . 'configured collector as its own collector' );
+my ( undef, $entry_dual ) = _wire();
+like( _payload( $entry_dual->{'dual.status'} ), qr/MMM_MARKER/,
+    'preference: the dual entry payload carries the '
+      . 'configured collector\'s capture, past stale files '
+      . 'sorting on both sides of it' );
+my ( $wire_dual, undef ) = _wire();
+_drive_click( $wire_dual, 'dual.status' );
+is( _count_lines($mmm_counter), 2,
+    'preference: the dual click ran the configured '
+      . 'collector exactly once more' );
+is( _count_lines($aaa_counter), 1,
+    'preference: the dual click did not run the stale file '
+      . 'sorting first' );
+is( _count_lines($zzz_counter), 1,
+    'preference: the dual click did not run the stale file '
+      . 'sorting last' );
+
+my $bbb_counter = File::Spec->catfile( $home, 'bbb.runs' );
+my $qqq_counter = File::Spec->catfile( $home, 'qqq.runs' );
+my $bbb_job     = {
+    name    => 'bbb',
+    command => "echo run >> $bbb_counter; echo BBB_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'solo.status',
+        macmenu => 1,
+        icon    => 'b',
+        label   => 'Solo'
+    },
+};
+my $qqq_job = {
+    name    => 'qqq',
+    command => "echo run >> $qqq_counter; echo QQQ_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'solo.status',
+        macmenu => 1,
+        icon    => 'q',
+        label   => 'Solo'
+    },
+};
+my $bbb_run = $runner->run_once($bbb_job);
+is( $bbb_run->{exit_code}, 0,
+    'fallthrough premise: the stale predecessor run '
+      . 'succeeds' );
+is( _count_lines($bbb_counter), 1,
+    'fallthrough premise: the stale predecessor has run '
+      . 'exactly once' );
+push @{ $config->{collectors} }, $qqq_job;
+$store->sync_collectors( $config->{collectors} );
+my ($solo_record) = grep { ( $_->{name} // '' ) eq 'solo.status' }
+  $store->list_indicators;
+is( $solo_record->{collector_name} // '', 'qqq',
+    'fallthrough premise: the solo record names the '
+      . 'configured collector as its own collector' );
+ok( !$collectors->read_job('qqq'),
+    'fallthrough premise: the configured collector\'s job '
+      . 'was never persisted' );
+my ( undef, $entry_solo ) = _wire();
+like( _payload( $entry_solo->{'solo.status'} ),
+    qr/No captured result yet/,
+    'fallthrough defect: the solo entry payload reads as '
+      . 'no capture - the stale predecessor\'s capture does '
+      . 'not settle it once the record names a configured '
+      . 'collector whose job is absent' );
+unlike( _payload( $entry_solo->{'solo.status'} ), qr/BBB_MARKER/,
+    'fallthrough defect: the solo entry payload carries no '
+      . 'predecessor output' );
+my ( $wire_solo, undef ) = _wire();
+_drive_click( $wire_solo, 'solo.status' );
+is( _count_lines($bbb_counter), 1,
+    'fallthrough defect: the solo click did not run the '
+      . 'stale predecessor' );
+is( _count_lines($qqq_counter), 0,
+    'fallthrough defect: the solo click ran nothing at all' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
