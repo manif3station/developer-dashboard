@@ -318,7 +318,7 @@
           "head_state_text": "Missing - never seeded by Tab, add it from the list",
           "field": {
             "element": "placeholder",
-            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
+            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty."
           }
         },
         {
