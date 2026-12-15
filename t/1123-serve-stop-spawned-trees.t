@@ -3576,6 +3576,50 @@ package main;
     _kill_pairs( [$wpair] );
 }
 
+{
+    # The refused-TERM pin (CodeRabbit review 6342170682,
+    # third Major): on the Windows path a graceful TERM
+    # the target refuses - taskkill exits non-zero and
+    # the target still stands after the bounded wait -
+    # dies out of the send, so the caller's own liveness
+    # check and KILL escalation never run; on POSIX the
+    # TERM send cannot die that way. The planted taskkill
+    # refuses every send; the TERM send must return, and
+    # the KILL send must keep its failure behaviour.
+    my $rfdir = File::Temp::tempdir( CLEANUP => 1 );
+    my $rflog = File::Spec->catfile( $rfdir, 'taskkill.args' );
+    my $rfbin = File::Spec->catfile( $rfdir, 'taskkill' );
+    if ( open my $tf, '>', $rfbin ) {
+        print {$tf} "#!/bin/sh\n"
+          . "echo \"\$@\" >> \"$rflog\"\n"
+          . "echo 'ERROR: the process refused the request' >&2\n"
+          . "exit 1\n";
+        close $tf;
+    }
+    chmod 0755, $rfbin;
+    my $rpid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
+    my $rpair = _pair( $rpid, 'winrefuse:target' );
+    my $rrm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my ( $term_returned, $kill_died );
+    {
+        local $ENV{PATH} = "$rfdir:$ENV{PATH}";
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+        $term_returned = eval { $rrm->_send_signal( 'TERM', $rpid ); 1 } ? 1 : 0;
+        my $kill_returned = eval { $rrm->_send_signal( 'KILL', $rpid ); 1 } ? 1 : 0;
+        $kill_died = ( !$kill_returned && $@ =~ /Failed to stop Windows process ids/ )
+          ? 1 : 0;
+    }
+    my @rflines = split /\n/, ( _slurp($rflog) || q{} );
+    ok( @rflines == 2 && ( $rflines[0] || q{} ) !~ /\/F/,
+        'windows refusal: both sends reached the refusing taskkill, the TERM graceful (premise)' );
+    ok( $term_returned,
+        'windows refusal: a TERM the target refuses returns, so the caller can escalate' );
+    ok( $kill_died,
+        'windows refusal: a KILL the target refuses still dies (control)' );
+    _kill_pairs( [$rpair] );
+}
+
 # The TERM-ignoring producer family under the
 # control-side stop, ahead of the fix for the shape
 # the TERM investigation staged: a producer family
