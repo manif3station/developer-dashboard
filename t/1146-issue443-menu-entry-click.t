@@ -587,6 +587,147 @@ is( _count_lines($split_counter), 4,
 is( _count_lines($decoy_counter), 1,
     'hostile loop-back: the click did not run the decoy' );
 
+# --- CodeRabbit staging, via Ryan: the renamed collector ---
+# --- (Minor, written against 967e6733; staged here against --
+# --- the current head) ---------------------------------------
+#
+# A collector is renamed: the predecessor was filed 'alpha'
+# and recorded 'shared.status'; the current collector is
+# filed 'beta' and records the same 'shared.status'. Both
+# job files persist on disk - the stale predecessor is never
+# removed - and only the current collector stands in the
+# configuration. The direct-hit test at 953a9605 does not
+# reach this shape: no job stands under the record name, so
+# the bridge scan walks the collectors roots in sorted order
+# and returns the first job recording under the record name,
+# which is the stale predecessor. Judged here on evidence:
+# the entry's click and payload belong to the current
+# collector, and the predecessor must not run.
+
+my $alpha_counter = File::Spec->catfile( $home, 'alpha.runs' );
+my $beta_counter  = File::Spec->catfile( $home, 'beta.runs' );
+my $alpha_job     = {
+    name    => 'alpha',
+    command => "echo run >> $alpha_counter; echo ALPHA_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'shared.status',
+        macmenu => 1,
+        icon    => 'A',
+        label   => 'Shared'
+    },
+};
+my $beta_job = {
+    name    => 'beta',
+    command => "echo run >> $beta_counter; echo BETA_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'shared.status',
+        macmenu => 1,
+        icon    => 'B',
+        label   => 'Shared'
+    },
+};
+my $alpha_run = $runner->run_once($alpha_job);
+is( $alpha_run->{exit_code}, 0,
+    'renamed premise: the predecessor run succeeds' );
+my $beta_run = $runner->run_once($beta_job);
+is( $beta_run->{exit_code}, 0,
+    'renamed premise: the current collector run succeeds' );
+is( _count_lines($alpha_counter), 1,
+    'renamed premise: the predecessor has run exactly once' );
+is( _count_lines($beta_counter), 1,
+    'renamed premise: the current collector has run once' );
+push @{ $config->{collectors} }, $beta_job;
+$store->sync_collectors( $config->{collectors} );
+my ( undef, $entry_renamed ) = _wire();
+ok( $entry_renamed->{'shared.status'},
+    'renamed premise: the shared entry stands in the wire '
+      . 'form under its record name' );
+like( _payload( $entry_renamed->{'shared.status'} ), qr/BETA_MARKER/,
+    'renamed defect: the shared entry payload carries the '
+      . 'current collector\'s capture, not its stale '
+      . 'predecessor\'s' );
+unlike( _payload( $entry_renamed->{'shared.status'} ), qr/ALPHA_MARKER/,
+    'renamed defect: the shared entry payload carries no '
+      . 'predecessor output' );
+my ( $wire_renamed, undef ) = _wire();
+_drive_click( $wire_renamed, 'shared.status' );
+is( _count_lines($beta_counter), 2,
+    'renamed defect: the shared click ran the current '
+      . 'collector exactly once more' );
+is( _count_lines($alpha_counter), 1,
+    'renamed defect: the shared click did not run the stale '
+      . 'predecessor' );
+
+# --- CodeRabbit staging, via Ryan: the payload entry with --
+# --- a submenu (Major, written against 967e6733) -------------
+#
+# Judgement, as with the clickStay shape: the in-process
+# layer cannot hold the defect pin. The claim is about the
+# helper's native construction - buildMenu sets the standard
+# target/action on an entry and then assigns the hint
+# submenu to the same item, and AppKit does not fire a
+# submenu item's own action on click; the click opens the
+# submenu instead. No Perl seam executes that construction.
+# What the in-process layer can prove is the premise: one
+# item reaches the helper carrying its click as a callback
+# and its hint and detail together, in the single spec the
+# helper builds from - every payload-carrying entry arrives
+# in exactly that shape. That premise is pinned here; the
+# defect itself is named for layer one on the rig: a payload
+# entry clicked once must run its collector exactly once,
+# while hover still opens the hint submenu and the hint
+# item's click still opens the detail window (the issue 444
+# protection riding the same drive).
+
+my @payload_ops;
+my $payload_menu = Developer::Dashboard::System::Menu->menu();
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @payload_ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub { q{} };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 1 ? 1 : 0;
+    };
+    $payload_menu->run(
+        [
+            {
+                name => 'D2',
+                icon => 'x',
+                menu => [
+                    {
+                        name   => 'pay.status',
+                        icon   => 'P',
+                        click  => sub { 1 },
+                        hint   => 'PAYLOAD_HINT',
+                        detail => 'PAYLOAD_DETAIL',
+                    },
+                ],
+            },
+        ]
+    );
+}
+my ($payload_run_op) = grep { ( $_->{op} // '' ) eq 'run' } @payload_ops;
+ok( $payload_run_op,
+    'submenu premise: the payload menu run command reached '
+      . 'the helper seam' );
+my ($payload_child) = @{ $payload_run_op->{items}[0]{menu} // [] };
+is( $payload_child->{click} // '', 'callback',
+    'submenu premise: the payload entry reaches the helper '
+      . 'with its click as a callback' );
+is( $payload_child->{hint} // '', 'PAYLOAD_HINT',
+    'submenu premise: the same item reaches the helper with '
+      . 'its hint - the submenu precondition on one item' );
+is( $payload_child->{detail} // '', 'PAYLOAD_DETAIL',
+    'submenu premise: the same item reaches the helper with '
+      . 'its detail' );
+
 done_testing();
 
 __END__
