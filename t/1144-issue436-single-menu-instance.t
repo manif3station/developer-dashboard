@@ -73,9 +73,12 @@ $SIG{TERM} = sub {
     exit 0;
 };
 $SIG{INT} = $SIG{TERM};
-open my $fh, '>', "$state_dir/entered.json" or die "fake worker cannot record entry: $!";
+my $entered_tmp = "$state_dir/entered.json.tmp-$$";
+open my $fh, '>', $entered_tmp or die "fake worker cannot record entry: $!";
 print {$fh} JSON::XS->new->utf8->canonical->encode($items);
 close $fh or die "fake worker cannot close entry file: $!";
+rename $entered_tmp, "$state_dir/entered.json"
+  or die "fake worker cannot publish entry file: $!";
 while (1) { sleep 1; }
 WORKER
     close $fh or die "Unable to close fake menu worker '$worker': $!";
@@ -171,9 +174,11 @@ local $/;
 my $json = <STDIN>;
 my $items = JSON::XS->new->utf8->decode($json);
 $SIG{TERM} = sub { exit 0; };
-open my $fh, '>', "$state_dir/entered.json" or die $!;
+my $entered_tmp = "$state_dir/entered.json.tmp-$$";
+open my $fh, '>', $entered_tmp or die $!;
 print {$fh} JSON::XS->new->utf8->canonical->encode($items);
 close $fh or die $!;
+rename $entered_tmp, "$state_dir/entered.json" or die $!;
 while (1) { sleep 1; }
 WORKER
 close $wfh or die $!;
@@ -264,6 +269,52 @@ HOLDER
     ok( $pid_f && _wait_for_file( File::Spec->catfile( $dir_f, 'entered.json' ), 10 ),
         'a start succeeds after the holding process is killed outright' );
     $f->stop;
+
+    # Hostile case (CodeRabbit 4931127007): the holding process
+    # dies and its worker stands on as an orphan - the flock is
+    # already free, and the claim path must judge the recorded
+    # worker before it clears anything: while that worker
+    # stands, a fresh start yields, because the orphan's own
+    # watch, not a second instance, is what ends it.
+    my $child3_dir = tempdir( CLEANUP => 1 );
+    my $child3_worker_dir = tempdir( CLEANUP => 1 );
+    my $child3_script = File::Spec->catfile( $child3_dir, 'holder.pl' );
+    open my $c3fh, '>', $child3_script or die "Unable to write holder '$child3_script': $!";
+    print {$c3fh} do { local $/; open my $sfh, '<', $child_script or die $!; <$sfh> }
+      or die "Unable to copy holder '$child3_script': $!";
+    close $c3fh or die "Unable to close holder '$child3_script': $!";
+    my $child3_pid = spawn(
+        [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch", $child3_script, $child3_dir, $child3_worker_dir ],
+        {},
+    );
+    ok( _wait_for_file( File::Spec->catfile( $child3_dir, 'holding' ), 15 )
+          && _wait_for_file( File::Spec->catfile( $child3_worker_dir, 'entered.json' ), 15 ),
+        'a third holder stands its instance (premise)' );
+    my $holding3 = do {
+        local $/;
+        open my $hfh, '<', File::Spec->catfile( $child3_dir, 'holding' ) or die $!;
+        <$hfh>;
+    };
+    my ($orphan_pid) = $holding3 =~ /holding ([0-9]+)/;
+    kill 9, $child3_pid;
+    wait_process($child3_pid);
+    ok( $orphan_pid && process_running($orphan_pid),
+        'the worker stands on as an orphan when its holder dies' );
+    my $dir_k = tempdir( CLEANUP => 1 );
+    my $k = _new_runner($dir_k);
+    my $pid_k = eval { $k->start };
+    ok( !$@ && !$pid_k,
+        'a start yields while the orphaned worker still stands' );
+    ok( !_wait_for_file( File::Spec->catfile( $dir_k, 'entered.json' ), 3 ),
+        'the orphan-window yield spawns no worker that enters' );
+    eval { $k->stop };
+    terminate_process( $orphan_pid, 'TERM' );
+    my $dir_l = tempdir( CLEANUP => 1 );
+    my $l = _new_runner($dir_l);
+    my $pid_l = $l->start;
+    ok( $pid_l && _wait_for_file( File::Spec->catfile( $dir_l, 'entered.json' ), 10 ),
+        'a start succeeds once the orphaned worker ends' );
+    $l->stop;
 
     # Hostile case: the instance check must not follow the
     # caller's environment. A start whose temp directory
