@@ -2305,7 +2305,7 @@ H10CHILD
       . " my \$esc = sub { my \$e = shift; \$e =~ s/%/%25/g; \$e =~ s/\\n/%0A/g; return \$e; };"
       . " open my \$sf, '>', \$seq or die \$!; print {\$sf} '0.000 ', \$esc->(\$c), \"\\n\"; close \$sf;"
       . " for ( 1 .. 1500 ) { my \$n = ''; if ( open my \$nf, '<', \$lock ) { \$n = do { local \$/; <\$nf> } // ''; close \$nf; }"
-      . " if ( \$_ % 10 == 0 ) { open my \$af, '>>', \$seq or die \$!; printf {\$af} \"%.3f %s\\n\", Time::HiRes::time() - \$fired, \$esc->(\$n); close \$af; }"
+      . " open my \$af, '>>', \$seq or die \$!; printf {\$af} \"%.3f %s\\n\", Time::HiRes::time() - \$fired, \$esc->(\$n); close \$af;"
       . " last if -e \$result; select undef, undef, undef, 0.01; } exit 0; }"
       . " select undef, undef, undef, 0.01; }\nexit 1;\n"
       or die "Unable to write H10 helper '$h10_helper': $!";
