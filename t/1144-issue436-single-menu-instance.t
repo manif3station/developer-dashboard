@@ -356,6 +356,35 @@ ok( $zombie_pos >= 0 && $token_pos > $zombie_pos,
 ok( $ended_span =~ /EPERM/,
     'the watch consults EPERM before judging the service ended (AC2)' );
 
+# Part C: the takeover revalidation, judged on the Runner's
+# source because the interleaving that needs it - two
+# contenders reading the same dead-worker record before
+# either unlinks, then each flocking a different replacement
+# inode - cannot be scheduled deterministically in a test.
+# (It fires live under a barrier release: eight contenders
+# against a dead record produced two standing instances in
+# one round of ten.) After a takeover claim the claim must be
+# revalidated before anything spawns: the held handle must
+# be the file the lock path currently names, or the path's
+# standing record must be re-read and yielded to.
+my $runner_path = File::Spec->catfile( $RealBin, File::Spec->updir,
+    'lib', 'Developer', 'Dashboard', 'SystemMenu', 'Runner.pm' );
+open my $runner_fh, '<', $runner_path
+  or die "Unable to read system menu runner '$runner_path': $!";
+my $runner_source = do { local $/; <$runner_fh> };
+close $runner_fh or die "Unable to close system menu runner '$runner_path': $!";
+my $claim_span = '';
+if ( $runner_source =~ /(sub _take_instance_lock \{.*?\n\})/s ) {
+    $claim_span = $1;
+}
+ok( length $claim_span > 0, 'the instance claim is found (premise)' );
+my $takeover_span = '';
+if ( $claim_span =~ /(unlink \$lock_path;.*)/s ) {
+    $takeover_span = $1;
+}
+ok( $takeover_span =~ /\bstat\s*\(/ || $takeover_span =~ /_read_instance_record/,
+    'a takeover claim is revalidated before the start proceeds (AC1)' );
+
 done_testing;
 
 package Local::SystemMenuTestStore;
