@@ -110,12 +110,12 @@ sub _enabled_config {
 }
 
 sub _new_runner {
-    my ($dir) = @_;
+    my ( $dir, $command ) = @_;
     return Developer::Dashboard::SystemMenu::Runner->new(
         config         => _enabled_config(),
         platform       => 'macos',
         store          => Local::SystemMenuTestStore->new,
-        worker_command => _fake_worker_command($dir),
+        worker_command => $command || _fake_worker_command($dir),
     );
 }
 
@@ -853,6 +853,263 @@ ok( $abort_record_after eq "999999 111111111\n" && ( stat $abort_lock )[1] == $a
 ok( !_wait_for_file( File::Spec->catfile( $abort_worker_dir, 'entered.json' ), 3 ),
     'the aborted takeover stands no worker (AC1)' );
 chmod 0755, $abort_dir or die "Unable to unseal abort dir: $!";
+
+# Part E: the round on the composed head. CodeRabbit's
+# review 6355594420 held in staging on six findings
+# against the two-phase implementation, adjudicated by
+# Ryan: a startup rollback that reacquires the arbiter it
+# already holds and wedges the start; a completion
+# accepted on the pid alone, without its token; a claim
+# completed from a zombie worker; a tokenless platform's
+# table read as a token platform, so the menu can never
+# start there; a failed claim's clear left unchecked, its
+# abandoned marker latching the same process's retry; and
+# a worker publish that overwrites the standing record
+# with no claim check. The pins below are red at the
+# implementation they judge, each staging the shape its
+# finding names - the rollback pin stages the failure
+# AFTER the spawn, the gap the earlier pins left.
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $d_lock;
+_write_lock('');
+
+# The rollback deadlock: the fallback completion fails
+# after the spawn (the table carries the spawner's own
+# row, so the marker stage passes, but never the worker's
+# row), and the start must return its error inside a
+# bound - not wedge on its own arbiter. The start runs in
+# a child so a hang is a failed assertion, not a hung
+# suite.
+{
+    my $rb_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $rb_lock = File::Spec->catfile( $rb_dir, 'menu.lock' );
+    my $rb_result = File::Spec->catfile( $rb_dir, 'result' );
+    my $rb_worker_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $rb_script = File::Spec->catfile( $rb_dir, 'rollback-start.pl' );
+    open my $rsf, '>', $rb_script or die "Unable to write rollback start '$rb_script': $!";
+    print {$rsf} <<'ROLLBACK' or die "Unable to write rollback start '$rb_script': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my ( $lock_path, $worker_dir, $result_path ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+$ENV{TMPDIR} = '/tmp';
+require Developer::Dashboard::SystemMenu::Runner;
+my $worker = "$worker_dir/rb-worker.pl";
+open my $wfh, '>', $worker or die "rb worker: $!";
+print {$wfh} <<'WORKER';
+use strict;
+use warnings;
+my ($state_dir) = @ARGV;
+open my $efh, '>', "$state_dir/entered" or die $!;
+print {$efh} "pid $$\n";
+close $efh or die $!;
+sleep 1 while 1;
+WORKER
+close $wfh or die $!;
+{
+    no warnings 'redefine';
+    *Developer::Dashboard::GoRoutine::process_table = sub {
+        return { table_absent => 0,
+                 rows => [ { pid => $$, ppid => 1, state => 'S', start_token => 'OWNTOKEN' } ] };
+    };
+}
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::RollbackTestStore->new,
+    worker_command => [ $^X, $worker, $worker_dir ],
+);
+my $pid = eval { $runner->start };
+my $error = $@ || '';
+my $outcome = $pid ? "stood $pid" : $error ? "died $error" : "yielded";
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "$outcome\n";
+close $rfh or die "result close: $!";
+package Local::RollbackTestStore;
+sub new { bless {}, shift }
+sub list_indicators {
+    return ( { name => 'build', icon => "B", status => 'ok' } );
+}
+1;
+ROLLBACK
+    close $rsf or die "Unable to close rollback start '$rb_script': $!";
+    my $rb_child = spawn(
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $rb_script, $rb_lock, $rb_worker_dir, $rb_result ],
+        {},
+    );
+    my $rb_finished = 0;
+    for ( 1 .. 100 ) {
+        if ( -e $rb_result || !process_running($rb_child) ) { $rb_finished = 1; last; }
+        select undef, undef, undef, 0.25;
+    }
+    my $rb_outcome = '';
+    if ( -e $rb_result ) {
+        open my $rfh, '<', $rb_result or die "Unable to read rollback result '$rb_result': $!";
+        $rb_outcome = <$rfh> || '';
+        close $rfh;
+        chomp $rb_outcome;
+    }
+    ok( $rb_finished && $rb_outcome ne '',
+        'a start whose completion fails after the spawn returns, inside a bound (AC1)' );
+    ok( $rb_outcome =~ /\Adied Unable to record the system menu instance/,
+        'the rolled-back start reports its recording error (AC1)' );
+    my $rb_worker_pid;
+    my $rb_entered = File::Spec->catfile( $rb_worker_dir, 'entered' );
+    if ( -e $rb_entered ) {
+        open my $efh, '<', $rb_entered or die "Unable to read rollback entered '$rb_entered': $!";
+        my $text = <$efh> || '';
+        close $efh;
+        ($rb_worker_pid) = $text =~ /pid ([0-9]+)/;
+    }
+    ok( !$rb_worker_pid || !process_running($rb_worker_pid),
+        'the rolled-back start leaves no worker standing (AC1)' );
+    if ( process_running($rb_child) ) {
+        terminate_process( $rb_child, 'KILL' );
+        wait_process($rb_child);
+    }
+    if ( $rb_worker_pid && process_running($rb_worker_pid) ) {
+        terminate_process( $rb_worker_pid, 'KILL' );
+        wait_process($rb_worker_pid);
+    }
+}
+
+# The tokenless completion: a worker that publishes a
+# pid-only record (an older build's shape) has not
+# completed the claim - the record the claim accepts
+# must carry the worker's token, or the claim completes
+# it so, and no second instance stands behind it.
+{
+    my $tp_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $tp_worker = File::Spec->catfile( $tp_dir, 'publisher.pl' );
+    open my $twf, '>', $tp_worker or die "Unable to write publisher '$tp_worker': $!";
+    print {$twf} <<"PUBLISHER" or die "Unable to write publisher '$tp_worker': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my (\$state_dir) = \@ARGV;
+open my \$lf, '>', '$d_lock' or die \$!;
+print {\$lf} "\$\$\\n";
+close \$lf or die \$!;
+local \$/;
+my \$json = <STDIN>;
+my \$items = JSON::XS->new->utf8->decode(\$json);
+open my \$efh, '>', "\$state_dir/entered.json" or die \$!;
+print {\$efh} JSON::XS->new->utf8->canonical->encode(\$items);
+close \$efh or die \$!;
+sleep 1 while 1;
+PUBLISHER
+    close $twf or die "Unable to close publisher '$tp_worker': $!";
+    _write_lock('');
+    my $tp = _new_runner( $tp_dir, [ $^X, $tp_worker, $tp_dir ] );
+    my $tp_pid = eval { $tp->start };
+    ok( $tp_pid && _wait_for_file( File::Spec->catfile( $tp_dir, 'entered.json' ), 10 ),
+        'a start whose worker publishes stands its worker (AC1)' );
+    my $tp_record = _read_lock();
+    ok( $tp_pid && $tp_record =~ /\A$tp_pid \S+\n?\z/,
+        'the record the claim accepts carries the worker token: a pid-only publish is not a completion (AC1)' );
+    my $tp_dir2 = tempdir( CLEANUP => 1 );
+    my $tp2 = _new_runner($tp_dir2);
+    my $tp2_pid = eval { $tp2->start };
+    ok( !$tp2_pid && !_wait_for_file( File::Spec->catfile( $tp_dir2, 'entered.json' ), 3 ),
+        'no second instance stands behind the completed record (AC1)' );
+    eval { $tp->stop } if $tp_pid;
+    eval { $tp2->stop } if $tp2_pid;
+    _write_lock('');
+}
+
+# The zombie completion: a worker that dies at its first
+# act stands as a zombie its parent never reaped, token
+# and all - and is not a standing instance. The start
+# reports none standing, the record does not stand
+# completed in the dead worker's name, and the next
+# start is not latched by it.
+{
+    my $zb_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $zb_worker = File::Spec->catfile( $zb_dir, 'dies.pl' );
+    open my $zwf, '>', $zb_worker or die "Unable to write dying worker '$zb_worker': $!";
+    print {$zwf} <<"DIES" or die "Unable to write dying worker '$zb_worker': $!";
+use strict;
+use warnings;
+open my \$pfh, '>', '$zb_dir/worker-pid' or die \$!;
+print {\$pfh} "\$\$\\n";
+close \$pfh or die \$!;
+exit 0;
+DIES
+    close $zwf or die "Unable to close dying worker '$zb_worker': $!";
+    _write_lock('');
+    my $zb = _new_runner( $zb_dir, [ $^X, $zb_worker, $zb_dir ] );
+    my $zb_pid = eval { $zb->start };
+    ok( !$zb_pid, 'a start whose worker dies at its first act reports none standing (AC1)' );
+    my $zb_dead = do {
+        open my $pfh, '<', File::Spec->catfile( $zb_dir, 'worker-pid' )
+          or die "Unable to read the dying worker's pid: $!";
+        my $text = <$pfh>;
+        close $pfh;
+        defined $text ? $text + 0 : 0;
+    };
+    ok( _read_lock() !~ /\A$zb_dead \S+/,
+        'the record does not stand completed in the dead worker name (AC1)' );
+    my $zb_dir2 = tempdir( CLEANUP => 1 );
+    my $zb2 = _new_runner($zb_dir2);
+    my $zb2_pid = eval { $zb2->start };
+    ok( $zb2_pid && _wait_for_file( File::Spec->catfile( $zb_dir2, 'entered.json' ), 10 ),
+        'the dead claim does not latch: the next start stands (AC1)' );
+    eval { $zb2->stop } if $zb2_pid;
+    if ($zb_dead) { require POSIX; waitpid( $zb_dead, POSIX::WNOHANG() ); }
+    _write_lock('');
+}
+
+# The tokenless platform: a process table that stands
+# present with no rows, on a platform whose token source
+# is none (the Windows shape as the platform stands), and
+# a table absent altogether (the shape issue 442 makes of
+# it) - neither blocks the start.
+for my $shape (
+    { table_absent => 0, rows => [] },
+    { table_absent => 1, rows => [] },
+) {
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table = sub { return $shape };
+    _write_lock('');
+    my $win_dir = tempdir( CLEANUP => 1 );
+    my $win = _new_runner($win_dir);
+    my $win_pid = eval { $win->start };
+    ok( $win_pid && _wait_for_file( File::Spec->catfile( $win_dir, 'entered.json' ), 10 ),
+        "a start stands on a tokenless platform (table_absent $shape->{table_absent}) (AC1)" );
+    eval { $win->stop } if $win_pid;
+    _write_lock('');
+}
+
+# The failed claim's retry: a spawning marker naming
+# this very process with its true token, as a failed
+# clear leaves behind, is this process's own abandoned
+# claim - its retry takes the claim over and stands,
+# where a marker naming another live process still
+# yields (the Part D guard above).
+{
+    my $own_token = _standing_token($$);
+    _write_lock("spawning $$ $own_token\n");
+    my $rt_dir = tempdir( CLEANUP => 1 );
+    my $rt = _new_runner($rt_dir);
+    my $rt_pid = eval { $rt->start };
+    ok( $rt_pid && _wait_for_file( File::Spec->catfile( $rt_dir, 'entered.json' ), 10 ),
+        'a start is not latched by its own process abandoned marker: the retry stands (AC1)' );
+    eval { $rt->stop } if $rt_pid;
+    _write_lock('');
+}
+
+# The stale publish: the worker branch's publish must
+# judge the standing claim before it renames its record
+# over the lock - a publish that never reads the record
+# it replaces can overwrite a successor's claim.
+{
+    my ($publish_span) = $core_source =~ /(my \$lock_path = \$ENV\{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK\};.*?rename \$tmp_path, \$lock_path)/s;
+    ok( $publish_span && $publish_span =~ /arbiter|flock|open my \$[a-z]+, '<', \$lock_path/,
+        'the worker publish checks the standing claim before it renames over the record (AC1)' );
+}
 
 done_testing;
 
