@@ -129,14 +129,15 @@ sub _capture_collector {
 # works through: a job filed under the record name itself settles
 # the ordinary shape at once; otherwise the collector the
 # configuration actually carries for that record - named by the
-# record's own collector_name, while its job still records under
-# the record name - wins over the scan, so a renamed collector's
-# stale predecessor file never takes its place; and only when no
-# configured collector records under the name are the filed jobs
-# scanned in order for the one whose own record name (see
-# _record_name_for) is the name handed in. A name nothing filed
-# resolves to itself, so an unknown entry keeps its standing
-# no-job, no-capture shape.
+# record's own collector_name - settles the resolution, so a
+# renamed collector's stale predecessor file never takes its
+# place, and when the named collector's job was never persisted
+# the read points find nothing rather than a substitute; and
+# only for a record that names no configured owner are the
+# filed jobs scanned in order for the one whose own record name
+# (see _record_name_for) is the name handed in. A name nothing
+# filed resolves to itself, so an unknown entry keeps its
+# standing no-job, no-capture shape.
 # Input: the collector store and a record name string.
 # Output: the filing name string.
 sub _filing_name_for {
@@ -153,9 +154,9 @@ sub _filing_name_for {
     # holds for that record, and a renamed collector leaves
     # its predecessor's job file standing beside the current
     # one, both recording under the same record name. The
-    # record's own collector wins while its job still records
-    # under the record name; only when no configured collector
-    # records under it does the scan order below stand.
+    # record's own collector settles the resolution (see
+    # below); the scan order stands only for a record that
+    # names no configured owner.
     my $configured = eval {
         require Developer::Dashboard::FileRegistry;
         require Developer::Dashboard::IndicatorStore;
@@ -175,10 +176,18 @@ sub _filing_name_for {
         } $indicators->list_indicators;
         $record ? $record->{collector_name} : undef;
     };
-    if ( defined $configured && $configured ne $record_name ) {
-        my $job = eval { $collector->read_job($configured) };
-        return $configured
-          if ref($job) eq 'HASH' && _record_name_for($job) eq $record_name;
+    if ( defined $configured ) {
+        # The record names its configured owner, and that
+        # naming settles the resolution on its own: while the
+        # owner's job stands and records under the record name
+        # it is the filing name, and when it does not - never
+        # persisted, or renamed again - the resolution still
+        # returns the owner's name, so the read points find
+        # that collector's job and capture or nothing at all.
+        # The scan may not substitute a different collector
+        # for a record that names an owner; it stands only
+        # for records that name none.
+        return $configured;
     }
     for my $root ( $paths->collectors_roots ) {
         next if !defined $root || !-d $root;
