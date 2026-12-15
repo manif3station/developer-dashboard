@@ -136,7 +136,27 @@ my $plain_job = {
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'P', label => 'Plain' },
 };
-my $config = { collectors => [ $split_job, $plain_job ] };
+
+# brokensplit is the hostile-read addition (Elif, at Yusuf's
+# implementation head): the separately-named shape whose run
+# FAILS. The TDD pins covered the split success road only;
+# issue 441's mined acceptance requires a failed menu-initiated
+# run to leave its failure visible, and the split shape is
+# where the recomposition reads through the bridge.
+my $broken_counter = File::Spec->catfile( $home, 'broken.runs' );
+my $broken_job = {
+    name    => 'brokenbuilds',
+    command => "echo run >> $broken_counter; "
+      . "echo SPLIT_FAILURE_MARKER >&2; exit 3",
+    cwd     => $home,
+    indicator => {
+        name    => 'broken.status',
+        macmenu => 1,
+        icon    => 'X',
+        label   => 'Broken builds',
+    },
+};
+my $config = { collectors => [ $split_job, $plain_job, $broken_job ] };
 $store->sync_collectors( $config->{collectors} );
 
 # Premise captures: each collector has run exactly once through
@@ -152,6 +172,12 @@ is( _count_lines($split_counter), 1,
     'premise: the separately-named collector has run exactly once' );
 is( _count_lines($plain_counter), 1,
     'premise: the plain collector has run exactly once' );
+my $broken_run = $runner->run_once($broken_job);
+is( $broken_run->{exit_code}, 3,
+    'premise: the separately-named failing collector run fails' );
+is( _count_lines($broken_counter), 1,
+    'premise: the separately-named failing collector has run '
+      . 'exactly once' );
 
 sub _wire {
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
@@ -264,4 +290,125 @@ like( _payload( $entry_after->{'build.status'} ), qr/SPLIT_VALUE_TWO/,
     'defect: after the click, the rebuilt separately-named entry '
       . 'payload carries the fresh capture, not the stale one' );
 
+# --- Hostile read: the failed split run (Elif, at the --------
+# --- implementation head) -------------------------------------
+#
+# Staged first in the hostile read, as named in my record: a
+# separately-named collector whose click-run fails must leave
+# its failure visible - the marker in the payload and the
+# error named - never reading as a successful no-op (issue
+# 441's mined acceptance, ticket comment 7741008575).
+
+my ( undef, $entry_broken ) = _wire();
+like( _payload( $entry_broken->{'broken.status'} ),
+    qr/SPLIT_FAILURE_MARKER/,
+    'hostile: the failing split entry payload carries its '
+      . 'captured failure before any click' );
+my ( $wire_broken, undef ) = _wire();
+_drive_click( $wire_broken, 'broken.status' );
+is( _count_lines($broken_counter), 2,
+    'hostile: a click on the failing split entry ran its '
+      . 'collector exactly once more' );
+my ( undef, $entry_broken_after ) = _wire();
+like( _payload( $entry_broken_after->{'broken.status'} ),
+    qr/SPLIT_FAILURE_MARKER/,
+    'hostile: after the failed click-run, the rebuilt entry '
+      . 'payload still carries the failure marker' );
+like( _payload( $entry_broken_after->{'broken.status'} ),
+    qr/\berror\b/,
+    'hostile: after the failed click-run, the rebuilt entry '
+      . 'payload names the error status - the failure is '
+      . 'visible, not a silent no-op' );
+
+# --- Hostile read: combination and guard passes ---------------
+#
+# Combination: a second click on the split entry, after the
+# first has already run it, must run it exactly once more -
+# the joined shape of two clicks on one bridged entry, each
+# judged on its own counter. Guard: the bridge must not have
+# renamed the entry - it still stands under its record name,
+# and no entry stands under the filing name. Guard: a click
+# event naming no entry runs nothing at all.
+
+my ( $wire_second, undef ) = _wire();
+_drive_click( $wire_second, 'build.status' );
+is( _count_lines($split_counter), 3,
+    'hostile: a second click on the split entry ran its '
+      . 'collector exactly once more, no double run' );
+is( _count_lines($plain_counter), 2,
+    'hostile: the second split click ran no other collector' );
+ok( $entry_after->{'build.status'},
+    'hostile: the split entry still stands under its record '
+      . 'name - the bridge resolved the read, it did not '
+      . 'rename the entry' );
+ok( !$entry_after->{'builds'},
+    'hostile: no entry stands under the filing name' );
+my ( $wire_ghost, undef ) = _wire();
+_drive_click( $wire_ghost, 'ghost.status' );
+is( _count_lines($split_counter), 3,
+    'hostile: a click naming no entry ran nothing' );
+
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1146-issue443-menu-entry-click.t - pins for the Mac menu entry click that runs nothing, and for the record-name / filing-name bridge that settles it
+
+=head1 PURPOSE
+
+Pin the in-process half of issue 443: a menu entry for a
+collector whose indicator carries its own name - the job filed
+as builds, the entry standing as build.status - must run its
+collector exactly once when clicked, exactly as the menu
+builds it, and its payloads must carry the collector's last
+captured output, read under the filing name. The guards pin
+the standing t/1102 contract beside it: the ordinarily-named
+entry's click already runs exactly once and no other
+collector, building the wire form runs nothing, and a failed
+click-run on the separately-named shape leaves its failure
+visible in the entry's payloads.
+
+=head1 WHY IT EXISTS
+
+Issue 443: on a Mac, clicking a collector entry in the D2
+system menu pull-down ran nothing - the menu closed and no
+command ran. Two roads kill the click; the one reachable
+in-process is the name split, where the click handler and
+the capture read both read under the entry's record name,
+while the job and its captures are filed under the
+collector's own name, so each read found nothing and
+returned silently. These pins are the TDD branch's evidence
+for that road and the hostile read's evidence that the
+bridge settling it renames nothing and hides no failure.
+
+=head1 WHEN TO USE
+
+Run when SystemMenu's entry click, payload build or name
+resolution changes, when the t/1102 mac menu interactivity
+contract changes, and as part of the issue 443 branch proof.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root, against the
+built tree. It stages its fixture collectors in a temporary
+home, runs each once through the real CollectorRunner as its
+premise, builds the real wire form, and drives click events
+through the real System::Menu dispatch with the native side
+stubbed at its seams, judging every click by the fixture
+counters and the rebuilt entries' payloads.
+
+=head1 WHAT USES IT
+
+The issue 443 test branch, the pair's hostile read at the
+implementation head, and the branch proofs that run the t/
+suite, including t/15, which requires this POD.
+
+=head1 EXAMPLES
+
+    prove -Iblib/lib -Iblib/arch -Ilib t/1146-issue443-menu-entry-click.t
+
+    prove -Iblib/lib -Iblib/arch -Ilib t/1102-mac-menu-interactivity.t t/1146-issue443-menu-entry-click.t
+
+=cut
