@@ -127,10 +127,16 @@ sub _capture_collector {
 # resolved at each read point - never by renaming the entry. The
 # resolution reads the persisted job store the read point already
 # works through: a job filed under the record name itself settles
-# the ordinary shape at once, and otherwise the filed jobs are
-# scanned for the one whose own record name (see _record_name_for)
-# is the name handed in. A name nothing filed resolves to itself,
-# so an unknown entry keeps its standing no-job, no-capture shape.
+# the ordinary shape at once; otherwise the collector the
+# configuration actually carries for that record - named by the
+# record's own collector_name, while its job still records under
+# the record name - wins over the scan, so a renamed collector's
+# stale predecessor file never takes its place; and only when no
+# configured collector records under the name are the filed jobs
+# scanned in order for the one whose own record name (see
+# _record_name_for) is the name handed in. A name nothing filed
+# resolves to itself, so an unknown entry keeps its standing
+# no-job, no-capture shape.
 # Input: the collector store and a record name string.
 # Output: the filing name string.
 sub _filing_name_for {
@@ -141,6 +147,39 @@ sub _filing_name_for {
       if ref($direct) eq 'HASH' && _record_name_for($direct) eq $record_name;
     my $paths = eval { $collector->{paths} };
     return $record_name if !$paths || !$paths->can('collectors_roots');
+    # The configured collector comes before the scan: the
+    # indicator record standing under the record name carries
+    # the name of the collector the configuration actually
+    # holds for that record, and a renamed collector leaves
+    # its predecessor's job file standing beside the current
+    # one, both recording under the same record name. The
+    # record's own collector wins while its job still records
+    # under the record name; only when no configured collector
+    # records under it does the scan order below stand.
+    my $configured = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        my ($record) = grep {
+            ref($_) eq 'HASH'
+              && defined $_->{name}
+              && $_->{name} eq $record_name
+              && defined $_->{collector_name}
+              && !ref( $_->{collector_name} )
+              && $_->{collector_name} ne ''
+        } $indicators->list_indicators;
+        $record ? $record->{collector_name} : undef;
+    };
+    if ( defined $configured && $configured ne $record_name ) {
+        my $job = eval { $collector->read_job($configured) };
+        return $configured
+          if ref($job) eq 'HASH' && _record_name_for($job) eq $record_name;
+    }
     for my $root ( $paths->collectors_roots ) {
         next if !defined $root || !-d $root;
         opendir my $dh, $root or next;
