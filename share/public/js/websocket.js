@@ -152,9 +152,20 @@
   // key when held, otherwise the one held key sharing the
   // frame's bare identity, otherwise the identity itself
   // (held nowhere, and the frame is delivered nowhere).
+  // The bare fallback is for named identities only - the
+  // two-segment form and its folded spelling - whose runs
+  // the server replaces under one name, carrying the
+  // subscribers over. An argument-specific identity, the
+  // command alone with no name segment, names its run by
+  // its exact arguments: a frame under different arguments
+  // is a different run's frame and resolves nowhere here.
   function resolveKey(identity) {
     if (subscriptions[identity]) return identity;
     var bare = bareForm(identity);
+    if (bare.indexOf('ws:cmd:') === 0
+      && bare.slice('ws:cmd:'.length).indexOf(':') < 0) {
+      return identity;
+    }
     var matches = Object.keys(subscriptions).filter(function (key) {
       return bareForm(key) === bare;
     });
@@ -446,7 +457,12 @@
         json: json && typeof json === 'object' ? json : null,
         kind: env.kind
       });
-      if (identity.indexOf('ws:cmd:') === 0) {
+      // The declaration completion on the closing texts is
+      // the pre-kind shape's trigger only: a typed frame's
+      // completion is recorded in the closing branch above
+      // on its kind, and an output frame that happens to
+      // carry the closing text completes nothing.
+      if (env.kind === undefined && identity.indexOf('ws:cmd:') === 0) {
         var texts = closingTexts(identity);
         if (payload === texts.end || payload === texts.error) {
           noteDeclarationCompleted(identity);
