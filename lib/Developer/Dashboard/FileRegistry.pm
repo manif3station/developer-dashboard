@@ -438,6 +438,24 @@ C<Developer::Dashboard::PathRegistry>'s named_paths().
 
 Return known runtime file paths.
 
+=head2 ajax_spawn_records_dir
+
+  my $dir = $files->ajax_spawn_records_dir;
+
+Takes no arguments. Returns the path of the directory holding
+the saved-Ajax spawn records (issue 343): one small file per
+recorded saved-Ajax spawn, written by the serving side at spawn
+and read by the stop paths, so the recorded spawns can be
+terminated with the serve. A record is written only on a
+non-Windows host, and only when the worker's start token can
+be read and the write succeeds; a spawn with no record stands
+outside the record-based ending. The directory sits in the
+runtime state
+root beside the web state, so it survives the serve process
+itself and is read across serve generations on the same home.
+The method returns the path only; it does not create the
+directory.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE
