@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 22 if !$served;
-    skip 'node is not available on this machine', 22 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 22 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 22 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 30 if !$served;
+    skip 'node is not available on this machine', 30 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 30 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 30 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -403,6 +403,24 @@ SKIP: {
         'client refusal spelling: the send refusal under the superseded spelling reaches the handler' );
     ok( $pj->{standingSpellingSent} && !$pj->{supersededSpellingSent},
         'client refusal spelling: a refusal under the superseded spelling does not move the recorded spelling - the reconnect replay sends the standing spelling' );
+    my $pk = $obs{phaseK} || {};
+    ok( $pk->{betaGotOrdinary} && $pk->{betaGotClosingText},
+        'client declaration completion, premise: the standing replacement receives its ordinary output and its closing-text output alike, both as output' );
+    ok( $pk->{controlVerbs} && !@{ $pk->{controlVerbs} },
+        'client declaration completion, premise: ordinary output leaves the standing declaration in place - resubscribing the superseded entry sends nothing' );
+    ok( $pk->{stagedVerbs} && !@{ $pk->{stagedVerbs} },
+        'client declaration completion: an output frame carrying the closing text does not complete the standing declaration - the superseded entry still sends nothing on resubscribe' );
+    my $pl = $obs{phaseL} || {};
+    ok( $pl->{premiseDelivered},
+        'client short-form exactness, premise: an output frame addressed to the held argument spelling is delivered to its handler' );
+    ok( !$pl->{betaOutputAtAlpha},
+        'client short-form exactness: an output frame addressed to a different argument variant is not delivered to the held variant - argument-specific short-form identities do not merge' );
+    ok( !$pl->{betaRefusalAtAlpha},
+        'client short-form exactness: a subscription refusal addressed to a different argument variant does not reach the held variant' );
+    ok( $pl->{alphaAfterRefusal},
+        'client short-form exactness: the held variant stays live after the other variant refusal - its own output still arrives' );
+    ok( $pl->{namedFallbackDelivered},
+        'client short-form exactness, control: a named identity keeps its replacement fallback - a frame under the spelling the named run was replaced by still resolves to the held key' );
 }
 
 $server->stop;

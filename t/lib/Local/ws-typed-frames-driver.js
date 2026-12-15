@@ -249,6 +249,69 @@ function recorder(bucket) {
   const wsJ = FakeWebSocket.last;
   const jReplay = wsJ.sent.filter((f) => f.indexOf('ws389ref') >= 0);
   obs('phaseJ', { sendRefusalDelivered: j.some((x) => x.raw === SEND_REFUSAL), replayFrames: jReplay, standingSpellingSent: jReplay.indexOf(refBeta) >= 0, supersededSpellingSent: jReplay.indexOf(refId) >= 0 });
+  // Phase K: typed output must not complete a declaration
+  // (CodeRabbit review 6360655877 Major, staged and
+  // adjudicated in). Alpha is declared, then beta, under
+  // one name; beta is the group's standing replacement.
+  // Beta emits an output frame whose text is the closing
+  // line. Ordinary output leaves beta's declaration
+  // standing - resubscribing the superseded alpha sends
+  // nothing (the control arm, and the phase's premise).
+  // The closing-text output must leave it standing too:
+  // a declaration completes on a closing frame's kind,
+  // never on an output frame's text.
+  const kAlpha = 'ws:cmd:ws389decl:wsfixture.lines';
+  const kBeta = 'ws:cmd:ws389decl:wsfixture.lines?wait';
+  const kEnd = "Command 'wsfixture.lines' finished - stream ended";
+  const ka = []; const kb = [];
+  const wsK = FakeWebSocket.last;
+  D2WS.subscribe(kAlpha, recorder(ka));
+  await sleep(20);
+  D2WS.subscribe(kBeta, recorder(kb));
+  await sleep(20);
+  wsK.receive(env(kBeta, 'beta ordinary output', { kind: 'output' }));
+  let kMark = wsK.sent.length;
+  D2WS.resubscribe(kAlpha);
+  await sleep(20);
+  const kControlVerbs = wsK.sent.slice(kMark).filter((f) => f.indexOf('ws389decl') >= 0);
+  wsK.receive(env(kBeta, kEnd, { kind: 'output' }));
+  kMark = wsK.sent.length;
+  D2WS.resubscribe(kAlpha);
+  await sleep(20);
+  const kStagedVerbs = wsK.sent.slice(kMark).filter((f) => f.indexOf('ws389decl') >= 0);
+  obs('phaseK', { betaGotOrdinary: kb.some((x) => x.raw === 'beta ordinary output'), betaGotClosingText: kb.some((x) => x.raw === kEnd), controlVerbs: kControlVerbs, stagedVerbs: kStagedVerbs });
+  // Phase L: argument-specific short-form identities must
+  // not merge (CodeRabbit review 6360655877 Minor, staged
+  // and adjudicated in). Only the short-form ?alpha is
+  // held. A frame addressed to the ?beta variant is a
+  // different run's frame: its output must not reach
+  // alpha's handler, and its subscription refusal must
+  // neither reach alpha nor mark it not live. The premise
+  // is asserted first: an alpha-addressed output frame IS
+  // delivered. The named form keeps its replacement
+  // fallback: a frame arriving under the spelling a named
+  // run was replaced by still resolves to the held key.
+  const lAlpha = 'ws:cmd:wsfixture.other?alpha';
+  const lBeta = 'ws:cmd:wsfixture.other?beta';
+  const lc = [];
+  D2WS.subscribe(lAlpha, recorder(lc));
+  await sleep(20);
+  wsK.receive(env(lAlpha, 'alpha own line', { kind: 'output' }));
+  const lPremise = lc.some((x) => x.raw === 'alpha own line');
+  wsK.receive(env(lBeta, 'beta run output line', { kind: 'output' }));
+  const lBetaOutputAtAlpha = lc.some((x) => x.raw === 'beta run output line');
+  wsK.receive(env(lBeta, "Subscription refused: unknown command 'wsfixture.other'", { kind: 'refusal', refusal_kind: 'subscription' }));
+  const lBetaRefusalAtAlpha = lc.some((x) => x.raw.indexOf('Subscription refused:') === 0);
+  wsK.receive(env(lAlpha, 'alpha still flowing', { kind: 'output' }));
+  const lAlphaAfterRefusal = lc.some((x) => x.raw === 'alpha still flowing');
+  const lNamed = 'ws:cmd@wsfixture.mig?alpha';
+  const lNamedNew = 'ws:cmd@wsfixture.mig?beta';
+  const ln = [];
+  D2WS.subscribe(lNamed, recorder(ln));
+  await sleep(20);
+  wsK.receive(env(lNamedNew, 'migrated run line', { kind: 'output' }));
+  const lNamedFallback = ln.some((x) => x.raw === 'migrated run line');
+  obs('phaseL', { premiseDelivered: lPremise, betaOutputAtAlpha: lBetaOutputAtAlpha, betaRefusalAtAlpha: lBetaRefusalAtAlpha, alphaAfterRefusal: lAlphaAfterRefusal, namedFallbackDelivered: lNamedFallback });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
