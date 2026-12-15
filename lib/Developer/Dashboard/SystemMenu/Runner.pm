@@ -214,14 +214,17 @@ sub start {
         my ( $p_pid, $p_token, $p_spawning ) = $self->_read_instance_record($lock_path);
         my $names_worker = ( $p_pid && $p_pid == $pid && !$p_spawning ) ? 1 : 0;
         my $alive = $names_worker ? $self->_standing_instance_alive( $pid, $p_token ) : undef;
+        $alive = 0 if !defined $alive && $names_worker && $self->_spawned_child_exited($pid);
         close $validate_fh;
         if ( !$names_worker ) {
-            $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker;
+            die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
         }
         if ( defined $alive && !$alive ) {
-            $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker;
+            die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
         }
@@ -251,6 +254,7 @@ sub start {
             my ( $r_pid, $r_token, $r_spawning ) = $self->_read_instance_record($lock_path);
             if ( $r_pid && $r_pid == $pid && !$r_spawning ) {
                 my $alive = $self->_standing_instance_alive( $pid, $r_token );
+                $alive = 0 if !defined $alive && $self->_spawned_child_exited($pid);
                 $status = 'dead' if defined $alive && !$alive;
             }
         }
@@ -259,12 +263,14 @@ sub start {
         }
         close $validate_fh;
         if ( defined $status && $status eq 'dead' ) {
-            $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker;
+            die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
         }
         if ( defined $status && $status eq 'superseded' ) {
-            $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker;
+            die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             return;
         }
         if ( defined $status && $status eq 'error' ) {
@@ -855,6 +861,22 @@ sub _shutdown_worker {
     return $gone;
 }
 
+# _spawned_child_exited($pid)
+# The direct child-exit check on a worker this process
+# spawned: the platform's completion state for its own
+# child, which stands readable when every table route has
+# failed. The publication judgements consult it when the
+# identity lookup cannot decide - an exited publisher is
+# decided on this evidence, never accepted on an
+# unreadable table, and a live child is untouched by it.
+# Input: runner object and the worker's process id.
+# Output: true when the spawned child stands exited.
+sub _spawned_child_exited {
+    my ( $self, $pid ) = @_;
+    my $exited = eval { Developer::Dashboard::GoRoutine::process_exited($pid) };
+    return $exited ? 1 : 0;
+}
+
 # _reap_within($pid, $seconds)
 # Polls for a spawned child to complete, up to the bound,
 # and collects it when it has: the platform's completion
@@ -963,8 +985,15 @@ sub run_with {
     $stop_ok = eval { $stop_result = $self->stop; 1 };
     $stop_error = $@;
 
-    die "$run_error\nSystem menu shutdown also failed: $stop_error"
-      if !$run_ok && !$stop_ok;
+    my $shutdown_note;
+    if ( !$stop_ok ) {
+        $shutdown_note = $stop_error;
+    }
+    elsif ( $started && !$stop_result ) {
+        $shutdown_note = 'the menu worker shutdown could not be confirmed';
+    }
+    die "$run_error\nSystem menu shutdown also failed: $shutdown_note"
+      if !$run_ok && defined $shutdown_note;
     die $run_error if !$run_ok;
     die $stop_error if !$stop_ok;
     # A shutdown this run's own worker needed and did not

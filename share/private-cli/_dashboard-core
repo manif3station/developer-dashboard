@@ -1527,9 +1527,24 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             if ( defined $service_pid ) { $superseded = 1; }
             else                         { $publish    = 1; }
         }
-        elsif ( $standing =~ /\Aspawning ([0-9]+)/ ) {
-            if ( defined $service_pid && $1 == $service_pid ) { $publish = 1; }
-            else                                              { $superseded = 1; }
+        elsif ( $standing =~ /\Aspawning ([0-9]+)(?: (\S+))?/ ) {
+            # The marker is this worker's claim only when the
+            # service it names is the service that spawned it,
+            # pid and token together: a pid alone is reused,
+            # and a worker of a dead service whose pid a new
+            # service inherited must not replace the new
+            # service's marker. The token compared is the one
+            # the spawner handed over at the spawn, where one
+            # was handed: a handed token that differs from
+            # the marker's refuses the publish, and a marker
+            # carrying no token - or an invocation handed no
+            # token - is judged on the pid, as the publish has
+            # always read it.
+            my ( $marker_pid, $marker_token ) = ( $1, $2 );
+            my $handed_token = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN};
+            if ( defined $service_pid && $marker_pid == $service_pid
+              && ( !defined $marker_token || !defined $handed_token || $handed_token eq $marker_token ) ) { $publish = 1; }
+            else { $superseded = 1; }
         }
         elsif ( $standing =~ /\A([0-9]+)/ ) {
             $superseded = 1 if $1 != $$;
