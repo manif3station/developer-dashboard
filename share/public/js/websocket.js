@@ -171,11 +171,27 @@
   function deliver(identity, frame) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
-    // A frame delivered on the identity proves the
-    // resubscription stood: the stale-leave counts have
-    // nothing left to answer, and a later refusal on
-    // this identity is a genuine one.
-    if (sub.staleLeaveRefusals) delete sub.staleLeaveRefusals;
+    // The stale-leave counts are retired only by a
+    // frame of the current declaration. A frame of an
+    // earlier run can be written ahead of the leave's
+    // refusal in the connection's queue, and retiring
+    // on it would leave the refusal to reach the
+    // accepted call; but the current run's closing
+    // line is its own by construction - an earlier
+    // run's closing line never arrives under the
+    // identity once the subscription has moved - and
+    // it is generated after the verb that followed the
+    // leave, so the leave's response, if one was owed,
+    // has already arrived ahead of it in wire order.
+    // The closing line therefore retires the counts:
+    // nothing a leave could answer can still arrive,
+    // and a later refusal on this identity is genuine.
+    if (sub.staleLeaveRefusals) {
+      var closing = closingTexts(identity);
+      if (frame.raw === closing.end || frame.raw === closing.error) {
+        delete sub.staleLeaveRefusals;
+      }
+    }
     if (identity.indexOf('ws:cmd:') === 0
       && !/^(Subscription|Send) refused:/.test(frame.raw)) {
       confirmedDeclarations[identity] = true;
@@ -1001,7 +1017,9 @@
           identities: [identity],
           settleConnection: null,
           watches: [],
-          watchReplacement: null
+          watchReplacement: null,
+          inheritedShield: false,
+          generatedName: options.identity == null
         };
 
         function collected() { return lines.join('\n'); }
@@ -1359,6 +1377,41 @@
               delete subscriptions[record.identities[j]];
             }
           }
+          // A settled call's declaration tracking is
+          // pruned with it, on the shape the completion
+          // path set for latestByGroup, so settled calls
+          // leave no residue in the tracking maps on a
+          // long-lived page. The per-identity entries -
+          // the declaration's frame stamp and its
+          // confirmation - go when no other pending call
+          // stands on the identity. The group-shared
+          // entries are narrower: the group key, its
+          // rollback count, the refused record and the
+          // spelling marks are the group's history,
+          // which the next call in the group inherits
+          // when it declares, so they are a call's own
+          // residue only where the call's name was
+          // generated for it - a generated name is
+          // unique to the call and no later declaration
+          // can reuse it - and only when the group
+          // stands idle with its order empty.
+          if (pendingCallsOn(record.identity, null) === 0) {
+            delete declarationFrame[record.identity];
+            delete confirmedDeclarations[record.identity];
+            if (record.generatedName
+              && record.identity.indexOf('ws:cmd:') === 0
+              && pendingInGroup(record) === 0) {
+              var trackKey = record.name + '\n' + record.base;
+              withdrawDeclaration(record.identity);
+              delete refusedDeclarations[record.identity];
+              delete spellingMarks[record.identity];
+              var trackOrder = groupDeclarations[trackKey];
+              if (trackOrder && trackOrder.length === 0) {
+                delete groupDeclarations[trackKey];
+                delete groupRollbackCount[trackKey];
+              }
+            }
+          }
         }
         function settle(fn, value, serverEnded) {
           if (settled) return;
@@ -1368,6 +1421,11 @@
         }
         function handler(frame) {
           if (settled || !frame || typeof frame.raw !== 'string') return;
+          if (record.inheritedShield && record.identities.length === 1) {
+            var shieldEntry = subscriptions[record.identity];
+            if (shieldEntry && shieldEntry.staleLeaveRefusals) return;
+            record.inheritedShield = false;
+          }
           var line = frame.raw;
           if (/^(Subscription|Send) refused:/.test(line)) {
             fail('refused', 'D2WS.runCommand: ' + line, true);
@@ -1418,6 +1476,16 @@
         // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
         D2WS.subscribe(identity, handler);
+        // A call that joins an entry with a stale-leave
+        // count outstanding joined the declaration that
+        // followed the leave: frames delivered while the
+        // count stands were written ahead of the leave's
+        // response and belong to the earlier run, not to
+        // this call's. The handler passes them by until
+        // the count resolves.
+        var joinedEntry = subscriptions[identity];
+        record.inheritedShield = !!(joinedEntry
+          && joinedEntry.staleLeaveRefusals);
         // The call joins its group as the group stands:
         // the rollback count it declares under is the one
         // later declarations judge it by - a call standing
