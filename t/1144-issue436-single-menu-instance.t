@@ -1912,7 +1912,7 @@ F1CHILD
     print {$hhf} "use Fcntl qw(:flock);\nmy ( \$lock, \$record ) = \@ARGV;\n"
       . "for ( 1 .. 500 ) { my \$c = do { open my \$rf, '<', \$lock or next; local \$/; my \$x = <\$rf>; close \$rf; \$x // '' };"
       . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
-      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; exit 0; }"
+      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; open my \$rcf, '>', \"\$lock.installed\" or die \$!; print {\$rcf} 'installed'; close \$rcf; exit 0; }"
       . " select undef, undef, undef, 0.01; }\nexit 1;\n"
       or die "Unable to write H3 helper '$h3_helper': $!";
     close $hhf or die "Unable to close H3 helper '$h3_helper': $!";
@@ -1926,6 +1926,8 @@ F1CHILD
         eval { $h3->stop } if $h3_pid;
     }
     wait_process($h3_help_pid);
+    ok( -e "$h3_lock.installed",
+        'the successor record was installed before the start reached its decision (H3 fixture)' );
     my $h3_wpid = _slurp( File::Spec->catfile( $h3_dir, 'worker-pid' ) );
     ok( _slurp($h3_lock) eq $h3_record,
         'the fallback completion leaves a successor claim intact (AC1)' );
@@ -1958,7 +1960,7 @@ F1CHILD
     print {$hhf} "use Fcntl qw(:flock);\nmy ( \$lock, \$record ) = \@ARGV;\n"
       . "for ( 1 .. 500 ) { my \$c = do { open my \$rf, '<', \$lock or next; local \$/; my \$x = <\$rf>; close \$rf; \$x // '' };"
       . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
-      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; exit 0; }"
+      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; open my \$rcf, '>', \"\$lock.installed\" or die \$!; print {\$rcf} 'installed'; close \$rcf; exit 0; }"
       . " select undef, undef, undef, 0.01; }\nexit 1;\n"
       or die "Unable to write H4 helper '$h4_helper': $!";
     close $hhf or die "Unable to close H4 helper '$h4_helper': $!";
@@ -1980,6 +1982,8 @@ F1CHILD
         $h4_error = $@ || '';
     }
     wait_process($h4_help_pid);
+    ok( -e "$h4_lock.installed",
+        'the successor record was installed before the start reached its decision (H4 fixture)' );
     ok( $h4_error =~ /Unable to record the system menu instance/,
         'the H4 start fails at its completion, as staged (fixture)' );
     ok( _slurp($h4_lock) eq $h4_record,
@@ -2049,8 +2053,8 @@ F1CHILD
     }
     wait_process($h6_help_pid);
     my $h6_wpid = _slurp( File::Spec->catfile( $h6_dir, 'worker-pid' ) );
-    ok( $h6_error ne '' && !$h6_pid,
-        'the H6 start fails at its validation arbiter, as staged (fixture)' );
+    ok( $h6_error =~ /Unable to open system menu instance arbiter/ && !$h6_pid,
+        'the H6 start fails at its validation arbiter open, as staged (fixture)' );
     ok( $h6_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
         'the failed validation unwinds the spawned worker before the error propagates (AC2)' );
     if ( $h6_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
@@ -2061,29 +2065,74 @@ F1CHILD
 # dies inside the grace is not a standing instance -
 # the published path judges the worker's life as the
 # fallback path does. The fake worker completes the
-# record in the publish shape and exits at once.
+# record in the publish shape and exits at once; it
+# takes its token from the platform table, holds the
+# validation arbiter across the rename so an
+# arbiter-guarded check can only run after its death,
+# and a live publisher stands as the control.
 {
-    my $h7_dir = tempdir( CLEANUP => 1 );
+    my $h7_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $h7_worker = File::Spec->catfile( $h7_dir, 'publishes.pl' );
     open my $pwf, '>', $h7_worker or die "Unable to write H7 worker '$h7_worker': $!";
-    print {$pwf} "my \$token;\n"
-      . "if ( open my \$sfh, '<', '/proc/self/stat' ) { my \$stat = do { local \$/; <\$sfh> }; close \$sfh;\n"
-      . "  if ( defined \$stat && ( my \$rp = rindex( \$stat, ')' ) ) >= 0 ) { my \@f = split /\\s+/, substr( \$stat, \$rp + 2 ); \$token = \$f[19]; } }\n"
+    print {$pwf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "open my \$nf, '>', '" . File::Spec->catfile( $h7_dir, 'publisher-note' ) . "' or die \$!;\n"
+      . "print {\$nf} 'pid=', \$\$, ' token=', ( defined \$token ? \$token : 'UNDEF' ), \"\n\"; close \$nf or die \$!;\n"
       . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
-      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
-      . "rename \$tmp, \$lock or die \$!;\nexit 0;\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "exit 0;\n"
       or die "Unable to write H7 worker '$h7_worker': $!";
     close $pwf or die "Unable to close H7 worker '$h7_worker': $!";
     _write_lock('');
-    my $h7 = _new_runner( $h7_dir, [ $^X, $h7_worker ] );
+    my $h7 = _new_runner( $h7_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $h7_worker ] );
     my $h7_pid = eval { $h7->start };
     my $h7_error = $@ || '';
+    my $h7_note = _slurp( File::Spec->catfile( $h7_dir, 'publisher-note' ) );
+    ok( $h7_note =~ /token=\S+/ && $h7_note !~ /UNDEF/,
+        'the H7 publisher read its token from the platform table (fixture)' );
     ok( !$h7_pid && !$h7_error,
         'a start whose worker publishes and dies inside the grace reports none standing (AC1)' );
     ok( _read_lock() eq '',
         'the dead publisher claim is cleared, not left standing (AC1)' );
+    ok( $h7_note =~ /pid=([0-9]+)/ && process_exited( $1 + 0 ),
+        'the H7 publisher is confirmed exited after its publication (fixture)' );
     eval { $h7->stop } if $h7_pid;
+    _write_lock('');
+}
+
+# H7 control: a publisher that stays alive is a
+# standing instance - the liveness judgement must not
+# over-clear a live publication.
+{
+    my $h7c_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h7c_worker = File::Spec->catfile( $h7c_dir, 'publishes-stays.pl' );
+    open my $pwf, '>', $h7c_worker or die "Unable to write H7 control worker '$h7c_worker': $!";
+    print {$pwf} "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "sleep 1 while 1;\n"
+      or die "Unable to write H7 control worker '$h7c_worker': $!";
+    close $pwf or die "Unable to close H7 control worker '$h7c_worker': $!";
+    _write_lock('');
+    my $h7c = _new_runner( $h7c_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $h7c_worker ] );
+    my $h7c_pid = eval { $h7c->start };
+    my $h7c_error = $@ || '';
+    ok( $h7c_pid && !$h7c_error,
+        'a start whose worker publishes and stays alive reports it standing (H7 control)' );
+    ok( _read_lock() =~ /\A[0-9]+ \S+/,
+        'the live publisher record stands (H7 control)' );
+    eval { $h7c->stop } if $h7c_pid;
     _write_lock('');
 }
 
@@ -2101,7 +2150,7 @@ F1CHILD
       . "package Local::H8Store; sub new { bless {}, shift } sub list_indicators { return (); }\n"
       . "package main;\n"
       . "my \$r = Developer::Dashboard::SystemMenu::Runner->new( config => { collectors => [] }, platform => 'macos', store => Local::H8Store->new );\n"
-      . "print \$r->_instance_lock_path, \"\\n\";\n"
+      . "print \$r->_instance_lock_path, \"\n\";\n"
       or die "Unable to write H8 script '$h8_script': $!";
     close $psf or die "Unable to close H8 script '$h8_script': $!";
     my @h8_paths;
@@ -2162,26 +2211,39 @@ F1CHILD
 }
 
 # H10 (4935045824, Major): where the fallback
-# completion's replacement write fails, the spawning
-# marker is preserved - a failed write must not leave
-# the lock empty where the claim stood. Staged in a
-# child whose file-size limit is cut by a helper once
-# its marker stands, so the completion's write fails
-# after the marker landed (the review's own probe
-# shape); the limit is restored before the child
-# reports, and the block skips where the staging
-# cannot be established.
+# completion's replacement write fails, the claim the
+# write was completing survives the write itself - a
+# failed write must not truncate the spawning marker
+# away. Staged in a child whose file-size limit is
+# cut by a helper once its marker stands, so the
+# completion's write fails after the marker landed
+# (the review's own probe shape). The helper first
+# reads and saves the child's inherited limits and
+# lowers only the soft limit; the child restores the
+# saved limits before reporting. The helper keeps
+# watching the lock after the cut, so the pin judges
+# the marker across the failed write itself, and the
+# final record separately: empty where the error
+# path's confirmed shutdown cleared the claim, or the
+# marker where it did not - never a partial record.
+# The child stops its worker if its start succeeds,
+# and its output is redirected so a stray worker
+# cannot hold the TAP pipe. The block skips only
+# where the limit staging itself cannot be
+# established.
 {
     my $h10_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $h10_lock = File::Spec->catfile( $h10_dir, 'menu.lock' );
     my $h10_result = File::Spec->catfile( $h10_dir, 'result' );
+    my $h10_flag = File::Spec->catfile( $h10_dir, 'limit-flag' );
+    my $h10_seq = File::Spec->catfile( $h10_dir, 'lock-sequence' );
     my $h10_child = File::Spec->catfile( $h10_dir, 'start.pl' );
     open my $csf, '>', $h10_child or die "Unable to write H10 child '$h10_child': $!";
     print {$csf} <<'H10CHILD' or die "Unable to write H10 child '$h10_child': $!";
 use strict;
 use warnings;
 use JSON::XS ();
-my ( $lock_path, $state_dir, $result_path ) = @ARGV;
+my ( $lock_path, $state_dir, $result_path, $flag_path ) = @ARGV;
 $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
 $ENV{TMPDIR} = '/tmp';
 $SIG{XFSZ} = 'IGNORE';
@@ -2210,35 +2272,52 @@ print {$lf} '';
 close $lf or die "h10 lock close: $!";
 my $pid = eval { $runner->start };
 my $error = $@ || '';
-my $lim_inf = pack( "q q", -1, -1 );
-syscall( 302, $$, 1, $lim_inf, 0 );
+eval { $runner->stop } if $pid;
+my $restore = 'unknown';
+if ( open my $ff, '<', $flag_path ) {
+    my $flag = do { local $/; <$ff> };
+    close $ff;
+    if ( defined $flag && $flag =~ /\Aset (-?[0-9]+) (-?[0-9]+)/ ) {
+        my $lim = pack( "q q", $1, $2 );
+        $restore = syscall( 302, $$, 1, $lim, 0 ) == 0 ? 'ok' : 'failed';
+    }
+}
+if ( $restore eq 'unknown' ) {
+    my $lim_inf = pack( "q q", -1, -1 );
+    $restore = syscall( 302, $$, 1, $lim_inf, 0 ) == 0 ? 'fallback' : 'failed';
+}
 $error =~ s/\n/ /g;
 open my $rfh, '>', $result_path or die "result: $!";
-print {$rfh} "pid=", ( defined $pid ? $pid : '' ), " error=$error\n";
+print {$rfh} "pid=", ( defined $pid ? $pid : '' ), " error=$error restore=$restore\n";
 close $rfh or die "result close: $!";
 H10CHILD
     close $csf or die "Unable to close H10 child '$h10_child': $!";
     my $h10_helper = File::Spec->catfile( $h10_dir, 'limit.pl' );
     open my $hhf, '>', $h10_helper or die "Unable to write H10 helper '$h10_helper': $!";
-    print {$hhf} "my ( \$lock, \$pid_file, \$flag ) = \@ARGV;\n"
+    print {$hhf} "use Time::HiRes ();\nmy ( \$lock, \$pid_file, \$flag, \$seq, \$result ) = \@ARGV;\n"
       . "my \$cpid = 0;\n"
       . "for ( 1 .. 2000 ) { if ( !\$cpid && -e \$pid_file && open my \$pf, '<', \$pid_file ) { my \$x = do { local \$/; <\$pf> }; close \$pf; \$cpid = \$x + 0 if defined \$x && \$x =~ /[0-9]+/; }"
       . " my \$c = ''; if ( open my \$rf, '<', \$lock ) { \$c = do { local \$/; <\$rf> } // ''; close \$rf; }"
-      . " if ( \$cpid && \$c =~ /\\Aspawning/ ) { select undef, undef, undef, 0.3; my \$lim = pack( 'q q', 4, -1 ); my \$rc = syscall( 302, \$cpid, 1, \$lim, 0 );"
-      . " open my \$ff, '>', \$flag or die \$!; print {\$ff} ( defined \$rc && \$rc == 0 ) ? 'set' : 'failed'; close \$ff; exit 0; }"
+      . " if ( \$cpid && \$c =~ /\\Aspawning/ ) { my \$old = \"\\0\" x 16; my \$grc = syscall( 302, \$cpid, 1, 0, \$old );"
+      . " my ( \$cur, \$max ) = unpack( 'q q', \$old ); my \$lim = pack( 'q q', 4, \$max );"
+      . " select undef, undef, undef, 0.3; my \$src = syscall( 302, \$cpid, 1, \$lim, 0 ); my \$fired = Time::HiRes::time();"
+      . " open my \$ff, '>', \$flag or die \$!; print {\$ff} ( defined \$src && \$src == 0 && defined \$grc && \$grc == 0 ) ? \"set \$cur \$max\" : 'failed'; close \$ff;"
+      . " open my \$sf, '>', \$seq or die \$!; print {\$sf} '0.000 ', \$c; close \$sf;"
+      . " my \$last = \$c; for ( 1 .. 1500 ) { my \$n = ''; if ( open my \$nf, '<', \$lock ) { \$n = do { local \$/; <\$nf> } // ''; close \$nf; }"
+      . " if ( \$n ne \$last ) { \$last = \$n; open my \$af, '>>', \$seq or die \$!; printf {\$af} \"%.3f %s\", Time::HiRes::time() - \$fired, \$n; close \$af; }"
+      . " last if -e \$result; select undef, undef, undef, 0.01; } exit 0; }"
       . " select undef, undef, undef, 0.01; }\nexit 1;\n"
       or die "Unable to write H10 helper '$h10_helper': $!";
     close $hhf or die "Unable to close H10 helper '$h10_helper': $!";
-    my $h10_flag = File::Spec->catfile( $h10_dir, 'limit-flag' );
     require Config;
     my $h10_supported = $Config::Config{archname} =~ /x86_64/ ? 1 : 0;
     my $h10_child_pid = 0;
     if ($h10_supported) {
-        my $h10_help_pid = spawn( [ $^X, $h10_helper, $h10_lock, File::Spec->catfile( $h10_dir, 'child-pid' ), $h10_flag ], {} );
+        my $h10_help_pid = spawn( [ $^X, $h10_helper, $h10_lock, File::Spec->catfile( $h10_dir, 'child-pid' ), $h10_flag, $h10_seq, $h10_result ], {} );
         $h10_child_pid = spawn(
             [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
-              $h10_child, $h10_lock, $h10_dir, $h10_result ],
-            {},
+              $h10_child, $h10_lock, $h10_dir, $h10_result, $h10_flag ],
+            { stdout => File::Spec->catfile( $h10_dir, 'child-out' ) },
         );
         _wait_for_file( $h10_result, 60 );
         wait_process($h10_help_pid);
@@ -2246,14 +2325,27 @@ H10CHILD
     my $h10_flag_text = _slurp($h10_flag);
     my $h10_lock_text = _slurp($h10_lock);
     my $h10_outcome = _slurp($h10_result);
+    my $h10_seq_text = _slurp($h10_seq);
+    my ( $h10_marker, $h10_survived ) = ( '', 0 );
+    for my $line ( split /\n/, $h10_seq_text ) {
+        next if $line !~ /\A([0-9.]+) (.*)\z/s;
+        my ( $elapsed, $content ) = ( $1, $2 );
+        $h10_marker = $content if $elapsed == 0;
+        $h10_survived = 1 if $elapsed > 0.65 && $content eq $h10_marker && $h10_marker ne '';
+    }
   SKIP: {
-        skip 'the file-size limit staging did not take on this platform', 2
-          if $Config::Config{archname} !~ /x86_64/
-          || $h10_flag_text ne 'set' || $h10_outcome !~ /error=Unable to record/;
-        ok( $h10_outcome =~ /error=Unable to record/,
-            'the H10 start fails at its completion write, as staged (fixture)' );
-        ok( $h10_lock_text =~ /\Aspawning [0-9]+ \S+/,
-            'a failed completion write preserves the spawning marker (AC1)' );
+        skip 'the file-size limit staging did not take on this platform', 5
+          if !$h10_supported || $h10_flag_text !~ /\Aset /;
+        ok( $h10_flag_text =~ /\Aset /,
+            'the H10 limit was applied to the runner child (fixture)' );
+        ok( $h10_outcome =~ /pid= / && $h10_outcome =~ /error=Unable to record/,
+            'the H10 start fails at its completion write with no pid returned' );
+        ok( $h10_outcome =~ /restore=(ok|fallback)/,
+            'the H10 child restored its saved file-size limits before reporting (fixture)' );
+        ok( $h10_survived,
+            'the spawning marker survives the failed completion write itself (AC1)' );
+        ok( $h10_lock_text eq '' || ( $h10_marker ne '' && $h10_lock_text eq $h10_marker ),
+            'the final record is the marker or a cleared claim, never a partial record (AC1)' );
     }
     if ( $h10_child_pid && process_running($h10_child_pid) ) { terminate_process( $h10_child_pid, 'KILL' ); wait_process($h10_child_pid); }
 }
