@@ -3255,7 +3255,7 @@ async function runcmdMain() {
     const s1 = tmp3 + '/d2-slow7-started-1';
     const s2 = tmp3 + '/d2-slow7-started-2';
     const r1 = tmp3 + '/d2-slow7-release-1';
-    for (const f of [s1, s2, r1]) { try { fs.unlinkSync(f); } catch (err) {} }
+    for (const f of [s1, s2, r1, tmp3 + '/d2-slow7-release-2']) { try { fs.unlinkSync(f); } catch (err) {} }
     const A = 'ws:cmd:rz11:runfix.slow7?wait1 a';
     const B = 'ws:cmd:rz11:runfix.slow7?wait2 b';
     const C = 'ws:cmd:rz11:runfix.slow7?wait2 c';
