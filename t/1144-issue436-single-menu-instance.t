@@ -332,6 +332,22 @@ like( $branch, qr/\$respawn/, 'the membership respawn still stands (AC3 guard)' 
 like( $branch, qr/process_table|start_token|process_title|cmdline/,
     'the service watch reads the service identity, not kill 0 alone (AC2, the recycled pid)' );
 
+# The zombie judgement in the watch: a service its parent never
+# reaped stands in the table at state Z with kill 0 answering, and
+# the watch must end the worker on that row, judged before the
+# token is consulted - a token comparison first would read the
+# zombie's intact token as a standing service.
+my $ended_span = '';
+if ( $branch =~ /(my \$service_ended = sub \{.*?\n    \};)/s ) {
+    $ended_span = $1;
+}
+my $zombie_pos = index( $ended_span, q{$row->{state} eq 'Z'} );
+ok( $zombie_pos >= 0,
+    'the watch ends the worker when the service stands as a zombie (AC2)' );
+my $token_pos = index( $ended_span, 'start_token' );
+ok( $zombie_pos >= 0 && $token_pos > $zombie_pos,
+    'the zombie judgement stands before the token is consulted (AC2)' );
+
 done_testing;
 
 package Local::SystemMenuTestStore;
