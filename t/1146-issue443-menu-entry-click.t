@@ -1450,6 +1450,66 @@ is( _count_lines($lll_counter), 3,
     'manufactured-write guard: the l1 click still runs '
       . 'the current collector exactly once' );
 
+# --- Re-verification of the shape K fix (1278c3fd): ---------
+# --- shape L, the job re-persisted unchanged (guard) --------
+#
+# The combined test now also requires the standing job to
+# predate the capture. The guard it names as unstaged: the
+# job re-persisted with its content unchanged after its own
+# run - a configuration re-save of the kind any edit makes -
+# which moves the job file's write after the capture's
+# without any rename and without another run. The standing
+# capture is the entry's own latest; the pins judge that it
+# still settles.
+
+my $nnn_counter = File::Spec->catfile( $home, 'nnn.runs' );
+my $nnn_job     = {
+    name    => 'nnn',
+    command => "echo run >> $nnn_counter; echo N_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'n1.status',
+        macmenu => 1,
+        icon    => 'n',
+        label   => 'Enn'
+    },
+};
+my $nnn_run = $runner->run_once($nnn_job);
+is( $nnn_run->{exit_code}, 0, 're-save premise: the run '
+      . 'succeeds' );
+push @{ $config->{collectors} }, $nnn_job;
+$store->sync_collectors( $config->{collectors} );
+is( _count_lines($nnn_counter), 1,
+    're-save premise: the collector has run exactly once' );
+my ( undef, $entry_n1_before ) = _wire();
+like( _payload( $entry_n1_before->{'n1.status'} ), qr/N_MARKER/,
+    're-save premise: the n1 payload carries its own '
+      . 'capture before the re-save' );
+$collectors->write_job( 'nnn', $nnn_job );
+my $nnn_job_after = $collectors->read_job('nnn');
+is( $nnn_job_after->{indicator}{name} // '', 'n1.status',
+    're-save premise: the re-persisted job is unchanged - '
+      . 'same name, same indicator, no rename' );
+is( $nnn_job_after->{command} // '', $nnn_job->{command},
+    're-save premise: the re-persisted job carries the '
+      . 'same command' );
+my $nnn_job_file = $collectors->collector_paths('nnn')->{job};
+my $nnn_capture_file = $collectors->collector_paths('nnn')->{last_run};
+require Time::HiRes;
+ok( ( Time::HiRes::stat($nnn_job_file) )[9]
+      > ( Time::HiRes::stat($nnn_capture_file) )[9],
+    're-save premise: the job file now stands written '
+      . 'after the capture - the ordering the new test '
+      . 'reads' );
+is( _count_lines($nnn_counter), 1,
+    're-save premise: the re-save was not a run' );
+my ( undef, $entry_n1 ) = _wire();
+like( _payload( $entry_n1->{'n1.status'} ), qr/N_MARKER/,
+    're-save guard: the n1 payload still carries its own '
+      . 'capture after the job is re-persisted unchanged - '
+      . 'a re-save is not a rename, and the capture is the '
+      . 'standing job\'s own run\'s output' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
