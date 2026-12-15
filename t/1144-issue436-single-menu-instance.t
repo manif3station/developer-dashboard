@@ -2302,9 +2302,10 @@ H10CHILD
       . " my ( \$cur, \$max ) = unpack( 'q q', \$old ); my \$lim = pack( 'q q', 4, \$max );"
       . " select undef, undef, undef, 0.3; my \$src = syscall( 302, \$cpid, 1, \$lim, 0 ); my \$fired = Time::HiRes::time();"
       . " open my \$ff, '>', \$flag or die \$!; print {\$ff} ( defined \$src && \$src == 0 && defined \$grc && \$grc == 0 ) ? \"set \$cur \$max\" : 'failed'; close \$ff;"
-      . " open my \$sf, '>', \$seq or die \$!; print {\$sf} '0.000 ', \$c; close \$sf;"
-      . " my \$last = \$c; for ( 1 .. 1500 ) { my \$n = ''; if ( open my \$nf, '<', \$lock ) { \$n = do { local \$/; <\$nf> } // ''; close \$nf; }"
-      . " if ( \$n ne \$last ) { \$last = \$n; open my \$af, '>>', \$seq or die \$!; printf {\$af} \"%.3f %s\", Time::HiRes::time() - \$fired, \$n; close \$af; }"
+      . " my \$esc = sub { my \$e = shift; \$e =~ s/%/%25/g; \$e =~ s/\\n/%0A/g; return \$e; };"
+      . " open my \$sf, '>', \$seq or die \$!; print {\$sf} '0.000 ', \$esc->(\$c), \"\\n\"; close \$sf;"
+      . " for ( 1 .. 1500 ) { my \$n = ''; if ( open my \$nf, '<', \$lock ) { \$n = do { local \$/; <\$nf> } // ''; close \$nf; }"
+      . " if ( \$_ % 10 == 0 ) { open my \$af, '>>', \$seq or die \$!; printf {\$af} \"%.3f %s\\n\", Time::HiRes::time() - \$fired, \$esc->(\$n); close \$af; }"
       . " last if -e \$result; select undef, undef, undef, 0.01; } exit 0; }"
       . " select undef, undef, undef, 0.01; }\nexit 1;\n"
       or die "Unable to write H10 helper '$h10_helper': $!";
@@ -2330,6 +2331,8 @@ H10CHILD
     for my $line ( split /\n/, $h10_seq_text ) {
         next if $line !~ /\A([0-9.]+) (.*)\z/s;
         my ( $elapsed, $content ) = ( $1, $2 );
+        $content =~ s/%0A/\n/g;
+        $content =~ s/%25/%/g;
         $h10_marker = $content if $elapsed == 0;
         $h10_survived = 1 if $elapsed > 0.65 && $content eq $h10_marker && $h10_marker ne '';
     }
