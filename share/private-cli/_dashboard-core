@@ -1467,6 +1467,57 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     my $items = JSON::XS->new->utf8->decode($items_json);
     die "system-menu-foreground requires a menu items array\n"
       if ref($items) ne 'ARRAY';
+
+    # Issue 436: the two-phase instance record's second phase.
+    # The runner's claim wrote a spawning marker before this
+    # worker was spawned; the worker completes the record with
+    # its own identity as its first act, so no contender ever
+    # judges a standing worker that no record names. The
+    # publish is atomic - a temp file renamed over the lock
+    # path - and checked: on a platform whose process table
+    # carries tokens, a worker that cannot read its own token
+    # or publish its record ends here rather than stand
+    # unrecorded, because an unrecorded worker defeats every
+    # later contender's record judgement for its whole life.
+    # Where the platform has no table the record carries the
+    # pid alone, as judgements there have always read it.
+    {
+        require Developer::Dashboard::Platform;
+        require File::Spec;
+        my $lock_path = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+        if ( !defined $lock_path || $lock_path eq '' ) {
+            my $home = Developer::Dashboard::Platform::passwd_home_directory($>)
+              || $ENV{HOME} || File::Spec->tmpdir;
+            $lock_path = File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
+        }
+        require Developer::Dashboard::GoRoutine;
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        my $record;
+        if ( $table && !$table->{table_absent} ) {
+            my $token;
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if !$row->{pid} || $row->{pid} != $$;
+                $token = $row->{start_token};
+                last;
+            }
+            die "system-menu-foreground cannot read its own start token\n"
+              if !defined $token;
+            $record = "$$ $token\n";
+        }
+        else {
+            $record = "$$\n";
+        }
+        my $tmp_path = "$lock_path.completing-$$";
+        open my $rfh, '>', $tmp_path
+          or die "system-menu-foreground cannot write its instance record: $!";
+        print {$rfh} $record
+          or die "system-menu-foreground cannot write its instance record: $!";
+        close $rfh
+          or die "system-menu-foreground cannot write its instance record: $!";
+        rename $tmp_path, $lock_path
+          or die "system-menu-foreground cannot publish its instance record: $!";
+    }
+
     my $menu = Developer::Dashboard::System::Menu::menu();
     my $stopping = 0;
     my $respawn;
@@ -1523,25 +1574,32 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     }
     my $service_ended = sub {
         return 0 if !defined $service_pid || $service_pid == $$;
-        if ( !kill 0, $service_pid ) {
-            # A failed kill 0 conflates two facts: ESRCH names a
-            # process that is gone, and EPERM names one that stands
-            # under another user, which this process may not signal.
-            # Only the first ends the service.
-            return 0 if $! == Errno::EPERM();
+        # The identity judgement speaks first, wherever the
+        # platform has a process table: the service has ended
+        # when its pid has left the table, when its row stands
+        # as a zombie its parent never reaped, or when the
+        # process standing at the pid carries a different start
+        # token - the pid was recycled, under this user or
+        # another. A kill 0 result cannot conclude any of that:
+        # its failure conflates a process that is gone (ESRCH)
+        # with one standing under another user that this
+        # process may not signal (EPERM), so existence is
+        # consulted only where no table exists to judge
+        # identity.
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        if ( $table && !$table->{table_absent} ) {
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if !$row->{pid} || $row->{pid} != $service_pid;
+                return 1 if $row->{state} && $row->{state} eq 'Z';
+                return 0 if !defined $service_start_token;
+                return 1 if !defined $row->{start_token}
+                  || $row->{start_token} ne $service_start_token;
+                return 0;
+            }
             return 1;
         }
-        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-        return 0 if !$table || $table->{table_absent};
-        for my $row ( @{ $table->{rows} || [] } ) {
-            next if !$row->{pid} || $row->{pid} != $service_pid;
-            return 1 if $row->{state} && $row->{state} eq 'Z';
-            return 0 if !defined $service_start_token;
-            return 1 if !defined $row->{start_token}
-              || $row->{start_token} ne $service_start_token;
-            return 0;
-        }
-        return 1;
+        return 0 if kill 0, $service_pid;
+        return $!{EPERM} ? 0 : 1;
     };
     my $end_with_service = sub {
         $stopping = 1;
