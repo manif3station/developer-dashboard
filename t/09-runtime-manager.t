@@ -4235,7 +4235,23 @@ SCRIPT
     local $/;
     my $taskkill_args = <$taskkill_args_fh>;
     close $taskkill_args_fh or die "Unable to close $args_file: $!";
-    like( $taskkill_args, qr{/PID 2372 /PID 5868 /T /F}, '_send_signal shells out to Windows taskkill with every requested pid plus tree and force flags' );
+    # A TERM is the graceful request (issue 343, CodeRabbit
+    # finding 4915494939): the tree flag without the force
+    # flag, so the tree sees the same first step as a POSIX
+    # TERM. The force flag is the KILL step's alone, pinned
+    # on the KILL send below (finding 4922409347).
+    like( $taskkill_args, qr{/PID 2372 /PID 5868 /T\s*\z}, '_send_signal shells out to Windows taskkill with every requested pid plus the tree flag for a TERM' );
+    unlike( $taskkill_args, qr{/F}, '_send_signal sends a Windows TERM without the force flag' );
+    is(
+        $manager->_send_signal( 'KILL', 2372, 5868 ),
+        2,
+        '_send_signal returns the number of requested Windows process ids when the KILL taskkill succeeds',
+    );
+    open my $kill_args_fh, '<', $args_file
+      or die "Unable to read $args_file: $!";
+    my $kill_args = <$kill_args_fh>;
+    close $kill_args_fh or die "Unable to close $args_file: $!";
+    like( $kill_args, qr{/PID 2372 /PID 5868 /T /F}, '_send_signal shells out to Windows taskkill with every requested pid plus tree and force flags for a KILL' );
 }
 
 {
