@@ -2,7 +2,7 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
-our $VERSION = '6.58';
+our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
 use Errno ();
@@ -792,6 +792,19 @@ sub _dying_holding {
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
+    # This routine's interpreter is cloned before the web server
+    # installs its own child handler, so it holds no SIGCHLD
+    # handler of its own. Perl's signal despatch treats a signal
+    # despatched in an interpreter with no handler set for it as
+    # fatal to the whole process: it reports that no signal
+    # handler is set and exits with the signal number. The
+    # producers are this process's children, so the first
+    # producer death despatched in this interpreter would kill
+    # the serve in the middle of whatever it was doing, the
+    # shutdown teardown included. A no-op handler keeps the
+    # despatch harmless; the producers' exit states are still
+    # collected explicitly by the reaper, never through here.
+    local $SIG{CHLD} = sub { };
     my $first          = 1;
     my $setup_failures = 0;
     while (1) {

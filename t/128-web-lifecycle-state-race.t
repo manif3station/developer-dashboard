@@ -142,6 +142,72 @@ sub spawn_managed_web {
     return ( $child, $line + 0 );
 }
 
+# spawn_late_title_web()
+# The instrumented-margin stand-in for issue 431: like
+# spawn_managed_web, but the child writes its readiness file
+# first and sets its process title three seconds later - the
+# lag the instrumented gate imposes on a starting web,
+# staged deterministically. The endpoint recovery that reads
+# the title inside that window meets a process with no title
+# yet, not a process with no endpoint.
+# Input: none.
+# Output: two-element list of the child process id and the bound port.
+sub spawn_late_title_web {
+    my $probe_socket = IO::Socket::INET->new(
+        Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0,
+        Proto => 'tcp', ReuseAddr => 1,
+    ) or die "Unable to reserve a late-title stand-in port: $!";
+    my $web_port_hint = $probe_socket->sockport;
+    close $probe_socket or die "Unable to close the late-title port probe: $!";
+    my $scratch     = tempdir( 'dd-web-late-XXXXXX', CLEANUP => 1, TMPDIR => 1 );
+    my $port_file   = File::Spec->catfile( $scratch, 'bound-port' );
+    my $stdout_file = File::Spec->catfile( $scratch, 'child.stdout' );
+    my $stderr_file = File::Spec->catfile( $scratch, 'child.stderr' );
+    my $script      = q{
+        my ($ready_file, $parent_pid) = @ARGV;
+        my $socket = IO::Socket::INET->new(
+            Listen => 5, LocalAddr => '127.0.0.1', LocalPort => __WEB_PORT__,
+            Proto => 'tcp', ReuseAddr => 1,
+        ) or die "Unable to bind late-title stand-in: $!";
+        my $bound = $socket->sockport;
+        open my $ready_fh, '>', $ready_file or die "Unable to create readiness file: $!";
+        print {$ready_fh} "$bound\n" or die "Unable to write bound port: $!";
+        close $ready_fh or die "Unable to close readiness file: $!";
+        Time::HiRes::sleep(3);
+        $0 = "d2 web: 0.0.0.0:__WEB_PORT__";
+        for (1 .. 3000) {
+            exit 0 if !kill 0, $parent_pid;
+            Time::HiRes::sleep(0.1);
+        }
+        exit 0;
+    };
+    $script =~ s/__WEB_PORT__/$web_port_hint/g;
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-MIO::Socket::INET', '-MTime::HiRes', '-e', $script, $port_file, $$ ],
+        { stdout => $stdout_file, stderr => $stderr_file },
+    );
+    my $deadline = time() + 5;
+    my $line;
+    while ( time() < $deadline ) {
+        if ( open my $reader, '<', $port_file ) {
+            $line = <$reader>;
+            close $reader or die "Unable to close $port_file: $!";
+            last if defined $line && $line =~ /\A\d+\s*\z/;
+        }
+        if ( Developer::Dashboard::GoRoutine::process_exited($child) ) {
+            die "the late-title stand-in exited before readiness";
+        }
+        sleep 0.02;
+    }
+    if ( !defined $line || $line !~ /\A\d+\s*\z/ ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $child, 'KILL' );
+        Developer::Dashboard::GoRoutine::wait_process($child);
+        die "the late-title stand-in never reported its port";
+    }
+    chomp $line;
+    return ( $child, $line + 0 );
+}
+
 my ( $web_pid, $web_port ) = spawn_managed_web();
 
 # persist_running_state(%payload)
@@ -321,6 +387,19 @@ ok( !-f $files->web_pid,   'running_web removes the pid file of a confirmed-stop
 # Direct contract for the endpoint recovery, including the shapes where the
 # process title cannot supply an endpoint.
 {
+    # Issue 431, the ruled form mirrored from the pin cell below:
+    # the wait stands in the cell, not in the recovery. The
+    # recoveries in this block read the endpoint from the
+    # stand-in's title, and under the instrumented gate the
+    # title read can lag the readiness the spawn returned on -
+    # so the cell waits for the title to stand, with a bounded
+    # poll, before the recovery calls read through it.
+    for ( 1 .. 100 ) {
+        my $title = $manager->_read_process_title($web_pid);
+        last if defined $title && $title =~ /\Ad2 web: /;
+        sleep 0.1;
+    }
+
     my $kept = $manager->_web_state_with_endpoint( { host => 'kept', port => 9 }, $web_pid );
     is( $kept->{host}, 'kept', '_web_state_with_endpoint keeps a persisted host' );
     is( $kept->{port}, 9,      '_web_state_with_endpoint keeps a persisted port' );
@@ -378,6 +457,31 @@ ok( !-f $files->web_pid,   'running_web removes the pid file of a confirmed-stop
         $unverifiable,
         '_running_web_satisfies_request treats a property the payload does not carry as unverifiable rather than different',
     );
+}
+
+# Issue 431 pin, as ruled: the wait stands in the cell, not
+# in the recovery. The late-title stand-in's endpoint stands
+# three seconds after its readiness - the instrumented lag -
+# so the cell waits for the stand-in's title to be set, then
+# calls the recovery once, and the assertions stand exactly
+# as the direct contract's: host and port recovered from the
+# title. A recovery read inside the window meets a process
+# with no title yet and returns no endpoint, which is the
+# standing cells' instrumented failure this pin guards.
+{
+    my ( $late_pid, $late_port ) = spawn_late_title_web();
+    for ( 1 .. 100 ) {
+        my $title = $manager->_read_process_title($late_pid);
+        last if defined $title && $title =~ /\Ad2 web: /;
+        sleep 0.1;
+    }
+    my $recovered = $manager->_web_state_with_endpoint( { status => 'running' }, $late_pid );
+    is( $recovered->{host}, '0.0.0.0',
+        '_web_state_with_endpoint recovers the host from a title that stands late' );
+    is( $recovered->{port}, $late_port,
+        '_web_state_with_endpoint recovers the port from a title that stands late' );
+    Developer::Dashboard::GoRoutine::terminate_process( $late_pid, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($late_pid);
 }
 
 Developer::Dashboard::GoRoutine::terminate_process( $web_pid, 'KILL' );

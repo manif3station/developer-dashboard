@@ -1,3 +1,51 @@
+6.59  2026-12-14
+
+  - The built Editor Workspace now matches the
+    chosen Proposal 1 design region by region:
+    the remaining conformance differences in
+    the rail, layout and guidance panel are
+    closed, and the proposal commentary strip
+    no longer appears on the built page.
+  - Whole process trees are ended by native
+    termination primitives on every platform,
+    and escaped descendants are found and ended:
+    the descendant census revalidates start
+    times on POSIX and uses the Job Object on
+    Windows, and the macOS census compiles with
+    the struct tag C requires.
+  - Serve is fork-safe on macOS: the Objective-C
+    fork-safety abort no longer kills serve
+    children. The macOS watcher closes its event
+    resources cleanly, and a watcher whose saved
+    response goes stale is revalidated silently
+    instead of serving the stale response.
+  - A subscription replaced under the same
+    unique ID and command with different
+    arguments ends the old run at once, and the
+    first browser's stream carries over to the
+    new run. A subscribe arriving inside the
+    terminating window is handled under the
+    termination rules instead of racing them.
+  - A registry publish dropped by the server
+    stays owed until the server accepts it.
+    Product temporary files are registered with
+    the temp steward, and the test harness
+    releases its temporary directories instead
+    of leaking them.
+  - Configuring on an unsupported operating
+    system is refused with a named message
+    instead of a broken build, and the declared
+    Perl floor reads 5.40.0, the 5.40 series as
+    ruled; the README badge states the same
+    floor.
+  - Corrections in the test suite: the
+    benchmark package, the SIGPIPE probe writes,
+    the reap-stall deadline and the watcher
+    delivery waits.
+  - Housekeeping in the distribution: SECURITY.md
+    is excluded from the tarball beside
+    SECURITY_CHECKS.md.
+
 6.58  2026-12-12
 
   - The browser dashboard editor gains the

@@ -1063,8 +1063,9 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     @cap = ( 'the id not found', undef, 1 );
     is( $manager->_send_signal( 'TERM', 111 ), 1, '_send_signal Windows treats a not-found stdout as already stopped' );
     @cap = ( '', 'hard error', 1 );
-    my $err = eval { $manager->_send_signal( 'TERM', 111 ); 1 } ? '' : $@;
-    like( $err, qr/Failed to stop Windows process ids/, '_send_signal Windows dies on a hard TERM/KILL failure' );
+    is( $manager->_send_signal( 'TERM', 111 ), 0, '_send_signal Windows returns zero on a refused TERM so the caller can escalate' );
+    my $err = eval { $manager->_send_signal( 'KILL', 111 ); 1 } ? '' : $@;
+    like( $err, qr/Failed to stop Windows process ids/, '_send_signal Windows dies on a hard KILL failure' );
     @cap = ( undef, undef, 1 );
     is( $manager->_send_signal( 'HUP', 111 ), 0, '_send_signal Windows returns zero for a non-terminating signal failure' );
 }
