@@ -245,6 +245,7 @@ sub _complete_instance_record {
         return ( 'error', 'the worker start token could not be read' ) if !defined $token;
     }
     elsif ( $mode eq 'source' ) {
+        return ('dead') if $self->_start_state($pid) eq 'Z';
         return ('dead') if !process_running($pid);
         $token = $self->_start_ticks($pid);
         return ( 'error', 'the worker start token could not be read' ) if !defined $token;
@@ -439,8 +440,10 @@ sub _read_instance_record {
 # not widen the judgement to existence alone, which any
 # long-lived process inheriting the pid would satisfy
 # forever. Where the table cannot enumerate but a token
-# source exists, the token is read per process from that
-# source and compared the same way. Where the platform has
+# source exists, the token and the state are read per
+# process from that source and judged the same way - the
+# state first, so an unreaped dead process is not standing
+# there either. Where the platform has
 # no token source at all no token can exist or be judged,
 # and the existence check alone decides, as it always has
 # there.
@@ -453,6 +456,7 @@ sub _standing_instance_alive {
     return process_running($pid) ? 1 : 0 if $mode eq 'none';
     return 0 if !defined $token || $token eq '';
     if ( $mode eq 'source' ) {
+        return 0 if $self->_start_state($pid) eq 'Z';
         my $ticks = $self->_start_ticks($pid);
         return ( defined $ticks && $ticks eq $token ) ? 1 : 0;
     }
@@ -527,6 +531,31 @@ sub _start_ticks {
     my ( $self, $pid ) = @_;
     require Developer::Dashboard::CollectorRunner;
     return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+}
+
+# _start_state($pid)
+# One process's state letter from the same per-process
+# source the start ticks ride on - the procfs stat read's
+# state field - so the degraded mode's identity judgement
+# reads the state with the token: a process at state Z has
+# ended and stands unreaped, and is not a standing instance
+# whatever its token says, in this mode as in the table's.
+# An empty string where the state cannot be read (no
+# procfs on the platform), where the token comparison
+# alone judges, as it did before the state rode along.
+# Input: runner object and a process id.
+# Output: the state letter, or an empty string.
+sub _start_state {
+    my ( $self, $pid ) = @_;
+    return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    open my $fh, '<', "/proc/$pid/stat" or return '';
+    my $stat = <$fh>;
+    close $fh;
+    return '' if !defined $stat;
+    my $rp = rindex( $stat, ')' );
+    return '' if $rp < 0;
+    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+    return $fields[0] || '';
 }
 
 # _own_start_token($mode)
