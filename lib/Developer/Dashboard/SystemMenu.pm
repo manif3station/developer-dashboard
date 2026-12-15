@@ -140,8 +140,43 @@ sub _capture_collector {
 # standing no-job, no-capture shape.
 # Input: the collector store and a record name string.
 # Output: the filing name string.
-sub _filing_name_for {
+# _record_for($collector, $record_name)
+# The indicator record standing under a record name, read by
+# name: the store's by-name load reads the one candidate file
+# per root, and the record counts only when its own name field
+# matches the name handed in - the load alone trusts the
+# directory name, so the match is kept on the field. This is
+# the cheap lookup the bridge and the payload read share, in
+# place of a full store listing on the menu rebuild path; a
+# caller that already holds the record threads it in instead.
+# Input: the collector store and a record name string.
+# Output: the record hash reference, or undef when none stands.
+sub _record_for {
     my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths;
+    my $record = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->get_indicator($record_name);
+    };
+    return undef if ref($record) ne 'HASH';
+    return undef
+      if !defined $record->{name} || ref( $record->{name} )
+      || $record->{name} ne $record_name;
+    return $record;
+}
+
+sub _filing_name_for {
+    my ( $collector, $record_name, $record ) = @_;
     return $record_name if !defined $record_name || ref($record_name) || $record_name eq '';
     my $direct = eval { $collector->read_job($record_name) };
     return $record_name
@@ -157,25 +192,17 @@ sub _filing_name_for {
     # record's own collector settles the resolution (see
     # below); the scan order stands only for a record that
     # names no configured owner.
-    my $configured = eval {
-        require Developer::Dashboard::FileRegistry;
-        require Developer::Dashboard::IndicatorStore;
-        my $files =
-          Developer::Dashboard::FileRegistry->new( paths => $paths );
-        my $indicators = Developer::Dashboard::IndicatorStore->new(
-            files => $files,
-            paths => $paths,
-        );
-        my ($record) = grep {
-            ref($_) eq 'HASH'
-              && defined $_->{name}
-              && $_->{name} eq $record_name
-              && defined $_->{collector_name}
-              && !ref( $_->{collector_name} )
-              && $_->{collector_name} ne ''
-        } $indicators->list_indicators;
-        $record ? $record->{collector_name} : undef;
-    };
+    $record = _record_for( $collector, $record_name )
+      if ref($record) ne 'HASH'
+      || !defined $record->{name}
+      || $record->{name} ne $record_name;
+    my $configured =
+      ( ref($record) eq 'HASH'
+          && defined $record->{collector_name}
+          && !ref( $record->{collector_name} )
+          && $record->{collector_name} ne '' )
+      ? $record->{collector_name}
+      : undef;
     if ( defined $configured ) {
         # The record names its configured owner, and that
         # naming settles the resolution on its own: while the
@@ -218,7 +245,7 @@ sub _filing_name_for {
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
-    my ( $entry, $collector ) = @_;
+    my ( $entry, $collector, $record ) = @_;
     # A direct read under the entry's name settles only when
     # the job filed under that name records under that same
     # name - the test _filing_name_for applies to its own
@@ -234,7 +261,11 @@ sub _entry_payloads {
       ? ( eval { $collector->read_output( $entry->{name} ) } // {} )
       : {};
     if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
-        my $filing = _filing_name_for( $collector, $entry->{name} );
+        $record = _record_for( $collector, $entry->{name} )
+          if ref($record) ne 'HASH'
+          || !defined $record->{name}
+          || $record->{name} ne $entry->{name};
+        my $filing = _filing_name_for( $collector, $entry->{name}, $record );
         if ( $filing ne $entry->{name} ) {
             # The bridged capture settles only while the filing
             # job still records under the entry's name - the
@@ -245,8 +276,29 @@ sub _entry_payloads {
             # and the payload reads as no capture instead.
             my $fjob = eval { $collector->read_job($filing) };
             if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
-                my $filed = eval { $collector->read_output($filing) } // {};
-                $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+                # And the capture itself must have been taken
+                # under the entry's record name: when the record
+                # standing under that name names this filing
+                # collector and still shows no run - a renamed
+                # collector whose standing capture predates the
+                # rename - the capture is the old name's output,
+                # and the payload reads as no capture until a
+                # run under the entry's name completes. The
+                # click side needs no such test: it runs the
+                # current job, which is already correct.
+                my $capture_is_own = 1;
+                $capture_is_own = 0
+                  if ref($record) eq 'HASH'
+                  && defined $record->{collector_name}
+                  && $record->{collector_name} eq $filing
+                  && ( !defined $record->{status}
+                    || ref( $record->{status} )
+                    || $record->{status} eq ''
+                    || $record->{status} eq 'missing' );
+                if ($capture_is_own) {
+                    my $filed = eval { $collector->read_output($filing) } // {};
+                    $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+                }
             }
         }
     }
@@ -364,7 +416,7 @@ sub _entry_click {
               && $state->{status} ne '' ? $state->{status} : 'missing',
         };
         $item->icon( _wire_entry_text($entry) );
-        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors );
+        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors, $state );
         $item->payloads( $hint, $detail );
         return;
     };
