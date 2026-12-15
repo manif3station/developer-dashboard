@@ -1465,14 +1465,21 @@
         }
         function handler(frame) {
           if (settled || !frame || typeof frame.raw !== 'string') return;
-          if (record.inheritedShield && record.identities.length === 1) {
+          if (record.inheritedShield) {
             var shieldEntry = subscriptions[record.identity];
             if (shieldEntry && shieldEntry.staleLeaveRefusals) {
               // The leave's response is still
               // outstanding: hold the frame undecided.
-              // Its ownership is decided on this call
-              // alone when the count resolves, by the
-              // resolver's push to resolveShield.
+              // The buffer owns the call's collection
+              // order until the count resolves - every
+              // line the handler serves is held in
+              // arrival order, a watched replacement's
+              // lines included, so the resolution's
+              // flush keeps the buffered prefix ahead of
+              // the lines that followed it. Ownership is
+              // decided on this call alone when the
+              // count resolves, by the resolver's push
+              // to resolveShield.
               record.shieldBuffer.push(frame.raw);
               return;
             }
