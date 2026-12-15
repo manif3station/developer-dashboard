@@ -1,0 +1,296 @@
+use strict;
+use warnings;
+use utf8;
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($RealBin);
+use Test::More;
+use JSON::XS qw(decode_json);
+
+use lib 'lib';
+
+use Developer::Dashboard::GoRoutine qw(process_running spawn terminate_process wait_process);
+
+# Issue 436 pins: the system menu is a singleton per machine.
+#
+# Maya's mapping (the ticket's evidence): the only production
+# launch chain is web-foreground -> SystemMenu::Runner ->
+# system-menu-foreground worker -> native helper, and every
+# guard in it is per-process. Two mechanisms put two helpers
+# in one menu bar: M1, two service processes each starting
+# their own; M2, a worker outliving its service - its
+# self-ending watch on the service pid stands only in the
+# summary-item branch shape, a signal death of the service
+# never reaches the Runner's stop, and the watch itself is a
+# bare kill 0, which a recycled pid defeats.
+#
+# The pins are adversarial by the ticket's fourth criterion:
+# each must fail while the defect stands. Part A judges the
+# singleton at the start itself, the seam the ticket names
+# ("when a start finds an instance already standing, the new
+# start yields"): a second Runner start, in this process and
+# across a process boundary, yields while an instance stands,
+# and a fresh start succeeds once it stops, so the yield is a
+# standing check and not a latch. Part B judges the worker's
+# ending in source pins on the core's system-menu-foreground
+# branch, in t/1085's manner, because the foreground process
+# cannot run its menu in a test on this platform: the branch
+# must carry no unwatched bare run, and its service watch
+# must read the service's identity, not its existence alone.
+# Between them they cover a signal death by construction:
+# whatever kills the service, the worker watches the
+# service's identity on every shape and ends when it is gone.
+# Part C guards the standing instance's behaviour, so a fix
+# that breaks the standing menu to win the singleton fails.
+
+my $runner_loaded = eval { require Developer::Dashboard::SystemMenu::Runner; 1 };
+ok( $runner_loaded, 'system-menu runner module loads without starting a native menu' )
+  or diag( $@ || 'runner module failed to load' );
+
+# _fake_worker_command($state_dir)
+# t/241's fake worker: reads the items JSON from stdin,
+# records entry, waits for TERM. Returns the argv.
+sub _fake_worker_command {
+    my ($state_dir) = @_;
+    my $worker = File::Spec->catfile( $state_dir, 'fake-menu-worker.pl' );
+    open my $fh, '>', $worker or die "Unable to write fake menu worker '$worker': $!";
+    print {$fh} <<'WORKER' or die "Unable to write fake menu worker '$worker': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my ($state_dir) = @ARGV;
+local $/;
+my $json = <STDIN>;
+my $items = JSON::XS->new->utf8->decode($json);
+$SIG{TERM} = sub {
+    open my $sfh, '>', "$state_dir/stopped" or die "fake worker cannot record stop: $!";
+    print {$sfh} "stopped\n";
+    close $sfh or die "fake worker cannot close stop file: $!";
+    exit 0;
+};
+$SIG{INT} = $SIG{TERM};
+open my $fh, '>', "$state_dir/entered.json" or die "fake worker cannot record entry: $!";
+print {$fh} JSON::XS->new->utf8->canonical->encode($items);
+close $fh or die "fake worker cannot close entry file: $!";
+while (1) { sleep 1; }
+WORKER
+    close $fh or die "Unable to close fake menu worker '$worker': $!";
+    return [ $^X, $worker, $state_dir ];
+}
+
+sub _wait_for_file {
+    my ( $path, $seconds ) = @_;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if -f $path;
+        select undef, undef, undef, 0.05;
+    }
+    return -f $path ? 1 : 0;
+}
+
+sub _enabled_config {
+    return { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
+    ] };
+}
+
+sub _new_runner {
+    my ($dir) = @_;
+    return Developer::Dashboard::SystemMenu::Runner->new(
+        config         => _enabled_config(),
+        platform       => 'macos',
+        store          => Local::SystemMenuTestStore->new,
+        worker_command => _fake_worker_command($dir),
+    );
+}
+
+SKIP: {
+    skip 'system-menu runner is not implemented yet', 17 if !$runner_loaded;
+
+    # Part A, same process: a second start yields.
+    my $dir_a = tempdir( CLEANUP => 1 );
+    my $a = _new_runner($dir_a);
+    my $pid_a = $a->start;
+    ok( $pid_a && $pid_a =~ /\A[0-9]+\z/, 'first start stands a menu worker (premise)' );
+    ok( _wait_for_file( File::Spec->catfile( $dir_a, 'entered.json' ), 10 ),
+        'the standing worker entered (premise)' );
+
+    # Part C guard: the standing instance's input is untouched.
+    my $entered_file = File::Spec->catfile( $dir_a, 'entered.json' );
+    my $entered_json = do { local $/; open my $efh, '<', $entered_file or die $!; <$efh> };
+    is_deeply(
+        decode_json($entered_json),
+        [ { name => 'D2', counts => { good => 1, done => 0, collecting => 0, not_started => 0 },
+            title => "\x{1F435} \x{1F7E2}1",
+            menu => [ { name => 'build', icon => "\x{2705}", label => '', status => 'ok' } ] } ],
+        'the standing instance receives the projected summary item unchanged (AC3 guard)',
+    );
+
+    my $dir_b = tempdir( CLEANUP => 1 );
+    my $b = _new_runner($dir_b);
+    my $pid_b = eval { $b->start };
+    ok( !$@ && !$pid_b, 'a second start yields while an instance stands in this process' );
+    ok( !$b->{menu_pid}, 'the yielding start holds no worker pid' );
+    ok( !_wait_for_file( File::Spec->catfile( $dir_b, 'entered.json' ), 3 ),
+        'the yielding start spawns no worker that enters' );
+    eval { $b->stop };    # at the defective head B holds a worker: never leave it standing
+
+    ok( $a->stop, 'the standing instance still stops cleanly (AC3 guard)' );
+
+    my $dir_c = tempdir( CLEANUP => 1 );
+    my $c = _new_runner($dir_c);
+    my $pid_c = $c->start;
+    ok( $pid_c && _wait_for_file( File::Spec->catfile( $dir_c, 'entered.json' ), 10 ),
+        'a fresh start succeeds once the standing instance stops (the yield is no latch)' );
+    $c->stop;
+
+    # Part A, across processes: M1's own shape.
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $RealBin, '..' ) );
+    my $child_dir = tempdir( CLEANUP => 1 );
+    my $child_worker_dir = tempdir( CLEANUP => 1 );
+    my $child_script = File::Spec->catfile( $child_dir, 'holder.pl' );
+    open my $cfh, '>', $child_script or die "Unable to write holder '$child_script': $!";
+    print {$cfh} <<'HOLDER' or die "Unable to write holder '$child_script': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my ( $state_dir, $worker_dir ) = @ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+my $worker = "$worker_dir/fake-menu-worker.pl";
+open my $wfh, '>', $worker or die "fake worker: $!";
+print {$wfh} <<'WORKER';
+use strict;
+use warnings;
+use JSON::XS ();
+my ($state_dir) = @ARGV;
+local $/;
+my $json = <STDIN>;
+my $items = JSON::XS->new->utf8->decode($json);
+$SIG{TERM} = sub { exit 0; };
+open my $fh, '>', "$state_dir/entered.json" or die $!;
+print {$fh} JSON::XS->new->utf8->canonical->encode($items);
+close $fh or die $!;
+while (1) { sleep 1; }
+WORKER
+close $wfh or die $!;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::SystemMenuTestStore->new,
+    worker_command => [ $^X, $worker, $worker_dir ],
+);
+$SIG{TERM} = sub { $runner->stop; exit 0; };
+my $pid = $runner->start or die "holder could not start its menu worker";
+open my $hfh, '>', "$state_dir/holding" or die $!;
+print {$hfh} "holding $pid\n";
+close $hfh or die $!;
+while (1) { sleep 1; }
+package Local::SystemMenuTestStore;
+sub new { bless {}, shift }
+sub list_indicators {
+    return (
+        { name => 'build', icon => "\x{2705}", status => 'ok' },
+        { name => 'hidden', icon => "\x{274C}", status => 'error' },
+    );
+}
+1;
+HOLDER
+    close $cfh or die "Unable to close holder '$child_script': $!";
+
+    my $child_pid = spawn(
+        [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch", $child_script, $child_dir, $child_worker_dir ],
+        {},
+    );
+    ok( _wait_for_file( File::Spec->catfile( $child_dir, 'holding' ), 15 )
+          && _wait_for_file( File::Spec->catfile( $child_worker_dir, 'entered.json' ), 15 ),
+        'an instance stands in another process (premise)' );
+
+    my $dir_d = tempdir( CLEANUP => 1 );
+    my $d = _new_runner($dir_d);
+    my $pid_d = eval { $d->start };
+    ok( !$@ && !$pid_d, 'a start yields while an instance stands in another process (M1)' );
+    ok( !_wait_for_file( File::Spec->catfile( $dir_d, 'entered.json' ), 3 ),
+        'the cross-process yield spawns no worker that enters' );
+    eval { $d->stop };    # at the defective head D holds a worker: never leave it standing
+
+    terminate_process( $child_pid, 'TERM' );
+    wait_process($child_pid);
+    ok( !process_running($child_pid), 'the holding process ends and releases its instance' );
+
+    my $dir_e = tempdir( CLEANUP => 1 );
+    my $e = _new_runner($dir_e);
+    my $pid_e = $e->start;
+    ok( $pid_e && _wait_for_file( File::Spec->catfile( $dir_e, 'entered.json' ), 10 ),
+        'a start succeeds once the other process releases the instance' );
+    $e->stop;
+}
+
+# Part B: source pins on the core's system-menu-foreground branch.
+my $core_path = File::Spec->catfile( $RealBin, File::Spec->updir, 'share', 'private-cli', '_dashboard-core' );
+open my $core_fh, '<', $core_path or die "Unable to read private dashboard runtime '$core_path': $!";
+my $core_source = do { local $/; <$core_fh> };
+close $core_fh or die "Unable to close private dashboard runtime '$core_path': $!";
+
+my $branch = '';
+if ( $core_source =~ /(elsif\s*\(\s*\$cmd\s+eq\s+'system-menu-foreground'.*?)(?=\nelsif\s*\(\s*\$cmd\s+eq\s+')/s ) {
+    $branch = $1;
+}
+ok( length $branch > 0, 'the system-menu-foreground branch is found (premise)' );
+
+unlike( $branch, qr/else\s*\{\s*\$menu->run/,
+    'no branch shape runs the menu unwatched: the bare else run does not stand (AC2)' );
+like( $branch, qr/\$menu->run\(/, 'the branch still runs the menu (AC3 guard)' );
+like( $branch, qr/\$respawn/, 'the membership respawn still stands (AC3 guard)' );
+like( $branch, qr/process_table|start_token|process_title|cmdline/,
+    'the service watch reads the service identity, not kill 0 alone (AC2, the recycled pid)' );
+
+done_testing;
+
+package Local::SystemMenuTestStore;
+
+sub new { bless {}, shift }
+
+sub list_indicators {
+    return (
+        { name => 'build', icon => "\x{2705}", status => 'ok' },
+        { name => 'hidden', icon => "\x{274C}", status => 'error' },
+    );
+}
+
+1;
+
+__END__
+
+=head1 NAME
+
+t/1144-issue436-single-menu-instance.t - issue 436 pins: one system menu instance per machine
+
+=head1 PURPOSE
+
+Pins issue 436's acceptance criteria: only one system menu helper stands per machine and a start that finds one standing yields; a menu worker ends when its service ends on every branch shape, a signal death included; and the standing instance's behaviour is unchanged.
+
+=head1 WHY IT EXISTS
+
+Michael's Mac showed two, then three, system menu instances at once. Maya's mapping (the ticket's evidence) found every guard in the launch chain per-process, the worker's service watch confined to one branch shape and resting on a bare kill 0, and no launch-side check or reaping anywhere. These pins hold the fix to the contract the mapping evidenced, built adversarially: each pin fails while the defect stands.
+
+=head1 WHEN TO USE
+
+Run when changing SystemMenu::Runner, the core's system-menu-foreground or web-foreground branches, or the menu worker's lifetime handling.
+
+=head1 HOW TO USE
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1144-issue436-single-menu-instance.t
+
+Part A drives real Runner starts against fake workers, in this process and across a spawned holder process. Part B reads the core script's worker branch as source, in t/1085's manner, because the foreground process cannot run its menu in a test on this platform.
+
+=head1 WHAT USES IT
+
+The Developer Dashboard test suite; issue 436's branch proof and the Mac rig replication at the proof stage judge the live behaviour these pins contract.
+
+=head1 EXAMPLES
+
+The same-process case: a first runner stands its worker; a second runner's start returns nothing and its worker never enters; after the first stops, a third start succeeds. The cross-process case holds the instance in a spawned holder while this process's start yields. The source cases read the worker branch for an unwatched bare run and for an identity read in the service watch.
+
+=cut
