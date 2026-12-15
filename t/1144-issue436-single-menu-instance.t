@@ -2113,6 +2113,22 @@ F1CHILD
     my $h7c_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $h7c_worker = File::Spec->catfile( $h7c_dir, 'publishes-stays.pl' );
     open my $pwf, '>', $h7c_worker or die "Unable to write H7 control worker '$h7c_worker': $!";
+    print {$pwf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "open my \$nf, '>', '" . File::Spec->catfile( $h7c_dir, 'publisher-note' ) . "' or die \$!;\n"
+      . "print {\$nf} 'pid=', \$\$, ' token=', ( defined \$token ? \$token : 'UNDEF' ), \"\\n\"; close \$nf or die \$!;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "select undef, undef, undef, 0.3;\n"
+      . "close \$af;\n"
+      . "sleep 1 while 1;\n"
+      or die "Unable to write H7 control worker '$h7c_worker': $!";
     print {$pwf} "require Developer::Dashboard::GoRoutine;\n"
       . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
       . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
@@ -2130,8 +2146,9 @@ F1CHILD
     my $h7c_error = $@ || '';
     ok( $h7c_pid && !$h7c_error,
         'a start whose worker publishes and stays alive reports it standing (H7 control)' );
-    ok( _read_lock() =~ /\A[0-9]+ \S+/,
-        'the live publisher record stands (H7 control)' );
+    my $h7c_note = _slurp( File::Spec->catfile( $h7c_dir, 'publisher-note' ) );
+    ok( $h7c_note =~ /pid=([0-9]+) token=(\S+)/ && _read_lock() eq "$1 $2\n",
+        'the standing record is the live publisher own publication, not the claim fallback (H7 control)' );
     eval { $h7c->stop } if $h7c_pid;
     _write_lock('');
 }
@@ -2351,6 +2368,244 @@ H10CHILD
             'the final record is the marker or a cleared claim, never a partial record (AC1)' );
     }
     if ( $h10_child_pid && process_running($h10_child_pid) ) { terminate_process( $h10_child_pid, 'KILL' ); wait_process($h10_child_pid); }
+}
+
+# Part J - review 6359919308, staged against the
+# composed head. J2 (4936571213, the rollback clear's
+# read and clear running unguarded at two call sites)
+# holds on the code read and carries no pin: the two
+# steps are adjacent inside one subroutine with no
+# seam a fixture can interpose on, so it is judged on
+# the fix at the re-run, like the service watch
+# before it.
+
+# J1 (4936571204, Minor): a publication that lands
+# after the grace's last poll, while validation waits
+# on the arbiter, is accepted by the fallback route
+# with no liveness judgement - the worker that
+# published and died in that window is returned as
+# standing. The helper holds the validation arbiter
+# while the worker publishes late and exits.
+{
+    my $j1_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $j1_worker = File::Spec->catfile( $j1_dir, 'publishes-late.pl' );
+    open my $pwf, '>', $j1_worker or die "Unable to write J1 worker '$j1_worker': $!";
+    print {$pwf} "require Developer::Dashboard::GoRoutine;\n"
+      . "select undef, undef, undef, 1.45;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "open my \$nf, '>', '" . File::Spec->catfile( $j1_dir, 'publisher-note' ) . "' or die \$!;\n"
+      . "print {\$nf} 'pid=', \$\$, ' token=', ( defined \$token ? \$token : 'UNDEF' ), \"\\n\"; close \$nf or die \$!;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "exit 0;\n"
+      or die "Unable to write J1 worker '$j1_worker': $!";
+    close $pwf or die "Unable to close J1 worker '$j1_worker': $!";
+    my $j1_helper = File::Spec->catfile( $j1_dir, 'hold-arbiter.pl' );
+    open my $hhf, '>', $j1_helper or die "Unable to write J1 helper '$j1_helper': $!";
+    print {$hhf} "use Fcntl qw(:flock);\n"
+      . "my ( \$lock, \$arbiter ) = \@ARGV;\n"
+      . "for ( 1 .. 500 ) { my \$c = ''; if ( open my \$rf, '<', \$lock ) { \$c = do { local \$/; <\$rf> } // ''; close \$rf; }"
+      . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \$arbiter or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
+      . " select undef, undef, undef, 1.9; close \$af; exit 0; }"
+      . " select undef, undef, undef, 0.01; }\n"
+      . "exit 1;\n"
+      or die "Unable to write J1 helper '$j1_helper': $!";
+    close $hhf or die "Unable to close J1 helper '$j1_helper': $!";
+    _write_lock('');
+    my $j1_help = spawn( [ $^X, $j1_helper, $d_lock, "$d_lock-arbiter" ], {} );
+    my $j1 = _new_runner( $j1_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $j1_worker ] );
+    my $j1_pid = eval { $j1->start };
+    my $j1_error = $@ || '';
+    wait_process($j1_help);
+    ok( -e File::Spec->catfile( $j1_dir, 'publisher-note' ),
+        'the J1 worker published after the grace, as staged (fixture)' );
+    ok( !$j1_pid && !$j1_error,
+        'a start whose worker publishes late and dies before validation reports none standing (AC1)' );
+    ok( _read_lock() eq '',
+        'the late dead publisher claim is cleared, not left standing (AC1)' );
+    eval { $j1->stop } if $j1_pid;
+    _write_lock('');
+}
+
+# J3 (4936571219, Minor): an unconfirmed shutdown
+# keeps the worker's identity, so a later stop can
+# retry - the first stop is staged unconfirmable
+# while its KILL leaves the worker an unreaped
+# zombie, exactly the state a retry must collect.
+{
+    my $j3 = _new_runner($d_lock_dir);
+    my $j3_pid = $j3->start;
+    my $j3_record = _read_lock();
+    my ( $j3_first_ok, $j3_first_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        $j3_first_ok = eval { $j3->stop };
+        $j3_first_error = $@ || '';
+    }
+    ok( ( $j3_first_error ne '' || !$j3_first_ok ) && _read_lock() eq $j3_record,
+        'the first stop is unconfirmed and keeps the claim, as staged (J3 fixture)' );
+    my $j3_second = eval { $j3->stop };
+    my $j3_second_error = $@ || '';
+    ok( $j3_second && !$j3_second_error,
+        'a second stop retries the shutdown and confirms it (AC2)' );
+    ok( _read_lock() eq '',
+        'the retried stop clears the claim once the worker is collected (AC2)' );
+    if ( $j3_pid && !process_exited($j3_pid) ) { terminate_process( $j3_pid, 'KILL' ); wait_process($j3_pid); }
+    _write_lock('');
+}
+
+# J4 (4936571229, Minor): run_with propagates an
+# unconfirmed shutdown instead of returning the
+# service result over it. The normal and no-worker
+# runs stay valid controls.
+{
+    my $j4 = _new_runner($d_lock_dir);
+    my ( $j4_result, $j4_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        $j4_result = eval { $j4->run_with( sub { return 'served' } ) };
+        $j4_error = $@ || '';
+    }
+    ok( $j4_error =~ /shutdown|stop/i && !defined $j4_result,
+        'run_with surfaces an unconfirmed shutdown rather than the service result (AC2)' );
+    eval { $j4->stop };
+    _write_lock('');
+    my $j4b = _new_runner($d_lock_dir);
+    my $j4b_result = eval { $j4b->run_with( sub { return 'served' } ) };
+    my $j4b_error = $@ || '';
+    ok( $j4b_result && $j4b_result eq 'served' && !$j4b_error,
+        'run_with returns the service result when the shutdown is confirmed (J4 control)' );
+    _write_lock('');
+    my $j4c_holder = _new_runner($d_lock_dir);
+    my $j4c_held = $j4c_holder->start;
+    my $j4d = _new_runner($d_lock_dir);
+    my $j4d_result = eval { $j4d->run_with( sub { return 'served' } ) };
+    my $j4d_error = $@ || '';
+    ok( $j4d_result && $j4d_result eq 'served' && !$j4d_error,
+        'run_with stays valid when its start yields to a standing instance (J4 control)' );
+    eval { $j4c_holder->stop } if $j4c_held;
+    _write_lock('');
+}
+
+# J5 (4936571239, Minor): a delayed worker whose
+# claim is gone - its service died, a successor
+# started and stopped and cleared - does not
+# republish over the empty record and start: with a
+# service pid handed over, the empty record is the
+# superseded exit. The no-service invocation keeps
+# the empty-record acceptance, as the control.
+{
+    my $j5_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $j5_lock = File::Spec->catfile( $j5_dir, 'j5.lock' );
+    open my $lf, '>', $j5_lock or die "Unable to write J5 lock '$j5_lock': $!";
+    print {$lf} '';
+    close $lf or die "Unable to close J5 lock '$j5_lock': $!";
+    my $j5_items = File::Spec->catfile( $j5_dir, 'items.json' );
+    open my $ii, '>', $j5_items or die "Unable to write J5 items '$j5_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close J5 items '$j5_items': $!";
+    my $j5_err = File::Spec->catfile( $j5_dir, 'err.txt' );
+    my $j5_service = spawn( [ $^X, '-e', 'sleep 1 while 1' ], {} );
+    my $j5_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $j5_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $j5_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $j5_dir;
+        $j5_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $j5_core, 'system-menu-foreground', $j5_items, $j5_service ],
+            { stdin => $j5_items, stderr => $j5_err } );
+    }
+    my $j5_ended = 0;
+    for ( 1 .. 40 ) { if ( process_exited($j5_worker) ) { $j5_ended = 1; last; } select undef, undef, undef, 0.25; }
+    my $j5_status;
+    if ($j5_ended) { waitpid( $j5_worker, 0 ); $j5_status = $?; }
+    ok( $j5_ended && defined $j5_status && $j5_status == 0,
+        'the delayed worker takes the superseded exit when its claim is gone (AC1)' );
+    ok( _slurp($j5_lock) eq '',
+        'the delayed worker publishes nothing over the empty record (AC1)' );
+    ok( !-e $j5_items,
+        'the delayed worker removes its items file on the superseded exit (AC2)' );
+    if ( !$j5_ended ) { terminate_process( $j5_worker, 'KILL' ); wait_process($j5_worker); }
+    terminate_process( $j5_service, 'TERM' ); wait_process($j5_service);
+}
+
+# J5 control: the no-service invocation - no service
+# pid handed over - keeps the empty-record
+# acceptance and publishes.
+{
+    my $j5c_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $j5c_lock = File::Spec->catfile( $j5c_dir, 'j5c.lock' );
+    open my $lf, '>', $j5c_lock or die "Unable to write J5 control lock '$j5c_lock': $!";
+    print {$lf} '';
+    close $lf or die "Unable to close J5 control lock '$j5c_lock': $!";
+    my $j5c_items = File::Spec->catfile( $j5c_dir, 'items.json' );
+    open my $ii, '>', $j5c_items or die "Unable to write J5 control items '$j5c_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close J5 control items '$j5c_items': $!";
+    my $j5c_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $j5c_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $j5c_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $j5c_dir;
+        $j5c_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $j5c_core, 'system-menu-foreground' ],
+            { stdin => $j5c_items } );
+    }
+    my $j5c_published = 0;
+    for ( 1 .. 40 ) { if ( _slurp($j5c_lock) =~ /\A[0-9]+ \S+/ ) { $j5c_published = 1; last; } select undef, undef, undef, 0.25; }
+    ok( $j5c_published,
+        'the no-service invocation publishes over the empty record (J5 control)' );
+    if ( !process_exited($j5c_worker) ) { terminate_process( $j5c_worker, 'KILL' ); }
+    wait_process($j5c_worker);
+}
+
+# Part K - Q's carried-forward Minor at 69455eea,
+# accepted by Ryan for the pair's loop: the branch's
+# publish decision compares the marker's spawner to
+# a $service_pid that is undefined on the no-service
+# invocation. The decision must be guarded: the
+# no-service worker facing another claim's marker is
+# superseded, cleanly, with no uninitialized
+# comparison and nothing published.
+{
+    my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $k_lock = File::Spec->catfile( $k_dir, 'k.lock' );
+    open my $lf, '>', $k_lock or die "Unable to write K lock '$k_lock': $!";
+    print {$lf} "spawning 999999 424242\n";
+    close $lf or die "Unable to close K lock '$k_lock': $!";
+    my $k_items = File::Spec->catfile( $k_dir, 'items.json' );
+    open my $ii, '>', $k_items or die "Unable to write K items '$k_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close K items '$k_items': $!";
+    my $k_err = File::Spec->catfile( $k_dir, 'err.txt' );
+    my $k_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $k_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $k_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $k_dir;
+        $k_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $k_core, 'system-menu-foreground' ],
+            { stdin => $k_items, stderr => $k_err } );
+    }
+    my $k_ended = 0;
+    for ( 1 .. 40 ) { if ( process_exited($k_worker) ) { $k_ended = 1; last; } select undef, undef, undef, 0.25; }
+    my $k_status;
+    if ($k_ended) { waitpid( $k_worker, 0 ); $k_status = $?; }
+    ok( $k_ended && defined $k_status && $k_status == 0,
+        'the no-service worker facing another claim marker takes the superseded exit (AC1)' );
+    ok( _slurp($k_err) !~ /uninitialized/,
+        'the publish decision compares no undefined service pid (AC1)' );
+    ok( _slurp($k_lock) eq "spawning 999999 424242\n",
+        'the other claim marker stands untouched and nothing is published (AC1)' );
+    if ( !$k_ended ) { terminate_process( $k_worker, 'KILL' ); wait_process($k_worker); }
 }
 
 done_testing;
