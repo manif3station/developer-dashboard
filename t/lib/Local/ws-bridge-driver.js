@@ -335,6 +335,21 @@ function loadLibraryMaps(transport, location) {
   return globalThis.D2WS;
 }
 
+function loadLibraryState(transport, location) {
+  globalThis.window = globalThis;
+  globalThis.location = location;
+  globalThis.WebSocket = transport;
+  delete globalThis.D2WS;
+  const hook = '  D2WS.__entryLive = function (id) {'
+    + ' var e = subscriptions[id];'
+    + ' return e ? !!e.live : null; };\n';
+  const instrumented = source.replace(
+    '  global.D2WS = D2WS;', hook + '  global.D2WS = D2WS;');
+  if (instrumented === source) throw new Error('state hook anchor missing');
+  (0, eval)(instrumented);
+  return globalThis.D2WS;
+}
+
 function recorder(bucket) {
   return function (frame) {
     const raw = typeof frame === 'string' ? frame : frame && frame.raw;
@@ -2591,7 +2606,7 @@ async function runcmdMain() {
   // its own cancellation, naming its exact identity.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -2720,7 +2735,7 @@ async function runcmdMain() {
   // cancelled, and its immediate retry is not refused.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -2760,7 +2775,7 @@ async function runcmdMain() {
   // standing entry in its group.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -2833,7 +2848,7 @@ async function runcmdMain() {
   // the restarted stream.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -2889,7 +2904,7 @@ async function runcmdMain() {
   // earlier leave must not discharge it.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -2983,7 +2998,7 @@ async function runcmdMain() {
   // replayed declaration must reach both consumers.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -3004,6 +3019,7 @@ async function runcmdMain() {
     let moved = false;
     let call = null;
     let stageArmed = false;
+    let entryLiveAfterResubscribe = null;
     try {
       fs.renameSync(slow7Path, slow7Path + '.cr16bak');
       moved = true;
@@ -3012,7 +3028,9 @@ async function runcmdMain() {
       lib.onstate((state) => {
         if (!stageArmed || state !== 'close') return;
         stageArmed = false;
+        spySent = [];
         lib.resubscribe(A);
+        entryLiveAfterResubscribe = lib.__entryLive(A);
         call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
           { identity: 'rz4' }));
       });
@@ -3022,8 +3040,15 @@ async function runcmdMain() {
       const settled = callStaged && await rcAwait(call.rec, call.done, 9000);
       const pageRefusals = pageFrames.filter(
         (x) => /^(Subscription|Send) refused:/.test(x)).length;
+      const pageRefusalExact = pageFrames.some(
+        (x) => x === "Subscription refused: unknown command 'runfix.slow7'");
+      const replaySubscribeSent = spySent.some((f) => f === A);
+      const replayLeaveSent = spySent.some(
+        (f) => f === 'unsubscribe ' + A);
       obs({ check: 'runcmd_disconnected_shield_refusal',
-        bStood, callStaged, settled, rejected: call?.rec.rejected, pageRefusals });
+        bStood, callStaged, entryLiveAfterResubscribe, settled,
+        rejected: call?.rec.rejected, pageRefusals, pageRefusalExact,
+        replaySubscribeSent, replayLeaveSent });
     } finally {
       stageArmed = false;
       try {
@@ -3039,7 +3064,7 @@ async function runcmdMain() {
   // answers the leave, not the retry.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
@@ -3112,7 +3137,7 @@ async function runcmdMain() {
   // reach its consumers.
   {
     spySent = [];
-    const lib = loadLibrary(SpyWS, HTTP_PAGE);
+    const lib = loadLibraryState(SpyWS, HTTP_PAGE);
     lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';

@@ -1150,6 +1150,17 @@ SKIP: {
             'refused', 'the joined call rejects as refused' );
         ok( $cell->{pageRefusals} && $cell->{pageRefusals} >= 1,
             'the page handler receives the refusal' );
+        ok( $cell->{entryLiveAfterResubscribe},
+            'the resubscribe made the displaced entry live before the helper' );
+        ok( $cell->{replaySubscribeSent},
+            'the reconnect sends the subscribe verb for the entry' );
+        ok( !$cell->{replayLeaveSent},
+            'the reconnect sends no leave for the entry' );
+        ok( $cell->{pageRefusalExact},
+            'the page refusal is the unknown-command refusal' );
+        like( ($cell->{rejected} || {})->{message} || '',
+            qr/Subscription refused: unknown command 'runfix\.slow7'/,
+            'the helper rejection carries the unknown-command refusal' );
     };
 
     subtest 'shielded retry: the queued stale refusal does not reach the retry' => sub {
