@@ -175,6 +175,51 @@ sub _record_for {
     return $record;
 }
 
+# _record_file_mtime($collector, $record_name)
+# The last-write time of the indicator record file standing
+# under a record name, across the indicator roots in lookup
+# order, at sub-second precision. A run under a record name
+# rewrites that record after writing its capture, so the file
+# time is the standing evidence of when the record last stood
+# for a run.
+# Input: the collector store and a record name string.
+# Output: epoch seconds, or undef when no record file stands.
+sub _record_file_mtime {
+    my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('indicators_roots');
+    require Time::HiRes;
+    for my $root ( $paths->indicators_roots ) {
+        my $file = File::Spec->catfile( $root, $record_name, 'status.json' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
+# _capture_file_mtime($collector, $filing_name)
+# The last-write time of a filing collector's capture stamp,
+# across the collector roots in lookup order, at sub-second
+# precision - the moment the standing capture was taken.
+# Input: the collector store and a filing name string.
+# Output: epoch seconds, or undef when no capture stamp stands.
+sub _capture_file_mtime {
+    my ( $collector, $filing_name ) = @_;
+    return undef
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('collectors_roots');
+    require Time::HiRes;
+    for my $root ( $paths->collectors_roots ) {
+        my $file = File::Spec->catfile( $root, $filing_name, 'last_run' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
 sub _filing_name_for {
     my ( $collector, $record_name, $record ) = @_;
     return $record_name if !defined $record_name || ref($record_name) || $record_name eq '';
@@ -276,27 +321,50 @@ sub _entry_payloads {
             # and the payload reads as no capture instead.
             my $fjob = eval { $collector->read_job($filing) };
             if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
-                # And the capture itself must have been taken
-                # under the entry's record name: when the record
-                # standing under that name names this filing
-                # collector and still shows no run - a renamed
-                # collector whose standing capture predates the
-                # rename - the capture is the old name's output,
-                # and the payload reads as no capture until a
-                # run under the entry's name completes. The
-                # click side needs no such test: it runs the
+                # And the capture itself must be the output of
+                # the run the entry's own record stands for.
+                # When the record standing under the entry's
+                # name names this filing collector, two shapes
+                # fail that tie: the record still shows no run
+                # (a renamed collector whose standing capture
+                # predates the rename - the capture is the old
+                # name's), and the capture is newer than the
+                # record file's own last write (a rename-back,
+                # whose record shows its own earlier run while
+                # the standing capture is the second name's; a
+                # run under the entry's name rewrites its record
+                # after writing its capture, so the record file
+                # stands at or after its own run's capture).
+                # Either way the payload reads as no capture
+                # until a run under the entry's name completes.
+                # The click side needs no such test: it runs the
                 # current job, which is already correct.
+                my $filed = eval { $collector->read_output($filing) } // {};
                 my $capture_is_own = 1;
-                $capture_is_own = 0
-                  if ref($record) eq 'HASH'
-                  && defined $record->{collector_name}
-                  && $record->{collector_name} eq $filing
-                  && ( !defined $record->{status}
-                    || ref( $record->{status} )
-                    || $record->{status} eq ''
-                    || $record->{status} eq 'missing' );
+                if ( ref($record) eq 'HASH'
+                    && defined $record->{collector_name}
+                    && $record->{collector_name} eq $filing )
+                {
+                    $capture_is_own = 0
+                      if !defined $record->{status}
+                      || ref( $record->{status} )
+                      || $record->{status} eq ''
+                      || $record->{status} eq 'missing';
+                    if ( $capture_is_own
+                        && defined $filed->{last_run}
+                        && $filed->{last_run} ne '' )
+                    {
+                        my $record_mtime =
+                          _record_file_mtime( $collector, $entry->{name} );
+                        my $capture_mtime =
+                          _capture_file_mtime( $collector, $filing );
+                        $capture_is_own = 0
+                          if defined $record_mtime
+                          && defined $capture_mtime
+                          && $capture_mtime > $record_mtime;
+                    }
+                }
                 if ($capture_is_own) {
-                    my $filed = eval { $collector->read_output($filing) } // {};
                     $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
                 }
             }
