@@ -958,6 +958,87 @@ _drive_click( $wire_gone2, 'gone2.status' );
 is( _count_lines($eee_counter), 1,
     'removed-job: the gone2 click ran nothing' );
 
+# --- CodeRabbit review 6361519692, via Ryan: the capture's --
+# --- own record identity (Minor) -----------------------------
+#
+# The shape C re-test validates the current job's record
+# name. This finding names the other side of the read: the
+# capture's own identity. A collector whose indicator is
+# renamed - fff first records old.status and runs, then its
+# job is rewritten recording new.status (the runner's own
+# first step on the next run) while the old run's capture
+# still stands under the filing name - passes the re-test,
+# because the current job does record new.status. The pins
+# judge whether the new entry may show the old name's
+# output before any run under the new name completes: the
+# staged expectation is that it may not, while the click,
+# which runs the current job, stays correct.
+
+my $fff_counter = File::Spec->catfile( $home, 'fff.runs' );
+my $fff_job_v1  = {
+    name    => 'fff',
+    command => "echo run >> $fff_counter; echo OLD_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'old.status',
+        macmenu => 1,
+        icon    => 'f',
+        label   => 'Eff'
+    },
+};
+my $fff_run_v1 = $runner->run_once($fff_job_v1);
+is( $fff_run_v1->{exit_code}, 0,
+    'capture-identity premise: the old-name run succeeds' );
+is( _count_lines($fff_counter), 1,
+    'capture-identity premise: the collector has run '
+      . 'exactly once, under the old name' );
+like( $collectors->read_output('fff')->{combined} // '',
+    qr/OLD_MARKER/,
+    'capture-identity premise: the capture standing under '
+      . 'the filing name is the old name\'s output' );
+my $fff_job_v2 = {
+    name    => 'fff',
+    command => "echo run >> $fff_counter; echo NEW_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'new.status',
+        macmenu => 1,
+        icon    => 'f',
+        label   => 'Eff'
+    },
+};
+$collectors->write_job( 'fff', $fff_job_v2 );
+push @{ $config->{collectors} }, $fff_job_v2;
+$store->sync_collectors( $config->{collectors} );
+my ($new_record) = grep { ( $_->{name} // '' ) eq 'new.status' }
+  $store->list_indicators;
+is( $new_record->{collector_name} // '', 'fff',
+    'capture-identity premise: the new record names fff '
+      . 'as its configured owner' );
+my $fff_job_now = $collectors->read_job('fff');
+is( $fff_job_now->{indicator}{name} // '', 'new.status',
+    'capture-identity premise: the current job records '
+      . 'under the new name, so the job-side re-test passes' );
+is( _count_lines($fff_counter), 1,
+    'capture-identity premise: no run under the new name '
+      . 'has happened - the standing capture is the old '
+      . 'name\'s' );
+my ( undef, $entry_new ) = _wire();
+like( _payload( $entry_new->{'new.status'} ),
+    qr/No captured result yet/,
+    'capture-identity defect: the new entry payload reads '
+      . 'as no capture until a run under the new name '
+      . 'completes' );
+unlike( _payload( $entry_new->{'new.status'} ), qr/OLD_MARKER/,
+    'capture-identity defect: the new entry payload '
+      . 'carries no output from the old name\'s run' );
+my ( $wire_new, undef ) = _wire();
+_drive_click( $wire_new, 'new.status' );
+is( _count_lines($fff_counter), 2,
+    'capture-identity guard: the new entry click still '
+      . 'runs the current collector exactly once - the '
+      . 'defect is on the capture side only' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
