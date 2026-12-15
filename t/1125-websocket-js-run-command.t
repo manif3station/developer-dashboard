@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 68 if !$NODE || !$started;
+    skip 'node is not available', 69 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1138,6 +1138,18 @@ SKIP: {
         ok( $cell->{settled}, 'the joined call settles' );
         ok( !$cell->{rejected}, 'the joined call is not rejected' );
         ok( _segments_match( $cell->{output}, 'start', 'slow end' ),
+            'the joined call receives its run output' );
+    };
+
+    subtest 'unanswered groupmate: the stale-leave refusal does not reach the retry' => sub {
+        my $cell = $obs->{runcmd_unanswered_groupmate} || {};
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{heldCount} && $cell->{heldCount} >= 2,
+            'both refusals were in flight together' );
+        ok( $cell->{settled}, 'the joined call settles' );
+        ok( !$cell->{rejected}, 'the joined call is not rejected' );
+        my $segs = $cell->{segments} || [];
+        ok( @$segs == 2 && $segs->[0] =~ /^start \d+$/ && $segs->[1] eq 'slow end',
             'the joined call receives its run output' );
     };
 

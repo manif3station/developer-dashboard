@@ -3096,6 +3096,46 @@ async function runcmdMain() {
     const pageRefusals = pageFrames.filter(
       (x) => /^(Subscription|Send) refused:/.test(x)).length;
     try { fs.copyFileSync(slow7Path + '.cr21bak', slow7Path); } catch (err) {}
+    {
+    const lib = loadLibrary(HoldWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp2 = process.env.TMPDIR || '/tmp';
+    const s1 = tmp2 + '/d2-slow7-started-1';
+    const s2 = tmp2 + '/d2-slow7-started-2';
+    const r1 = tmp2 + '/d2-slow7-release-1';
+    for (const f of [s1, s2, r1]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz8:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz8:runfix.slow7?wait2 b';
+    const C = 'ws:cmd:rz8:runfix.slow7?wait2 c';
+    lib.subscribe(A, () => {});
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    const slow7Path = process.argv[14];
+    try { fs.copyFileSync(slow7Path, slow7Path + '.rz8bak'); } catch (err) {}
+    try { fs.unlinkSync(slow7Path); } catch (err) {}
+    const sock = currentSocket;
+    sock.holdInbound = true; sock.heldInbound = [];
+    lib.subscribe(C, () => {});
+    await sleep(1200);
+    try { fs.copyFileSync(slow7Path + '.rz8bak', slow7Path); } catch (err) {}
+    lib.resubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz8' }));
+    await sleep(800);
+    const heldCount = sock.heldInbound.length;
+    sock.releaseInbound();
+    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    const settled = await rcAwait(call.rec, call.done, 9000);
+    obs({ check: 'runcmd_unanswered_groupmate', bStood, heldCount,
+      settled, rejected: call.rec.rejected,
+      segments: typeof call.rec.resolved === 'string'
+        ? rcSegments(call.rec.resolved) : [] });
+    lib.close();
+    }
+
     obs({ check: 'runcmd_succeeded_leave_refusal',
       bStood, cStood, aRestarted, dStood, settled,
       rejected: call.rec.rejected, pageRefusals });
