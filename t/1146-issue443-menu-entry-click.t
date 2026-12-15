@@ -1367,6 +1367,23 @@ is( _count_lines($kkk_counter), 3,
 # record gone, the standing capture the second name's, and
 # the entry record's file write standing after the capture
 # solely because of the rewrite.
+#
+# NAMED RESIDUAL (Ryan's ruling, 15 Dec 2026): this state
+# ships named, not fixed. The one test that caught it -
+# requiring the standing job to predate the capture - also
+# refused shape L's ordinary case, a job re-persisted
+# unchanged by any configuration re-save, orphaning every
+# re-saved collector's own standing capture until its next
+# run. As file events the restoration and the re-save are
+# the same event, and a test that breaks the product's
+# ordinary life to catch a state reached only by three
+# administrative acts in sequence (a rename-back, the
+# owner record's removal, and the entry record's rewrite)
+# has the trade backwards, so the job-predates test was
+# dropped and the re-save stands protected. The two
+# assertions below are carried under a TODO marker as the
+# residual's record: they fail at the shipped head, and
+# the failure is the named residual, not an open defect.
 
 my $lll_counter = File::Spec->catfile( $home, 'lll.runs' );
 my $lll_job_v1  = {
@@ -1441,14 +1458,21 @@ is( _count_lines($lll_counter), 2,
     'manufactured-write premise: the rewrite was not a '
       . 'run - the counter stands at two' );
 my ( undef, $entry_l1 ) = _wire();
-like( _payload( $entry_l1->{'l1.status'} ),
-    qr/No captured result yet/,
-    'manufactured-write defect: the l1 payload reads as '
-      . 'no capture - a following write manufactured by a '
-      . 'rewrite is not the evidence of a run' );
-unlike( _payload( $entry_l1->{'l1.status'} ), qr/L_DOS_MARKER/,
-    'manufactured-write defect: the l1 payload carries '
-      . 'no output from the removed record\'s run' );
+TODO: {
+    local $TODO = 'named residual: shape K ships named '
+      . 'under Ryan\'s ruling of 15 Dec 2026 - see the '
+      . 'block header';
+    like( _payload( $entry_l1->{'l1.status'} ),
+        qr/No captured result yet/,
+        'manufactured-write residual: the l1 payload reads '
+          . 'as no capture - a following write manufactured '
+          . 'by a rewrite is not the evidence of a run' );
+    unlike( _payload( $entry_l1->{'l1.status'} ),
+        qr/L_DOS_MARKER/,
+        'manufactured-write residual: the l1 payload '
+          . 'carries no output from the removed record\'s '
+          . 'run' );
+}
 my ( $wire_l1, undef ) = _wire();
 _drive_click( $wire_l1, 'l1.status' );
 is( _count_lines($lll_counter), 3,
