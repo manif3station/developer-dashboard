@@ -329,12 +329,32 @@ sub _stop_websocket_companion {
 # runs the recorded trees' termination, an escalation of
 # its own, and a signal landing inside it takes the same
 # immediate exit rather than the default disposition
-# (issue 343, CodeRabbit finding 4915494862).
+# (issue 343, CodeRabbit finding 4915494862). The escape's
+# exit path cashes the recorded trees out before it shuts
+# the web down (Q finding 4923131945): the shutdown it
+# routes through never reaches the termination, so a
+# second signal landing inside the cash-out would
+# otherwise exit with the records it had not reached
+# abandoned. The escape's cash-out is the bounded form -
+# the termination's TERM sweep without its window or KILL
+# step - so the exit stays the immediate exit the escape
+# exists to buy, and the KILL escalation defers to the
+# next cash-out of the same records under the arm's
+# two-cash-out discipline rather than being lost. The
+# escape disarms itself first, so a third signal takes
+# the default disposition instead of re-entering it.
 # Input: none.
 # Output: true value.
 sub _stop_companion_before_web_end {
     my ($self) = @_;
-    my $escape = sub { $self->_shutdown_web('stopped') };
+    my $escape = sub {
+        $SIG{TERM} = 'DEFAULT';
+        $SIG{INT}  = 'DEFAULT';
+        $SIG{HUP}  = 'DEFAULT';
+        $self->{_ajax_escape_cashout} = 1;
+        $self->_terminate_recorded_ajax_trees;
+        $self->_shutdown_web('stopped');
+    };
     local $SIG{TERM} = $escape;
     local $SIG{INT}  = $escape;
     local $SIG{HUP}  = $escape;
@@ -2366,6 +2386,25 @@ sub _terminate_recorded_ajax_trees {
 
     for my $rec (@active) {
         $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
+    }
+
+    if ( $self->{_ajax_escape_cashout} ) {
+        # The escape's bounded form (Q finding 4923131945,
+        # reading ruled by Ryan): the TERM sweep above is
+        # the whole of this call. One fresh listing judges
+        # what the TERM felled, and a record with nothing
+        # standing is consumed; what still stands keeps its
+        # record, its KILL step deferred to the next
+        # cash-out of the same record. No window, no KILL:
+        # the exit this call precedes is the escape's
+        # immediate one.
+        $rows = $self->_proc_tree_rows;
+        return 1 if !defined $rows;
+        for my $rec (@active) {
+            unlink $rec->{file}
+              if !$self->_ajax_record_anything_standing( $rows, $rec );
+        }
+        return 1;
     }
 
     my $listing_failed = 0;
