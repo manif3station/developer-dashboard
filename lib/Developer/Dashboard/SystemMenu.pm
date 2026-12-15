@@ -199,6 +199,42 @@ sub _record_file_mtime {
     return undef;
 }
 
+# _sibling_records($collector, $filing_name)
+# Every indicator record naming a filing collector - the
+# records one collector's captures could belong to, across its
+# renames. Read on the bridged capture path only, where the
+# capture's ownership is the question.
+# Input: the collector store and a filing name string.
+# Output: list of record hash references.
+sub _sibling_records {
+    my ( $collector, $filing_name ) = @_;
+    return ()
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return () if !$paths;
+    my @records = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->list_indicators;
+    };
+    return () if $@;
+    return grep {
+        ref($_) eq 'HASH'
+          && defined $_->{name}
+          && !ref( $_->{name} )
+          && $_->{name} ne ''
+          && defined $_->{collector_name}
+          && !ref( $_->{collector_name} )
+          && $_->{collector_name} eq $filing_name
+    } @records;
+}
+
 # _capture_file_mtime($collector, $filing_name)
 # The last-write time of a filing collector's capture stamp,
 # across the collector roots in lookup order, at sub-second
@@ -322,23 +358,27 @@ sub _entry_payloads {
             my $fjob = eval { $collector->read_job($filing) };
             if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
                 # And the capture itself must be the output of
-                # the run the entry's own record stands for.
-                # When the record standing under the entry's
-                # name names this filing collector, two shapes
-                # fail that tie: the record still shows no run
-                # (a renamed collector whose standing capture
-                # predates the rename - the capture is the old
-                # name's), and the capture is newer than the
-                # record file's own last write (a rename-back,
-                # whose record shows its own earlier run while
-                # the standing capture is the second name's; a
-                # run under the entry's name rewrites its record
-                # after writing its capture, so the record file
-                # stands at or after its own run's capture).
-                # Either way the payload reads as no capture
-                # until a run under the entry's name completes.
-                # The click side needs no such test: it runs the
-                # current job, which is already correct.
+                # the run the entry's own record stands for,
+                # judged by the run stamps themselves. When the
+                # record standing under the entry's name names
+                # this filing collector, two shapes fail that
+                # tie: the record still shows no run (a renamed
+                # collector whose standing capture predates the
+                # rename - the capture is the old name's), and
+                # the capture's run wrote a different record:
+                # one run writes both its capture and, right
+                # after it, the record it records under, so the
+                # record a capture belongs to is the one among
+                # the records naming this collector whose write
+                # first follows the capture's stamp - a later
+                # content-preserving rewrite of the entry's own
+                # record also follows the stamp, but it is not
+                # the first write after it, and it does not
+                # move the capture's ownership. Either failing
+                # shape reads as no capture until a run under
+                # the entry's name completes. The click side
+                # needs no such test: it runs the current job,
+                # which is already correct.
                 my $filed = eval { $collector->read_output($filing) } // {};
                 my $capture_is_own = 1;
                 if ( ref($record) eq 'HASH'
@@ -354,14 +394,26 @@ sub _entry_payloads {
                         && defined $filed->{last_run}
                         && $filed->{last_run} ne '' )
                     {
-                        my $record_mtime =
-                          _record_file_mtime( $collector, $entry->{name} );
                         my $capture_mtime =
                           _capture_file_mtime( $collector, $filing );
-                        $capture_is_own = 0
-                          if defined $record_mtime
-                          && defined $capture_mtime
-                          && $capture_mtime > $record_mtime;
+                        if ( defined $capture_mtime ) {
+                            my @timed =
+                              grep { defined $_->[0] }
+                              map {
+                                [ _record_file_mtime( $collector, $_->{name} ),
+                                  $_->{name} ]
+                              } _sibling_records( $collector, $filing );
+                            if (@timed) {
+                                my @after = sort { $a->[0] <=> $b->[0] }
+                                  grep { $_->[0] >= $capture_mtime } @timed;
+                                my $owner =
+                                  @after
+                                  ? $after[0][1]
+                                  : ( sort { $b->[0] <=> $a->[0] } @timed )[0][1];
+                                $capture_is_own = 0
+                                  if $owner ne $entry->{name};
+                            }
+                        }
                     }
                 }
                 if ($capture_is_own) {
