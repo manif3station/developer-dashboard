@@ -1497,7 +1497,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $lock_path = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
         if ( !defined $lock_path || $lock_path eq '' ) {
             my $home = Developer::Dashboard::Platform::passwd_home_directory($>)
-              || File::Spec->tmpdir;
+              || '/tmp';
             $lock_path = File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
         }
         my $arbiter_path = "$lock_path-arbiter";
@@ -1564,6 +1564,10 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         }
         close $arbiter_fh;
         if ($superseded) {
+            # A superseded worker's service will not stop it:
+            # it removes its own items file on the way out, as
+            # the service-ended exit does.
+            unlink $items_path if defined $items_path && $items_path ne '';
             exit 0;
         }
     }
@@ -1626,16 +1630,19 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         return 0 if !defined $service_pid || $service_pid == $$;
         # The identity judgement speaks first, wherever the
         # platform has a process table: the service has ended
-        # when its pid has left the table, when its row stands
-        # as a zombie its parent never reaped, or when the
-        # process standing at the pid carries a different start
-        # token - the pid was recycled, under this user or
-        # another. A kill 0 result cannot conclude any of that:
-        # its failure conflates a process that is gone (ESRCH)
-        # with one standing under another user that this
-        # process may not signal (EPERM), so existence is
-        # consulted only where no table exists to judge
-        # identity.
+        # when its row stands as a zombie its parent never
+        # reaped, or when the process standing at the pid
+        # carries a different start token - the pid was
+        # recycled, under this user or another. A row omitted
+        # from one read concludes nothing by itself: the
+        # table can skip a live process, and only a process
+        # gone from the process space has ended. A kill 0
+        # result cannot conclude any of that where a row
+        # stands: its failure conflates a process that is
+        # gone (ESRCH) with one standing under another user
+        # that this process may not signal (EPERM), so
+        # existence is consulted only where no row judges
+        # identity - no table, or the row omitted.
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
         if ( $table && !$table->{table_absent} ) {
             for my $row ( @{ $table->{rows} || [] } ) {
@@ -1646,7 +1653,10 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                   || $row->{start_token} ne $service_start_token;
                 return 0;
             }
-            return 1;
+            # The service's row is omitted from this read: the
+            # table can skip a live process whose per-process
+            # read failed, so the omission alone is not an
+            # ending - existence decides this poll, below.
         }
         return 0 if kill 0, $service_pid;
         return $!{EPERM} ? 0 : 1;

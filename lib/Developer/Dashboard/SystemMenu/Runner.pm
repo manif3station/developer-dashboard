@@ -185,24 +185,58 @@ sub start {
     # the marker judged by its dead or living spawner like
     # any other, rather than a held lock - and the arbiter
     # is never left held across the wait.
-    if ( !$self->_record_completed_by_worker( $pid, $mode ) ) {
-        open my $validate_fh, '>>', $self->_instance_arbiter_path
-          or die "Unable to open system menu instance arbiter: $!";
-        flock( $validate_fh, LOCK_EX )
-          or die "Unable to take system menu instance arbiter: $!";
+    my $published = $self->_record_completed_by_worker( $pid, $mode );
+    if ($published) {
+        # The published path judges the worker's life as the
+        # fallback path does: a worker that published and died
+        # inside the grace is not a standing instance - its
+        # claim clears and the start reports none standing.
+        my ( $p_pid, $p_token, $p_spawning ) = $self->_read_instance_record($lock_path);
+        my $alive = $self->_standing_instance_alive( $pid, $p_token );
+        if ( defined $alive && !$alive ) {
+            $self->_shutdown_worker;
+            $self->_clear_own_claim($pid);
+            return;
+        }
+    }
+    if ( !$published ) {
+        my $validate_fh;
+        if ( !open $validate_fh, '>>', $self->_instance_arbiter_path ) {
+            my $error = "$!";
+            $self->_shutdown_worker;
+            die "Unable to open system menu instance arbiter: $error\n";
+        }
+        if ( !flock( $validate_fh, LOCK_EX ) ) {
+            my $error = "$!";
+            close $validate_fh;
+            $self->_shutdown_worker;
+            die "Unable to take system menu instance arbiter: $error\n";
+        }
         my ( $status, $error );
         if ( !$self->_record_completed_now( $pid, $mode ) ) {
             ( $status, $error ) = $self->_complete_instance_record( $pid, $mode );
-            $self->_clear_instance_record if defined $status && $status eq 'dead';
+            $self->_clear_own_claim($pid) if defined $status && $status eq 'dead';
         }
         close $validate_fh;
         if ( defined $status && $status eq 'dead' ) {
             $self->_shutdown_worker;
             return;
         }
+        if ( defined $status && $status eq 'superseded' ) {
+            $self->_shutdown_worker;
+            return;
+        }
         if ( defined $status && $status eq 'error' ) {
             my $gone = $self->_shutdown_worker;
-            $self->_clear_instance_record if $gone;
+            $self->_clear_own_claim($pid) if $gone;
+            die "Unable to record the system menu instance in '$lock_path': $error\n";
+        }
+        if ( defined $status && $status eq 'write-error' ) {
+            # The completion's write failed: the claim stands
+            # exactly as it stood - the publish left the
+            # marker untouched, and the unwind does not
+            # clear what the failed write preserved.
+            $self->_shutdown_worker;
             die "Unable to record the system menu instance in '$lock_path': $error\n";
         }
     }
@@ -297,9 +331,21 @@ sub _complete_instance_record {
     else {
         return ('dead') if !process_running($pid);
     }
+    # The completion writes only over this start's own claim:
+    # where a successor's claim replaced the marker during
+    # the grace, the completion leaves that record intact
+    # and reports the start superseded. A record standing
+    # completed in this worker's own name is this claim's
+    # to complete - a pid-only publish still wants the
+    # token the completion writes.
+    my $lock_path = $self->_instance_lock_path;
+    my ( $standing_pid, $standing_token, $standing_spawning ) = $self->_read_instance_record($lock_path);
+    my $own = ( $standing_spawning && $standing_pid && $standing_pid == $$ )
+      || ( !$standing_spawning && $standing_pid && $standing_pid == $pid );
+    return ('superseded') if !$own;
     my $record = defined $token ? "$pid $token\n" : "$pid\n";
-    return ('done') if $self->_write_instance_record($record);
-    return ( 'error', "$!" );
+    return ('done') if $self->_publish_instance_record($record);
+    return ( 'write-error', "$!" );
 }
 
 # _instance_lock_path()
@@ -307,8 +353,9 @@ sub _complete_instance_record {
 # the account's home directory as the passwd entry records it, so
 # the path follows neither the caller's temp directory nor any
 # other part of its environment (a start under a different TMPDIR
-# must still find the standing instance). The temp directory is
-# only the last resort, when no home can be resolved at all. The
+# must still find the standing instance). A fixed system path is
+# the last resort, when no home can be resolved at all - never
+# the caller's TMPDIR, which two starts may differ in. The
 # DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK seam stands ahead of the
 # home: a test suite sets it per run so its starts contend on its
 # own lock file and never the account's; production never sets
@@ -319,7 +366,7 @@ sub _instance_lock_path {
     my ($self) = @_;
     my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
     return $seam if defined $seam && $seam ne '';
-    my $home = passwd_home_directory($>) || File::Spec->tmpdir;
+    my $home = passwd_home_directory($>) || '/tmp';
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
 }
 
@@ -395,7 +442,8 @@ sub _take_instance_lock {
 
     my ( $standing_pid, $standing_token, $spawning ) = $self->_read_instance_record($lock_path);
     if ( $spawning && $standing_pid && $standing_pid != $$ ) {
-        if ( $self->_standing_instance_alive( $standing_pid, $standing_token ) ) {
+        my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
+        if ( !defined $alive || $alive ) {
             close $arbiter_fh;
             return;
         }
@@ -524,7 +572,7 @@ sub _standing_instance_alive {
         return 0 if $row->{state} && $row->{state} eq 'Z';
         return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
     }
-    return 0;
+    return process_running($pid) ? undef : 0;
 }
 
 # _token_mode()
@@ -665,6 +713,58 @@ sub _clear_instance_record {
     return unlink($lock_path) ? 1 : 0;
 }
 
+# _clear_own_claim($worker_pid)
+# Clears the instance record only when it still stands as
+# this start's own claim - its spawning marker, or the
+# completed record naming this start's worker - because a
+# successor's claim may already have replaced it, and a
+# successor's record is not this start's to clear on any
+# unwind path.
+# Input: runner object and this start's worker pid, or
+#        undef when no worker was spawned.
+# Output: nothing.
+sub _clear_own_claim {
+    my ( $self, $worker_pid ) = @_;
+    my $lock_path = $self->_instance_lock_path;
+    my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
+    return if !$record_pid;
+    my $own = ( $spawning && $record_pid == $$ )
+      || ( !$spawning && defined $worker_pid && $record_pid == $worker_pid );
+    $self->_clear_instance_record if $own;
+    return;
+}
+
+# _publish_instance_record($record)
+# Publishes a completed record over the lock path without
+# putting the standing claim at risk from the write: the
+# record is written to a temp file beside the lock and
+# renamed over it, so a write that fails leaves the
+# standing record - the claim's marker - exactly as it
+# stood, where an in-place write would have truncated it
+# first and left the lock empty behind a live claim.
+# Input: runner object and the record text.
+# Output: true when the record stands published.
+sub _publish_instance_record {
+    my ( $self, $record ) = @_;
+    my $lock_path = $self->_instance_lock_path;
+    my $tmp_path  = "$lock_path.completing-$$";
+    open my $fh, '>', $tmp_path or return 0;
+    if ( !print {$fh} $record ) {
+        close $fh;
+        unlink $tmp_path;
+        return 0;
+    }
+    if ( !close $fh ) {
+        unlink $tmp_path;
+        return 0;
+    }
+    if ( !rename $tmp_path, $lock_path ) {
+        unlink $tmp_path;
+        return 0;
+    }
+    return 1;
+}
+
 # _shutdown_worker()
 # Stops the spawned worker and removes its items file,
 # without touching the claim's record or the arbiter: the
@@ -751,7 +851,15 @@ sub _collect_if_exited {
 sub stop {
     my ($self) = @_;
     my $pid = $self->{menu_pid} or return 0;
-    $self->_shutdown_worker;
+    my $gone = $self->_shutdown_worker;
+    if ( !$gone ) {
+        # The worker's end could not be confirmed inside the
+        # shutdown bound: the claim is not this stop's to
+        # clear - a worker that may still stand keeps its
+        # record - and the stop reports the failure rather
+        # than a clean shutdown that did not happen.
+        return;
+    }
     # The claim's record is cleared under the arbiter, and only
     # when it still names this runner's own start exactly -
     # the completed record naming its worker with the token
