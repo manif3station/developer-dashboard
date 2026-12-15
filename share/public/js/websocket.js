@@ -190,6 +190,7 @@
       var closing = closingTexts(identity);
       if (frame.raw === closing.end || frame.raw === closing.error) {
         delete sub.staleLeaveRefusals;
+        sub.shieldResolution = 'silent';
       }
     }
     if (identity.indexOf('ws:cmd:') === 0
@@ -241,6 +242,7 @@
             + identity + "'") === 0;
       if (answersLeave) {
         shield.count -= 1;
+        shielded.shieldResolution = 'refusal';
         if (shield.count <= 0) delete shielded.staleLeaveRefusals;
         return;
       }
@@ -951,6 +953,7 @@
         // group does in between. A leave never
         // transmitted owes nothing and counts nothing.
         if (staleLeaveSent) {
+          delete sub.shieldResolution;
           if (sub.staleLeaveRefusals
             && sub.staleLeaveRefusals.socket === socket) {
             sub.staleLeaveRefusals.count += 1;
@@ -1423,8 +1426,39 @@
           if (settled || !frame || typeof frame.raw !== 'string') return;
           if (record.inheritedShield && record.identities.length === 1) {
             var shieldEntry = subscriptions[record.identity];
-            if (shieldEntry && shieldEntry.staleLeaveRefusals) return;
-            record.inheritedShield = false;
+            if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+              // A refusal reaching this handler was not
+              // consumed as the leave's answer: it is the
+              // call's own, the held frames were the
+              // earlier run's, and it settles the call
+              // with the buffer discarded.
+              record.inheritedShield = false;
+              record.shieldBuffer = [];
+            }
+            else if (shieldEntry && shieldEntry.staleLeaveRefusals) {
+              // The leave's response is still
+              // outstanding: hold the frame undecided.
+              record.shieldBuffer.push(frame.raw);
+              return;
+            }
+            else {
+              // The count has resolved. Consumed by the
+              // leave's refusal, the held frames were
+              // written ahead of it and are discarded;
+              // lapsed with no refusal - the leave
+              // succeeded silently - they are the
+              // current run's, collected in order ahead
+              // of the frame that finds them so.
+              if (!(shieldEntry
+                && shieldEntry.shieldResolution === 'refusal')) {
+                for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
+                  lines.push(record.shieldBuffer[bi]);
+                }
+              }
+              if (shieldEntry) delete shieldEntry.shieldResolution;
+              record.shieldBuffer = [];
+              record.inheritedShield = false;
+            }
           }
           var line = frame.raw;
           if (/^(Subscription|Send) refused:/.test(line)) {
@@ -1478,14 +1512,21 @@
         D2WS.subscribe(identity, handler);
         // A call that joins an entry with a stale-leave
         // count outstanding joined the declaration that
-        // followed the leave: frames delivered while the
-        // count stands were written ahead of the leave's
-        // response and belong to the earlier run, not to
-        // this call's. The handler passes them by until
-        // the count resolves.
+        // followed the leave. The count tracks the
+        // leave's response alone; the call's output is a
+        // separate ownership, decided as that response
+        // is accounted for: frames delivered while the
+        // count stands are held undecided - if the
+        // leave's refusal accounts for the count, they
+        // were written ahead of it and belong to the
+        // earlier run; if the count lapses with no
+        // refusal (the leave succeeded silently), they
+        // are the current run's own and are collected
+        // when the count resolves.
         var joinedEntry = subscriptions[identity];
         record.inheritedShield = !!(joinedEntry
           && joinedEntry.staleLeaveRefusals);
+        record.shieldBuffer = [];
         // The call joins its group as the group stands:
         // the rollback count it declares under is the one
         // later declarations judge it by - a call standing
