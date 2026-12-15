@@ -1158,14 +1158,15 @@ for my $shape (
         return defined $text ? $text : '';
     };
 
-    # The matching claim: a marker naming a live spawner
-    # stands, and the branch worker completes the record
-    # with its own identity.
+    # The matching claim: a marker naming the worker's
+    # own spawner stands - the service process whose pid
+    # the worker is handed, which is the process that
+    # wrote the marker - and the branch worker completes
+    # the record with its own identity.
     my $pub_lock_a = File::Spec->catfile( $d_lock_dir, 'pub-a.lock' );
-    my $pub_spawner = _spawn_sleeper();
-    my $pub_spawner_token = _standing_token($pub_spawner);
+    my $pub_spawner_token = _standing_token($pub_service);
     open my $alf, '>', $pub_lock_a or die "Unable to write publish lock '$pub_lock_a': $!";
-    print {$alf} "spawning $pub_spawner $pub_spawner_token\n"
+    print {$alf} "spawning $pub_service $pub_spawner_token\n"
       or die "Unable to write publish lock '$pub_lock_a': $!";
     close $alf or die "Unable to close publish lock '$pub_lock_a': $!";
     my $pub_worker_a = $spawn_branch->($pub_lock_a);
@@ -1179,8 +1180,6 @@ for my $shape (
         'a publish matching the standing claim completes the record with the worker identity (AC1)' );
     terminate_process( $pub_worker_a, 'KILL' );
     wait_process($pub_worker_a);
-    terminate_process( $pub_spawner, 'TERM' );
-    wait_process($pub_spawner);
 
     # The successor's record: a completed record stands
     # for another worker, no marker names this branch
@@ -1202,6 +1201,52 @@ for my $shape (
     wait_process($pub_holder);
     terminate_process( $pub_service, 'TERM' );
     wait_process($pub_service);
+}
+
+# The degraded mode, from the hostile re-run of the
+# composed head: where the process table cannot
+# enumerate, identity is judged per process from its
+# start ticks, with no state - and a worker that has
+# died and stands unreaped is then judged standing by
+# its token, where an enumerating table calls the same
+# process dead (state Z). A dead worker is not a
+# standing instance in either mode: the start takes
+# over. Red at 63302786, where the degraded judgement
+# yields to the zombie.
+{
+    my $dg_sleeper_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $dg_script = File::Spec->catfile( $dg_sleeper_dir, 'dies.pl' );
+    open my $dsf, '>', $dg_script or die "Unable to write degraded sleeper '$dg_script': $!";
+    print {$dsf} "sleep 1 while 1;\n" or die "Unable to write degraded sleeper '$dg_script': $!";
+    close $dsf or die "Unable to close degraded sleeper '$dg_script': $!";
+    my $dg_zombie = spawn( [ $^X, $dg_script ], {} );
+    select undef, undef, undef, 0.5;
+    my $dg_token = _standing_token($dg_zombie);
+    terminate_process( $dg_zombie, 'KILL' );
+    my $dg_state = '';
+    for ( 1 .. 30 ) {
+        my $table = Developer::Dashboard::GoRoutine::process_table();
+        for my $row ( @{ $table->{rows} || [] } ) {
+            $dg_state = $row->{state} if $row->{pid} && $row->{pid} == $dg_zombie;
+        }
+        last if $dg_state eq 'Z';
+        select undef, undef, undef, 0.1;
+    }
+    _write_lock("$dg_zombie $dg_token\n");
+    my $dg_pid;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        my $dg_dir = tempdir( CLEANUP => 1 );
+        my $dg = _new_runner($dg_dir);
+        $dg_pid = eval { $dg->start };
+        ok( $dg_pid && _wait_for_file( File::Spec->catfile( $dg_dir, 'entered.json' ), 10 ),
+            'in the degraded mode a start takes over from a worker that stands unreaped and dead (AC1)' );
+        eval { $dg->stop } if $dg_pid;
+    }
+    if ($dg_zombie) { require POSIX; waitpid( $dg_zombie, POSIX::WNOHANG() ); }
+    _write_lock('');
 }
 
 done_testing;
