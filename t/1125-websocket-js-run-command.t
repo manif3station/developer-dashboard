@@ -1265,6 +1265,11 @@ SKIP: {
         my $rev = $cell->{revivedMarker};
         ok( defined $rev && @$xs >= 1 && $xs->[0] eq "start $rev",
             'the revived run start leads the output' );
+        my $a2 = $cell->{a2Marker};
+        ok( defined $rev && defined $a2
+              && ( $cell->{xResolved} // '' ) eq
+              "start $rev\nstart $a2\nslow end",
+            'the complete output is the revived start, the promoting start, the end' );
     };
 
     subtest 'buffered prefix: later lines stay behind it across a replacement watch' => sub {

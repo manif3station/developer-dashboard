@@ -3415,14 +3415,19 @@ async function runcmdMain() {
       () => startMarker(A, oldMarker) !== null, 10000);
     const revivedMarker = startMarker(A, oldMarker);
     try { fs.unlinkSync(s2); } catch (err) {}
-    lib.subscribe(A2, () => {});
+    const a2Frames = [];
+    lib.subscribe(A2, (f) => { a2Frames.push(f.raw); });
     const a2Stood = await stood(s2);
     sock.releaseInbound();
     try { fs.writeFileSync(r2, 'go\n'); } catch (err) {}
     const settledX = await rcAwait(cx.rec, cx.done, 12000);
+    const a2Line = a2Frames.find((raw) => /^start \d+$/.test(raw));
+    const a2Marker = a2Line ? parseInt(a2Line.split(' ')[1], 10) : null;
     obs({ check: 'runcmd_promoted_shield', aStood, oldFrameHeld, bStood,
       refusalHeld, oldMarker, deliveredOld, revivedHeld, revivedMarker,
-      a2Stood, settledX,
+      a2Stood, a2Marker, settledX,
+      xResolved: typeof cx.rec.resolved === 'string'
+        ? cx.rec.resolved : null,
       xRejected: cx.rec.rejected,
       xSegments: typeof cx.rec.resolved === 'string'
         ? rcSegments(cx.rec.resolved) : [] });
