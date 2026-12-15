@@ -406,12 +406,17 @@ sub _entry_payloads {
                             if (@timed) {
                                 my @after = sort { $a->[0] <=> $b->[0] }
                                   grep { $_->[0] >= $capture_mtime } @timed;
-                                my $owner =
-                                  @after
-                                  ? $after[0][1]
-                                  : ( sort { $b->[0] <=> $a->[0] } @timed )[0][1];
+                                # The tie requires the following
+                                # write it names as its evidence:
+                                # where no sibling write follows
+                                # the capture's stamp - the owner
+                                # record removed, say - ownership
+                                # is unproven, no sibling may be
+                                # guessed into the owner's place,
+                                # and the capture settles nowhere.
                                 $capture_is_own = 0
-                                  if $owner ne $entry->{name};
+                                  if !@after
+                                  || $after[0][1] ne $entry->{name};
                             }
                         }
                     }
