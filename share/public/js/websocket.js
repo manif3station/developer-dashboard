@@ -209,21 +209,33 @@
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
       var shield = shielded.staleLeaveRefusals;
-      if (shield.socket === socket && shield.count > 0) {
-        // The refusal answers one of the stale leaves a
-        // displaced entry's resubscribe sent for a run
-        // this connection no longer holds: it is not a
-        // refusal of the subscription that followed the
-        // leaves, so it is neither delivered nor rolled
-        // back, and the restarted entry stands. Each
-        // staged refusal consumes one count.
+      // The correlation: a stale leave's refusal is owed
+      // only where the connection holds no run under the
+      // name, and that is judged as the refusal arrives -
+      // where another entry of the group stands live, a
+      // run is held under the name, the leave resolved to
+      // it and detached it in silence, and this refusal
+      // belongs to the standing declaration. Where no
+      // groupmate stands live, the connection holds
+      // nothing the leave could have resolved to, and
+      // the refusal answers the leave itself.
+      var order = (identity.indexOf('ws:cmd:') === 0
+        ? groupDeclarations[identity.split(':')[2] + '\n'
+          + identityBaseCommand(identity)] : null) || [];
+      var groupHeld = order.some(function (other) {
+        return other !== identity
+          && subscriptions[other] && subscriptions[other].live;
+      });
+      if (shield.socket === socket && shield.count > 0 && !groupHeld) {
         shield.count -= 1;
         if (shield.count <= 0) delete shielded.staleLeaveRefusals;
         return;
       }
-      // The counts were staged on a socket since
-      // replaced; they lapsed with that socket, and this
-      // refusal is the standing declaration's own.
+      // The counts have no response left to answer: they
+      // were staged on a replaced socket, or their
+      // leaves resolved silently to a held run. They
+      // lapse, and this refusal is the standing
+      // declaration's own.
       delete shielded.staleLeaveRefusals;
     }
     // A refusal delivered on an identity rolls its
@@ -913,34 +925,27 @@
       if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
       if (displaced) {
         sub.displaced = false;
-        // The leave draws a refusal only where the
-        // connection holds no run under the name for it
-        // to resolve to. Where a groupmate's entry stands
-        // live, the leave resolves to that held run and
-        // detaches it in silence, and no refusal is owed;
-        // where the leave was never transmitted, none is
-        // owed either. The shield therefore arms only for
-        // the refusal it was staged for - a transmitted
-        // leave with no live groupmate - and each arming
-        // counts one outstanding refusal on this socket,
-        // so two stale leaves in one turn are both
-        // answered for, each refusal consuming one count.
+        // Each transmitted stale leave counts one
+        // outstanding refusal on this socket, so two
+        // stale leaves in one turn are both answered for.
+        // Whether a given leave's refusal is in fact owed
+        // cannot be judged here: a groupmate entry
+        // standing live may be a held subscription the
+        // leave silently resolves to, or only an
+        // unanswered declaration the server refused,
+        // leaving the connection holding nothing and the
+        // leave refused. The refusal path correlates the
+        // outstanding leave with its response when the
+        // response arrives, against the group's state as
+        // it stands then. A leave never transmitted owes
+        // nothing and counts nothing.
         if (staleLeaveSent) {
-          var shieldOrder = groupDeclarations[
-            identity.split(':')[2] + '\n'
-              + identityBaseCommand(identity)] || [];
-          var groupHeld = shieldOrder.some(function (other) {
-            return other !== identity
-              && subscriptions[other] && subscriptions[other].live;
-          });
-          if (!groupHeld) {
-            if (sub.staleLeaveRefusals
-              && sub.staleLeaveRefusals.socket === socket) {
-              sub.staleLeaveRefusals.count += 1;
-            }
-            else {
-              sub.staleLeaveRefusals = { socket: socket, count: 1 };
-            }
+          if (sub.staleLeaveRefusals
+            && sub.staleLeaveRefusals.socket === socket) {
+            sub.staleLeaveRefusals.count += 1;
+          }
+          else {
+            sub.staleLeaveRefusals = { socket: socket, count: 1 };
           }
         }
       }
