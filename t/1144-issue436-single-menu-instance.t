@@ -105,7 +105,7 @@ sub _new_runner {
 }
 
 SKIP: {
-    skip 'system-menu runner is not implemented yet', 17 if !$runner_loaded;
+    skip 'system-menu runner is not implemented yet', 13 if !$runner_loaded;
 
     # Part A, same process: a second start yields.
     my $dir_a = tempdir( CLEANUP => 1 );
