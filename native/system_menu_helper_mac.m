@@ -356,13 +356,19 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         else if ([spec[@"click"] isKindOfClass:[NSString class]] || hint.length || detail.length) {
             item.enabled = YES;
-            if ([spec[@"click"] isKindOfClass:[NSString class]]) {
+            if ([spec[@"click"] isKindOfClass:[NSString class]] && !clickStay) {
                 // The entry's activation rides the item's standard
                 // target and action, with the entry name held on
                 // the item itself - the path proven to fire for
                 // payload-carrying items (the hint item below is
                 // built exactly this way, and the plain entry item
-                // performs its action on the rig every time). The
+                // performs its action on the rig every time). A
+                // click-stay entry is gated out of this path on
+                // purpose: its view's forwarding is its single
+                // emission path, and wiring the standard action
+                // as well would emit the click twice - once from
+                // the view and once from the action (issue 443,
+                // Q's shape). The
                 // custom view no longer owns an entry's press: the
                 // 287 rig record stands that a custom view inside
                 // a menu item is hit-tested on hover but never sent

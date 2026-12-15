@@ -171,7 +171,20 @@ sub _filing_name_for {
 # Output: (hint, detail) strings.
 sub _entry_payloads {
     my ( $entry, $collector ) = @_;
-    my $output = eval { $collector->read_output( $entry->{name} ) } // {};
+    # A direct read under the entry's name settles only when
+    # the job filed under that name records under that same
+    # name - the test _filing_name_for applies to its own
+    # direct hit. A job standing under the record name whose
+    # indicator renames it elsewhere is truthy but wrong: its
+    # capture is not this entry's, and the read bridges to
+    # the filing name instead.
+    my $standing = eval { $collector->read_job( $entry->{name} ) };
+    my $direct_settles =
+      ref($standing) ne 'HASH' || _record_name_for($standing) eq $entry->{name};
+    my $output =
+      $direct_settles
+      ? ( eval { $collector->read_output( $entry->{name} ) } // {} )
+      : {};
     if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
         my $filing = _filing_name_for( $collector, $entry->{name} );
         if ( $filing ne $entry->{name} ) {
@@ -244,16 +257,27 @@ sub _entry_click {
             paths => $paths,
         );
         my $job = $collectors->read_job($name);
-        if ( !$job ) {
+        if ( !$job
+            || ( ref($job) eq 'HASH' && _record_name_for($job) ne $name ) )
+        {
             # The entry stands under its record name; the job is
             # filed under the collector's filing name (see
             # _filing_name_for). A separately-named indicator's
             # entry resolves across that bridge, or its click
-            # would read an empty store and return silently.
+            # would read an empty store and return silently. A
+            # job standing under the record name whose indicator
+            # renames it elsewhere is truthy but wrong - it is
+            # another collector's job, and the bridge is
+            # consulted just the same, so the click runs this
+            # entry's collector and never the wrong one.
             my $filing = _filing_name_for( $collectors, $name );
-            $job = $collectors->read_job($filing) if $filing ne $name;
+            my $filed =
+              $filing ne $name ? $collectors->read_job($filing) : undef;
+            $job = $filed if $filed;
         }
         return if !$job;
+        return
+          if ref($job) eq 'HASH' && _record_name_for($job) ne $name;
         my $indicators = Developer::Dashboard::IndicatorStore->new(
             files => $files,
             paths => $paths,
