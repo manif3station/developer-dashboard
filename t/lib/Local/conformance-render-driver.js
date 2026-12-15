@@ -19,6 +19,14 @@
  * Diagnostics go to stderr; stdout carries the page and nothing else.
  */
 
+// The driver's clock starts here, before any load: its
+// deadline below is reckoned from the process start, so a
+// slowed jsdom load spends from the same budget the caller
+// bounds, and the driver's own timeout - not a caller kill -
+// ends a page that never builds (issue 431, review
+// 6347178488).
+const startedAt = Date.now();
+
 const fs = require('fs');
 
 let JSDOM;
@@ -53,7 +61,14 @@ const dom = new JSDOM(html, {
 });
 const document = dom.window.document;
 
-const deadline = Date.now() + 8000;
+// The wait is on the build itself: a built card, stable across
+// three polls. The deadline is only the loud failure bound for
+// a build that never comes, reckoned from the process start
+// above (startedAt) and sized to sit inside the harness's
+// standing 30s render deadline, so the condition, not a flat
+// clock, judges slower instrumented builds (issue 431): a card
+// that builds at twelve seconds is a built card.
+const deadline = startedAt + 25000;
 let lastCount = -1;
 let stablePolls = 0;
 // One branch finishes the operation: once the write starts,
@@ -110,7 +125,7 @@ const timer = setInterval(() => {
     finished = true;
     clearInterval(timer);
     process.stderr.write(
-      'conformance-render-driver: the blocks container never built a block card within 8s\n');
+      'conformance-render-driver: the blocks container never built a block card within 25s\n');
     process.exit(3);
   }
 }, 50);
