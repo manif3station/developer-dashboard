@@ -98,8 +98,8 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
 - Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
 - Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
 - Elements in order, seven in all:
-  1. h2: "Getting started".
-  2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet."
+  1. h2: "Getting started". On an existing page the heading reads "This page".
+  2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet." On an existing page the text reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands.
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
@@ -140,3 +140,5 @@ Update, issue 373 (14 Dec 2026): updated to the approved after mock of the desig
 Update, issue 375 (14 Dec 2026): updated to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock). The welcome card paragraph closes with "The missing sections are shown below in place, so you can add them in order." - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.
 
 Update, composition (14 Dec 2026): this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top bar, left rail and right guidance panel take the master form, while the region order, the note strip and the centre column keep the branch form. This specification therefore retains the note strip region (Region 5 above): the issue 368 update above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it.
+
+Update, issue 380 (15 Dec 2026): updated to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock). The guidance panel gains its existing-page form: the heading reads "This page" and the summary reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands. The fresh-install form's heading and summary stand untouched.
