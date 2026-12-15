@@ -167,7 +167,8 @@ started. The command producers behind live websocket subscriptions and the
 workers that saved Ajax handlers run as are terminated together with the
 serve, on C<d2 stop> and C<d2 restart> alike, including the forms that name
 only the web service: a stop or restart leaves none of the serve's spawned
-processes running behind it, and a restart starts from a clean set.
+processes running behind it, and a restart starts from a clean set. The
+endings below name the paths where a spawned tree can still be left standing.
 
 The ending runs from both ends. As the web process goes down it ends its
 spawned trees itself, on its natural endings as well as on a stop, and the
@@ -175,6 +176,10 @@ control side of the stop waits for that ending - up to ten seconds - before
 it forces anything. A second signal while the ending is under way takes the
 immediate exit instead, so a stop can never trap the operator in a process
 that will not die; on that escape path the spawned trees can be left running.
+The control side's kill after the wait is not that escape and needs no second
+signal: if the web process is still standing when the ten seconds run out,
+the control side kills it, and the kill can cut the web end's own ending
+short in the same way, leaving spawned trees running.
 Before that immediate exit the web process ends its own children - the
 pre-forked workers, which hold the web listening port and carry the
 realtime companion's listener inherited at fork - so a worker does not
@@ -195,7 +200,21 @@ verified again at every later step of the ending, so a process that merely
 inherited a recycled pid is never touched, at the first signal or at any
 that follows, and neither are that process's children or its group; where the
 verification cannot be read, nothing is signalled on a guess and the record
-is left exactly as it stands.
+is left exactly as it stands. Where a cleanup pass cannot read the
+process listing before it begins, that pass sends no signal and removes
+no record: it returns with the records, and the trees they name, exactly
+as they stand. Where a later listing fails, after that pass's first TERM
+has gone out, the pass stops where it stands: no further signal is sent
+and the records are retained - which does not mean their trees still
+stand, since the TERM already delivered may already have ended them. The
+limit is the pass, not the stop: the recorded ending runs from both ends
+of the serve and from the control side, a pass that can read the listing
+proceeds over the records in the ordinary way, and the stop's other
+endings signal on their own evidence either way. Either way, the stop
+still reports itself done. The record arm is a POSIX shape: on Windows no spawn record is written
+and no recorded ending runs, so a Windows stop signals the managed worker
+processes it finds, and no saved-Ajax descendant is verified or ended through
+a record there.
 
 The boundaries of the behaviour are these. A serve that dies with no
 shutdown at all - killed outright, or crashed - never runs the ending, and

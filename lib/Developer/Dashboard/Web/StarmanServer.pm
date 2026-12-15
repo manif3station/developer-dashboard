@@ -5,7 +5,7 @@ use warnings;
 
 use parent qw(Starman::Server);
 
-our $VERSION = '6.58';
+our $VERSION = '6.59';
 
 my $CLOSE_HOOK;
 
