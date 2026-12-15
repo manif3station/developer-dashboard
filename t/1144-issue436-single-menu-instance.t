@@ -551,6 +551,14 @@ sub _write_lock {
     close $fh or die "Unable to close suite lock '$d_lock': $!";
 }
 
+sub _slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or return '';
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return defined $text ? $text : '';
+}
+
 sub _read_lock {
     open my $fh, '<', $d_lock or return '';
     my $text = do { local $/; <$fh> };
@@ -1246,6 +1254,340 @@ for my $shape (
         eval { $dg->stop } if $dg_pid;
     }
     if ($dg_zombie) { require POSIX; waitpid( $dg_zombie, POSIX::WNOHANG() ); }
+    _write_lock('');
+}
+
+# Part F - review 6356852315's holdings on the composed
+# head, pinned in the hostile re-run of a7618b69, under
+# Ryan's adjudication of the same day. The
+# abandoned-marker finding (4934000151) carries no pin:
+# the adjudication discharges it through the bounded
+# shutdown below (its practical exposure runs through
+# that unbounded wait), with no age bound of its own -
+# an age bound trades the stall for stolen live claims.
+
+# F1 (4934000183): the rollback's shutdown is bounded -
+# a worker ignoring TERM must not wedge the start (and
+# the arbiter it holds) forever; the recording error
+# still reports.
+{
+    my $f1_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $f1_lock = File::Spec->catfile( $f1_dir, 'menu.lock' );
+    my $f1_result = File::Spec->catfile( $f1_dir, 'result' );
+    my $f1_script = File::Spec->catfile( $f1_dir, 'rollback-start.pl' );
+    open my $rsf, '>', $f1_script or die "Unable to write F1 start '$f1_script': $!";
+    print {$rsf} <<'F1CHILD' or die "Unable to write F1 start '$f1_script': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my ( $lock_path, $state_dir, $result_path ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+$ENV{TMPDIR} = '/tmp';
+require Developer::Dashboard::SystemMenu::Runner;
+my $worker = "$state_dir/stubborn.pl";
+open my $wfh, '>', $worker or die "f1 worker: $!";
+print {$wfh} <<'F1WORKER';
+use strict;
+use warnings;
+my ($state_dir) = @ARGV;
+$SIG{TERM} = 'IGNORE';
+open my $efh, '>', "$state_dir/worker-pid" or die $!;
+print {$efh} $$;
+close $efh or die $!;
+sleep 1 while 1;
+F1WORKER
+close $wfh or die $!;
+{
+    no warnings 'redefine';
+    *Developer::Dashboard::GoRoutine::process_table = sub {
+        return { table_absent => 0,
+                 rows => [ { pid => $$, ppid => 1, state => 'S', start_token => 'OWNTOKEN' } ] };
+    };
+}
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::F1Store->new,
+    worker_command => [ $^X, $worker, $state_dir ],
+);
+my $pid = eval { $runner->start };
+my $error = $@ || '';
+my $outcome = $pid ? "stood $pid" : $error ? "died $error" : "yielded";
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "$outcome\n";
+close $rfh or die "result close: $!";
+package Local::F1Store;
+sub new { bless {}, shift }
+sub list_indicators { return ( { name => 'build', icon => "B", status => 'ok' } ); }
+1;
+F1CHILD
+    close $rsf or die "Unable to close F1 start '$f1_script': $!";
+    my $f1_child = spawn(
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $f1_script, $f1_lock, $f1_dir, $f1_result ],
+        {},
+    );
+    my $f1_finished = _wait_for_file( $f1_result, 80 );
+    my $f1_text = $f1_finished ? _slurp($f1_result) : '';
+    ok( $f1_finished && $f1_text =~ /\Adied Unable to record the system menu instance/,
+        'a start rolling back from a worker that ignores TERM returns inside a bound (AC2)' );
+    ok( $f1_text =~ /\Adied Unable to record the system menu instance/,
+        'the rolled-back start reports its recording error (AC2)' );
+    my $f1_arbiter_free = 0;
+    if ( open my $afh, '>>', "$f1_lock-arbiter" ) {
+        require Fcntl;
+        $f1_arbiter_free = flock( $afh, Fcntl::LOCK_EX() | Fcntl::LOCK_NB() ) ? 1 : 0;
+        close $afh;
+    }
+    ok( $f1_finished && $f1_arbiter_free,
+        'the failed start does not leave the arbiter held across its wait (AC2)' );
+    ok( _slurp($f1_lock) ne '',
+        'the failed start leaves its claim standing as a record, not a held lock (AC2)' );
+    if ( process_running($f1_child) ) { terminate_process( $f1_child, 'KILL' ); wait_process($f1_child); }
+    my $f1_wpid = _slurp( File::Spec->catfile( $f1_dir, 'worker-pid' ) );
+    if ( $f1_wpid =~ /([0-9]+)/ ) { terminate_process( $1, 'KILL' ); wait_process($1); }
+}
+
+# F2 (4934000244): a worker whose publish is refused
+# does not run on into the menu - judged with the real
+# branch, its stderr captured through a wrapper: a
+# refused worker that proceeds constructs its menu (and
+# on this platform dies saying so); one that ends at
+# its publish never reaches the construction.
+{
+    my $f2_dir = tempdir( CLEANUP => 1 );
+    my $f2_err = File::Spec->catfile( $f2_dir, 'branch-stderr.txt' );
+    my $f2_wrap = File::Spec->catfile( $f2_dir, 'wrap.pl' );
+    open my $wfh, '>', $f2_wrap or die "Unable to write branch wrapper '$f2_wrap': $!";
+    print {$wfh} "open STDERR, '>', '" . $f2_err . "' or exit 127;\nexec \$^X, \@ARGV or exit 127;\n"
+      or die "Unable to write branch wrapper '$f2_wrap': $!";
+    close $wfh or die "Unable to close branch wrapper '$f2_wrap': $!";
+    my $f2_lock = File::Spec->catfile( $f2_dir, 'f2.lock' );
+    my $f2_holder = _spawn_sleeper();
+    my $f2_record = "$f2_holder " . _standing_token($f2_holder) . "\n";
+    open my $lfh, '>', $f2_lock or die "Unable to write F2 lock '$f2_lock': $!";
+    print {$lfh} $f2_record or die "Unable to write F2 lock '$f2_lock': $!";
+    close $lfh or die "Unable to close F2 lock '$f2_lock': $!";
+    my $f2_service = _spawn_sleeper();
+    my $f2_items = File::Spec->catfile( $f2_dir, 'items.json' );
+    open my $iif, '>', $f2_items or die "Unable to write F2 items '$f2_items': $!";
+    print {$iif} JSON::XS->new->utf8->canonical->encode(
+        [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 },
+            menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] )
+      or die "Unable to write F2 items '$f2_items': $!";
+    close $iif or die "Unable to close F2 items '$f2_items': $!";
+    my $f2_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $f2_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $f2_dir;
+        $f2_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $f2_wrap, $core_path, 'system-menu-foreground', $f2_items, $f2_service ],
+            { stdin => $f2_items } );
+    }
+    my $f2_ended = 0;
+    for ( 1 .. 20 ) {
+        if ( !process_running($f2_worker) ) { $f2_ended = 1; last; }
+        select undef, undef, undef, 0.25;
+    }
+    wait_process($f2_worker) if $f2_ended;
+    ok( $f2_ended, 'a worker whose publish is refused ends instead of running on (AC1)' );
+    my $f2_err_text = _slurp($f2_err);
+    ok( $f2_err_text !~ /system_menu_helper|System::Menu/,
+        'the refused worker never reaches menu construction (AC1)' );
+    my $f2_after = _slurp($f2_lock);
+    ok( $f2_after eq $f2_record, 'the refused publish leaves the standing record untouched (AC1)' );
+    terminate_process( $f2_worker, 'KILL' ) if process_running($f2_worker);
+    wait_process($f2_worker) if process_running($f2_worker);
+    terminate_process( $f2_holder, 'TERM' ); wait_process($f2_holder);
+    terminate_process( $f2_service, 'TERM' ); wait_process($f2_service);
+}
+
+# F3 (4934000259): the publish's token death keys on
+# the platform's capability, not on the table's
+# presence - a source pin, stated as one: the branch's
+# table is native and cannot be stubbed from outside
+# the branch's own process on any leg the suite runs,
+# so the publish block's death condition is judged
+# where it stands. No death in the block may be
+# conditioned on the table variable.
+{
+    my ($f3_span) = $core_source =~ /(my \$arbiter_path.*?close \$arbiter_fh;)/s;
+    ok( $f3_span && $f3_span =~ /process_table_capabilities/
+          && $f3_span !~ /die "system-menu-foreground cannot read its own start token\\n"\s*\n?\s*if [^;]*\$table/,
+        'the publish keys its token requirement on the platform capability, not the table presence (AC1)' );
+}
+
+# F5 (4934000172): the worker's own publish lands the
+# record - a live claim driving the real branch: the
+# record must complete well inside the claim's grace,
+# by the worker's first act, not at the grace's end by
+# the claim's fallback.
+{
+    my $f5_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $f5_driver = File::Spec->catfile( $f5_dir, 'drive.pl' );
+    open my $dfh, '>', $f5_driver or die "Unable to write F5 driver '$f5_driver': $!";
+    print {$dfh} "use lib '$d_repo/lib'; use lib '$d_repo/blib/lib'; use lib '$d_repo/blib/arch';\n"
+      . "use JSON::XS ();\nrequire Developer::Dashboard::SystemMenu::Runner;\n"
+      . "{ package Local::F5; sub new { bless {}, shift } sub list_indicators { return () } }\n"
+      . "my \$r = Developer::Dashboard::SystemMenu::Runner->new(\n"
+      . "  config => { collectors => [ { name => 'build', indicator => { macmenu => JSON::XS::true, icon => 'B' } } ] },\n"
+      . "  platform => 'macos', store => Local::F5->new,\n"
+      . "  worker_command => [ \$^X, '-I$d_repo/lib', '-I$d_repo/blib/lib', '-I$d_repo/blib/arch', '$core_path', 'system-menu-foreground' ] );\n"
+      . "my \$pid = eval { \$r->start };\nprint STDERR 'driver err ', (\$@ || 'none'), \"\\n\" if \$@;\n"
+      . "sleep 2;\n\$r->stop if \$pid;\n"
+      or die "Unable to write F5 driver '$f5_driver': $!";
+    close $dfh or die "Unable to close F5 driver '$f5_driver': $!";
+    _write_lock('');
+    my $f5 = spawn( [ $^X, $f5_driver ],
+        { stdin => '/dev/null',
+          env => { HOME => $f5_dir, DEVELOPER_DASHBOARD_CONFIGS => $f5_dir, PATH => $ENV{PATH},
+                   DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK => $d_lock } } );
+    my $f5_marker_at;
+    my $f5_marker_inode;
+    my $f5_completed_inode;
+    my $f5_completed_delta = -1;
+    my $f5_t0 = Time::HiRes::time();
+    while ( Time::HiRes::time() - $f5_t0 < 6 ) {
+        my $text = _read_lock();
+        if ( !defined $f5_marker_at && $text =~ /\Aspawning/ ) {
+            $f5_marker_at = Time::HiRes::time();
+            $f5_marker_inode = ( stat $d_lock )[1];
+        }
+        if ( defined $f5_marker_at && $text =~ /\A[0-9]+ \S+/ ) {
+            $f5_completed_delta = Time::HiRes::time() - $f5_marker_at;
+            $f5_completed_inode = ( stat $d_lock )[1];
+            last;
+        }
+        select undef, undef, undef, 0.02;
+    }
+    ok( $f5_completed_delta >= 0 && $f5_completed_delta < 0.8,
+        'the worker own publish completes the record well inside the claim grace (AC1)' );
+    ok( defined $f5_marker_inode && defined $f5_completed_inode && $f5_completed_inode != $f5_marker_inode,
+        'the completed record is the worker own publish, renamed over the marker, not the claim fallback written in place (AC1)' );
+    my $f5_waited = 0;
+    for ( 1 .. 20 ) { if ( !process_running($f5) ) { $f5_waited = 1; last; } select undef, undef, undef, 0.25; }
+    if ( !$f5_waited && process_running($f5) ) { terminate_process( $f5, 'KILL' ); }
+    wait_process($f5);
+    _write_lock('');
+}
+
+# F6 (4934000197): the degraded completion - a start
+# whose worker exits at once, under a table that
+# cannot enumerate, reports none standing rather than
+# completing a record in the dead worker's name.
+{
+    my $f6_dir = tempdir( CLEANUP => 1 );
+    my $f6_worker = File::Spec->catfile( $f6_dir, 'dies.pl' );
+    open my $dfh2, '>', $f6_worker or die "Unable to write F6 worker '$f6_worker': $!";
+    print {$dfh2} "open my \$efh, '>', '" . File::Spec->catfile( $f6_dir, 'entered' ) . "' or die \$!;\nprint {\$efh} 'in'; close \$efh;\n"
+      or die "Unable to write F6 worker '$f6_worker': $!";
+    close $dfh2 or die "Unable to close F6 worker '$f6_worker': $!";
+    _write_lock('');
+    my $f6_pid;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        my $f6 = _new_runner( $f6_dir, [ $^X, $f6_worker, $f6_dir ] );
+        $f6_pid = eval { $f6->start };
+        eval { $f6->stop } if $f6_pid;
+    }
+    ok( !$f6_pid, 'in the degraded mode a start whose worker has already ended reports none standing (AC1)' );
+    _write_lock('');
+}
+
+# F7 (4934000209): one account, one lock - where no
+# passwd home exists, the derivation must not ride on
+# the HOME environment: the same account under two
+# HOME values derives one path.
+{
+    my $f7_a = tempdir( CLEANUP => 1 );
+    my $f7_b = tempdir( CLEANUP => 1 );
+    my ( $f7_path_a, $f7_path_b );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::passwd_home_directory = sub { return undef };
+        my $saved_seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+        delete $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+        my $f7_runner = _new_runner( tempdir( CLEANUP => 1 ) );
+        { local $ENV{HOME} = $f7_a; $f7_path_a = $f7_runner->_instance_lock_path; }
+        { local $ENV{HOME} = $f7_b; $f7_path_b = $f7_runner->_instance_lock_path; }
+        $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $saved_seam if defined $saved_seam;
+    }
+    ok( defined $f7_path_a && defined $f7_path_b && $f7_path_a eq $f7_path_b,
+        'the lock path does not ride on the HOME environment where no passwd home exists (AC1)' );
+}
+
+# F8 (4934000221): a failed table read must not widen
+# a judgement - a contender whose mode was read from a
+# working table, judging while the table read fails,
+# still judges identity: a live process at the
+# record's pid with a foreign token is not standing.
+{
+    my $f8_dir = tempdir( CLEANUP => 1 );
+    _write_lock('');
+    my $f8 = _new_runner($f8_dir);
+    my $f8_pid = $f8->start;
+    my $f8_token = ( split / /, _read_lock() )[1];
+    chomp $f8_token if defined $f8_token;
+    terminate_process( $f8_pid, 'KILL' ); wait_process($f8_pid);
+    my $f8_sleeper = _spawn_sleeper();
+    _write_lock("$f8_sleeper $f8_token\n");
+    my $f8_verdict;
+    {
+        my $f8_contender = _new_runner($f8_dir);
+        my $f8_mode = $f8_contender->_token_mode;
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table = sub { die "table gone\n" };
+        $f8_verdict = $f8_contender->_standing_instance_alive( $f8_sleeper, $f8_token );
+    }
+    ok( !$f8_verdict, 'a failed table read does not widen the judgement to existence only (AC1)' );
+    terminate_process( $f8_sleeper, 'TERM' ); wait_process($f8_sleeper);
+    _write_lock('');
+}
+
+# F9 (4934000235): stop clears only its own record -
+# the comparison carries the token: a record naming
+# this runner's worker pid with a foreign token is a
+# successor's, and survives this runner's stop.
+{
+    my $f9_dir = tempdir( CLEANUP => 1 );
+    _write_lock('');
+    my $f9 = _new_runner($f9_dir);
+    my $f9_pid = $f9->start;
+    terminate_process( $f9_pid, 'KILL' ); wait_process($f9_pid);
+    _write_lock("$f9_pid FOREIGNTOKEN\n");
+    $f9->stop;
+    ok( _read_lock() =~ /\A$f9_pid FOREIGNTOKEN/,
+        'stop leaves a successor record standing at the recycled pid (AC1)' );
+    _write_lock('');
+}
+
+# F10 (4934000280): the service's start token is
+# handed to the worker, not captured by it after
+# bootstrap - the worker receives, among its argv or
+# its environment, the token of the process that
+# spawned it.
+{
+    my $f10_dir = tempdir( CLEANUP => 1 );
+    my $f10_worker = File::Spec->catfile( $f10_dir, 'records.pl' );
+    open my $rfh, '>', $f10_worker or die "Unable to write F10 worker '$f10_worker': $!";
+    print {$rfh} "local \$/; my \$j = <STDIN>;\nopen my \$ofh, '>', '" . File::Spec->catfile( $f10_dir, 'received.txt' ) . "' or die \$!;\n"
+      . "print {\$ofh} join( \"\\n\", \@ARGV ), \"\\n--ENV--\\n\", join( \"\\n\", map { \"\$_=\$ENV{\$_}\" } sort keys \%ENV );\nclose \$ofh;\nsleep 1 while 1;\n"
+      or die "Unable to write F10 worker '$f10_worker': $!";
+    close $rfh or die "Unable to close F10 worker '$f10_worker': $!";
+    _write_lock('');
+    my $f10 = _new_runner( $f10_dir, [ $^X, $f10_worker, $f10_dir ] );
+    my $f10_pid = $f10->start;
+    _wait_for_file( File::Spec->catfile( $f10_dir, 'received.txt' ), 10 );
+    my $f10_received = _slurp( File::Spec->catfile( $f10_dir, 'received.txt' ) );
+    my $f10_token = _standing_token($$);
+    ok( defined $f10_token && $f10_received =~ /\Q$f10_token\E/,
+        'the worker receives the service start token from its spawner (AC2)' );
+    eval { $f10->stop };
     _write_lock('');
 }
 
