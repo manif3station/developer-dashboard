@@ -311,6 +311,30 @@ function loadLibrary(transport, location) {
   return globalThis.D2WS;
 }
 
+// The declaration-tracking maps live inside the library
+// closure, so a test that must judge them loads an
+// instrumented copy: the shipped source unmodified but
+// for one introspection hook appended where the maps
+// are in scope. The hook only counts keys.
+function loadLibraryMaps(transport, location) {
+  globalThis.window = globalThis;
+  globalThis.location = location;
+  globalThis.WebSocket = transport;
+  delete globalThis.D2WS;
+  const hook = '  D2WS.__mapCounts = function () { return {'
+    + ' groups: Object.keys(groupDeclarations).length,'
+    + ' confirmed: Object.keys(confirmedDeclarations).length,'
+    + ' frames: Object.keys(declarationFrame).length,'
+    + ' refused: Object.keys(refusedDeclarations).length,'
+    + ' rollbacks: Object.keys(groupRollbackCount).length,'
+    + ' spelling: Object.keys(spellingMarks).length }; };\n';
+  const instrumented = source.replace(
+    '  global.D2WS = D2WS;', hook + '  global.D2WS = D2WS;');
+  if (instrumented === source) throw new Error('map hook anchor missing');
+  (0, eval)(instrumented);
+  return globalThis.D2WS;
+}
+
 function recorder(bucket) {
   return function (frame) {
     const raw = typeof frame === 'string' ? frame : frame && frame.raw;
@@ -3189,6 +3213,28 @@ async function runcmdMain() {
       settled, rejected: call.rec.rejected,
       segments: typeof call.rec.resolved === 'string'
         ? rcSegments(call.rec.resolved) : [] });
+    lib.close();
+    }
+
+    {
+    const lib = loadLibraryMaps(WebSocket, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const before = lib.__mapCounts();
+    let settledCount = 0;
+    for (let i = 0; i < 12; i++) {
+      const c = rcSettle(lib.runCommand('runfix.lines'));
+      if (await rcAwait(c.rec, c.done, 8000)) settledCount++;
+    }
+    await sleep(600);
+    const after = lib.__mapCounts();
+    obs({ check: 'runcmd_map_residue', settledCount,
+      groups: after.groups - before.groups,
+      confirmed: after.confirmed - before.confirmed,
+      frames: after.frames - before.frames,
+      refused: after.refused - before.refused,
+      rollbacks: after.rollbacks - before.rollbacks,
+      spelling: after.spelling - before.spelling });
     lib.close();
     }
 

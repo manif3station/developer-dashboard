@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 70 if !$NODE || !$started;
+    skip 'node is not available', 71 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1168,6 +1168,17 @@ SKIP: {
         my $segs = $cell->{segments} || [];
         ok( @$segs == 2 && $segs->[0] =~ /^start \d+$/ && $segs->[1] eq 'slow end',
             'the joined call receives its run output' );
+    };
+
+    subtest 'settled calls leave no declaration-tracking residue' => sub {
+        my $cell = $obs->{runcmd_map_residue} || {};
+        is( $cell->{settledCount} || 0, 12, 'all twelve calls settle' );
+        is( $cell->{groups} || 0, 0,
+            'no group key outlives the settled calls' );
+        is( $cell->{confirmed} || 0, 0,
+            'no confirmed entry outlives the settled calls' );
+        is( $cell->{frames} || 0, 0,
+            'no declaration frame outlives the settled calls' );
     };
 
     subtest 'succeeded leave: the later genuine refusal is delivered' => sub {
