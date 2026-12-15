@@ -324,11 +324,20 @@ sub _stop_websocket_companion {
 # for the duration of this call write the final state and
 # exit at once, without waiting for the teardown they
 # interrupt. A process holding no companion (the usual case
-# for a control process) passes through untouched.
+# for a control process) passes through untouched. The
+# escape covers the no-companion branch too: that branch
+# runs the recorded trees' termination, an escalation of
+# its own, and a signal landing inside it takes the same
+# immediate exit rather than the default disposition
+# (issue 343, CodeRabbit finding 4915494862).
 # Input: none.
 # Output: true value.
 sub _stop_companion_before_web_end {
     my ($self) = @_;
+    my $escape = sub { $self->_shutdown_web('stopped') };
+    local $SIG{TERM} = $escape;
+    local $SIG{INT}  = $escape;
+    local $SIG{HUP}  = $escape;
     if ( !$self->{websocket_server} ) {
         # No companion to stop, but the recorded Ajax trees
         # (issue 343, record arm) end in this same web-end
@@ -337,10 +346,6 @@ sub _stop_companion_before_web_end {
         $self->_terminate_recorded_ajax_trees;
         return 1;
     }
-    my $escape = sub { $self->_shutdown_web('stopped') };
-    local $SIG{TERM} = $escape;
-    local $SIG{INT}  = $escape;
-    local $SIG{HUP}  = $escape;
     $self->_stop_websocket_companion;
     # Issue 343, record arm: the recorded Ajax trees end in
     # the same web-end sequence, under the same escape
@@ -1842,7 +1847,13 @@ sub _ajax_record_row_validates {
 # holding a stat), and 'recycled' when a live process holds
 # the pid under a different start token, which proves the
 # worker the record names is not the pid's holder. The
-# token comparison is the record's dual identity (see
+# zombie case takes the same token comparison as the live
+# one: a zombie whose start token fails the record is a
+# later generation that already exited, and reading it as
+# the recorded worker's death would consume the record as
+# gone while its retained pairs stand unreached (issue
+# 343, CodeRabbit finding 4915495003). The token
+# comparison is the record's dual identity (see
 # _ajax_record_row_validates): the raw start ticks where
 # both sides carry them, the boot-carried epoch otherwise.
 # Input: listing rows array reference, record hash reference.
@@ -1850,7 +1861,12 @@ sub _ajax_record_row_validates {
 sub _ajax_record_state {
     my ( $self, $rows, $rec ) = @_;
     my ($row) = grep { $_->{pid} == $rec->{pid} } @$rows;
-    return 'gone' if !$row || $row->{state} eq 'Z';
+    return 'gone' if !$row;
+    if ( $row->{state} eq 'Z' ) {
+        return $self->_ajax_record_row_validates( $row, $rec )
+          ? 'gone'
+          : 'recycled';
+    }
     return 'recycled' if !$self->_ajax_record_row_validates( $row, $rec );
     return 'live';
 }
@@ -2203,6 +2219,37 @@ sub _census_recorded_ajax_trees {
     return 1;
 }
 
+# _admit_ajax_records_published_since($seen, $rows, $own_group)
+# The records one cash-out works on are not only the ones
+# standing at its entry: a spawn inside the stop window
+# publishes its record while the escalation runs, and a
+# record directory read once at entry never acts on it
+# (issue 343, CodeRabbit finding 4915494921). This pass
+# re-reads the record directory against the caller's
+# current listing and admits every record the call has not
+# seen: classified, written back with its census, and
+# TERMed on the same validation as an entry record, so the
+# caller's window and KILL step take it from there.
+# Input: hash reference of record files already seen,
+# listing rows array reference, the caller's own process
+# group.
+# Output: list of newly admitted record hash references.
+sub _admit_ajax_records_published_since {
+    my ( $self, $seen, $rows, $own_group ) = @_;
+    my @admitted;
+    for my $rec ( $self->_read_ajax_spawn_records ) {
+        next if $seen->{ $rec->{file} }++;
+        $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
+        $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
+        if ( !$self->_write_ajax_spawn_record($rec) ) {
+            warn "Dashboard ajax spawn record $rec->{file} could not be updated with the census's retained pairs; they are carried in memory for this stop only\n";
+        }
+        $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
+        push @admitted, $rec;
+    }
+    return @admitted;
+}
+
 # _terminate_recorded_ajax_trees()
 # The recorded reach of the stop paths (issue 343): every
 # saved-Ajax spawn wrote a record at spawn, and this is where
@@ -2227,7 +2274,10 @@ sub _census_recorded_ajax_trees {
 # time before it is signalled. TERM goes to the group and to
 # every census pid outside it; the window that follows
 # re-walks the census as it polls, so a child born inside
-# the window is found and TERMed too; at the KILL step the
+# the window is found and TERMed too, and the record
+# directory is re-read on the same passes, so a record
+# published inside the window is admitted and TERMed in
+# the same call; at the KILL step the
 # walk is taken again and what still stands takes the group
 # KILL and the census KILL. Every pid the cash-out discovers
 # is retained with its start token through the whole
@@ -2285,6 +2335,7 @@ sub _terminate_recorded_ajax_trees {
         push @active, $rec;
     }
     return 1 if !@active;
+    my %seen_record_file = map { $_->{file} => 1 } @records;
 
     # The census's discoveries are written back into each
     # record before anything is signalled, so the retained
@@ -2310,6 +2361,9 @@ sub _terminate_recorded_ajax_trees {
         $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
         if ( !defined $rows ) { $listing_failed = 1; last; }
+        push @active,
+          $self->_admit_ajax_records_published_since( \%seen_record_file,
+            $rows, $own_group );
         for my $rec (@active) {
             my $fresh = $self->_ajax_record_targets( $rows, $rec );
             my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
@@ -2334,6 +2388,9 @@ sub _terminate_recorded_ajax_trees {
 
     $rows = $self->_proc_tree_rows;
     return 1 if !defined $rows;
+    push @active,
+      $self->_admit_ajax_records_published_since( \%seen_record_file, $rows,
+        $own_group );
     if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
         for my $rec (@active) {
             # The KILL step's walk is taken again, and what
@@ -5360,7 +5417,13 @@ sub _send_signal {
         for my $target (@targets) {
             push @taskkill, '/PID', $target;
         }
-        push @taskkill, '/T', '/F';
+        # The tree flag rides on every send; the force flag
+        # is the KILL step's alone, so a TERM reaches the
+        # tree as the graceful request it is on POSIX too,
+        # and only the escalation to KILL forces the tree
+        # down (issue 343, CodeRabbit finding 4915494939).
+        push @taskkill, '/T';
+        push @taskkill, '/F' if $signal =~ /\AKILL\z/i;
         my ( $stdout, $stderr, $exit_code ) = capture {
             system @taskkill;
             return $? >> 8;
