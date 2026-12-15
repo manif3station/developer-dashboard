@@ -111,15 +111,25 @@ sub _list_row {
 
 # _list_row_wait($name)
 # Polls the list until the named collector's row shows Working
-# yes: a just-started loop's row settles a beat after the spawn,
-# once the child has written its first state.
+# yes with its uptime carried: a just-started loop's row settles
+# a beat after the spawn, once the child has written its first
+# state, and a state whose started_at carry lands a tick late
+# (the instrumented run's recreated state, issue 431) renders
+# Working yes with the dash until the tick restores it - so the
+# wait is on the uptime itself, not on Working alone, and every
+# cell reading through it judges a carried uptime. The bound
+# stands as the loud limit: at it the row is returned as it
+# stands and the cells' own judgements fail on what is missing.
 # Input: collector name string.
 # Output: the row hash reference, or undef at the bound.
 sub _list_row_wait {
     my ($name) = @_;
     for ( 1 .. 40 ) {
         my $row = _list_row($name);
-        return $row if $row && ( $row->{Working} || '' ) eq 'yes';
+        return $row
+          if $row
+          && ( $row->{Working} || '' ) eq 'yes'
+          && defined _uptime_seconds( $row->{Uptime} );
         sleep 0.5;
     }
     return _list_row($name);
@@ -338,6 +348,97 @@ is( $stopped_row->{Uptime}, '-', 'a stopped loop keeps the dash' );
 my $stale_row = _list_row('stale.loop');
 is( $stale_row->{Working}, 'no', 'a dead loop leftover state shows Working no' );
 is( $stale_row->{Uptime},  '-',   'a dead loop leftover state keeps the dash, no uptime fabricated from it' );
+
+# Issue 431 pin: the wait the cells read through must wait on
+# the uptime itself, not only on Working. A state that
+# momentarily carries no started_at - the instrumented run's
+# recreated state, whose carry lands a tick late - renders
+# Working yes with the dash, and a wait that returns on
+# Working alone hands the dash to the judgements below it.
+# This cell starts a loop on a five-second interval, waits
+# for a tick to settle, then removes started_at at the start
+# of a fresh interval, so the loop's own tick restores it one
+# interval later through the settle-at-write path; the waited
+# row is required to carry the uptime.
+my $slow_job = {
+    name     => 'slow.loop',
+    command  => q{perl -e "print qq(ok)"},
+    cwd      => 'home',
+    interval => 5,
+};
+$store->write_job($slow_job);
+my $slow_started = _start_loop($slow_job);
+ok( $slow_started, 'the slow-carry loop starts' );
+my $slow_ready = _list_row_wait('slow.loop');
+is( $slow_ready->{Working}, 'yes', 'the slow-carry loop shows Working yes' );
+my $slow_file = File::Spec->catfile( $paths->collector_dir('slow.loop'), 'loop.json' );
+# The baseline is captured inside the loop on the first
+# successful stat, not before it: a stat landing in the
+# replacement window (the target unlinked ahead of its
+# rename, on Windows) would otherwise leave the baseline
+# undefined and the wait unable to observe a tick at all
+# (review 6348027776).
+my $slow_mtime;
+for ( 1 .. 60 ) {
+    my $m = ( stat $slow_file )[9];
+    if ( defined $m ) {
+        last if defined $slow_mtime && $m > $slow_mtime;
+        $slow_mtime = $m if !defined $slow_mtime;
+    }
+    sleep 0.25;
+}
+# The loop child replaces this file as it ticks; on the
+# Windows replace path the target is unlinked before the
+# rename and truncated by the in-place fallback, so a bare
+# read can meet the replacement and die before the
+# assertion. The read retries inside a bound and requires
+# a successfully decoded state hash (issue 431, review
+# 6347178488).
+my $slow_state;
+for ( 1 .. 40 ) {
+    $slow_state = eval {
+        open my $fh, '<', $slow_file or die "unable to read $slow_file: $!";
+        local $/;
+        my $raw = <$fh>;
+        die "the state read came back empty" if !defined $raw || $raw eq '';
+        my $decoded = json_decode($raw);
+        die "the state did not decode to a hash" if ref $decoded ne 'HASH';
+        $decoded;
+    };
+    last if $slow_state;
+    sleep 0.25;
+}
+die "the slow-carry state never read cleanly inside its bound" if !$slow_state;
+delete $slow_state->{started_at};
+open my $slow_fh, '>', $slow_file or die "unable to rewrite $slow_file: $!";
+print {$slow_fh} json_encode($slow_state);
+close $slow_fh or die "unable to close $slow_file: $!";
+my $slow_row     = _list_row_wait('slow.loop');
+my $slow_seconds = _uptime_seconds( $slow_row->{Uptime} );
+ok( defined $slow_seconds, 'the waited row carries an uptime once the tick has carried the seed' )
+    or diag "Uptime cell: $slow_row->{Uptime}";
+$runner->stop_loop('slow.loop');
+
+# Issue 431, review 6347178488: the uptime predicate also
+# gets a deterministic check that does not depend on the
+# schedule above - two stubbed rows, Working yes with the
+# dash then Working yes with a carried uptime, and the
+# wait must consume the second.
+{
+    my @stub_rows = (
+        { Name => 'stub.loop', Working => 'yes', Uptime => '-' },
+        { Name => 'stub.loop', Working => 'yes', Uptime => '0s' },
+    );
+    my $stub_calls = 0;
+    local *main::_list_row = sub {
+        $stub_calls++;
+        return $stub_rows[ $stub_calls - 1 ] || $stub_rows[-1];
+    };
+    my $stub_row = _list_row_wait('stub.loop');
+    is( $stub_row->{Uptime}, '0s',
+        'the row wait consumes the first row whose uptime is carried, not the first Working row' );
+    is( $stub_calls, 2, 'the row wait read past the dash row exactly once' );
+}
 
 done_testing();
 

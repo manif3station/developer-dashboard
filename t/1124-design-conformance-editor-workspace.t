@@ -3653,6 +3653,105 @@ subtest 'initial border colours compare, and far rows cost no walk' => sub {
         'a far placed row is sequenced without a row-by-row walk' );
 };
 
+# Issue 431 pin: the render driver's wait must be sized by
+# the build's own progress, not a flat eight seconds. Under
+# the instrumented gate the page build runs several times
+# slower, and a card that builds at twelve seconds is a
+# built card; the standing driver reports it as never built.
+# This page builds its only card twelve seconds in, through
+# the real driver, and the render is required to succeed.
+{
+    my $node = _find_node();
+    SKIP: {
+        skip 'node is not available for the late-build render pin', 2 if !$node;
+        my $late_page = q{<!DOCTYPE html>
+<html><head><title>late build</title></head><body>
+<div id="instruction-blocks"><div class="editor-block editor-block-missing">placeholder</div></div>
+<script>
+setTimeout(function () {
+  var container = document.getElementById('instruction-blocks');
+  var card = document.createElement('div');
+  card.className = 'editor-block';
+  card.id = 'late-block';
+  card.textContent = 'built late';
+  container.replaceChildren(card);
+}, 12000);
+</script>
+</body></html>
+};
+        my $dir       = tempdir( CLEANUP => 1 );
+        my $page_file = File::Spec->catfile( $dir, 'late-page.html' );
+        ok( _write_page( $page_file, $late_page ), 'the late-build page is written' );
+        my $modules = _node_path();
+        local $ENV{NODE_PATH} = $modules if $modules;
+        my $err_file = File::Spec->catfile( $dir, 'late-driver.err' );
+        my ( $out, $status, $timed_out )
+            = _run_render( $node, $RENDER_DRIVER, $page_file, $err_file );
+        ok( !$timed_out && defined $status && $status == 0 && defined $out
+              && index( $out, 'id="late-block"' ) >= 0
+              && index( $out, 'editor-block-missing' ) < 0,
+            'a card that builds at twelve seconds renders, rather than reading as never built' );
+    }
+}
+
+# Issue 431, review 6347178488: the driver's deadline and
+# the caller's deadline must be coordinated from the spawn,
+# not from the end of the driver's startup. A jsdom load
+# slowed by six seconds - a shim module first on NODE_PATH
+# that waits before delegating to the real jsdom - must not
+# push the driver's own timeout past the caller's bound: a
+# page that never builds is required to end in the driver's
+# exit 3, observed by the caller, not in a caller kill. The
+# shim leaves a load marker before its wait, and the pin
+# judges the marker beside the exit: a jsdom installed in
+# an ancestor node_modules resolves before NODE_PATH
+# (review 6347640487), so without the marker the delay
+# could silently never run and the exit would prove
+# nothing.
+{
+    my $node    = _find_node();
+    my $modules = _node_path();
+    SKIP: {
+        skip 'node or the jsdom staging is not available for the deadline pin', 2
+            if !$node || !$modules;
+        my $real_jsdom = File::Spec->catdir( $modules, 'jsdom' );
+        skip 'the real jsdom module is not staged for the deadline pin', 2
+            if !-d $real_jsdom;
+        my $dir       = tempdir( CLEANUP => 1 );
+        my $shim_root = File::Spec->catdir( $dir, 'shim' );
+        my $shim_mod  = File::Spec->catdir( $shim_root, 'jsdom' );
+        mkdir $shim_root or die "cannot stage the shim root: $!";
+        mkdir $shim_mod  or die "cannot stage the shim module: $!";
+        _write_page( File::Spec->catfile( $shim_mod, 'package.json' ),
+            '{"name":"jsdom","main":"index.js"}' )
+            or die 'cannot stage the shim package';
+        my $marker = File::Spec->catfile( $dir, 'shim-loaded' );
+        my $shim_js = "var marker = process.env.DD431_SHIM_MARKER;\n"
+            . "if (marker) { require('fs').writeFileSync(marker, 'shim-loaded\\n'); }\n"
+            . "var start = Date.now();\n"
+            . "while (Date.now() - start < 6000) {}\n"
+            . 'module.exports = require('
+            . JSON::XS->new->encode($real_jsdom) . ");\n";
+        _write_page( File::Spec->catfile( $shim_mod, 'index.js' ), $shim_js )
+            or die 'cannot stage the shim module script';
+        my $page_file = File::Spec->catfile( $dir, 'never-page.html' );
+        _write_page( $page_file, q{<!DOCTYPE html>
+<html><head><title>never build</title></head><body>
+<div id="instruction-blocks"><div class="editor-block editor-block-missing">placeholder</div></div>
+</body></html>
+} ) or die 'cannot stage the never-built page';
+        my $sep = $^O eq 'MSWin32' ? ';' : ':';
+        local $ENV{NODE_PATH} = $shim_root . $sep . $modules;
+        local $ENV{DD431_SHIM_MARKER} = $marker;
+        my $err_file = File::Spec->catfile( $dir, 'deadline-driver.err' );
+        my ( $out, $status, $timed_out )
+            = _run_render( $node, $RENDER_DRIVER, $page_file, $err_file );
+        ok( -e $marker, 'the delay shim loaded for the deadline pin' );
+        ok( !$timed_out && defined $status && $status == ( 3 << 8 ),
+            'a never-built page ends in the driver exit 3 even when the jsdom load takes six seconds' );
+    }
+}
+
 done_testing();
 
 __END__
