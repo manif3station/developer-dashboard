@@ -172,10 +172,10 @@
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
     // A frame delivered on the identity proves the
-    // resubscription stood: the stale-leave shield has
+    // resubscription stood: the stale-leave counts have
     // nothing left to answer, and a later refusal on
     // this identity is a genuine one.
-    if (sub.shieldStaleLeaveRefusal) delete sub.shieldStaleLeaveRefusal;
+    if (sub.staleLeaveRefusals) delete sub.staleLeaveRefusals;
     if (identity.indexOf('ws:cmd:') === 0
       && !/^(Subscription|Send) refused:/.test(frame.raw)) {
       confirmedDeclarations[identity] = true;
@@ -207,21 +207,24 @@
 
   function deliverRefusal(identity, frame) {
     var shielded = subscriptions[identity];
-    if (shielded && shielded.shieldStaleLeaveRefusal) {
-      var shieldedOn = shielded.shieldStaleLeaveRefusal;
-      delete shielded.shieldStaleLeaveRefusal;
-      if (shieldedOn === socket) {
-        // The refusal answers the stale leave a displaced
-        // entry's resubscribe sent for a run this connection
-        // no longer holds: it is not a refusal of the
-        // subscription that followed the leave, so it is
-        // neither delivered nor rolled back, and the
-        // restarted entry stands.
+    if (shielded && shielded.staleLeaveRefusals) {
+      var shield = shielded.staleLeaveRefusals;
+      if (shield.socket === socket && shield.count > 0) {
+        // The refusal answers one of the stale leaves a
+        // displaced entry's resubscribe sent for a run
+        // this connection no longer holds: it is not a
+        // refusal of the subscription that followed the
+        // leaves, so it is neither delivered nor rolled
+        // back, and the restarted entry stands. Each
+        // staged refusal consumes one count.
+        shield.count -= 1;
+        if (shield.count <= 0) delete shielded.staleLeaveRefusals;
         return;
       }
-      // The shield was armed on a socket since replaced;
-      // it lapsed with that socket, and this refusal is
-      // the standing declaration's own.
+      // The counts were staged on a socket since
+      // replaced; they lapsed with that socket, and this
+      // refusal is the standing declaration's own.
+      delete shielded.staleLeaveRefusals;
     }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
@@ -808,14 +811,14 @@
         sub.live = true;
         sub.unsubscribed = false;
         sub.displaced = false;
-        // A shield armed on this socket stands across the
-        // retry: its stale refusal may still be queued,
-        // and it answers the leave, not this declaration.
-        // Only a shield armed on a replaced socket has
-        // lapsed, and only that one is cleared here.
-        if (sub.shieldStaleLeaveRefusal
-            && sub.shieldStaleLeaveRefusal !== socket) {
-          delete sub.shieldStaleLeaveRefusal;
+        // Stale-leave counts staged on this socket stand
+        // across the retry: their refusals may still be
+        // queued, and they answer the leaves, not this
+        // declaration. Only counts staged on a replaced
+        // socket have lapsed, and only those clear here.
+        if (sub.staleLeaveRefusals
+            && sub.staleLeaveRefusals.socket !== socket) {
+          delete sub.staleLeaveRefusals;
         }
         // A new declaration starts untransmitted, however
         // the entry's earlier subscriptions went out: the
@@ -910,17 +913,36 @@
       if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
       if (displaced) {
         sub.displaced = false;
-        // The leave names a run this connection no longer
-        // holds, so the server refuses it; that refusal
-        // answers the stale leave, not the subscription
-        // re-sent below, and the refusal path leaves it
-        // undelivered with the restarted entry standing.
-        // The shield stands only where the leave actually
-        // went out: a resubscribe made while disconnected
-        // sends no leave, no stale refusal answers it,
-        // and the shield left standing would consume the
-        // genuine refusal of the replayed declaration.
-        if (staleLeaveSent) sub.shieldStaleLeaveRefusal = socket;
+        // The leave draws a refusal only where the
+        // connection holds no run under the name for it
+        // to resolve to. Where a groupmate's entry stands
+        // live, the leave resolves to that held run and
+        // detaches it in silence, and no refusal is owed;
+        // where the leave was never transmitted, none is
+        // owed either. The shield therefore arms only for
+        // the refusal it was staged for - a transmitted
+        // leave with no live groupmate - and each arming
+        // counts one outstanding refusal on this socket,
+        // so two stale leaves in one turn are both
+        // answered for, each refusal consuming one count.
+        if (staleLeaveSent) {
+          var shieldOrder = groupDeclarations[
+            identity.split(':')[2] + '\n'
+              + identityBaseCommand(identity)] || [];
+          var groupHeld = shieldOrder.some(function (other) {
+            return other !== identity
+              && subscriptions[other] && subscriptions[other].live;
+          });
+          if (!groupHeld) {
+            if (sub.staleLeaveRefusals
+              && sub.staleLeaveRefusals.socket === socket) {
+              sub.staleLeaveRefusals.count += 1;
+            }
+            else {
+              sub.staleLeaveRefusals = { socket: socket, count: 1 };
+            }
+          }
+        }
       }
       sub.live = true;
       if (socket && socket.readyState === 1) {
