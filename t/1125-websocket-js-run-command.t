@@ -1208,6 +1208,8 @@ SKIP: {
         my $cell = $obs->{runcmd_held_line_cancel} || {};
         ok( $cell->{bStood}, 'the replacement stood' );
         ok( $cell->{cStood}, 'the groupmate stood before the leave' );
+        ok( $cell->{lineHeld},
+            'the start line was delivered while the count stood' );
         ok( $cell->{settled}, 'the call settles' );
         my $rej = $cell->{rejected} || {};
         is( $rej->{kind} || '', 'cancelled', 'the call rejects as cancelled' );

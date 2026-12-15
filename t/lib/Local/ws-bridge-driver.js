@@ -3328,7 +3328,8 @@ async function runcmdMain() {
     const A = 'ws:cmd:rz13:runfix.slow7?wait1 a';
     const B = 'ws:cmd:rz13:runfix.slow7?wait2 b';
     const C = 'ws:cmd:rz13:runfix.slow7?wait2 c';
-    lib.subscribe(A, () => {});
+    const aFrames = [];
+    lib.subscribe(A, (f) => { aFrames.push(f.raw); });
     lib.subscribe(B, () => {});
     const bStood = await stood(s2);
     lib.unsubscribe(B);
@@ -3341,10 +3342,16 @@ async function runcmdMain() {
     const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
       { identity: 'rz13', signal: ac.signal }));
     try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
-    await sleep(2500);
+    // The abort waits until the run's start line has
+    // been delivered on the identity while the count
+    // stands: the page handler above receives the same
+    // frame the call holds undecided, in the same
+    // delivery, so its receipt is the buffer's proof.
+    const lineHeld = await rcWaitFor(() => aFrames.some(
+      (raw) => /^start \d+$/.test(raw)), 10000);
     ac.abort();
     const settled = await rcAwait(call.rec, call.done, 9000);
-    obs({ check: 'runcmd_held_line_cancel', bStood, cStood, settled,
+    obs({ check: 'runcmd_held_line_cancel', bStood, cStood, lineHeld, settled,
       rejected: call.rec.rejected });
     lib.close();
     }
