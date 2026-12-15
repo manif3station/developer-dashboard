@@ -47,6 +47,14 @@ use Developer::Dashboard::GoRoutine qw(process_running spawn terminate_process w
 # Part C guards the standing instance's behaviour, so a fix
 # that breaks the standing menu to win the singleton fails.
 
+# The suite's instance lock stands in this file's own temp
+# directory, on the lock-path seam, never at the production
+# account path: a standing service under the same account
+# must neither break these premises nor be disturbed by them.
+my $suite_lock_dir = tempdir( CLEANUP => 1 );
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
+  = File::Spec->catfile( $suite_lock_dir, 'menu.lock' );
+
 my $runner_loaded = eval { require Developer::Dashboard::SystemMenu::Runner; 1 };
 ok( $runner_loaded, 'system-menu runner module loads without starting a native menu' )
   or diag( $@ || 'runner module failed to load' );
@@ -362,6 +370,35 @@ HOLDER
     ok( $pid_h && _wait_for_file( File::Spec->catfile( $dir_h, 'entered.json' ), 10 ),
         'a start stands a new instance when the standing worker has died' );
     $h->stop if $pid_h;
+
+    # Hostile case (CodeRabbit 4931127046): the record write
+    # fails - the seam points the lock at a symlink to
+    # /dev/full, so the claim is taken and the worker spawns
+    # but nothing can be recorded. A start that cannot record
+    # its worker must not report one standing: the claim
+    # unwinds, the spawned worker is stopped, and the error
+    # propagates - an unrecorded worker defeats every later
+    # contender's record judgement for its holder's whole life.
+    SKIP: {
+        skip 'no /dev/full on this platform', 2 if !-e '/dev/full';
+        my $full_dir  = tempdir( CLEANUP => 1 );
+        my $full_lock = File::Spec->catfile( $full_dir, 'menu.lock' );
+        symlink '/dev/full', $full_lock
+          or die "Unable to stage the /dev/full lock '$full_lock': $!";
+        my $dir_m = tempdir( CLEANUP => 1 );
+        my $m     = _new_runner($dir_m);
+        my $pid_m;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $full_lock;
+            $pid_m = eval { $m->start };
+        }
+        ok( !$pid_m,
+            'a start that cannot record its worker reports none standing' );
+        ok( !_wait_for_file( File::Spec->catfile( $dir_m, 'entered.json' ), 3 )
+              || _wait_for_file( File::Spec->catfile( $dir_m, 'stopped' ), 3 ),
+            'the unrecorded start leaves no worker standing' );
+        eval { $m->stop };
+    }
 }
 
 # Part B: source pins on the core's system-menu-foreground branch.
