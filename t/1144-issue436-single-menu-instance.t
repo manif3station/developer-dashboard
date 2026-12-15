@@ -9,7 +9,7 @@ use JSON::XS qw(decode_json);
 
 use lib 'lib';
 
-use Developer::Dashboard::GoRoutine qw(process_running spawn terminate_process wait_process);
+use Developer::Dashboard::GoRoutine qw(process_exited process_running spawn terminate_process wait_process);
 
 # Issue 436 pins: the system menu is a singleton per machine.
 #
@@ -1033,64 +1033,148 @@ PUBLISHER
 # and all - and is not a standing instance. The start
 # reports none standing, the record does not stand
 # completed in the dead worker's name, and the next
-# start is not latched by it.
+# start is not latched by it. The start runs in a child
+# so the pin can watch the real table while it judges:
+# the worker's row must stand at Z, actually unreaped,
+# during the completion's own window - the wrapped
+# table makes the completion's view deterministic, and
+# the parent's watch makes the fixture honest.
 {
     my $zb_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
-    my $zb_worker = File::Spec->catfile( $zb_dir, 'dies.pl' );
-    open my $zwf, '>', $zb_worker or die "Unable to write dying worker '$zb_worker': $!";
-    print {$zwf} <<"DIES" or die "Unable to write dying worker '$zb_worker': $!";
+    my $zb_lock = File::Spec->catfile( $zb_dir, 'menu.lock' );
+    my $zb_result = File::Spec->catfile( $zb_dir, 'result' );
+    my $zb_script = File::Spec->catfile( $zb_dir, 'zombie-start.pl' );
+    open my $zsf, '>', $zb_script or die "Unable to write zombie start '$zb_script': $!";
+    print {$zsf} <<'ZCHILD' or die "Unable to write zombie start '$zb_script': $!";
 use strict;
 use warnings;
-open my \$pfh, '>', '$zb_dir/worker-pid' or die \$!;
-print {\$pfh} "\$\$\\n";
-close \$pfh or die \$!;
+use JSON::XS ();
+my ( $lock_path, $state_dir, $result_path ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+$ENV{TMPDIR} = '/tmp';
+require Developer::Dashboard::SystemMenu::Runner;
+my $worker = "$state_dir/dies.pl";
+open my $wfh, '>', $worker or die "zb worker: $!";
+print {$wfh} <<'ZWORKER';
+use strict;
+use warnings;
+my ($state_dir) = @ARGV;
+open my $pfh, '>', "$state_dir/worker-pid" or die $!;
+print {$pfh} "$$
+";
+close $pfh or die $!;
 exit 0;
-DIES
-    close $zwf or die "Unable to close dying worker '$zb_worker': $!";
-    _write_lock('');
-    # The zombie row is established by construction, not
-    # by timing: the completion's table is wrapped for
-    # this one start so the worker's row reads as an
-    # unreaped zombie whatever the scheduling, and the
-    # judgement under test - a zombie row is not a
-    # completion - fires deterministically.
-    my $zb_pid;
-    {
-        my $real_table = Developer::Dashboard::GoRoutine->can('process_table');
-        no warnings 'redefine';
-        local *Developer::Dashboard::GoRoutine::process_table = sub {
-            my $t = $real_table->();
-            if ( $t && !$t->{table_absent} ) {
-                for my $row ( @{ $t->{rows} || [] } ) {
-                    $row->{state} = 'Z'
-                      if $row->{ppid} && $row->{ppid} == $$ && $row->{pid} != $$;
-                }
+ZWORKER
+close $wfh or die $!;
+my $pid_file = "$state_dir/worker-pid";
+my $real_table = Developer::Dashboard::GoRoutine->can('process_table');
+{
+    no warnings 'redefine';
+    *Developer::Dashboard::GoRoutine::process_table = sub {
+        my $t = $real_table->();
+        if ( $t && !$t->{table_absent} ) {
+            my $wpid = 0;
+            if ( open my $pf, '<', $pid_file ) { my $x = <$pf>; close $pf; $wpid = $x ? $x + 0 : 0; }
+            for my $row ( @{ $t->{rows} || [] } ) {
+                $row->{state} = 'Z'
+                  if $row->{pid} && $row->{pid} != $$ && ( ( $row->{ppid} && $row->{ppid} == $$ ) || ( $wpid && $row->{pid} == $wpid ) );
             }
-            return $t;
-        };
-        my $zb = _new_runner( $zb_dir, [ $^X, $zb_worker, $zb_dir ] );
-        $zb_pid = eval { $zb->start };
-    }
-    ok( !$zb_pid, 'a start whose worker dies at its first act reports none standing (AC1)' );
+        }
+        return $t;
+    };
+}
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::ZombieTestStore->new,
+    worker_command => [ $^X, $worker, $state_dir ],
+);
+open my $lfh, '>', $lock_path or die "zb lock: $!";
+print {$lfh} '';
+close $lfh or die $!;
+my $pid = eval { $runner->start };
+my $error = $@ || '';
+{
+    no warnings 'redefine';
+    *Developer::Dashboard::GoRoutine::process_table = $real_table;
+}
+my $record = do { open my $rf, '<', $lock_path or die "zb record: $!"; local $/; my $x = <$rf>; close $rf; defined $x ? $x : '' };
+$record =~ s/
+/\n/g;
+my $entered_worker = "$state_dir/enters.pl";
+open my $efh, '>', $entered_worker or die "zb entered worker: $!";
+print {$efh} <<'ZENTER';
+use strict;
+use warnings;
+my ($state_dir) = @ARGV;
+local $/;
+my $json = <STDIN>;
+open my $ofh, '>', "$state_dir/entered.json" or die $!;
+print {$ofh} 'in';
+close $ofh or die $!;
+sleep 1 while 1;
+ZENTER
+close $efh or die $!;
+my $runner2 = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::ZombieTestStore->new,
+    worker_command => [ $^X, $entered_worker, $state_dir ],
+);
+my $pid2 = eval { $runner2->start };
+$runner2->stop if $pid2;
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "pid1=", ( defined $pid ? $pid : '' ), "
+error1=$error
+record=$record
+pid2=", ( defined $pid2 ? $pid2 : '' ), "
+";
+close $rfh or die "result close: $!";
+package Local::ZombieTestStore;
+sub new { bless {}, shift }
+sub list_indicators { return ( { name => 'build', icon => "B", status => 'ok' } ); }
+1;
+ZCHILD
+    close $zsf or die "Unable to close zombie start '$zb_script': $!";
+    my $zb_child = spawn(
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $zb_script, $zb_lock, $zb_dir, $zb_result ],
+        {},
+    );
     _wait_for_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
     my $zb_dead = do {
-        my $text = '';
-        if ( open my $pfh, '<', File::Spec->catfile( $zb_dir, 'worker-pid' ) ) {
-            $text = <$pfh> || '';
-            close $pfh;
-        }
-        $text ? $text + 0 : 0;
+        my $text = _slurp( File::Spec->catfile( $zb_dir, 'worker-pid' ) );
+        $text =~ /([0-9]+)/ ? $1 + 0 : 0;
     };
-    ok( $zb_dead && _read_lock() !~ /\A$zb_dead \S+/,
+    my $zb_real_z = 0;
+    for ( 1 .. 150 ) {
+        if ($zb_dead) {
+            my $real_now = Developer::Dashboard::GoRoutine::process_table();
+            for my $row ( @{ $real_now->{rows} || [] } ) {
+                $zb_real_z = 1 if $row->{pid} && $row->{pid} == $zb_dead && $row->{state} && $row->{state} eq 'Z';
+            }
+        }
+        last if $zb_real_z && -e $zb_result;
+        last if -e $zb_result && !$zb_real_z && !process_running($zb_child);
+        select undef, undef, undef, 0.02;
+    }
+    _wait_for_file( $zb_result, 30 );
+    my %zb_out;
+    for my $line ( split /
+/, _slurp($zb_result) ) {
+        $zb_out{$1} = $2 if $line =~ /\A([a-z0-9]+)=(.*)\z/;
+    }
+    ok( $zb_real_z, 'the zombie pin establishes the worker as an actual unreaped zombie during the completion window (fixture)' );
+    ok( !$zb_out{pid1} && !$zb_out{error1},
+        'a start whose worker dies at its first act reports none standing, without an exception (AC1)' );
+    ok( $zb_dead && ( $zb_out{record} // '' ) !~ /\A$zb_dead \S+/,
         'the record does not stand completed in the dead worker name (AC1)' );
-    my $zb_dir2 = tempdir( CLEANUP => 1 );
-    my $zb2 = _new_runner($zb_dir2);
-    my $zb2_pid = eval { $zb2->start };
-    ok( $zb2_pid && _wait_for_file( File::Spec->catfile( $zb_dir2, 'entered.json' ), 10 ),
-        'the dead claim does not latch: the next start stands (AC1)' );
-    eval { $zb2->stop } if $zb2_pid;
-    if ($zb_dead) { require POSIX; waitpid( $zb_dead, POSIX::WNOHANG() ); }
-    _write_lock('');
+    ok( $zb_out{pid2}, 'the dead claim does not latch: the next start stands (AC1)' );
+    if ( process_running($zb_child) ) { terminate_process( $zb_child, 'KILL' ); wait_process($zb_child); }
 }
 
 # The tokenless platform: a process table that stands
@@ -1184,8 +1268,9 @@ for my $shape (
         last if $pub_record_a =~ /\A$pub_worker_a \S+/;
         select undef, undef, undef, 0.25;
     }
-    ok( $pub_record_a =~ /\A$pub_worker_a \S+/,
-        'a publish matching the standing claim completes the record with the worker identity (AC1)' );
+    my $pub_worker_token = _standing_token($pub_worker_a);
+    ok( defined $pub_worker_token && $pub_record_a =~ /\A$pub_worker_a \Q$pub_worker_token\E\n?\z/,
+        'a publish matching the standing claim completes the record with the worker identity and its own token (AC1)' );
     terminate_process( $pub_worker_a, 'KILL' );
     wait_process($pub_worker_a);
 
@@ -1199,8 +1284,11 @@ for my $shape (
     open my $blf, '>', $pub_lock_b or die "Unable to write publish lock '$pub_lock_b': $!";
     print {$blf} $pub_record_b or die "Unable to write publish lock '$pub_lock_b': $!";
     close $blf or die "Unable to close publish lock '$pub_lock_b': $!";
+    unlink "$pub_lock_b-arbiter";
     my $pub_worker_b = $spawn_branch->($pub_lock_b);
     select undef, undef, undef, 3;
+    ok( -e "$pub_lock_b-arbiter",
+        'the second worker reaches its publication decision (its publish opens the claim arbiter)' );
     ok( $read_pub_lock->($pub_lock_b) eq $pub_record_b,
         'a publish with no claim behind it preserves the standing record (AC1)' );
     terminate_process( $pub_worker_b, 'KILL' );
@@ -1240,6 +1328,8 @@ for my $shape (
         last if $dg_state eq 'Z';
         select undef, undef, undef, 0.1;
     }
+    ok( defined $dg_token && $dg_token ne '' && $dg_state eq 'Z',
+        'the degraded pin establishes a matching record for an actual zombie (fixture)' );
     _write_lock("$dg_zombie $dg_token\n");
     my $dg_pid;
     {
@@ -1269,7 +1359,14 @@ for my $shape (
 # F1 (4934000183): the rollback's shutdown is bounded -
 # a worker ignoring TERM must not wedge the start (and
 # the arbiter it holds) forever; the recording error
-# still reports.
+# still reports. The claim's fate splits on the
+# termination (4934631821): confirmed gone, the claim
+# clears, as this fixture's killable worker is; only an
+# unconfirmed termination retains it - a shape no
+# fixture in this suite can stage (an unkillable,
+# unreapable worker is not among its primitives), so
+# the retention half is judged on the fix's code at the
+# re-run, not by a pin here.
 {
     my $f1_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $f1_lock = File::Spec->catfile( $f1_dir, 'menu.lock' );
@@ -1343,8 +1440,8 @@ F1CHILD
     }
     ok( $f1_finished && $f1_arbiter_free,
         'the failed start does not leave the arbiter held across its wait (AC2)' );
-    ok( _slurp($f1_lock) ne '',
-        'the failed start leaves its claim standing as a record, not a held lock (AC2)' );
+    ok( _slurp($f1_lock) eq '',
+        'a rollback whose worker is confirmed gone clears its claim (AC2)' );
     if ( process_running($f1_child) ) { terminate_process( $f1_child, 'KILL' ); wait_process($f1_child); }
     my $f1_wpid = _slurp( File::Spec->catfile( $f1_dir, 'worker-pid' ) );
     if ( $f1_wpid =~ /([0-9]+)/ ) { terminate_process( $1, 'KILL' ); wait_process($1); }
@@ -1389,7 +1486,7 @@ F1CHILD
     }
     my $f2_ended = 0;
     for ( 1 .. 20 ) {
-        if ( !process_running($f2_worker) ) { $f2_ended = 1; last; }
+        if ( process_exited($f2_worker) ) { $f2_ended = 1; last; }
         select undef, undef, undef, 0.25;
     }
     wait_process($f2_worker) if $f2_ended;
@@ -1399,8 +1496,7 @@ F1CHILD
         'the refused worker never reaches menu construction (AC1)' );
     my $f2_after = _slurp($f2_lock);
     ok( $f2_after eq $f2_record, 'the refused publish leaves the standing record untouched (AC1)' );
-    terminate_process( $f2_worker, 'KILL' ) if process_running($f2_worker);
-    wait_process($f2_worker) if process_running($f2_worker);
+    if ( !$f2_ended ) { terminate_process( $f2_worker, 'KILL' ); wait_process($f2_worker); }
     terminate_process( $f2_holder, 'TERM' ); wait_process($f2_holder);
     terminate_process( $f2_service, 'TERM' ); wait_process($f2_service);
 }
@@ -1445,27 +1541,41 @@ F1CHILD
         { stdin => '/dev/null',
           env => { HOME => $f5_dir, DEVELOPER_DASHBOARD_CONFIGS => $f5_dir, PATH => $ENV{PATH},
                    DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK => $d_lock } } );
+    # The events are read off a single stat stream, never
+    # a content read paired with a separate stat: the
+    # marker's write moves the size in place (inode
+    # unchanged), the worker's publish renames (the inode
+    # changes), and the claim's fallback completes in
+    # place at the grace's end (the size moves again,
+    # the inode unchanged). No observation depends on
+    # catching a transient content within a poll.
+    my $f5_base_inode = ( stat $d_lock )[1];
     my $f5_marker_at;
-    my $f5_marker_inode;
-    my $f5_completed_inode;
-    my $f5_completed_delta = -1;
+    my $f5_publish_delta = -1;
+    my $f5_inode_changed = 0;
+    my $f5_last_size = 0;
     my $f5_t0 = Time::HiRes::time();
     while ( Time::HiRes::time() - $f5_t0 < 6 ) {
-        my $text = _read_lock();
-        if ( !defined $f5_marker_at && $text =~ /\Aspawning/ ) {
-            $f5_marker_at = Time::HiRes::time();
-            $f5_marker_inode = ( stat $d_lock )[1];
-        }
-        if ( defined $f5_marker_at && $text =~ /\A[0-9]+ \S+/ ) {
-            $f5_completed_delta = Time::HiRes::time() - $f5_marker_at;
-            $f5_completed_inode = ( stat $d_lock )[1];
-            last;
+        my @st = stat $d_lock;
+        if (@st) {
+            if ( $st[1] != $f5_base_inode ) {
+                $f5_inode_changed = 1;
+                $f5_publish_delta = defined $f5_marker_at ? Time::HiRes::time() - $f5_marker_at : -1;
+                last;
+            }
+            if ( !defined $f5_marker_at && $st[7] > 0 ) {
+                $f5_marker_at = Time::HiRes::time();
+            }
+            elsif ( defined $f5_marker_at && $st[7] != $f5_last_size && $st[7] > 0 ) {
+                last;   # the fallback completed in place
+            }
+            $f5_last_size = $st[7];
         }
         select undef, undef, undef, 0.02;
     }
-    ok( $f5_completed_delta >= 0 && $f5_completed_delta < 0.8,
+    ok( $f5_publish_delta >= 0 && $f5_publish_delta < 0.8,
         'the worker own publish completes the record well inside the claim grace (AC1)' );
-    ok( defined $f5_marker_inode && defined $f5_completed_inode && $f5_completed_inode != $f5_marker_inode,
+    ok( $f5_inode_changed,
         'the completed record is the worker own publish, renamed over the marker, not the claim fallback written in place (AC1)' );
     my $f5_waited = 0;
     for ( 1 .. 20 ) { if ( !process_running($f5) ) { $f5_waited = 1; last; } select undef, undef, undef, 0.25; }
@@ -1482,20 +1592,44 @@ F1CHILD
     my $f6_dir = tempdir( CLEANUP => 1 );
     my $f6_worker = File::Spec->catfile( $f6_dir, 'dies.pl' );
     open my $dfh2, '>', $f6_worker or die "Unable to write F6 worker '$f6_worker': $!";
-    print {$dfh2} "open my \$efh, '>', '" . File::Spec->catfile( $f6_dir, 'entered' ) . "' or die \$!;\nprint {\$efh} 'in'; close \$efh;\n"
+    print {$dfh2} "open my \$efh, '>', '" . File::Spec->catfile( $f6_dir, 'entered' ) . "' or die \$!;\nprint {\$efh} \$\$; close \$efh;\n"
       or die "Unable to write F6 worker '$f6_worker': $!";
     close $dfh2 or die "Unable to close F6 worker '$f6_worker': $!";
     _write_lock('');
     my $f6_pid;
+    my $f6_error = '';
     {
+        # The fixture carries its own spawner-token lookup
+        # (from the real table, captured before the stub),
+        # so the start's own-token capture succeeds on the
+        # fixture's terms on any platform and the only path
+        # under test is the worker completion itself: a
+        # pre-spawn death would throw, and is excluded by
+        # the error assertion below (4934631858).
+        my $real_table = Developer::Dashboard::GoRoutine->can('process_table');
+        require Developer::Dashboard::CollectorRunner;
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_table
           = sub { return { table_absent => 0, rows => [] } };
+        local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
+            my ( $class, $pid ) = @_;
+            my $t = $real_table->();
+            return undef if !$t || $t->{table_absent};
+            for my $row ( @{ $t->{rows} || [] } ) {
+                return $row->{start_token} if $row->{pid} && $row->{pid} == $pid;
+            }
+            return undef;
+        };
         my $f6 = _new_runner( $f6_dir, [ $^X, $f6_worker, $f6_dir ] );
         $f6_pid = eval { $f6->start };
+        $f6_error = $@ || '';
         eval { $f6->stop } if $f6_pid;
     }
-    ok( !$f6_pid, 'in the degraded mode a start whose worker has already ended reports none standing (AC1)' );
+    my $f6_worker_pid = _slurp( File::Spec->catfile( $f6_dir, 'entered' ) );
+    ok( $f6_worker_pid =~ /[0-9]+/ && process_exited( $f6_worker_pid + 0 ),
+        'the degraded-completion fixture establishes that its worker ran and exited (fixture)' );
+    ok( !$f6_pid && !$f6_error,
+        'in the degraded mode a start whose worker has already ended reports none standing, without an exception (AC1)' );
     _write_lock('');
 }
 
@@ -1589,6 +1723,85 @@ F1CHILD
         'the worker receives the service start token from its spawner (AC2)' );
     eval { $f10->stop };
     _write_lock('');
+}
+
+# Part G - review 6357311913, staged in the hostile
+# re-run of Felix's Part F round: the Major against the
+# implementation, and the full-record state read.
+
+# G1 (4934382708, Major): a lookup that cannot decide
+# preserves the record - a contender whose table cannot
+# enumerate and whose per-process source cannot read
+# (the macOS shape when a first table read fails: the
+# fallback source is procfs, which is not there) must
+# not remove a live worker's record. Takeover is for a
+# confirmed end or a token that differs, never for an
+# unreadable one.
+{
+    my $g1_dir = tempdir( CLEANUP => 1 );
+    _write_lock('');
+    my $g1 = _new_runner($g1_dir);
+    my $g1_pid = $g1->start;
+    my $g1_record = _read_lock();
+    my $g1_contender_pid;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix
+          = sub { return undef };
+        my $g1_contender = _new_runner($g1_dir);
+        $g1_contender_pid = eval { $g1_contender->start };
+        eval { $g1_contender->stop } if $g1_contender_pid;
+    }
+    ok( _read_lock() eq $g1_record && process_running($g1_pid),
+        'a lookup that cannot decide whether the recorded worker is alive preserves its record (AC1)' );
+    eval { $g1->stop };
+    _write_lock('');
+}
+
+# G2 (4934382716): the degraded state read reads the
+# whole stat record - a worker whose process name
+# carries a newline puts its state after the first
+# newline, and a one-line read returns no state, so
+# the zombie is yielded to by its token. The pin names
+# its worker so, lets it die unreaped, and requires
+# the degraded takeover.
+{
+    my $g2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $g2_script = File::Spec->catfile( $g2_dir, 'named.pl' );
+    open my $nfh, '>', $g2_script or die "Unable to write G2 worker '$g2_script': $!";
+    print {$nfh} "my \$name = \"a\\nb)\\x01c\\0\";\nsyscall( 157, 15, \$name, 0, 0, 0 );\n"
+      . "open my \$efh, '>', '" . File::Spec->catfile( $g2_dir, 'worker-pid' ) . "' or die \$!;\n"
+      . "print {\$efh} \$\$; close \$efh;\n"
+      or die "Unable to write G2 worker '$g2_script': $!";
+    close $nfh or die "Unable to close G2 worker '$g2_script': $!";
+    my $g2_zombie = spawn( [ $^X, $g2_script ], {} );
+    _wait_for_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
+    select undef, undef, undef, 0.5;
+    require Developer::Dashboard::CollectorRunner;
+    my $g2_ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($g2_zombie);
+    my $g2_raw = _slurp("/proc/$g2_zombie/stat");
+  SKIP: {
+        skip 'the newline-named staging did not take on this platform', 2
+          if $g2_raw !~ /\n/ || !defined $g2_ticks;
+        ok( $g2_raw =~ /\n/ && defined $g2_ticks,
+            'the newline-named zombie staging is established (fixture)' );
+        _write_lock("$g2_zombie $g2_ticks\n");
+        my $g2_pid;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table
+              = sub { return { table_absent => 0, rows => [] } };
+            my $g2 = _new_runner($g2_dir);
+            $g2_pid = eval { $g2->start };
+            ok( $g2_pid && _wait_for_file( File::Spec->catfile( $g2_dir, 'entered.json' ), 10 ),
+                'in the degraded mode a start takes over from a newline-named worker that stands unreaped and dead (AC1)' );
+            eval { $g2->stop } if $g2_pid;
+        }
+        _write_lock('');
+    }
+    if ($g2_zombie) { wait_process($g2_zombie); }
 }
 
 done_testing;
