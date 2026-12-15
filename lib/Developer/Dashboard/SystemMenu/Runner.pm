@@ -104,7 +104,17 @@ sub start {
     $self->{menu_pid}      = $pid;
     $self->{items_file}    = $items_file;
     $self->{instance_lock} = $lock_fh;
-    $self->_record_instance($pid);
+    if ( !$self->_record_instance($pid) ) {
+        # The worker stands but cannot be recorded: unwind the
+        # whole start - the worker is stopped and the claim
+        # released - before the error propagates, so no start
+        # reports a standing worker it could not record.
+        my $error     = "$!";
+        my $lock_path = $self->_instance_lock_path;
+        $self->stop;
+        close $arbiter_fh;
+        die "Unable to record the system menu instance in '$lock_path': $error\n";
+    }
     # The arbiter is released only once the worker stands
     # recorded: a waiting taker now reads the completed record.
     close $arbiter_fh;
@@ -117,25 +127,32 @@ sub start {
 # the path follows neither the caller's temp directory nor any
 # other part of its environment (a start under a different TMPDIR
 # must still find the standing instance). The temp directory is
-# only the last resort, when no home can be resolved at all.
+# only the last resort, when no home can be resolved at all. The
+# DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK seam stands ahead of the
+# home: a test suite sets it per run so its starts contend on its
+# own lock file and never the account's; production never sets
+# it.
 # Input: runner object.
 # Output: the lock file's path.
 sub _instance_lock_path {
     my ($self) = @_;
+    my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+    return $seam if defined $seam && $seam ne '';
     my $home = passwd_home_directory($>) || $ENV{HOME} || File::Spec->tmpdir;
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
 }
 
 # _instance_arbiter_path()
-# The takeover arbiter's home: the same fixed place as the lock
-# file's. The arbiter file is never replaced and never removed -
-# its stability is what lets it serialize the claim window.
+# The takeover arbiter's home: beside the lock file, derived from
+# its path, so the lock-path seam redirects the whole claim
+# apparatus with one setting. The arbiter file is never replaced
+# and never removed - its stability is what lets it serialize the
+# claim window.
 # Input: runner object.
 # Output: the arbiter file's path.
 sub _instance_arbiter_path {
     my ($self) = @_;
-    my $home = passwd_home_directory($>) || $ENV{HOME} || File::Spec->tmpdir;
-    return File::Spec->catfile( $home, '.developer-dashboard-system-menu-arbiter.lock' );
+    return $self->_instance_lock_path . '-arbiter';
 }
 
 # _take_instance_lock()
@@ -154,11 +171,12 @@ sub _instance_arbiter_path {
 # arbitrate between two takers. Inside the arbiter the record
 # is read fresh: a live worker standing as itself means this
 # start yields; a record naming a worker that has died (or
-# whose pid now names another process), or no record at all,
-# means the instance is free, and this start claims it by
-# replacing the lock file - the old holder's handle is left
-# pointing at an unlinked file its stop closes without
-# touching the new claim. The new lock file's record is
+# whose pid now names another process) means this start takes
+# the instance over by replacing the lock file - the old
+# holder's handle is left pointing at an unlinked file its
+# stop closes without touching the new claim - and no record
+# at all means the standing file is claimed as it is, there
+# being no holder to orphan. The claimed file's record is
 # cleared at once, inside the arbiter, so the record a waiting
 # taker reads after the claim is either the new worker's or,
 # if this start fails before recording, an empty one it can
@@ -184,7 +202,14 @@ sub _take_instance_lock {
         return;
     }
 
-    unlink $lock_path;
+    # A record naming a dead worker stands: replace the lock
+    # file, so the old holder's handle is orphaned onto an
+    # unlinked file and its stop cannot clear the new claim's
+    # record. Where no record stands there is no holder to
+    # orphan, and the standing file is claimed as it is.
+    if ($standing_pid) {
+        unlink $lock_path;
+    }
     open my $lock_fh, '>>', $lock_path
       or die "Unable to open system menu instance lock '$lock_path': $!";
     $lock_fh->autoflush(1);
@@ -194,14 +219,22 @@ sub _take_instance_lock {
 
 # _read_instance_record($lock_path)
 # Reads the standing worker's record from the lock file: its pid
-# and, when the holder could read one, its start token.
+# and, when the holder could read one, its start token. The read
+# is bounded - a record is a pid and a token, well under the
+# bound - because the path can name a device or a damaged file
+# whose contents never reach a newline, and an unbounded line
+# read against it would consume memory without end. A buffer
+# that does not parse as a record is no record.
 # Input: the lock file's path.
 # Output: the recorded pid and start token, either possibly undef.
 sub _read_instance_record {
     my ( $self, $lock_path ) = @_;
     open my $fh, '<', $lock_path or return ( undef, undef );
-    my $line = <$fh>;
+    my $buffer = '';
+    my $read   = read( $fh, $buffer, 256 );
     close $fh;
+    return ( undef, undef ) if !$read;
+    my ($line) = split /\n/, $buffer, 2;
     return ( undef, undef ) if !defined $line;
     my ( $pid, $token ) = split /\s+/, $line;
     return ( undef, undef ) if !defined $pid || $pid !~ /\A[0-9]+\z/;
@@ -239,12 +272,18 @@ sub _standing_instance_alive {
 # Writes the standing worker's record into the held lock file,
 # through the held handle: the worker's pid and its start token
 # as the process table reads it now, while the pid is known to
-# name the worker this start just spawned.
+# name the worker this start just spawned. Every step of the
+# write is checked - seek, truncate, print and the handle's
+# error flag - because an unrecorded worker defeats every later
+# contender's record judgement for its holder's whole life: a
+# start that cannot record its worker must not report one
+# standing, and the caller unwinds on a failure here.
 # Input: runner object and the worker's process id.
-# Output: none; the record stands in the lock file.
+# Output: true when the record stands written, false on a
+#         failed write.
 sub _record_instance {
     my ( $self, $pid ) = @_;
-    my $lock_fh = $self->{instance_lock} or return;
+    my $lock_fh = $self->{instance_lock} or return 0;
     my $token;
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
     if ( $table && !$table->{table_absent} ) {
@@ -254,10 +293,12 @@ sub _record_instance {
             last;
         }
     }
-    seek( $lock_fh, 0, 0 ) or return;
-    truncate( $lock_fh, 0 ) or return;
-    print {$lock_fh} defined $token ? "$pid $token\n" : "$pid\n";
+    seek( $lock_fh, 0, 0 ) or return 0;
+    truncate( $lock_fh, 0 ) or return 0;
+    print {$lock_fh} defined $token ? "$pid $token\n" : "$pid\n"
+      or return 0;
     $lock_fh->flush;
+    return $lock_fh->error ? 0 : 1;
 }
 
 # _clear_instance_record($lock_fh)
