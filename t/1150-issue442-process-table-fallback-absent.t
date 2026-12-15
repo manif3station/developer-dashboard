@@ -106,7 +106,7 @@ SKIP: {
     skip 'the XS bundle is not built in this checkout', 2 if !$loaded;
 
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-    is( $table && $table->{table_absent} ? 0 : 1, 1,
+    is( ( $table && !$table->{table_absent} ) ? 1 : 0, 1,
         'live: the collected table reports no absence' );
     my ($own) = $table ? grep { $_->{pid} == $$ } @{ $table->{rows} || [] } : ();
     ok( $own && defined $own->{start_token} && $own->{start_token} ne '',
