@@ -232,6 +232,16 @@ is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
 my $toggle_run = $runner->run_once($toggle_job);
 is( $toggle_run->{exit_code}, 0, 'premise: the toggle collector run succeeds' );
 is( _count_lines($cpu_counter), 1, 'premise: cpu has run exactly once' );
+# The fail premise's Windows expectation is 1, which is also
+# the code powershell.exe returns when a script does not
+# parse at all - so the exit code alone cannot prove the
+# failing collector ran on that leg. The counter can: the
+# fixture's first statement appends to it, and an unparsed
+# script never reaches that statement. This pin makes the
+# premise self-proving on every platform (staged with the
+# real runner: a syntax-broken fixture exits 2 on POSIX and
+# leaves the counter unmoved).
+is( _count_lines($fail_counter), 1, 'premise: fail has run exactly once' );
 
 sub _wire {
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
