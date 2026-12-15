@@ -472,6 +472,121 @@ ok( $stay_child->{click_stay},
     'rig premise: the same entry reaches the helper with '
       . 'click_stay true - both emission flags on one item' );
 
+# --- Hostile read of the loop-back head (953a9605): ---------
+# --- guard pass on the new direct-hit test, and the ---------
+# --- combinations the fix names as unstaged -----------------
+
+# H1: the decoy standing under build.status must not disturb
+# an ordinary entry whose own job records under its own name.
+my ( $wire_h1, undef ) = _wire();
+_drive_click( $wire_h1, 'plain.status' );
+is( _count_lines($plain_counter), 3,
+    'hostile loop-back: the plain click still ran the plain '
+      . 'collector exactly once more, with the decoy standing' );
+is( _count_lines($decoy_counter), 1,
+    'hostile loop-back: the plain click did not run the decoy' );
+is( _count_lines($split_counter), 4,
+    'hostile loop-back: the plain click did not run builds' );
+
+# H2: the bridge consults and finds nothing. A collector
+# whose job was never persisted (record standing, no filing
+# job on disk), with an impostor job filed under its record
+# name and renamed elsewhere: the click must run nothing -
+# the final guard turns the impostor away rather than
+# settling on it - and the payload must read as no capture,
+# never the impostor's.
+my $gone_counter     = File::Spec->catfile( $home, 'gone.runs' );
+my $impostor_counter = File::Spec->catfile( $home, 'impostor.runs' );
+my $gone_job         = {
+    name    => 'gone',
+    command => "echo run >> $gone_counter; echo GONE_MARKER",
+    cwd     => $home,
+    indicator =>
+      { name => 'gone.status', macmenu => 1, icon => 'G', label => 'Gone' },
+};
+push @{ $config->{collectors} }, $gone_job;
+$store->sync_collectors( $config->{collectors} );
+my $impostor_job = {
+    name    => 'gone.status',
+    command => "echo run >> $impostor_counter; echo IMPOSTOR_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'impostor.status',
+        macmenu => 0,
+        icon    => 'I',
+        label   => 'Impostor'
+    },
+};
+my $impostor_run = $runner->run_once($impostor_job);
+is( $impostor_run->{exit_code}, 0,
+    'hostile loop-back premise: the impostor run succeeds' );
+is( _count_lines($impostor_counter), 1,
+    'hostile loop-back premise: the impostor has run once' );
+ok( !$collectors->read_job('gone'),
+    'hostile loop-back premise: no job stands filed under '
+      . 'the gone collector\'s filing name' );
+my ( undef, $entry_h2 ) = _wire();
+ok( $entry_h2->{'gone.status'},
+    'hostile loop-back premise: the gone entry stands in '
+      . 'the wire form under its record name' );
+like( _payload( $entry_h2->{'gone.status'} ),
+    qr/No captured result yet/,
+    'hostile loop-back: the gone entry payload reads as no '
+      . 'capture - the impostor capture does not settle it' );
+unlike( _payload( $entry_h2->{'gone.status'} ), qr/IMPOSTOR_MARKER/,
+    'hostile loop-back: the gone entry payload carries no '
+      . 'impostor output' );
+my ( $wire_h2, undef ) = _wire();
+_drive_click( $wire_h2, 'gone.status' );
+is( _count_lines($impostor_counter), 1,
+    'hostile loop-back: the gone click did not run the '
+      . 'impostor - the bridge found no filing job and the '
+      . 'final guard turned the wrong job away' );
+is( _count_lines($gone_counter), 0,
+    'hostile loop-back: the gone click ran nothing at all' );
+
+# H3: the double claimant, judged. A job that both files and
+# records under build.status replaces the decoy on disk: by
+# the store's own identity the record name is its name, so
+# the reads settle on it consistently - its capture in the
+# payload, its run on the click, and no mixing of two
+# collectors across the reads. (Two collectors claiming one
+# record name is a configuration collision the indicator
+# store itself cannot represent either; the bridge contract
+# judged here is consistency, not arbitration.)
+my $claimant_counter = File::Spec->catfile( $home, 'claimant.runs' );
+my $claimant_job     = {
+    name    => 'build.status',
+    command => "echo run >> $claimant_counter; echo CLAIMANT_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'build.status',
+        macmenu => 1,
+        icon    => 'C',
+        label   => 'Claimant'
+    },
+};
+my $claimant_run = $runner->run_once($claimant_job);
+is( $claimant_run->{exit_code}, 0,
+    'hostile loop-back premise: the claimant run succeeds' );
+is( _count_lines($claimant_counter), 1,
+    'hostile loop-back premise: the claimant has run once' );
+my ( undef, $entry_h3 ) = _wire();
+like( _payload( $entry_h3->{'build.status'} ), qr/CLAIMANT_MARKER/,
+    'hostile loop-back: with a claimant standing under the '
+      . 'record name, the payload carries the claimant '
+      . 'capture - the reads settle on one collector' );
+my ( $wire_h3, undef ) = _wire();
+_drive_click( $wire_h3, 'build.status' );
+is( _count_lines($claimant_counter), 2,
+    'hostile loop-back: the click ran the claimant exactly '
+      . 'once more' );
+is( _count_lines($split_counter), 4,
+    'hostile loop-back: the click did not run builds behind '
+      . 'the claimant' );
+is( _count_lines($decoy_counter), 1,
+    'hostile loop-back: the click did not run the decoy' );
+
 done_testing();
 
 __END__
