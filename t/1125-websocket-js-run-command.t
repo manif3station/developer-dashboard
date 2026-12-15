@@ -1144,6 +1144,10 @@ SKIP: {
     subtest 'unanswered groupmate: the stale-leave refusal does not reach the retry' => sub {
         my $cell = $obs->{runcmd_unanswered_groupmate} || {};
         ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{cRefusalHeld},
+            'the groupmate refusal was in flight before the restore' );
+        ok( $cell->{aRefusalHeld},
+            'the leave refusal was in flight before the release' );
         ok( $cell->{heldCount} && $cell->{heldCount} >= 2,
             'both refusals were in flight together' );
         ok( $cell->{settled}, 'the joined call settles' );

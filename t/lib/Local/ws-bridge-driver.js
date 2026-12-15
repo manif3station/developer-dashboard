@@ -3119,17 +3119,28 @@ async function runcmdMain() {
     const sock = currentSocket;
     sock.holdInbound = true; sock.heldInbound = [];
     lib.subscribe(C, () => {});
-    await sleep(1200);
+    // The restore waits for C's own refusal to be in
+    // flight: restoring earlier would let a slow
+    // server's lookup for C succeed and no refusal
+    // would exist to hold.
+    const heldRefusalFor = (identity) => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(identity) >= 0
+        && /refused/.test(ev.data));
+    const cRefusalHeld = await rcWaitFor(() => heldRefusalFor(C),
+      10000);
     try { fs.copyFileSync(slow7Path + '.rz8bak', slow7Path); } catch (err) {}
     lib.resubscribe(A);
     const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
       { identity: 'rz8' }));
-    await sleep(800);
+    const aRefusalHeld = await rcWaitFor(() => heldRefusalFor(A),
+      10000);
     const heldCount = sock.heldInbound.length;
     sock.releaseInbound();
     try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
     const settled = await rcAwait(call.rec, call.done, 9000);
-    obs({ check: 'runcmd_unanswered_groupmate', bStood, heldCount,
+    obs({ check: 'runcmd_unanswered_groupmate', bStood,
+      cRefusalHeld, aRefusalHeld, heldCount,
       settled, rejected: call.rec.rejected,
       segments: typeof call.rec.resolved === 'string'
         ? rcSegments(call.rec.resolved) : [] });
