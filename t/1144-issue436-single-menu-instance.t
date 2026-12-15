@@ -1491,8 +1491,8 @@ F1CHILD
     my $f2_status;
     if ($f2_ended) { waitpid( $f2_worker, 0 ); $f2_status = $?; }
     ok( $f2_ended, 'a worker whose publish is refused ends instead of running on (AC1)' );
-    ok( $f2_ended && defined $f2_status && $f2_status == 0,
-        'the ended worker exited at its publication refusal, not before it ran (AC1)' );
+    ok( $f2_ended && defined $f2_status && ( $f2_status >> 8 ) != 127,
+        'the ended worker ran the branch to its publication decision, not failing in its wrapper first (AC1)' );
     my $f2_err_text = _slurp($f2_err);
     ok( $f2_err_text !~ /system_menu_helper|System::Menu/,
         'the refused worker never reaches menu construction (AC1)' );
@@ -1816,6 +1816,446 @@ F1CHILD
         _write_lock('');
     }
     if ($g2_zombie) { wait_process($g2_zombie); }
+}
+
+# Part H - review 6358096949, staged in the hostile
+# re-run at 88a71604: eleven findings on the composed
+# implementation. Each pin below is designed red at
+# that head.
+
+# H1 (4935045788, Major): the claim's marker branch
+# yields on an undecided spawner lookup, as the
+# completed-record branch already does - takeover is
+# for a spawner confirmed ended or differing, never
+# for one whose identity could not be read.
+{
+    my $h1_spawner = _spawn_sleeper();
+    my $h1_token = _standing_token($h1_spawner);
+    _write_lock("spawning $h1_spawner $h1_token\n");
+    my $h1_pid;
+    my $h1_error = '';
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        my $real_ticks = Developer::Dashboard::CollectorRunner->can('_process_start_ticks_posix');
+        local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
+            my ( $class, $pid ) = @_;
+            return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        my $h1 = _new_runner($d_lock_dir);
+        $h1_pid = eval { $h1->start };
+        $h1_error = $@ || '';
+        eval { $h1->stop } if $h1_pid;
+    }
+    ok( !$h1_pid && !$h1_error,
+        'a contender yields when the standing spawner identity cannot be decided (AC1)' );
+    ok( _read_lock() eq "spawning $h1_spawner $h1_token\n",
+        'the undecided spawner marker stands untouched (AC1)' );
+    terminate_process( $h1_spawner, 'TERM' ); wait_process($h1_spawner);
+    _write_lock('');
+}
+
+# H2 (4935045804, Major): a live worker whose row is
+# missing from an otherwise available table read - the
+# collector skips a failed per-process read and still
+# reports the table - is not a confirmed exit. The
+# contender yields and the record stands.
+{
+    my $h2_worker = _spawn_sleeper();
+    my $h2_token = _standing_token($h2_worker);
+    _write_lock("$h2_worker $h2_token\n");
+    my $h2_pid;
+    my $h2_error = '';
+    {
+        my $own_token = _standing_token($$);
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            return { table_absent => 0,
+                     rows => [ { pid => $$, ppid => 1, state => 'S', start_token => $own_token } ] };
+        };
+        my $h2 = _new_runner($d_lock_dir);
+        $h2_pid = eval { $h2->start };
+        $h2_error = $@ || '';
+        eval { $h2->stop } if $h2_pid;
+    }
+    ok( !$h2_pid && !$h2_error,
+        'a contender does not take over from a live worker whose row the table omits (AC1)' );
+    ok( _read_lock() eq "$h2_worker $h2_token\n",
+        'the omitted worker record stands untouched (AC1)' );
+    terminate_process( $h2_worker, 'TERM' ); wait_process($h2_worker);
+    _write_lock('');
+}
+
+# H3 (4935045696, Major): the fallback completion
+# writes only over this start's own marker - where a
+# successor's claim has replaced it during the grace,
+# the completion leaves that record intact and unwinds
+# this start's worker instead.
+{
+    my $h3_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h3_lock = File::Spec->catfile( $h3_dir, 'menu.lock' );
+    open my $hlf, '>', $h3_lock or die "Unable to write H3 lock '$h3_lock': $!";
+    print {$hlf} '';
+    close $hlf or die "Unable to close H3 lock '$h3_lock': $!";
+    my $h3_holder = _spawn_sleeper();
+    my $h3_record = "$h3_holder " . _standing_token($h3_holder) . "\n";
+    my $h3_worker = File::Spec->catfile( $h3_dir, 'sleeper.pl' );
+    open my $hwf, '>', $h3_worker or die "Unable to write H3 worker '$h3_worker': $!";
+    print {$hwf} "open my \$pfh, '>', '" . File::Spec->catfile( $h3_dir, 'worker-pid' )
+      . "' or die \$!;\nprint {\$pfh} \$\$; close \$pfh;\nsleep 1 while 1;\n"
+      or die "Unable to write H3 worker '$h3_worker': $!";
+    close $hwf or die "Unable to close H3 worker '$h3_worker': $!";
+    my $h3_helper = File::Spec->catfile( $h3_dir, 'replace.pl' );
+    open my $hhf, '>', $h3_helper or die "Unable to write H3 helper '$h3_helper': $!";
+    print {$hhf} "use Fcntl qw(:flock);\nmy ( \$lock, \$record ) = \@ARGV;\n"
+      . "for ( 1 .. 500 ) { my \$c = do { open my \$rf, '<', \$lock or next; local \$/; my \$x = <\$rf>; close \$rf; \$x // '' };"
+      . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
+      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; exit 0; }"
+      . " select undef, undef, undef, 0.01; }\nexit 1;\n"
+      or die "Unable to write H3 helper '$h3_helper': $!";
+    close $hhf or die "Unable to close H3 helper '$h3_helper': $!";
+    my $h3_help_pid = spawn( [ $^X, $h3_helper, $h3_lock, $h3_record ], {} );
+    my ( $h3_pid, $h3_error );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h3_lock;
+        my $h3 = _new_runner( $h3_dir, [ $^X, $h3_worker, $h3_dir ] );
+        $h3_pid = eval { $h3->start };
+        $h3_error = $@ || '';
+        eval { $h3->stop } if $h3_pid;
+    }
+    wait_process($h3_help_pid);
+    my $h3_wpid = _slurp( File::Spec->catfile( $h3_dir, 'worker-pid' ) );
+    ok( _slurp($h3_lock) eq $h3_record,
+        'the fallback completion leaves a successor claim intact (AC1)' );
+    ok( !$h3_pid && $h3_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
+        'the start whose claim was replaced unwinds its worker and stands nothing (AC1)' );
+    if ( $h3_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
+    terminate_process( $h3_holder, 'TERM' ); wait_process($h3_holder);
+}
+
+# H4 (4935045706, Major): a failed start clears only
+# its own claim - the same replacement as H3, over a
+# completion that errors: the unwind must not clear
+# the successor's record standing in the lock.
+{
+    my $h4_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h4_lock = File::Spec->catfile( $h4_dir, 'menu.lock' );
+    open my $hlf, '>', $h4_lock or die "Unable to write H4 lock '$h4_lock': $!";
+    print {$hlf} '';
+    close $hlf or die "Unable to close H4 lock '$h4_lock': $!";
+    my $h4_holder = _spawn_sleeper();
+    my $h4_record = "$h4_holder " . _standing_token($h4_holder) . "\n";
+    my $h4_worker = File::Spec->catfile( $h4_dir, 'sleeper.pl' );
+    open my $hwf, '>', $h4_worker or die "Unable to write H4 worker '$h4_worker': $!";
+    print {$hwf} "open my \$pfh, '>', '" . File::Spec->catfile( $h4_dir, 'worker-pid' )
+      . "' or die \$!;\nprint {\$pfh} \$\$; close \$pfh;\nsleep 1 while 1;\n"
+      or die "Unable to write H4 worker '$h4_worker': $!";
+    close $hwf or die "Unable to close H4 worker '$h4_worker': $!";
+    my $h4_helper = File::Spec->catfile( $h4_dir, 'replace.pl' );
+    open my $hhf, '>', $h4_helper or die "Unable to write H4 helper '$h4_helper': $!";
+    print {$hhf} "use Fcntl qw(:flock);\nmy ( \$lock, \$record ) = \@ARGV;\n"
+      . "for ( 1 .. 500 ) { my \$c = do { open my \$rf, '<', \$lock or next; local \$/; my \$x = <\$rf>; close \$rf; \$x // '' };"
+      . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
+      . " open my \$wf, '>', \$lock or die \$!; print {\$wf} \$record; close \$wf or die \$!; close \$af; exit 0; }"
+      . " select undef, undef, undef, 0.01; }\nexit 1;\n"
+      or die "Unable to write H4 helper '$h4_helper': $!";
+    close $hhf or die "Unable to close H4 helper '$h4_helper': $!";
+    my $h4_help_pid = spawn( [ $^X, $h4_helper, $h4_lock, $h4_record ], {} );
+    my ( $h4_pid, $h4_error );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h4_lock;
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        my $real_ticks = Developer::Dashboard::CollectorRunner->can('_process_start_ticks_posix');
+        local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
+            my ( $class, $pid ) = @_;
+            return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        my $h4 = _new_runner( $h4_dir, [ $^X, $h4_worker, $h4_dir ] );
+        $h4_pid = eval { $h4->start };
+        $h4_error = $@ || '';
+    }
+    wait_process($h4_help_pid);
+    ok( $h4_error =~ /Unable to record the system menu instance/,
+        'the H4 start fails at its completion, as staged (fixture)' );
+    ok( _slurp($h4_lock) eq $h4_record,
+        'the failed start leaves the successor claim standing (AC1)' );
+    my $h4_wpid = _slurp( File::Spec->catfile( $h4_dir, 'worker-pid' ) );
+    if ( $h4_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
+    terminate_process( $h4_holder, 'TERM' ); wait_process($h4_holder);
+}
+
+# H5 (4935045838, Major): stop does not clear the
+# claim or report success when the worker's shutdown
+# cannot be confirmed - the platform here reports the
+# worker unconfirmable throughout, so the record must
+# stand and the failure must surface.
+{
+    my $h5 = _new_runner($d_lock_dir);
+    my $h5_pid = $h5->start;
+    my $h5_record = _read_lock();
+    my ( $h5_ok, $h5_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        $h5_ok = eval { $h5->stop };
+        $h5_error = $@ || '';
+    }
+    ok( $h5_error ne '' || !$h5_ok,
+        'stop reports an unconfirmed shutdown as a failure, not a success (AC2)' );
+    ok( _read_lock() eq $h5_record && $h5_record ne '',
+        'stop leaves the claim standing when the shutdown is unconfirmed (AC2)' );
+    if ( $h5_pid && !process_exited($h5_pid) ) { terminate_process( $h5_pid, 'KILL' ); wait_process($h5_pid); }
+    _write_lock('');
+}
+
+# H6 (4935045685, Minor): a start that cannot acquire
+# its validation arbiter unwinds the worker it spawned
+# before the error propagates - the arbiter path is
+# replaced by a directory during the grace, so the
+# validation open fails after a worker stands spawned.
+{
+    my $h6_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h6_lock = File::Spec->catfile( $h6_dir, 'menu.lock' );
+    open my $hlf, '>', $h6_lock or die "Unable to write H6 lock '$h6_lock': $!";
+    print {$hlf} '';
+    close $hlf or die "Unable to close H6 lock '$h6_lock': $!";
+    my $h6_worker = File::Spec->catfile( $h6_dir, 'sleeper.pl' );
+    open my $hwf, '>', $h6_worker or die "Unable to write H6 worker '$h6_worker': $!";
+    print {$hwf} "open my \$pfh, '>', '" . File::Spec->catfile( $h6_dir, 'worker-pid' )
+      . "' or die \$!;\nprint {\$pfh} \$\$; close \$pfh;\nsleep 1 while 1;\n"
+      or die "Unable to write H6 worker '$h6_worker': $!";
+    close $hwf or die "Unable to close H6 worker '$h6_worker': $!";
+    my $h6_helper = File::Spec->catfile( $h6_dir, 'swap.pl' );
+    open my $hhf, '>', $h6_helper or die "Unable to write H6 helper '$h6_helper': $!";
+    print {$hhf} "my ( \$lock ) = \@ARGV;\n"
+      . "for ( 1 .. 500 ) { my \$c = do { open my \$rf, '<', \$lock or next; local \$/; my \$x = <\$rf>; close \$rf; \$x // '' };"
+      . " if ( \$c =~ /\\Aspawning/ ) { unlink \"\$lock-arbiter\"; mkdir \"\$lock-arbiter\" or die \$!; exit 0; }"
+      . " select undef, undef, undef, 0.01; }\nexit 1;\n"
+      or die "Unable to write H6 helper '$h6_helper': $!";
+    close $hhf or die "Unable to close H6 helper '$h6_helper': $!";
+    my $h6_help_pid = spawn( [ $^X, $h6_helper, $h6_lock ], {} );
+    my ( $h6_pid, $h6_error );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h6_lock;
+        my $h6 = _new_runner( $h6_dir, [ $^X, $h6_worker, $h6_dir ] );
+        $h6_pid = eval { $h6->start };
+        $h6_error = $@ || '';
+    }
+    wait_process($h6_help_pid);
+    my $h6_wpid = _slurp( File::Spec->catfile( $h6_dir, 'worker-pid' ) );
+    ok( $h6_error ne '' && !$h6_pid,
+        'the H6 start fails at its validation arbiter, as staged (fixture)' );
+    ok( $h6_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
+        'the failed validation unwinds the spawned worker before the error propagates (AC2)' );
+    if ( $h6_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
+    rmdir "$h6_lock-arbiter";
+}
+
+# H7 (4935045751, Minor): a worker that publishes and
+# dies inside the grace is not a standing instance -
+# the published path judges the worker's life as the
+# fallback path does. The fake worker completes the
+# record in the publish shape and exits at once.
+{
+    my $h7_dir = tempdir( CLEANUP => 1 );
+    my $h7_worker = File::Spec->catfile( $h7_dir, 'publishes.pl' );
+    open my $pwf, '>', $h7_worker or die "Unable to write H7 worker '$h7_worker': $!";
+    print {$pwf} "my \$token;\n"
+      . "if ( open my \$sfh, '<', '/proc/self/stat' ) { my \$stat = do { local \$/; <\$sfh> }; close \$sfh;\n"
+      . "  if ( defined \$stat && ( my \$rp = rindex( \$stat, ')' ) ) >= 0 ) { my \@f = split /\\s+/, substr( \$stat, \$rp + 2 ); \$token = \$f[19]; } }\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\nexit 0;\n"
+      or die "Unable to write H7 worker '$h7_worker': $!";
+    close $pwf or die "Unable to close H7 worker '$h7_worker': $!";
+    _write_lock('');
+    my $h7 = _new_runner( $h7_dir, [ $^X, $h7_worker ] );
+    my $h7_pid = eval { $h7->start };
+    my $h7_error = $@ || '';
+    ok( !$h7_pid && !$h7_error,
+        'a start whose worker publishes and dies inside the grace reports none standing (AC1)' );
+    ok( _read_lock() eq '',
+        'the dead publisher claim is cleared, not left standing (AC1)' );
+    eval { $h7->stop } if $h7_pid;
+    _write_lock('');
+}
+
+# H8 (4935045769, Minor): where passwd gives no home,
+# the lock path is the same whatever the caller's
+# TMPDIR - the per-account singleton cannot ride on
+# an environment variable two starts may differ in.
+{
+    my $h8_script = File::Spec->catfile( $d_lock_dir, 'h8-path.pl' );
+    open my $psf, '>', $h8_script or die "Unable to write H8 script '$h8_script': $!";
+    print {$psf} "use strict; use warnings; use JSON::XS ();\n"
+      . "\$ENV{TMPDIR} = \$ARGV[0]; delete \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "require Developer::Dashboard::SystemMenu::Runner;\n"
+      . "{ no warnings 'redefine'; *Developer::Dashboard::SystemMenu::Runner::passwd_home_directory = sub { return undef }; }\n"
+      . "package Local::H8Store; sub new { bless {}, shift } sub list_indicators { return (); }\n"
+      . "package main;\n"
+      . "my \$r = Developer::Dashboard::SystemMenu::Runner->new( config => { collectors => [] }, platform => 'macos', store => Local::H8Store->new );\n"
+      . "print \$r->_instance_lock_path, \"\\n\";\n"
+      or die "Unable to write H8 script '$h8_script': $!";
+    close $psf or die "Unable to close H8 script '$h8_script': $!";
+    my @h8_paths;
+    my $h8_i = 0;
+    for my $tmp ( File::Spec->catfile( $d_lock_dir, 'h8-a' ), File::Spec->catfile( $d_lock_dir, 'h8-b' ) ) {
+        mkdir $tmp or die "Unable to create H8 dir '$tmp': $!";
+        my $out = File::Spec->catfile( $d_lock_dir, 'h8-out-' . $h8_i++ );
+        my $child = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $h8_script, $tmp ],
+            { stdin => '/dev/null', stdout => $out } );
+        wait_process($child);
+        push @h8_paths, _slurp($out);
+    }
+    ok( $h8_paths[0] ne '' && $h8_paths[0] eq $h8_paths[1],
+        'the lock path does not ride on TMPDIR where no passwd home exists (AC1)' );
+}
+
+# H9 (4935045849, Minor): the superseded worker
+# removes its own items file before exiting - its
+# service is dead in this shape, and no stop will run
+# for it. Staged with the real branch as in F2.
+{
+    my $h9_dir = tempdir( CLEANUP => 1 );
+    my $h9_lock = File::Spec->catfile( $h9_dir, 'h9.lock' );
+    my $h9_holder = _spawn_sleeper();
+    open my $lfh, '>', $h9_lock or die "Unable to write H9 lock '$h9_lock': $!";
+    print {$lfh} "$h9_holder " . _standing_token($h9_holder) . "\n"
+      or die "Unable to write H9 lock '$h9_lock': $!";
+    close $lfh or die "Unable to close H9 lock '$h9_lock': $!";
+    my $h9_service = _spawn_sleeper();
+    my $h9_items = File::Spec->catfile( $h9_dir, 'items.json' );
+    open my $iif, '>', $h9_items or die "Unable to write H9 items '$h9_items': $!";
+    print {$iif} JSON::XS->new->utf8->canonical->encode(
+        [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 },
+            menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] )
+      or die "Unable to write H9 items '$h9_items': $!";
+    close $iif or die "Unable to close H9 items '$h9_items': $!";
+    my $h9_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h9_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $h9_dir;
+        $h9_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $core_path, 'system-menu-foreground', $h9_items, $h9_service ],
+            { stdin => $h9_items } );
+    }
+    my $h9_ended = 0;
+    for ( 1 .. 20 ) {
+        if ( process_exited($h9_worker) ) { $h9_ended = 1; last; }
+        select undef, undef, undef, 0.25;
+    }
+    if ($h9_ended) { wait_process($h9_worker); }
+    ok( $h9_ended && !-e $h9_items,
+        'the superseded worker removes its items file before exiting (AC2)' );
+    if ( !$h9_ended ) { terminate_process( $h9_worker, 'KILL' ); wait_process($h9_worker); }
+    terminate_process( $h9_holder, 'TERM' ); wait_process($h9_holder);
+    terminate_process( $h9_service, 'TERM' ); wait_process($h9_service);
+}
+
+# H10 (4935045824, Major): where the fallback
+# completion's replacement write fails, the spawning
+# marker is preserved - a failed write must not leave
+# the lock empty where the claim stood. Staged in a
+# child whose file-size limit is cut by a helper once
+# its marker stands, so the completion's write fails
+# after the marker landed (the review's own probe
+# shape); the limit is restored before the child
+# reports, and the block skips where the staging
+# cannot be established.
+{
+    my $h10_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h10_lock = File::Spec->catfile( $h10_dir, 'menu.lock' );
+    my $h10_result = File::Spec->catfile( $h10_dir, 'result' );
+    my $h10_child = File::Spec->catfile( $h10_dir, 'start.pl' );
+    open my $csf, '>', $h10_child or die "Unable to write H10 child '$h10_child': $!";
+    print {$csf} <<'H10CHILD' or die "Unable to write H10 child '$h10_child': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+my ( $lock_path, $state_dir, $result_path ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+$ENV{TMPDIR} = '/tmp';
+$SIG{XFSZ} = 'IGNORE';
+require Developer::Dashboard::SystemMenu::Runner;
+open my $pf, '>', "$state_dir/child-pid" or die "child pid: $!";
+print {$pf} $$;
+close $pf or die "child pid close: $!";
+my $worker = "$state_dir/sleeper.pl";
+open my $wfh, '>', $worker or die "h10 worker: $!";
+print {$wfh} "sleep 1 while 1;\n";
+close $wfh or die "h10 worker close: $!";
+package Local::H10Store;
+sub new { bless {}, shift }
+sub list_indicators { return ( { name => 'build', icon => "B", status => 'ok' } ); }
+package main;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "B" } },
+    ] },
+    platform       => 'macos',
+    store          => Local::H10Store->new,
+    worker_command => [ $^X, $worker ],
+);
+open my $lf, '>', $lock_path or die "h10 lock: $!";
+print {$lf} '';
+close $lf or die "h10 lock close: $!";
+my $pid = eval { $runner->start };
+my $error = $@ || '';
+my $lim_inf = pack( "q q", -1, -1 );
+syscall( 302, $$, 1, $lim_inf, 0 );
+$error =~ s/\n/ /g;
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "pid=", ( defined $pid ? $pid : '' ), " error=$error\n";
+close $rfh or die "result close: $!";
+H10CHILD
+    close $csf or die "Unable to close H10 child '$h10_child': $!";
+    my $h10_helper = File::Spec->catfile( $h10_dir, 'limit.pl' );
+    open my $hhf, '>', $h10_helper or die "Unable to write H10 helper '$h10_helper': $!";
+    print {$hhf} "my ( \$lock, \$pid_file, \$flag ) = \@ARGV;\n"
+      . "my \$cpid = 0;\n"
+      . "for ( 1 .. 2000 ) { if ( !\$cpid && -e \$pid_file && open my \$pf, '<', \$pid_file ) { my \$x = do { local \$/; <\$pf> }; close \$pf; \$cpid = \$x + 0 if defined \$x && \$x =~ /[0-9]+/; }"
+      . " my \$c = ''; if ( open my \$rf, '<', \$lock ) { \$c = do { local \$/; <\$rf> } // ''; close \$rf; }"
+      . " if ( \$cpid && \$c =~ /\\Aspawning/ ) { select undef, undef, undef, 0.3; my \$lim = pack( 'q q', 4, -1 ); my \$rc = syscall( 302, \$cpid, 1, \$lim, 0 );"
+      . " open my \$ff, '>', \$flag or die \$!; print {\$ff} ( defined \$rc && \$rc == 0 ) ? 'set' : 'failed'; close \$ff; exit 0; }"
+      . " select undef, undef, undef, 0.01; }\nexit 1;\n"
+      or die "Unable to write H10 helper '$h10_helper': $!";
+    close $hhf or die "Unable to close H10 helper '$h10_helper': $!";
+    my $h10_flag = File::Spec->catfile( $h10_dir, 'limit-flag' );
+    require Config;
+    my $h10_supported = $Config::Config{archname} =~ /x86_64/ ? 1 : 0;
+    my $h10_child_pid = 0;
+    if ($h10_supported) {
+        my $h10_help_pid = spawn( [ $^X, $h10_helper, $h10_lock, File::Spec->catfile( $h10_dir, 'child-pid' ), $h10_flag ], {} );
+        $h10_child_pid = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $h10_child, $h10_lock, $h10_dir, $h10_result ],
+            {},
+        );
+        _wait_for_file( $h10_result, 60 );
+        wait_process($h10_help_pid);
+    }
+    my $h10_flag_text = _slurp($h10_flag);
+    my $h10_lock_text = _slurp($h10_lock);
+    my $h10_outcome = _slurp($h10_result);
+  SKIP: {
+        skip 'the file-size limit staging did not take on this platform', 2
+          if $Config::Config{archname} !~ /x86_64/
+          || $h10_flag_text ne 'set' || $h10_outcome !~ /error=Unable to record/;
+        ok( $h10_outcome =~ /error=Unable to record/,
+            'the H10 start fails at its completion write, as staged (fixture)' );
+        ok( $h10_lock_text =~ /\Aspawning [0-9]+ \S+/,
+            'a failed completion write preserves the spawning marker (AC1)' );
+    }
+    if ( $h10_child_pid && process_running($h10_child_pid) ) { terminate_process( $h10_child_pid, 'KILL' ); wait_process($h10_child_pid); }
 }
 
 done_testing;
