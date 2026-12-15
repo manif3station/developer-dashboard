@@ -1211,6 +1211,149 @@ is( _count_lines($hhh_counter), 3,
     'record-rewrite guard: the uno click still runs the '
       . 'current collector exactly once' );
 
+# --- Re-verification of the shape H fix (50fd6cfc): ---------
+# --- shape J, interleaved runs (guard), and shape I, the -----
+# --- owner record removed (the fallback's guess) ------------
+#
+# Shape J guards against overreach: jjj runs under j1.status,
+# then j2.status, then j1.status again - the standing capture
+# is j1's own latest run, taken after a rename away and back,
+# and it must still settle for the j1 entry.
+#
+# Shape I attacks the tie's fallback: when no sibling
+# record's write follows the capture's stamp, the tie names
+# the latest-written sibling as the owner. Staged: kkk runs
+# under k1.status, then k2.status, its job is rewritten back
+# to k1.status, and then the k2 record - the capture's true
+# owner - is removed, as a cleanup of a renamed-away record
+# removes it. The only sibling left standing is k1's record,
+# written before the capture. The pins judge whether a
+# guessed owner may settle an alien capture.
+
+my $jjj_counter = File::Spec->catfile( $home, 'jjj.runs' );
+my $jjj_job_v1  = {
+    name    => 'jjj',
+    command => "echo run >> $jjj_counter; echo J_UNO1_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'j1.status',
+        macmenu => 1,
+        icon    => 'j',
+        label   => 'Jay'
+    },
+};
+my $jjj_run_v1 = $runner->run_once($jjj_job_v1);
+is( $jjj_run_v1->{exit_code}, 0,
+    'interleave premise: the first j1 run succeeds' );
+push @{ $config->{collectors} }, $jjj_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $jjj_job_v2 = {
+    name    => 'jjj',
+    command => "echo run >> $jjj_counter; echo J_DOS_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'j2.status',
+        macmenu => 1,
+        icon    => 'j',
+        label   => 'Jay'
+    },
+};
+$collectors->write_job( 'jjj', $jjj_job_v2 );
+my $jjj_run_v2 = $runner->run_once($jjj_job_v2);
+is( $jjj_run_v2->{exit_code}, 0,
+    'interleave premise: the j2 run succeeds' );
+my $jjj_job_v3 = {
+    name    => 'jjj',
+    command => "echo run >> $jjj_counter; echo J_UNO2_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'j1.status',
+        macmenu => 1,
+        icon    => 'j',
+        label   => 'Jay'
+    },
+};
+$collectors->write_job( 'jjj', $jjj_job_v3 );
+my $jjj_run_v3 = $runner->run_once($jjj_job_v3);
+is( $jjj_run_v3->{exit_code}, 0,
+    'interleave premise: the second j1 run succeeds' );
+is( _count_lines($jjj_counter), 3,
+    'interleave premise: three runs, the last under j1' );
+my ( undef, $entry_j1 ) = _wire();
+like( _payload( $entry_j1->{'j1.status'} ), qr/J_UNO2_MARKER/,
+    'interleave guard: the j1 payload carries its own '
+      . 'latest capture, taken after a rename away and '
+      . 'back - the tie does not overreach' );
+
+my $kkk_counter = File::Spec->catfile( $home, 'kkk.runs' );
+my $kkk_job_v1  = {
+    name    => 'kkk',
+    command => "echo run >> $kkk_counter; echo K_UNO_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'k1.status',
+        macmenu => 1,
+        icon    => 'k',
+        label   => 'Kay'
+    },
+};
+my $kkk_run_v1 = $runner->run_once($kkk_job_v1);
+is( $kkk_run_v1->{exit_code}, 0,
+    'removed-owner premise: the k1 run succeeds' );
+push @{ $config->{collectors} }, $kkk_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $kkk_job_v2 = {
+    name    => 'kkk',
+    command => "echo run >> $kkk_counter; echo K_DOS_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'k2.status',
+        macmenu => 1,
+        icon    => 'k',
+        label   => 'Kay'
+    },
+};
+$collectors->write_job( 'kkk', $kkk_job_v2 );
+my $kkk_run_v2 = $runner->run_once($kkk_job_v2);
+is( $kkk_run_v2->{exit_code}, 0,
+    'removed-owner premise: the k2 run succeeds' );
+$collectors->write_job( 'kkk', $kkk_job_v1 );
+$store->sync_collectors( $config->{collectors} );
+is( _count_lines($kkk_counter), 2,
+    'removed-owner premise: two runs, and the job records '
+      . 'k1 again' );
+like( $collectors->read_output('kkk')->{combined} // '',
+    qr/K_DOS_MARKER/,
+    'removed-owner premise: the standing capture is the '
+      . 'k2 run\'s output' );
+my ($k2_record_dir) = grep { -d $_ }
+  map { File::Spec->catdir( $_, 'k2.status' ) }
+  $paths->indicators_roots;
+ok( $k2_record_dir, 'removed-owner premise: the k2 record '
+      . 'directory stands before the removal' );
+require File::Path;
+File::Path::remove_tree($k2_record_dir);
+my @k2_listed = grep { ( $_->{name} // '' ) eq 'k2.status' }
+  $store->list_indicators;
+is( scalar(@k2_listed), 0,
+    'removed-owner premise: the k2 record no longer '
+      . 'stands in the store' );
+my ( undef, $entry_k1 ) = _wire();
+like( _payload( $entry_k1->{'k1.status'} ),
+    qr/No captured result yet/,
+    'removed-owner defect: the k1 payload reads as no '
+      . 'capture - with the capture\'s owner record gone, '
+      . 'ownership is unproven and no sibling may be '
+      . 'guessed into its place' );
+unlike( _payload( $entry_k1->{'k1.status'} ), qr/K_DOS_MARKER/,
+    'removed-owner defect: the k1 payload carries no '
+      . 'output from the removed record\'s run' );
+my ( $wire_k1, undef ) = _wire();
+_drive_click( $wire_k1, 'k1.status' );
+is( _count_lines($kkk_counter), 3,
+    'removed-owner guard: the k1 click still runs the '
+      . 'current collector exactly once' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
