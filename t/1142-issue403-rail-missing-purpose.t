@@ -107,7 +107,7 @@ __END__
 
 =head1 NAME
 
-t/1140-issue403-rail-missing-purpose.t - pins for the purpose lines of the missing TITLE and STASH rail entries
+t/1142-issue403-rail-missing-purpose.t - pins for the purpose lines of the missing TITLE and STASH rail entries
 
 =head1 PURPOSE
 
@@ -141,7 +141,7 @@ the editor workspace conformance spec changes.
 Run it with prove from the repository root, with the built
 library on the include path:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1140-issue403-rail-missing-purpose.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1142-issue403-rail-missing-purpose.t
 
 The rail parts call the section state reader and the rail
 renderer directly on raw page sources and compare the served
