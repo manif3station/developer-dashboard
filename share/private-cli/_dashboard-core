@@ -1476,7 +1476,8 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # publish judges the standing claim before it renames:
     # under the claim arbiter it reads the record it would
     # replace, and publishes only over its own claim's marker
-    # (or an empty record) - a record naming another claim or
+    # (or an empty record, where no service pid was handed
+    # over) - a record naming another claim or
     # another worker is a successor's, and a worker whose
     # publish is refused is superseded: it ends here, quietly,
     # rather than run on into a menu that is not the standing
@@ -1515,11 +1516,20 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $publish    = 0;
         my $superseded = 0;
         if ( $standing eq '' ) {
-            $publish = 1;
+            # An empty record under a handed-over service pid
+            # is a claim that is gone: the service this worker
+            # was spawned for has ended, a successor's cycle
+            # has cleared the record, and a delayed worker
+            # arriving now is superseded - it publishes
+            # nothing over the empty record. The no-service
+            # invocation has no claim to lose and keeps the
+            # empty-record acceptance.
+            if ( defined $service_pid ) { $superseded = 1; }
+            else                         { $publish    = 1; }
         }
         elsif ( $standing =~ /\Aspawning ([0-9]+)/ ) {
-            if ( $1 == $service_pid ) { $publish = 1; }
-            else                      { $superseded = 1; }
+            if ( defined $service_pid && $1 == $service_pid ) { $publish = 1; }
+            else                                              { $superseded = 1; }
         }
         elsif ( $standing =~ /\A([0-9]+)/ ) {
             $superseded = 1 if $1 != $$;

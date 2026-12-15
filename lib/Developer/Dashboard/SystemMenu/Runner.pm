@@ -240,13 +240,27 @@ sub start {
             die "Unable to take system menu instance arbiter: $error\n";
         }
         my ( $status, $error );
-        if ( !$self->_record_completed_now( $pid, $mode ) ) {
+        if ( $self->_record_completed_now( $pid, $mode ) ) {
+            # A publication that landed after the grace's last
+            # poll is judged through the same liveness check
+            # the published path applies, here under the
+            # validation arbiter: a worker that published and
+            # died in that window is no standing instance, and
+            # its claim is routed through the dead handling
+            # below like any ended worker's.
+            my ( $r_pid, $r_token, $r_spawning ) = $self->_read_instance_record($lock_path);
+            if ( $r_pid && $r_pid == $pid && !$r_spawning ) {
+                my $alive = $self->_standing_instance_alive( $pid, $r_token );
+                $status = 'dead' if defined $alive && !$alive;
+            }
+        }
+        else {
             ( $status, $error ) = $self->_complete_instance_record( $pid, $mode );
-            $self->_clear_own_claim($pid) if defined $status && $status eq 'dead';
         }
         close $validate_fh;
         if ( defined $status && $status eq 'dead' ) {
             $self->_shutdown_worker;
+            $self->_clear_own_claim($pid);
             return;
         }
         if ( defined $status && $status eq 'superseded' ) {
@@ -738,18 +752,33 @@ sub _clear_instance_record {
 # completed record naming this start's worker - because a
 # successor's claim may already have replaced it, and a
 # successor's record is not this start's to clear on any
-# unwind path.
+# unwind path. The read and the clear run under the
+# takeover arbiter, as every claim decision does: a
+# rollback running them unguarded races the very
+# contenders the arbiter serializes, and a record replaced
+# between the read and the clear would be cleared on a
+# stale judgement. The shutdown that precedes a rollback
+# clear stays outside this hold - it is bounded in
+# seconds, where the arbiter is held for a read and a
+# write. A claim whose arbiter cannot be taken is left
+# standing rather than cleared unguarded: its own spawner
+# judgement answers for it at the next contention.
 # Input: runner object and this start's worker pid, or
 #        undef when no worker was spawned.
 # Output: nothing.
 sub _clear_own_claim {
     my ( $self, $worker_pid ) = @_;
     my $lock_path = $self->_instance_lock_path;
+    my $arbiter_fh;
+    return if !open $arbiter_fh, '>>', $self->_instance_arbiter_path;
+    return if !flock( $arbiter_fh, LOCK_EX );
     my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
-    return if !$record_pid;
-    my $own = ( $spawning && $record_pid == $$ )
-      || ( !$spawning && defined $worker_pid && $record_pid == $worker_pid );
-    $self->_clear_instance_record if $own;
+    if ($record_pid) {
+        my $own = ( $spawning && $record_pid == $$ )
+          || ( !$spawning && defined $worker_pid && $record_pid == $worker_pid );
+        $self->_clear_instance_record if $own;
+    }
+    close $arbiter_fh;
     return;
 }
 
@@ -793,7 +822,12 @@ sub _publish_instance_record {
 # worker is asked with TERM and given a five-second grace
 # to be reaped, then sent KILL and given a bounded reap
 # wait - a worker ignoring TERM must not wedge the start
-# (and the arbiter it may hold) forever behind it.
+# (and the arbiter it may hold) forever behind it. The
+# worker's identity is retained until its exit stands
+# confirmed: an unconfirmed shutdown leaves the pid on the
+# runner, so a later stop retries the same worker - the
+# state it leaves behind, a killed child standing
+# unreaped, is exactly what the retry collects.
 # Input: runner object.
 # Output: true when the worker stands confirmed gone -
 #         collected inside the bound, or already gone -
@@ -802,7 +836,6 @@ sub _shutdown_worker {
     my ($self) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
-        $self->{menu_pid} = undef;
         if ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
@@ -813,6 +846,7 @@ sub _shutdown_worker {
         else {
             $self->_reap_within( $pid, 1 );
         }
+        $self->{menu_pid} = undef if $gone;
     }
     if ( defined $self->{items_file} ) {
         unlink $self->{items_file};
@@ -917,22 +951,31 @@ sub run_with {
     my ( $self, $callback ) = @_;
     die "foreground callback must be a code reference\n" if ref($callback) ne 'CODE';
 
-    my ( $result, $run_ok, $run_error );
+    my ( $result, $run_ok, $run_error, $started );
     $run_ok = eval {
-        $self->start;
-        $result = $callback->();
+        $started = $self->start;
+        $result  = $callback->();
         1;
     };
     $run_error = $@;
 
-    my ( $stop_ok, $stop_error );
-    $stop_ok = eval { $self->stop; 1 };
+    my ( $stop_ok, $stop_error, $stop_result );
+    $stop_ok = eval { $stop_result = $self->stop; 1 };
     $stop_error = $@;
 
     die "$run_error\nSystem menu shutdown also failed: $stop_error"
       if !$run_ok && !$stop_ok;
     die $run_error if !$run_ok;
     die $stop_error if !$stop_ok;
+    # A shutdown this run's own worker needed and did not
+    # confirm is a failure of the run, not a detail under
+    # its result: the service result does not stand over a
+    # worker that may still be running. The no-worker
+    # result is distinct - a start that yielded to a
+    # standing instance started nothing, its stop has
+    # nothing to confirm, and the result stands.
+    die "System menu shutdown could not be confirmed for the menu worker\n"
+      if $started && !$stop_result;
     return $result;
 }
 
