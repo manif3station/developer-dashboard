@@ -942,9 +942,11 @@ sub stop {
     # a takeover may already have replaced the claim with a
     # new holder's, whose record is not this stop's to clear,
     # and a successor's record can stand at the same pid with
-    # a token of its own. Best effort throughout: stop is
-    # called on unwind paths and must not fail on the
-    # record's account.
+    # a token of its own. Where the platform carries no
+    # tokens the record is pid-only and the pid match against
+    # the record this start left is the whole check. Best
+    # effort throughout: stop is called on unwind paths and
+    # must not fail on the record's account.
     eval {
         my $lock_path    = $self->_instance_lock_path;
         my $arbiter_path = $self->_instance_arbiter_path;
@@ -952,10 +954,20 @@ sub stop {
         flock( $arbiter_fh, LOCK_EX ) or die "arbiter flock: $!";
         my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
         my $snapshot = $self->{_instance_record};
+        # The match is the pid against the record this start
+        # left, with the token compared where tokens exist:
+        # where a token stands on either side both must carry
+        # it and agree, and where neither side carries one -
+        # the none-token platform's pid-only record - the pid
+        # match alone is the whole identity the platform has,
+        # and demanding a defined token there would leave
+        # every such record standing past its stop.
         my $mine = $record_pid
           && ( ( !$spawning && $record_pid == $pid
-                 && $snapshot && defined $snapshot->[1] && defined $record_token
-                 && $record_token eq $snapshot->[1] )
+                 && $snapshot
+                 && ( ( !defined $snapshot->[1] && !defined $record_token )
+                      || ( defined $snapshot->[1] && defined $record_token
+                           && $record_token eq $snapshot->[1] ) ) )
                || ( $spawning && $record_pid == $$ ) );
         $self->_clear_instance_record if $mine;
         close $arbiter_fh;
