@@ -813,6 +813,86 @@ is( _count_lines($bbb_counter), 1,
 is( _count_lines($qqq_counter), 0,
     'fallthrough defect: the solo click ran nothing at all' );
 
+# --- Re-verification of the fallthrough fix (fe5c58ee): -----
+# --- shape C, the owner renamed again ------------------------
+#
+# The naming now settles the resolution on its own. The
+# combination it names as unstaged: the record's owner is
+# itself renamed again - ccc first records trio.status, then
+# its job is rewritten recording moved.status, so the trio
+# record still names ccc while ccc's job and its latest
+# capture belong to the moved record. The click path has a
+# final guard for exactly this (a job that records elsewhere
+# never runs); the question staged here is whether the
+# payload path re-tests the bridged capture the same way, or
+# carries the moved run's output into the stale entry.
+
+my $ccc_counter  = File::Spec->catfile( $home, 'ccc.runs' );
+my $ccc2_counter = File::Spec->catfile( $home, 'ccc2.runs' );
+my $ccc_job_v1   = {
+    name    => 'ccc',
+    command => "echo run >> $ccc_counter; echo CCC_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'trio.status',
+        macmenu => 1,
+        icon    => 'c',
+        label   => 'Trio'
+    },
+};
+my $ccc_run_v1 = $runner->run_once($ccc_job_v1);
+is( $ccc_run_v1->{exit_code}, 0,
+    'renamed-again premise: the owner\'s first run succeeds' );
+push @{ $config->{collectors} }, $ccc_job_v1;
+$store->sync_collectors( $config->{collectors} );
+my $ccc_job_v2 = {
+    name    => 'ccc',
+    command => "echo run >> $ccc2_counter; echo MOVED_MARKER",
+    cwd     => $home,
+    indicator => {
+        name    => 'moved.status',
+        macmenu => 1,
+        icon    => 'c',
+        label   => 'Moved'
+    },
+};
+my $ccc_run_v2 = $runner->run_once($ccc_job_v2);
+is( $ccc_run_v2->{exit_code}, 0,
+    'renamed-again premise: the owner\'s moved run succeeds' );
+is( _count_lines($ccc_counter), 1,
+    'renamed-again premise: the trio run happened once' );
+is( _count_lines($ccc2_counter), 1,
+    'renamed-again premise: the moved run happened once' );
+my ($trio_record) = grep { ( $_->{name} // '' ) eq 'trio.status' }
+  $store->list_indicators;
+is( $trio_record->{collector_name} // '', 'ccc',
+    'renamed-again premise: the trio record still names '
+      . 'ccc as its configured owner' );
+my $ccc_job_now = $collectors->read_job('ccc');
+is( $ccc_job_now->{indicator}{name} // '', 'moved.status',
+    'renamed-again premise: the owner\'s job now records '
+      . 'under the moved name, not the trio name' );
+my ( undef, $entry_trio ) = _wire();
+ok( $entry_trio->{'trio.status'},
+    'renamed-again premise: the trio entry still stands in '
+      . 'the wire form' );
+like( _payload( $entry_trio->{'trio.status'} ),
+    qr/No captured result yet/,
+    'renamed-again: the trio payload reads as no capture - '
+      . 'the bridged capture is re-tested against the record '
+      . 'name, as the click path re-tests the bridged job' );
+unlike( _payload( $entry_trio->{'trio.status'} ), qr/MOVED_MARKER/,
+    'renamed-again: the trio payload carries no output from '
+      . 'the moved run' );
+my ( $wire_trio, undef ) = _wire();
+_drive_click( $wire_trio, 'trio.status' );
+is( _count_lines($ccc_counter), 1,
+    'renamed-again: the trio click did not re-run the trio '
+      . 'command' );
+is( _count_lines($ccc2_counter), 1,
+    'renamed-again: the trio click did not run the moved '
+      . 'collector either - the final guard holds' );
+
 # --- CodeRabbit staging, via Ryan: the payload entry with --
 # --- a submenu (Major, written against 967e6733) -------------
 #
