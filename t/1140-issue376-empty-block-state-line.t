@@ -67,7 +67,7 @@ sub slurp {
 my $NODE = `command -v node 2>/dev/null`;
 chomp $NODE;
 SKIP: {
-  skip 'node is not available', 3 unless $NODE;
+  skip 'node is not available', 7 unless $NODE;
 
   my $app = slurp( File::Spec->catfile( $ROOT, 'lib', 'Developer',
       'Dashboard', 'Web', 'App.pm' ) );
@@ -77,7 +77,7 @@ SKIP: {
     ok( $fn, "App.pm carries $name" ) or $js = undef;
     $js .= "$fn\n" if $fn;
   }
-  skip 'the state functions were not all found', 3 unless $js;
+  skip 'the state functions were not all found', 4 unless $js;
 
   my $dir = tempdir( CLEANUP => 1 );
   my $driver = File::Spec->catfile( $dir, 'state.js' );
@@ -91,6 +91,7 @@ JS
   my $out = `"$NODE" "$driver" 2>/dev/null`;
   my $got = eval { JSON::XS->new->decode($out) };
   is( $got->[0], $NEW, 'an empty block reads the new state line' );
+  isnt( $got->[0], $OLD, 'an empty block no longer reads the old state line' );
   is( $got->[1], $NEW, 'a whitespace-only block reads the new state line' );
   is( $got->[3], $FILLED, 'a filled block state line stands unchanged' );
 }
