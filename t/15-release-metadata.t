@@ -585,6 +585,7 @@ my @operator_local_files = qw(
         t/lib/Local/header-label-driver.js
         t/1095-websocket-js-longform-routing.t
         t/lib/Local/ws-longform-driver.js
+        t/1125-websocket-js-run-command.t
         t/1124-design-conformance-editor-workspace.t
         t/lib/Local/conformance-render-driver.js
         updates/2026-01-01-migrate.pl
