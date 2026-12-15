@@ -1040,17 +1040,40 @@ exit 0;
 DIES
     close $zwf or die "Unable to close dying worker '$zb_worker': $!";
     _write_lock('');
-    my $zb = _new_runner( $zb_dir, [ $^X, $zb_worker, $zb_dir ] );
-    my $zb_pid = eval { $zb->start };
+    # The zombie row is established by construction, not
+    # by timing: the completion's table is wrapped for
+    # this one start so the worker's row reads as an
+    # unreaped zombie whatever the scheduling, and the
+    # judgement under test - a zombie row is not a
+    # completion - fires deterministically.
+    my $zb_pid;
+    {
+        my $real_table = Developer::Dashboard::GoRoutine->can('process_table');
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            my $t = $real_table->();
+            if ( $t && !$t->{table_absent} ) {
+                for my $row ( @{ $t->{rows} || [] } ) {
+                    $row->{state} = 'Z'
+                      if $row->{ppid} && $row->{ppid} == $$ && $row->{pid} != $$;
+                }
+            }
+            return $t;
+        };
+        my $zb = _new_runner( $zb_dir, [ $^X, $zb_worker, $zb_dir ] );
+        $zb_pid = eval { $zb->start };
+    }
     ok( !$zb_pid, 'a start whose worker dies at its first act reports none standing (AC1)' );
+    _wait_for_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
     my $zb_dead = do {
-        open my $pfh, '<', File::Spec->catfile( $zb_dir, 'worker-pid' )
-          or die "Unable to read the dying worker's pid: $!";
-        my $text = <$pfh>;
-        close $pfh;
-        defined $text ? $text + 0 : 0;
+        my $text = '';
+        if ( open my $pfh, '<', File::Spec->catfile( $zb_dir, 'worker-pid' ) ) {
+            $text = <$pfh> || '';
+            close $pfh;
+        }
+        $text ? $text + 0 : 0;
     };
-    ok( _read_lock() !~ /\A$zb_dead \S+/,
+    ok( $zb_dead && _read_lock() !~ /\A$zb_dead \S+/,
         'the record does not stand completed in the dead worker name (AC1)' );
     my $zb_dir2 = tempdir( CLEANUP => 1 );
     my $zb2 = _new_runner($zb_dir2);
@@ -1073,6 +1096,8 @@ for my $shape (
 ) {
     no warnings 'redefine';
     local *Developer::Dashboard::GoRoutine::process_table = sub { return $shape };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
     _write_lock('');
     my $win_dir = tempdir( CLEANUP => 1 );
     my $win = _new_runner($win_dir);
@@ -1101,14 +1126,82 @@ for my $shape (
     _write_lock('');
 }
 
-# The stale publish: the worker branch's publish must
-# judge the standing claim before it renames its record
-# over the lock - a publish that never reads the record
-# it replaces can overwrite a successor's claim.
+# The stale publish, judged on behaviour with the real
+# worker branch: its publish is its first act, before
+# the platform's menu work, so the branch can be driven
+# here for exactly this. A publish matching the standing
+# claim completes the record; a publish with no claim
+# behind it must not move a successor's record.
 {
-    my ($publish_span) = $core_source =~ /(my \$lock_path = \$ENV\{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK\};.*?rename \$tmp_path, \$lock_path)/s;
-    ok( $publish_span && $publish_span =~ /arbiter|flock|open my \$[a-z]+, '<', \$lock_path/,
-        'the worker publish checks the standing claim before it renames over the record (AC1)' );
+    my $pub_items = File::Spec->catfile( $d_lock_dir, 'pub-items.json' );
+    open my $pif, '>', $pub_items or die "Unable to write publish items '$pub_items': $!";
+    print {$pif} JSON::XS->new->utf8->canonical->encode(
+        [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 },
+            menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] )
+      or die "Unable to write publish items '$pub_items': $!";
+    close $pif or die "Unable to close publish items '$pub_items': $!";
+    my $pub_service = _spawn_sleeper();
+    my $spawn_branch = sub {
+        my ($lock_path) = @_;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $d_lock_dir;
+        return spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $core_path, 'system-menu-foreground', $pub_items, $pub_service ],
+            { stdin => $pub_items } );
+    };
+    my $read_pub_lock = sub {
+        my ($lock_path) = @_;
+        open my $lfh, '<', $lock_path or return '';
+        my $text = do { local $/; <$lfh> };
+        close $lfh;
+        return defined $text ? $text : '';
+    };
+
+    # The matching claim: a marker naming a live spawner
+    # stands, and the branch worker completes the record
+    # with its own identity.
+    my $pub_lock_a = File::Spec->catfile( $d_lock_dir, 'pub-a.lock' );
+    my $pub_spawner = _spawn_sleeper();
+    my $pub_spawner_token = _standing_token($pub_spawner);
+    open my $alf, '>', $pub_lock_a or die "Unable to write publish lock '$pub_lock_a': $!";
+    print {$alf} "spawning $pub_spawner $pub_spawner_token\n"
+      or die "Unable to write publish lock '$pub_lock_a': $!";
+    close $alf or die "Unable to close publish lock '$pub_lock_a': $!";
+    my $pub_worker_a = $spawn_branch->($pub_lock_a);
+    my $pub_record_a = '';
+    for ( 1 .. 20 ) {
+        $pub_record_a = $read_pub_lock->($pub_lock_a);
+        last if $pub_record_a =~ /\A$pub_worker_a \S+/;
+        select undef, undef, undef, 0.25;
+    }
+    ok( $pub_record_a =~ /\A$pub_worker_a \S+/,
+        'a publish matching the standing claim completes the record with the worker identity (AC1)' );
+    terminate_process( $pub_worker_a, 'KILL' );
+    wait_process($pub_worker_a);
+    terminate_process( $pub_spawner, 'TERM' );
+    wait_process($pub_spawner);
+
+    # The successor's record: a completed record stands
+    # for another worker, no marker names this branch
+    # worker's claim - its publish must not move it.
+    my $pub_lock_b = File::Spec->catfile( $d_lock_dir, 'pub-b.lock' );
+    my $pub_holder = _spawn_sleeper();
+    my $pub_holder_token = _standing_token($pub_holder);
+    my $pub_record_b = "$pub_holder $pub_holder_token\n";
+    open my $blf, '>', $pub_lock_b or die "Unable to write publish lock '$pub_lock_b': $!";
+    print {$blf} $pub_record_b or die "Unable to write publish lock '$pub_lock_b': $!";
+    close $blf or die "Unable to close publish lock '$pub_lock_b': $!";
+    my $pub_worker_b = $spawn_branch->($pub_lock_b);
+    select undef, undef, undef, 3;
+    ok( $read_pub_lock->($pub_lock_b) eq $pub_record_b,
+        'a publish with no claim behind it preserves the standing record (AC1)' );
+    terminate_process( $pub_worker_b, 'KILL' );
+    wait_process($pub_worker_b);
+    terminate_process( $pub_holder, 'TERM' );
+    wait_process($pub_holder);
+    terminate_process( $pub_service, 'TERM' );
+    wait_process($pub_service);
 }
 
 done_testing;
