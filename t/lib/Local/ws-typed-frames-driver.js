@@ -395,6 +395,63 @@ function recorder(bucket) {
   wsK.receive(env(mA, mEnd, { kind: 'closing' }));
   await sleep(50);
   obs('phaseM', { controlRejected: mControl && mControl.rejected, stagedResolved: mStaged && mStaged.resolved, stagedRejected: mStaged && mStaged.rejected, preserveResolved: mPreserve && mPreserve.resolved });
+  // Phase N: every shield holder is notified (review
+  // 6362137561, staged and adjudicated in). Two
+  // runCommand calls join the alpha identity under one
+  // inherited shield and both buffer a typed send
+  // refusal. When the closing retires the shield, the
+  // notifier walks the pending calls: the first call's
+  // flush fails it as refused, and its settlement must
+  // not cost the second call its own notification - the
+  // second call rejects as refused too, never resolves
+  // with its buffered refusal unprocessed. The
+  // preservation arm shares the shield between two calls
+  // again with a genuine line buffered: both calls are
+  // flushed and both resolve with the line.
+  const nA = 'ws:cmd:demo2:wsfixture.lines?alpha';
+  const nB = 'ws:cmd:demo2:wsfixture.lines?beta';
+  const nC = 'ws:cmd:demo2:wsfixture.lines?gamma';
+  const nEnd = "Command 'wsfixture.lines' finished - stream ended";
+  const nRefusal = 'Send refused: input queue is full';
+  D2WS.subscribe(nA, mNoop);
+  await sleep(20);
+  D2WS.subscribe(nB, mNoop);
+  await sleep(20);
+  D2WS.unsubscribe(nB);
+  await sleep(20);
+  D2WS.subscribe(nC, mNoop);
+  await sleep(20);
+  D2WS.resubscribe(nA);
+  await sleep(20);
+  let nFirst = null; let nSecond = null;
+  const pN1 = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo2' });
+  pN1.then((v) => { nFirst = { resolved: v }; }, (e) => { nFirst = { rejected: e && e.kind }; });
+  const pN2 = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo2' });
+  pN2.then((v) => { nSecond = { resolved: v }; }, (e) => { nSecond = { rejected: e && e.kind }; });
+  await sleep(30);
+  wsK.receive(env(nA, nRefusal, { kind: 'refusal', refusal_kind: 'send' }));
+  await sleep(20);
+  wsK.receive(env(nA, nEnd, { kind: 'closing' }));
+  await sleep(60);
+  D2WS.subscribe(nA, mNoop);
+  await sleep(20);
+  D2WS.subscribe(nB, mNoop);
+  await sleep(20);
+  D2WS.unsubscribe(nB);
+  await sleep(20);
+  D2WS.resubscribe(nA);
+  await sleep(20);
+  let nPFirst = null; let nPSecond = null;
+  const pNP1 = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo2' });
+  pNP1.then((v) => { nPFirst = { resolved: v }; }, (e) => { nPFirst = { rejected: e && e.kind }; });
+  const pNP2 = D2WS.runCommand('wsfixture.lines alpha', { identity: 'demo2' });
+  pNP2.then((v) => { nPSecond = { resolved: v }; }, (e) => { nPSecond = { rejected: e && e.kind }; });
+  await sleep(30);
+  wsK.receive(env(nA, 'shared genuine line', { kind: 'output' }));
+  await sleep(20);
+  wsK.receive(env(nA, nEnd, { kind: 'closing' }));
+  await sleep(60);
+  obs('phaseN', { firstRejected: nFirst && nFirst.rejected, secondRejected: nSecond && nSecond.rejected, secondResolved: nSecond && nSecond.resolved, preserveFirst: nPFirst && nPFirst.resolved, preserveSecond: nPSecond && nPSecond.resolved });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

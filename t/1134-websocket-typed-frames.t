@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 33 if !$served;
-    skip 'node is not available on this machine', 33 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 33 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 33 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 35 if !$served;
+    skip 'node is not available on this machine', 35 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 35 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 35 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -428,6 +428,11 @@ SKIP: {
         'client shield buffer: a typed send refusal arriving while the inherited shield stands keeps its classification - the call fails as refused when the closing retires the shield, and never resolves with the refusal text as output' );
     ok( ( $pm->{preserveResolved} // '' ) =~ /buffered genuine line/,
         'client shield buffer, preservation: an ordinary output line held in the same buffer still flushes ahead of the closing and the call resolves with it' );
+    my $pn = $obs{phaseN} || {};
+    ok( ( $pn->{firstRejected} // '' ) eq 'refused' && ( $pn->{secondRejected} // '' ) eq 'refused' && !defined $pn->{secondResolved},
+        'client shield holders: two calls sharing one inherited shield both process a buffered refusal - the first call settlement does not skip the second call notification, and both reject as refused' );
+    ok( ( $pn->{preserveFirst} // '' ) =~ /shared genuine line/ && ( $pn->{preserveSecond} // '' ) =~ /shared genuine line/,
+        'client shield holders, preservation: two calls sharing the shield are both flushed - a genuine line buffered by both resolves both calls with it' );
 }
 
 $server->stop;
