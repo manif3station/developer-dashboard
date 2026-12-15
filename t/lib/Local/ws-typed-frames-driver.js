@@ -282,17 +282,26 @@ function recorder(bucket) {
   obs('phaseK', { betaGotOrdinary: kb.some((x) => x.raw === 'beta ordinary output'), betaGotClosingText: kb.some((x) => x.raw === kEnd), controlVerbs: kControlVerbs, stagedVerbs: kStagedVerbs });
   // Phase L: argument-specific short-form identities must
   // not merge (CodeRabbit review 6360655877 Minor, staged
-  // and adjudicated in). Only the short-form ?alpha is
-  // held. A frame addressed to the ?beta variant is a
-  // different run's frame: its output must not reach
-  // alpha's handler, and its subscription refusal must
-  // neither reach alpha nor mark it not live. The premise
-  // is asserted first: an alpha-addressed output frame IS
-  // delivered. The named form keeps its replacement
-  // fallback: a frame arriving under the spelling a named
-  // run was replaced by still resolves to the held key.
-  const lAlpha = 'ws:cmd:wsfixture.other?alpha';
-  const lBeta = 'ws:cmd:wsfixture.other?beta';
+  // and adjudicated in). The short form is the at-sign
+  // spelling, ws:cmd@<command>?<args>: its identity is the
+  // command and its arguments together, and different
+  // arguments run side by side (Guide/WebSocket.pod). Only
+  // the short-form ?alpha is held. A frame addressed to
+  // the ?beta variant is a different run's frame: its
+  // output must not reach alpha's handler, and its
+  // subscription refusal must neither reach alpha nor mark
+  // it not live. The premise is asserted first: an
+  // alpha-addressed output frame IS delivered. The named
+  // form (ws:cmd:<name>:<command>?<args>) keeps its
+  // replacement fallback: a frame arriving under the
+  // spelling a named run was replaced by still resolves
+  // to the held key. (Construction corrected under review
+  // 6361255453: the first build spelled the exactness pair
+  // in the malformed one-segment colon form the server
+  // refuses outright, and the control in the short form
+  // itself; both findings upheld against the guide.)
+  const lAlpha = 'ws:cmd@wsfixture.other?alpha';
+  const lBeta = 'ws:cmd@wsfixture.other?beta';
   const lc = [];
   D2WS.subscribe(lAlpha, recorder(lc));
   await sleep(20);
@@ -304,8 +313,8 @@ function recorder(bucket) {
   const lBetaRefusalAtAlpha = lc.some((x) => x.raw.indexOf('Subscription refused:') === 0);
   wsK.receive(env(lAlpha, 'alpha still flowing', { kind: 'output' }));
   const lAlphaAfterRefusal = lc.some((x) => x.raw === 'alpha still flowing');
-  const lNamed = 'ws:cmd@wsfixture.mig?alpha';
-  const lNamedNew = 'ws:cmd@wsfixture.mig?beta';
+  const lNamed = 'ws:cmd:ws389mig:wsfixture.mig?alpha';
+  const lNamedNew = 'ws:cmd:ws389mig:wsfixture.mig?beta';
   const ln = [];
   D2WS.subscribe(lNamed, recorder(ln));
   await sleep(20);
