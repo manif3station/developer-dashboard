@@ -301,7 +301,10 @@ HOLDER
     ok( $pid_g && _wait_for_file( File::Spec->catfile( $dir_g, 'entered.json' ), 10 ),
         'an instance stands before its worker is killed (premise)' );
     kill 9, $pid_g;
-    wait_process($pid_g);
+    # The dead worker is deliberately NOT reaped: a service
+    # that never waits for its menu worker leaves it standing
+    # in the process table as a zombie, token and all, and the
+    # yield must judge that row as no instance, not as one.
     my $dir_h = tempdir( CLEANUP => 1 );
     my $h = _new_runner($dir_h);
     my $pid_h = eval { $h->start };
