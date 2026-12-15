@@ -2219,26 +2219,42 @@ sub _census_recorded_ajax_trees {
     return 1;
 }
 
-# _admit_ajax_records_published_since($seen, $rows, $own_group)
+# _admit_ajax_records_published_since($seen, $own_group)
 # The records one cash-out works on are not only the ones
 # standing at its entry: a spawn inside the stop window
 # publishes its record while the escalation runs, and a
 # record directory read once at entry never acts on it
 # (issue 343, CodeRabbit finding 4915494921). This pass
-# re-reads the record directory against the caller's
-# current listing and admits every record the call has not
-# seen: classified, written back with its census, and
-# TERMed on the same validation as an entry record, so the
-# caller's window and KILL step take it from there.
-# Input: hash reference of record files already seen,
-# listing rows array reference, the caller's own process
-# group.
-# Output: list of newly admitted record hash references.
+# admits every record the call has not seen: classified,
+# written back with its census, and TERMed on the same
+# validation as an entry record, so the caller's window
+# and KILL step take it from there. The record directory
+# is read BEFORE the process listing is taken (CodeRabbit
+# review 6342170682, first Major): a worker that starts
+# between the two reads must stand in the listing its
+# record is judged against, or its census comes back
+# empty and its out-of-group children are lost while its
+# record is consumed. The fresh listing is returned to
+# the caller, whose standing checks and cleanup judge
+# from it from that point on. A listing that fails with
+# records waiting is reported as a failure and admits
+# nothing: the records stay exactly as they stand, the
+# cash-out's own discipline for a failed listing.
+# Input: hash reference of record files already seen, the
+# caller's own process group.
+# Output: array reference of newly admitted records, the
+# fresh listing (undef when no record waited or the
+# listing failed), and a listing-failed flag.
 sub _admit_ajax_records_published_since {
-    my ( $self, $seen, $rows, $own_group ) = @_;
+    my ( $self, $seen, $own_group ) = @_;
+    my @pending =
+      grep { !$seen->{ $_->{file} } } $self->_read_ajax_spawn_records;
+    return ( [], undef, 0 ) if !@pending;
+    my $rows = $self->_proc_tree_rows;
+    return ( [], undef, 1 ) if !defined $rows;
     my @admitted;
-    for my $rec ( $self->_read_ajax_spawn_records ) {
-        next if $seen->{ $rec->{file} }++;
+    for my $rec (@pending) {
+        $seen->{ $rec->{file} } = 1;
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
         if ( !$self->_write_ajax_spawn_record($rec) ) {
@@ -2247,7 +2263,7 @@ sub _admit_ajax_records_published_since {
         $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'TERM', $own_group );
         push @admitted, $rec;
     }
-    return @admitted;
+    return ( \@admitted, $rows, 0 );
 }
 
 # _terminate_recorded_ajax_trees()
@@ -2361,9 +2377,14 @@ sub _terminate_recorded_ajax_trees {
         $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
         if ( !defined $rows ) { $listing_failed = 1; last; }
-        push @active,
+        my ( $admitted, $admit_rows, $admit_failed ) =
           $self->_admit_ajax_records_published_since( \%seen_record_file,
-            $rows, $own_group );
+            $own_group );
+        if ($admit_failed) { $listing_failed = 1; last; }
+        if ($admit_rows) {
+            $rows = $admit_rows;
+            push @active, @$admitted;
+        }
         for my $rec (@active) {
             my $fresh = $self->_ajax_record_targets( $rows, $rec );
             my %known = map { $_->[0] => 1 } @{ $rec->{targets} };
@@ -2388,9 +2409,14 @@ sub _terminate_recorded_ajax_trees {
 
     $rows = $self->_proc_tree_rows;
     return 1 if !defined $rows;
-    push @active,
-      $self->_admit_ajax_records_published_since( \%seen_record_file, $rows,
+    my ( $admitted, $admit_rows, $admit_failed ) =
+      $self->_admit_ajax_records_published_since( \%seen_record_file,
         $own_group );
+    return 1 if $admit_failed;
+    if ($admit_rows) {
+        $rows = $admit_rows;
+        push @active, @$admitted;
+    }
     if ( grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active ) {
         for my $rec (@active) {
             # The KILL step's walk is taken again, and what
@@ -5454,9 +5480,20 @@ sub _send_signal {
             }
             my @still_running = grep { $self->_pid_is_running($_) } @targets;
             return scalar @targets if !@still_running;
+            # A graceful TERM the target refuses is not this
+            # send's failure to report: since the TERM send
+            # stopped carrying the force flag (finding
+            # 4915494939), a standing target after the wait
+            # is the caller's escalation to make - stop_web
+            # checks liveness itself and sends its KILL step -
+            # and dying here would end the stop before that
+            # step runs (CodeRabbit review 6342170682, third
+            # Major). The TERM send returns with nothing
+            # stopped; the die below is the KILL step's alone.
+            return 0 if $signal =~ /\ATERM\z/i;
         }
         die "Failed to stop Windows process ids $joined: $stderr$stdout"
-          if $signal =~ /^(?:TERM|KILL)$/i;
+          if $signal =~ /\AKILL\z/i;
         return 0;
     }
     my $portable_signal = _portable_signal($signal);
