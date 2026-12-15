@@ -348,6 +348,119 @@ _drive_click( $wire_ghost, 'ghost.status' );
 is( _count_lines($split_counter), 3,
     'hostile: a click naming no entry ran nothing' );
 
+# --- Review loop-back: the truthy-but-wrong record (Q, via ---
+# --- Ryan, staged by Elif on the PR 456 head) -----------------
+#
+# Q's staging question: _entry_click consults the bridge only
+# when read_job under the record name returns falsy, and
+# _entry_payloads only when that read has no capture. A job
+# filed under the record name itself, whose own indicator
+# renames it elsewhere, is truthy on both reads - so the
+# bridge is skipped and the wrong collector's job and capture
+# are used for the split entry. Staged here with a decoy: the
+# decoy job is filed as 'build.status', carries the indicator
+# name 'decoy.status', and is never in the menu configuration.
+# The correct judgement for the split entry is the builds
+# collector's own run and capture, and the decoy never runs.
+
+my $decoy_counter = File::Spec->catfile( $home, 'decoy.runs' );
+my $decoy_job = {
+    name    => 'build.status',
+    command => "echo run >> $decoy_counter; echo DECOY_MARKER",
+    cwd     => $home,
+    indicator =>
+      { name => 'decoy.status', macmenu => 0, icon => 'D', label => 'Decoy' },
+};
+my $decoy_run = $runner->run_once($decoy_job);
+is( $decoy_run->{exit_code}, 0,
+    'loop-back premise: the decoy collector run succeeds' );
+is( _count_lines($decoy_counter), 1,
+    'loop-back premise: the decoy has run exactly once' );
+my $standing = $collectors->read_job('build.status');
+ok( ref($standing) eq 'HASH' && $standing->{command} =~ /decoy/,
+    'loop-back premise: a job stands filed under the record '
+      . 'name, and it is the decoy - its command carries the '
+      . 'decoy counter, not the builds command' );
+
+my ( undef, $entry_decoy ) = _wire();
+like( _payload( $entry_decoy->{'build.status'} ), qr/SPLIT_VALUE_TWO/,
+    'loop-back defect: the split entry payload still carries '
+      . 'its own collector\'s capture, not the decoy\'s, while '
+      . 'a wrong job stands under the record name' );
+unlike( _payload( $entry_decoy->{'build.status'} ), qr/DECOY_MARKER/,
+    'loop-back defect: the split entry payload carries no '
+      . 'decoy output' );
+my ( $wire_decoy, undef ) = _wire();
+_drive_click( $wire_decoy, 'build.status' );
+is( _count_lines($split_counter), 4,
+    'loop-back defect: the split click still ran the builds '
+      . 'collector exactly once more, past the wrong record' );
+is( _count_lines($decoy_counter), 1,
+    'loop-back defect: the split click did not run the decoy' );
+
+# --- Review loop-back: the clickStay double emission --------
+# --- (Q's accepted defect, staged for the rig by Elif) -------
+#
+# Judgement: the in-process layer cannot hold the defect pin.
+# The double emission lives entirely in the helper's native
+# construction - at the implementation head the helper wires
+# the standard target/action for any entry whose click is a
+# string, and separately carries the custom view, whose
+# mouseDown forwards the click, on the clickStay shape - and
+# no Perl seam executes that construction. A static pin over
+# the helper source is outside the pair's plan. What the
+# in-process layer CAN prove is the premise: one item reaches
+# the helper carrying both flags at once, click as a callback
+# and click_stay true, in the single spec the helper builds
+# from. That premise is pinned here; the defect itself is
+# named for layer one on the rig: a clickStay entry clicked
+# once must emit exactly one click and run its collector
+# exactly once, judged by the fixture counter, where the
+# head as built predicts two emissions.
+
+my @stay_ops;
+my $stay_menu = Developer::Dashboard::System::Menu->menu();
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::System::Menu::_start = sub { 1 };
+    local *Developer::Dashboard::System::Menu::_command_json = sub {
+        push @stay_ops, JSON::XS->new->utf8->decode( $_[0] );
+        return 1;
+    };
+    local *Developer::Dashboard::System::Menu::_read_events = sub { q{} };
+    my $checks = 0;
+    local *Developer::Dashboard::System::Menu::_running = sub {
+        return ++$checks <= 1 ? 1 : 0;
+    };
+    $stay_menu->run(
+        [
+            {
+                name => 'D2',
+                icon => 'x',
+                menu => [
+                    {
+                        name       => 'stay.status',
+                        icon       => 'S',
+                        click      => sub { 1 },
+                        click_stay => 1,
+                    },
+                ],
+            },
+        ]
+    );
+}
+my ($stay_run_op) = grep { ( $_->{op} // '' ) eq 'run' } @stay_ops;
+ok( $stay_run_op,
+    'rig premise: the stay menu run command reached the '
+      . 'helper seam' );
+my ($stay_child) = @{ $stay_run_op->{items}[0]{menu} // [] };
+is( $stay_child->{click} // '', 'callback',
+    'rig premise: the clickStay entry reaches the helper '
+      . 'with its click as a callback' );
+ok( $stay_child->{click_stay},
+    'rig premise: the same entry reaches the helper with '
+      . 'click_stay true - both emission flags on one item' );
+
 done_testing();
 
 __END__
