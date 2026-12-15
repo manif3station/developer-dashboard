@@ -348,6 +348,14 @@ my $token_pos = index( $ended_span, 'start_token' );
 ok( $zombie_pos >= 0 && $token_pos > $zombie_pos,
     'the zombie judgement stands before the token is consulted (AC2)' );
 
+# The permission judgement in the watch: a bare kill 0 reads
+# false both for a process that is gone (ESRCH) and for one
+# that stands under another user (EPERM), so the watch must
+# consult the errno before calling the service ended - a
+# foreign-owned live service is not an ended one.
+ok( $ended_span =~ /EPERM/,
+    'the watch consults EPERM before judging the service ended (AC2)' );
+
 done_testing;
 
 package Local::SystemMenuTestStore;
