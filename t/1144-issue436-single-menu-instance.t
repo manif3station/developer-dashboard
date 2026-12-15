@@ -2391,12 +2391,13 @@ H10CHILD
     my $j1_worker = File::Spec->catfile( $j1_dir, 'publishes-late.pl' );
     open my $pwf, '>', $j1_worker or die "Unable to write J1 worker '$j1_worker': $!";
     print {$pwf} "require Developer::Dashboard::GoRoutine;\n"
+      . "use Time::HiRes ();\n"
       . "select undef, undef, undef, 1.45;\n"
       . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
       . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
       . "my \$token = \$row ? \$row->{start_token} : undef;\n"
       . "open my \$nf, '>', '" . File::Spec->catfile( $j1_dir, 'publisher-note' ) . "' or die \$!;\n"
-      . "print {\$nf} 'pid=', \$\$, ' token=', ( defined \$token ? \$token : 'UNDEF' ), \"\\n\"; close \$nf or die \$!;\n"
+      . "print {\$nf} 'pid=', \$\$, ' token=', ( defined \$token ? \$token : 'UNDEF' ), ' at=', Time::HiRes::time(), \"\\n\"; close \$nf or die \$!;\n"
       . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
       . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
@@ -2406,23 +2407,31 @@ H10CHILD
     close $pwf or die "Unable to close J1 worker '$j1_worker': $!";
     my $j1_helper = File::Spec->catfile( $j1_dir, 'hold-arbiter.pl' );
     open my $hhf, '>', $j1_helper or die "Unable to write J1 helper '$j1_helper': $!";
-    print {$hhf} "use Fcntl qw(:flock);\n"
-      . "my ( \$lock, \$arbiter ) = \@ARGV;\n"
+    print {$hhf} "use Fcntl qw(:flock);\nuse Time::HiRes ();\n"
+      . "my ( \$lock, \$arbiter, \$note, \$times ) = \@ARGV;\n"
       . "for ( 1 .. 500 ) { my \$c = ''; if ( open my \$rf, '<', \$lock ) { \$c = do { local \$/; <\$rf> } // ''; close \$rf; }"
-      . " if ( \$c =~ /\\Aspawning/ ) { open my \$af, '>>', \$arbiter or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
-      . " select undef, undef, undef, 1.9; close \$af; exit 0; }"
+      . " if ( \$c =~ /\\Aspawning/ ) { open my \$tf, '>', \$times or die \$!; print {\$tf} 'marker=', Time::HiRes::time(), \"\\n\"; close \$tf;"
+      . " open my \$af, '>>', \$arbiter or die \$!; flock( \$af, LOCK_EX ) or die \$!;"
+      . " for ( 1 .. 600 ) { last if -e \$note; select undef, undef, undef, 0.01; }"
+      . " select undef, undef, undef, 0.2; close \$af; exit 0; }"
       . " select undef, undef, undef, 0.01; }\n"
       . "exit 1;\n"
       or die "Unable to write J1 helper '$j1_helper': $!";
     close $hhf or die "Unable to close J1 helper '$j1_helper': $!";
     _write_lock('');
-    my $j1_help = spawn( [ $^X, $j1_helper, $d_lock, "$d_lock-arbiter" ], {} );
+    my $j1_help = spawn( [ $^X, $j1_helper, $d_lock, "$d_lock-arbiter", File::Spec->catfile( $j1_dir, 'publisher-note' ), File::Spec->catfile( $j1_dir, 'times' ) ], {} );
     my $j1 = _new_runner( $j1_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $j1_worker ] );
     my $j1_pid = eval { $j1->start };
     my $j1_error = $@ || '';
     wait_process($j1_help);
     ok( -e File::Spec->catfile( $j1_dir, 'publisher-note' ),
         'the J1 worker published after the grace, as staged (fixture)' );
+    my $j1_note = _slurp( File::Spec->catfile( $j1_dir, 'publisher-note' ) );
+    my $j1_times = _slurp( File::Spec->catfile( $j1_dir, 'times' ) );
+    my ( $j1_pub_at ) = $j1_note =~ /at=([0-9.]+)/;
+    my ( $j1_marker_at ) = $j1_times =~ /marker=([0-9.]+)/;
+    ok( defined $j1_pub_at && defined $j1_marker_at && ( $j1_pub_at - $j1_marker_at ) > 1.05,
+        'the J1 publication landed past a full grace after the marker, so the late-validation route is the staged one (fixture)' );
     ok( !$j1_pid && !$j1_error,
         'a start whose worker publishes late and dies before validation reports none standing (AC1)' );
     ok( _read_lock() eq '',
@@ -2606,6 +2615,249 @@ H10CHILD
     ok( _slurp($k_lock) eq "spawning 999999 424242\n",
         'the other claim marker stands untouched and nothing is published (AC1)' );
     if ( !$k_ended ) { terminate_process( $k_worker, 'KILL' ); wait_process($k_worker); }
+}
+
+# Part L - review 6361163243, staged against
+# 4a20a7c0. The per-account arbiter finding
+# (4937632861) is staged separately as a mechanism
+# and reported for a scope ruling; it carries no pin
+# here.
+
+# L1 (4937632812, Minor): both publication paths
+# judge the worker's life through the process table
+# alone - where the table cannot be read, an exited
+# publisher is returned as standing, though the
+# spawned child is this process's own and its exit
+# is directly checkable. The publisher raises a flag
+# as its last act; the table stub dies once the flag
+# stands, so the claim's own reads run on the real
+# table and validation's run on the failed one.
+{
+    my $l1_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l1_flag = File::Spec->catfile( $l1_dir, 'table-gone' );
+    my $l1_worker = File::Spec->catfile( $l1_dir, 'publishes-dies.pl' );
+    open my $pwf, '>', $l1_worker or die "Unable to write L1 worker '$l1_worker': $!";
+    print {$pwf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "open my \$ff, '>', '$l1_flag' or die \$!; print {\$ff} 'gone'; close \$ff or die \$!;\n"
+      . "exit 0;\n"
+      or die "Unable to write L1 worker '$l1_worker': $!";
+    close $pwf or die "Unable to close L1 worker '$l1_worker': $!";
+    _write_lock('');
+    my $l1_pid;
+    my $l1_error = '';
+    my $l1_ref;
+    {
+        no warnings 'redefine';
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            die "process table unavailable\n" if -e $l1_flag;
+            return $real_table->(@_);
+        };
+        my $l1 = _new_runner( $l1_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l1_worker ] );
+        $l1_pid = eval { $l1->start };
+        $l1_error = $@ || '';
+        $l1_ref = $l1;
+    }
+    ok( !$l1_pid && !$l1_error,
+        'a start whose publisher exited reports none standing even when validation cannot read the table (AC1)' );
+    ok( _read_lock() eq '',
+        'the exited publisher claim is cleared on the child-exit evidence (AC1)' );
+    eval { $l1_ref->stop } if $l1_pid;
+    _write_lock('');
+}
+
+# L1 control: a live publisher under the same failed
+# validation table is still accepted - the child
+# check must not over-clear.
+{
+    my $l1c_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l1c_flag = File::Spec->catfile( $l1c_dir, 'table-gone' );
+    my $l1c_worker = File::Spec->catfile( $l1c_dir, 'publishes-stays.pl' );
+    open my $pwf, '>', $l1c_worker or die "Unable to write L1 control worker '$l1c_worker': $!";
+    print {$pwf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "close \$af;\n"
+      . "open my \$ff, '>', '$l1c_flag' or die \$!; print {\$ff} 'gone'; close \$ff or die \$!;\n"
+      . "sleep 1 while 1;\n"
+      or die "Unable to write L1 control worker '$l1c_worker': $!";
+    close $pwf or die "Unable to close L1 control worker '$l1c_worker': $!";
+    _write_lock('');
+    my $l1c_pid;
+    my $l1c_error = '';
+    my $l1c;
+    {
+        no warnings 'redefine';
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            die "process table unavailable\n" if -e $l1c_flag;
+            return $real_table->(@_);
+        };
+        $l1c = _new_runner( $l1c_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l1c_worker ] );
+        $l1c_pid = eval { $l1c->start };
+        $l1c_error = $@ || '';
+    }
+    ok( $l1c_pid && !$l1c_error,
+        'a live publisher is accepted when validation cannot read the table (L1 control)' );
+    eval { $l1c->stop } if $l1c_pid;
+    _write_lock('');
+}
+
+# L2 (4937632846, Minor): a start rollback whose
+# shutdown cannot be confirmed does not report a
+# normal yield - it reports an error and preserves
+# the claim. Staged on the dead publisher with the
+# shutdown staged unconfirmable.
+{
+    my $l2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l2_worker = File::Spec->catfile( $l2_dir, 'publishes-dies.pl' );
+    open my $pwf, '>', $l2_worker or die "Unable to write L2 worker '$l2_worker': $!";
+    print {$pwf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "my \$table = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$row ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$table->{rows} || [] };\n"
+      . "my \$token = \$row ? \$row->{start_token} : undef;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "exit 0;\n"
+      or die "Unable to write L2 worker '$l2_worker': $!";
+    close $pwf or die "Unable to close L2 worker '$l2_worker': $!";
+    _write_lock('');
+    my $l2 = _new_runner( $l2_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l2_worker ] );
+    my $l2_pid;
+    my $l2_error = '';
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        $l2_pid = eval { $l2->start };
+        $l2_error = $@ || '';
+    }
+    ok( $l2_error =~ /confirm|shutdown|exit/i && !$l2_pid,
+        'a rollback that cannot confirm the worker exit reports an error, not a normal yield (AC2)' );
+    ok( _read_lock() =~ /\A[0-9]+ \S+/,
+        'the unconfirmed rollback preserves the claim (AC1)' );
+    eval { $l2->stop };
+    _write_lock('');
+}
+
+# L4 (4937632872, Minor): run_with reports an
+# unconfirmed shutdown alongside a service
+# exception, not under it.
+{
+    my $l4 = _new_runner($d_lock_dir);
+    my ( $l4_result, $l4_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        $l4_result = eval { $l4->run_with( sub { die "service blew up\n" } ) };
+        $l4_error = $@ || '';
+    }
+    ok( $l4_error =~ /service blew up/ && $l4_error =~ /shutdown/i,
+        'run_with reports the unconfirmed shutdown alongside the service exception (AC2)' );
+    eval { $l4->stop };
+    _write_lock('');
+}
+
+# L5 (4937632879, Minor): the branch's publish
+# matches the marker's token against the token the
+# Runner handed over, not the service pid alone - a
+# worker of a dead service whose pid was reused does
+# not replace the new service's marker.
+{
+    my $l5_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l5_lock = File::Spec->catfile( $l5_dir, 'l5.lock' );
+    my $l5_items = File::Spec->catfile( $l5_dir, 'items.json' );
+    open my $ii, '>', $l5_items or die "Unable to write L5 items '$l5_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close L5 items '$l5_items': $!";
+    my $l5_service = spawn( [ $^X, '-e', 'sleep 1 while 1' ], {} );
+    my $l5_table = Developer::Dashboard::GoRoutine::process_table();
+    my ($l5_row) = grep { $_->{pid} && $_->{pid} == $l5_service } @{ $l5_table->{rows} || [] };
+    my $l5_token = $l5_row ? $l5_row->{start_token} : undef;
+    open my $lf, '>', $l5_lock or die "Unable to write L5 lock '$l5_lock': $!";
+    print {$lf} "spawning $l5_service 999999999\n";
+    close $lf or die "Unable to close L5 lock '$l5_lock': $!";
+    my $l5_err = File::Spec->catfile( $l5_dir, 'err.txt' );
+    my $l5_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $l5_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $l5_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $l5_dir;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN} = $l5_token;
+        $l5_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l5_core, 'system-menu-foreground', $l5_items, $l5_service ],
+            { stdin => $l5_items, stderr => $l5_err } );
+    }
+    my $l5_ended = 0;
+    for ( 1 .. 40 ) { if ( process_exited($l5_worker) ) { $l5_ended = 1; last; } select undef, undef, undef, 0.25; }
+    my $l5_status;
+    if ($l5_ended) { waitpid( $l5_worker, 0 ); $l5_status = $?; }
+    ok( defined $l5_token,
+        'the L5 service token was read from the table (fixture)' );
+    ok( $l5_ended && defined $l5_status && $l5_status == 0,
+        'the worker of a reused service pid takes the superseded exit on the token mismatch (AC1)' );
+    ok( _slurp($l5_lock) eq "spawning $l5_service 999999999\n",
+        'the new service marker stands untouched on the token mismatch (AC1)' );
+    ok( !-e $l5_items,
+        'the mismatched worker removes its items file on the superseded exit (AC2)' );
+    if ( !$l5_ended ) { terminate_process( $l5_worker, 'KILL' ); wait_process($l5_worker); }
+    terminate_process( $l5_service, 'TERM' ); wait_process($l5_service);
+}
+
+# L5 control: the marker carrying the handed token
+# publishes as before.
+{
+    my $l5c_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $l5c_lock = File::Spec->catfile( $l5c_dir, 'l5c.lock' );
+    my $l5c_items = File::Spec->catfile( $l5c_dir, 'items.json' );
+    open my $ii, '>', $l5c_items or die "Unable to write L5 control items '$l5c_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close L5 control items '$l5c_items': $!";
+    my $l5c_service = spawn( [ $^X, '-e', 'sleep 1 while 1' ], {} );
+    my $l5c_table = Developer::Dashboard::GoRoutine::process_table();
+    my ($l5c_row) = grep { $_->{pid} && $_->{pid} == $l5c_service } @{ $l5c_table->{rows} || [] };
+    my $l5c_token = $l5c_row ? $l5c_row->{start_token} : undef;
+    open my $lf, '>', $l5c_lock or die "Unable to write L5 control lock '$l5c_lock': $!";
+    print {$lf} "spawning $l5c_service $l5c_token\n";
+    close $lf or die "Unable to close L5 control lock '$l5c_lock': $!";
+    my $l5c_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $l5c_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $l5c_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $l5c_dir;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN} = $l5c_token;
+        $l5c_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $l5c_core, 'system-menu-foreground', $l5c_items, $l5c_service ],
+            { stdin => $l5c_items } );
+    }
+    my $l5c_published = 0;
+    for ( 1 .. 40 ) { if ( _slurp($l5c_lock) =~ /\A[0-9]+ \S+/ && _slurp($l5c_lock) !~ /\Aspawning/ ) { $l5c_published = 1; last; } select undef, undef, undef, 0.25; }
+    ok( $l5c_published,
+        'the worker publishes over its own service marker when the token matches (L5 control)' );
+    if ( !process_exited($l5c_worker) ) { terminate_process( $l5c_worker, 'KILL' ); }
+    wait_process($l5c_worker);
+    terminate_process( $l5c_service, 'TERM' ); wait_process($l5c_service);
 }
 
 done_testing;
