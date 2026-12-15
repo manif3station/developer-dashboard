@@ -1473,49 +1473,92 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # worker was spawned; the worker completes the record with
     # its own identity as its first act, so no contender ever
     # judges a standing worker that no record names. The
-    # publish is atomic - a temp file renamed over the lock
-    # path - and checked: on a platform whose process table
-    # carries tokens, a worker that cannot read its own token
-    # or publish its record ends here rather than stand
-    # unrecorded, because an unrecorded worker defeats every
-    # later contender's record judgement for its whole life.
-    # Where the platform has no table the record carries the
-    # pid alone, as judgements there have always read it.
+    # publish judges the standing claim before it renames:
+    # under the claim arbiter it reads the record it would
+    # replace, and publishes only over its own claim's marker
+    # (or an empty record) - a record naming another claim or
+    # another worker is a successor's, and overwriting it
+    # would unname a standing instance. The publish is atomic
+    # - a temp file renamed over the lock path - and checked:
+    # where the platform has a token source, a worker that
+    # cannot read its own token or publish its record ends
+    # here rather than stand unrecorded, because an unrecorded
+    # worker defeats every later contender's record judgement
+    # for its whole life. Where the platform has no token
+    # source the record carries the pid alone, as judgements
+    # there have always read it.
     {
         require Developer::Dashboard::Platform;
         require File::Spec;
+        require Fcntl;
         my $lock_path = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
         if ( !defined $lock_path || $lock_path eq '' ) {
             my $home = Developer::Dashboard::Platform::passwd_home_directory($>)
               || $ENV{HOME} || File::Spec->tmpdir;
             $lock_path = File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
         }
-        require Developer::Dashboard::GoRoutine;
-        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-        my $record;
-        if ( $table && !$table->{table_absent} ) {
-            my $token;
-            for my $row ( @{ $table->{rows} || [] } ) {
-                next if !$row->{pid} || $row->{pid} != $$;
-                $token = $row->{start_token};
-                last;
+        my $arbiter_path = "$lock_path-arbiter";
+        open my $arbiter_fh, '>>', $arbiter_path
+          or die "system-menu-foreground cannot open the instance arbiter: $!";
+        flock $arbiter_fh, Fcntl::LOCK_EX()
+          or die "system-menu-foreground cannot take the instance arbiter: $!";
+        my $standing = '';
+        if ( open my $sfh, '<', $lock_path ) {
+            my $buffer = '';
+            my $read   = read( $sfh, $buffer, 256 );
+            $standing = $buffer if $read;
+            close $sfh;
+        }
+        my $publish = 0;
+        if ( $standing eq '' ) {
+            $publish = 1;
+        }
+        elsif ( $standing =~ /\Aspawning ([0-9]+)/ && $1 == $service_pid ) {
+            $publish = 1;
+        }
+        if ($publish) {
+            require Developer::Dashboard::GoRoutine;
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+            my $record;
+            if ( $table && !$table->{table_absent} && @{ $table->{rows} || [] } ) {
+                my $token;
+                for my $row ( @{ $table->{rows} || [] } ) {
+                    next if !$row->{pid} || $row->{pid} != $$;
+                    $token = $row->{start_token};
+                    last;
+                }
+                die "system-menu-foreground cannot read its own start token\n"
+                  if !defined $token;
+                $record = "$$ $token\n";
             }
-            die "system-menu-foreground cannot read its own start token\n"
-              if !defined $token;
-            $record = "$$ $token\n";
+            else {
+                my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
+                my $token;
+                if ( !defined $caps->{token_source} || $caps->{token_source} ne 'none' ) {
+                    if ( open my $pfh, '<', '/proc/self/stat' ) {
+                        my $stat = <$pfh>;
+                        close $pfh;
+                        if ( defined $stat && ( my $rp = rindex( $stat, ')' ) ) >= 0 ) {
+                            my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                            $token = $fields[19] if defined $fields[19] && $fields[19] =~ /\A[0-9]+\z/;
+                        }
+                    }
+                }
+                die "system-menu-foreground cannot read its own start token\n"
+                  if !defined $token && $table && !$table->{table_absent};
+                $record = defined $token ? "$$ $token\n" : "$$\n";
+            }
+            my $tmp_path = "$lock_path.completing-$$";
+            open my $rfh, '>', $tmp_path
+              or die "system-menu-foreground cannot write its instance record: $!";
+            print {$rfh} $record
+              or die "system-menu-foreground cannot write its instance record: $!";
+            close $rfh
+              or die "system-menu-foreground cannot write its instance record: $!";
+            rename $tmp_path, $lock_path
+              or die "system-menu-foreground cannot publish its instance record: $!";
         }
-        else {
-            $record = "$$\n";
-        }
-        my $tmp_path = "$lock_path.completing-$$";
-        open my $rfh, '>', $tmp_path
-          or die "system-menu-foreground cannot write its instance record: $!";
-        print {$rfh} $record
-          or die "system-menu-foreground cannot write its instance record: $!";
-        close $rfh
-          or die "system-menu-foreground cannot write its instance record: $!";
-        rename $tmp_path, $lock_path
-          or die "system-menu-foreground cannot publish its instance record: $!";
+        close $arbiter_fh;
     }
 
     my $menu = Developer::Dashboard::System::Menu::menu();
