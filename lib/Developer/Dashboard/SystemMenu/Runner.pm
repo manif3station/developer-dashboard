@@ -179,10 +179,12 @@ sub start {
     # reports none standing, so the dead claim latches no
     # later start. A completion that fails unwinds the other
     # way: the worker is shut down inside the shutdown bound
-    # and the error reports, with the claim left standing as
-    # a record - the marker, judged by its dead or living
-    # spawner like any other - rather than a held lock, and
-    # the arbiter is never left held across the wait.
+    # and the error reports, and the claim's fate splits on
+    # the termination - confirmed gone, the claim clears;
+    # only an unconfirmed termination retains it as a record,
+    # the marker judged by its dead or living spawner like
+    # any other, rather than a held lock - and the arbiter
+    # is never left held across the wait.
     if ( !$self->_record_completed_by_worker( $pid, $mode ) ) {
         open my $validate_fh, '>>', $self->_instance_arbiter_path
           or die "Unable to open system menu instance arbiter: $!";
@@ -199,7 +201,8 @@ sub start {
             return;
         }
         if ( defined $status && $status eq 'error' ) {
-            $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker;
+            $self->_clear_instance_record if $gone;
             die "Unable to record the system menu instance in '$lock_path': $error\n";
         }
     }
@@ -398,9 +401,12 @@ sub _take_instance_lock {
         }
         ( $standing_pid, $standing_token, $spawning ) = $self->_await_completed_record($lock_path);
     }
-    if ( !$spawning && $standing_pid && $self->_standing_instance_alive( $standing_pid, $standing_token ) ) {
-        close $arbiter_fh;
-        return;
+    if ( !$spawning && $standing_pid ) {
+        my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
+        if ( !defined $alive || $alive ) {
+            close $arbiter_fh;
+            return;
+        }
     }
 
     if ( $standing_pid || $spawning ) {
@@ -488,9 +494,17 @@ sub _read_instance_record {
 # there either. Where the platform has
 # no token source at all no token can exist or be judged,
 # and the existence check alone decides, as it always has
-# there.
+# there. A lookup that cannot decide - the table read
+# failed or stands absent in the table's mode, the
+# per-process token unreadable while the process stands
+# in the degraded mode - answers undef, neither standing
+# nor ended: takeover is for a confirmed end or a token
+# that differs, never for an unreadable one, and the
+# caller preserves the record on an undecided lookup.
 # Input: the recorded pid and start token.
-# Output: true when the recorded process stands as itself.
+# Output: true when the recorded process stands as itself,
+#         false when it stands decided ended or another
+#         process, undef when the lookup cannot decide.
 sub _standing_instance_alive {
     my ( $self, $pid, $token ) = @_;
     return 0 if !$pid;
@@ -500,10 +514,11 @@ sub _standing_instance_alive {
     if ( $mode eq 'source' ) {
         return 0 if $self->_start_state($pid) eq 'Z';
         my $ticks = $self->_start_ticks($pid);
-        return ( defined $ticks && $ticks eq $token ) ? 1 : 0;
+        return ( $ticks eq $token ) ? 1 : 0 if defined $ticks;
+        return process_running($pid) ? undef : 0;
     }
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-    return 0 if !$table || $table->{table_absent};
+    return undef if !$table || $table->{table_absent};
     for my $row ( @{ $table->{rows} || [] } ) {
         next if !$row->{pid} || $row->{pid} != $pid;
         return 0 if $row->{state} && $row->{state} eq 'Z';
@@ -589,6 +604,7 @@ sub _start_state {
     my ( $self, $pid ) = @_;
     return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
     open my $fh, '<', "/proc/$pid/stat" or return '';
+    local $/;
     my $stat = <$fh>;
     close $fh;
     return '' if !defined $stat;
@@ -660,16 +676,19 @@ sub _clear_instance_record {
 # wait - a worker ignoring TERM must not wedge the start
 # (and the arbiter it may hold) forever behind it.
 # Input: runner object.
-# Output: nothing.
+# Output: true when the worker stands confirmed gone -
+#         collected inside the bound, or already gone -
+#         false when its end could not be confirmed.
 sub _shutdown_worker {
     my ($self) = @_;
+    my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
         $self->{menu_pid} = undef;
         if ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
-                $self->_reap_within( $pid, 5 );
+                $gone = $self->_reap_within( $pid, 5 ) ? 1 : 0;
             }
         }
         else {
@@ -680,7 +699,7 @@ sub _shutdown_worker {
         unlink $self->{items_file};
         $self->{items_file} = undef;
     }
-    return;
+    return $gone;
 }
 
 # _reap_within($pid, $seconds)
