@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
+use Fcntl qw(:flock);
 use JSON::XS ();
 
 use Developer::Dashboard::GoRoutine qw(
@@ -42,6 +43,7 @@ sub new {
         worker_command => $args{worker_command},
         menu_pid       => undef,
         items_file     => undef,
+        instance_lock  => undef,
     }, $class;
 }
 
@@ -51,8 +53,16 @@ sub new {
 # system-menu-foreground helper): the items are plain data, so they travel
 # as JSON on the worker's stdin, and the parent never needs to pump an
 # engine while the foreground web service blocks in its server loop.
+# The menu is a singleton per machine (issue 436): before spawning, the
+# start takes the machine-wide instance lock below; a start that finds
+# the lock held yields - it returns undef and spawns nothing - because
+# another service's menu already stands. The lock is held for the
+# worker's whole life and released by stop, and the operating system
+# releases it if the holding process dies, so the yield is a standing
+# check, never a latch.
 # Input: runner object.
-# Output: worker process id when started, or undef when the menu is disabled.
+# Output: worker process id when started, or undef when the menu is
+#         disabled or an instance already stands.
 sub start {
     my ($self) = @_;
     die "system menu runner is already active\n" if $self->{menu_pid};
@@ -64,6 +74,9 @@ sub start {
         platform   => $self->{platform},
     );
     return if !@{$items};
+
+    my $lock_fh = $self->_take_instance_lock;
+    return if !$lock_fh;
 
     my $items_json = JSON::XS->new->utf8->canonical->encode($items);
     my ( $fh, $items_file ) = tempfile( UNLINK => 0 );
@@ -78,10 +91,39 @@ sub start {
     # exit, as stop does on the clean path.
     my @command = @{ $self->{worker_command} || $self->_default_worker_command };
     push @command, $items_file, $$;
-    my $pid = spawn( \@command, { stdin => $items_file } );
-    $self->{menu_pid}   = $pid;
-    $self->{items_file} = $items_file;
+    my $pid = eval { spawn( \@command, { stdin => $items_file } ) };
+    if ( !$pid ) {
+        my $error = $@ || "the menu worker could not be spawned\n";
+        unlink $items_file;
+        close $lock_fh;
+        die $error;
+    }
+    $self->{menu_pid}      = $pid;
+    $self->{items_file}    = $items_file;
+    $self->{instance_lock} = $lock_fh;
     return $pid;
+}
+
+# _take_instance_lock()
+# Takes the machine-wide system menu instance lock: an exclusive
+# flock on a standing file in the system temp directory, held by
+# whichever runner stands the machine's one menu. The file itself
+# is never removed - removing a lock file races the next taker -
+# only the lock is held or released.
+# Input: runner object.
+# Output: the open lock handle when this start may stand the menu,
+#         or undef when an instance already stands.
+sub _take_instance_lock {
+    my ($self) = @_;
+    my $lock_path = File::Spec->catfile( File::Spec->tmpdir,
+        'developer-dashboard-system-menu.lock' );
+    open my $lock_fh, '>>', $lock_path
+      or die "Unable to open system menu instance lock '$lock_path': $!";
+    if ( !flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+        close $lock_fh;
+        return;
+    }
+    return $lock_fh;
 }
 
 # stop()
@@ -100,6 +142,10 @@ sub stop {
     if ( defined $self->{items_file} ) {
         unlink $self->{items_file};
         $self->{items_file} = undef;
+    }
+    if ( $self->{instance_lock} ) {
+        close $self->{instance_lock};
+        $self->{instance_lock} = undef;
     }
     return 1;
 }

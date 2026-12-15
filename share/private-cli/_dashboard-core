@@ -1486,13 +1486,57 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # helper's item set is fixed at spawn - so the poll stops the
     # menu and the branch below respawns the helper with the fresh
     # set, in both directions, with no service restart. The same poll
-    # watches the service pid it was handed at spawn: when that
-    # process dies, the worker stops its menu, removes the items file
-    # as the runner's clean stop does, and ends, so the item never
-    # outlives the service. A failed poll skips a beat; it never
+    # watches the service it was handed at spawn: the watch reads the
+    # service's identity (its process-table start token, captured at
+    # spawn), so the worker ends when the service ends - a recycled
+    # pid cannot sustain it - stopping its menu and removing the
+    # items file as the runner's clean stop does, so the item never
+    # outlives the service. Every other item shape carries the same
+    # watch without the membership work (issue 436). A failed poll skips a beat; it never
     # takes the menu down.
     require Developer::Dashboard::SystemMenu;
     my $wire_items = Developer::Dashboard::SystemMenu->wire_items($items);
+
+    # Issue 436: the service watch reads the service's identity, not
+    # its existence alone. The service's start_token is captured from
+    # the process table here, while the pid is known to name the
+    # service that spawned this worker; a watch cycle then ends the
+    # worker when the pid has gone OR when the process standing at
+    # the pid carries a different token - the pid was recycled to an
+    # unrelated process, which a bare kill 0 would sustain forever.
+    # Where the platform has no table (or the token cannot be read),
+    # the watch falls back to the existence check alone.
+    require Developer::Dashboard::GoRoutine;
+    my $service_start_token;
+    if ( defined $service_pid && $service_pid != $$ ) {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        if ( $table && !$table->{table_absent} ) {
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if !$row->{pid} || $row->{pid} != $service_pid;
+                $service_start_token = $row->{start_token};
+                last;
+            }
+        }
+    }
+    my $service_ended = sub {
+        return 0 if !defined $service_pid || $service_pid == $$;
+        return 1 if !kill 0, $service_pid;
+        return 0 if !defined $service_start_token;
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        return 0 if !$table || $table->{table_absent};
+        for my $row ( @{ $table->{rows} || [] } ) {
+            next if !$row->{pid} || $row->{pid} != $service_pid;
+            return 1 if !defined $row->{start_token}
+              || $row->{start_token} ne $service_start_token;
+            return 0;
+        }
+        return 1;
+    };
+    my $end_with_service = sub {
+        $stopping = 1;
+        $menu->stop;
+        unlink $items_path if defined $items_path && $items_path ne '';
+    };
     my $poll;
     if (   @{$items} == 1
         && ref( $items->[0] ) eq 'HASH'
@@ -1504,10 +1548,8 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $current      = $summary;
         my $current_wire = $wire_items->[0];
         $poll = sub {
-            if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
-                $stopping = 1;
-                $menu->stop;
-                unlink $items_path if defined $items_path && $items_path ne '';
+            if ( $service_ended->() ) {
+                $end_with_service->();
                 return;
             }
             my $next = eval {
@@ -1587,20 +1629,33 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # at once and leave the helper running.
     local $SIG{TERM} = sub { $stopping = 1; $menu->stop; };
     local $SIG{INT}  = sub { $stopping = 1; $menu->stop; };
-    if ($poll) {
-        local $SIG{ALRM} = sub { $poll->(); };
-        while (1) {
-            $wire_items = $respawn if $respawn;
-            $respawn = undef;
-            Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
-            $menu->run($wire_items);
-            last if $stopping || !$respawn;
-        }
-        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
+    # Issue 436: every shape handed a service pid runs under the
+    # service watch - the summary shape through its poll, every
+    # other shape through the watch alone - so no branch shape runs
+    # the menu unwatched. Only a hand-run worker handed no service
+    # pid has no service to watch, and it runs once, first below.
+    my $cycle = $poll;
+    if ( !$cycle && defined $service_pid ) {
+        $cycle = sub {
+            if ( $service_ended->() ) {
+                $end_with_service->();
+            }
+        };
     }
-    else {
+    if ( !$cycle ) {
         $menu->run($wire_items);
+        exit 0;
     }
+    require Time::HiRes;
+    local $SIG{ALRM} = sub { $cycle->(); };
+    while (1) {
+        $wire_items = $respawn if $respawn;
+        $respawn = undef;
+        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
+        $menu->run($wire_items);
+        last if $stopping || !$respawn;
+    }
+    Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
     exit 0;
 }
 elsif ( $cmd eq 'web-ssl-backend-foreground' ) {
