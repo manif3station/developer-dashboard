@@ -325,7 +325,7 @@
           "order": 3,
           "name": "STASH",
           "state": "present",
-          "head_state_text": "Present - empty",
+          "head_state_text": "Present - empty, first line labels the block",
           "field": {
             "element": "textarea",
             "rows": 2,

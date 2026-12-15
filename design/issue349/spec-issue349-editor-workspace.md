@@ -85,7 +85,7 @@ Role: the page blocks themselves. Mock selector: .main. It is column 2 of the la
 - The blocks in detail:
   - TITLE, head state text "Present - first line labels the block". Field: an input with the value "Developer Dashboard".
   - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible."
-  - STASH, head state text "Present - empty". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
+  - STASH, head state text "Present - empty, first line labels the block". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
   - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
   - CODE1, head state text "Missing - optional, then CODE2 upward". Field: placeholder text "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right."
 
