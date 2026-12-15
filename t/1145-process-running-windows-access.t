@@ -139,7 +139,15 @@ __END__
 
 t/1145-process-running-windows-access.t - pins for issue 439: process_running tells access denied from no such process on its Windows path
 
-=head2 WHY IT EXISTS
+=head1 PURPOSE
+
+Holds process_running's Windows path to the POSIX branch's distinction:
+an OpenProcess failure with ERROR_ACCESS_DENIED reads as running, a
+failure with ERROR_INVALID_PARAMETER reads as not running, evidenced by
+a construction read of the XS source, with the POSIX behaviour pinned
+unchanged beside it in source and in live runs.
+
+=head1 WHY IT EXISTS
 
 process_running's POSIX path distinguishes EPERM from ESRCH: a process the
 caller may not signal still reads as running, and only a process that does
@@ -153,14 +161,14 @@ the backend under a live frontend. This file pins the distinction the
 Windows branch has to make, and pins the POSIX behaviour unchanged beside
 it.
 
-=head2 WHEN TO USE
+=head1 WHEN TO USE
 
 Run it when xlib/GoRoutineProcess.xs changes, above all anywhere near the
 process_running entry, and when the caller set of process_running is under
 review. The Windows pins are construction reads, so the file runs on any
 leg; the live pins run where the XS bundle is built on a POSIX platform.
 
-=head2 HOW TO USE
+=head1 HOW TO USE
 
 Run it with prove from the repository root:
 
@@ -173,13 +181,13 @@ separately. The first RETVAL assignment after each named error constant is
 the value judged, so the access-denied and no-such-process pins can only
 pass together under a genuine split of the failure path.
 
-=head2 WHAT USES IT
+=head1 WHAT USES IT
 
 Nothing in the product loads this file; it is a test. It reads
 xlib/GoRoutineProcess.xs and, for its live pins, Developer::Dashboard::
 GoRoutine's process_running on POSIX platforms where the bundle is built.
 
-=head2 EXAMPLES
+=head1 EXAMPLES
 
 At the master the ticket was raised from, the three distinction pins fail
 and every other pin passes:
