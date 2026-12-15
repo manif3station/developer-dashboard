@@ -78,37 +78,50 @@ sub _row_for {
         ok( 1, 'pidfd offer cell stands for the platform report above' );
     }
 
-    my ( $table, $error ) = _table();
-    ok( $table && !$table->{table_absent} && ref( $table->{rows} ) eq 'ARRAY',
-        'the live table read reports rows and no absence' )
-      or diag( $error || 'no table' );
-    my $own = _row_for( $table, $$ );
-    ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
-        'the table carries this process with its true parent and a start token' );
-    my $all_shaped = $table && !grep {
-        !defined $_->{pid} || !defined $_->{ppid} || !defined $_->{state}
-          || !defined $_->{start_token}
-    } @{ $table->{rows} || [] };
-    ok( $all_shaped, 'every row carries pid, ppid, state and start token' );
+    # The live-table cells judge a populated table, so they stand only
+    # where the platform collects one. On a platform with no table
+    # reader the builder truthfully reports the table absent (issue
+    # 442), and a cell that expects rows there can never be satisfied:
+    # the absence itself is what the absence family below judges. At
+    # master these cells ran on Windows against the fallback's
+    # present-but-empty table - the first passed on that misread, and
+    # the row cells could not pass at any head.
+  SKIP: {
+        skip 'the live-table cells judge a collecting platform (linux or darwin)', 5
+          if $^O ne 'linux' && $^O ne 'darwin';
 
-    my $sleeper = _spawn_sleeper();
-    my ($table2) = _table();
-    my $sleeper_row = _row_for( $table2, $sleeper );
-    ok( $sleeper_row && $sleeper_row->{ppid} == $$,
-        'a spawned child appears in the table under its true parent' );
-    _reap($sleeper);
+        my ( $table, $error ) = _table();
+        ok( $table && !$table->{table_absent} && ref( $table->{rows} ) eq 'ARRAY',
+            'the live table read reports rows and no absence' )
+          or diag( $error || 'no table' );
+        my $own = _row_for( $table, $$ );
+        ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
+            'the table carries this process with its true parent and a start token' );
+        my $all_shaped = $table && !grep {
+            !defined $_->{pid} || !defined $_->{ppid} || !defined $_->{state}
+              || !defined $_->{start_token}
+        } @{ $table->{rows} || [] };
+        ok( $all_shaped, 'every row carries pid, ppid, state and start token' );
 
-    my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
-    my $zombie_row;
-    for ( 1 .. 40 ) {
-        my ($table3) = _table();
-        $zombie_row = _row_for( $table3, $zombie );
-        last if $zombie_row && $zombie_row->{state} eq 'Z';
-        select( undef, undef, undef, 0.05 );
+        my $sleeper = _spawn_sleeper();
+        my ($table2) = _table();
+        my $sleeper_row = _row_for( $table2, $sleeper );
+        ok( $sleeper_row && $sleeper_row->{ppid} == $$,
+            'a spawned child appears in the table under its true parent' );
+        _reap($sleeper);
+
+        my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
+        my $zombie_row;
+        for ( 1 .. 40 ) {
+            my ($table3) = _table();
+            $zombie_row = _row_for( $table3, $zombie );
+            last if $zombie_row && $zombie_row->{state} eq 'Z';
+            select( undef, undef, undef, 0.05 );
+        }
+        ok( $zombie_row && $zombie_row->{state} eq 'Z',
+            'an unreaped exited child is surfaced as a zombie row' );
+        waitpid( $zombie, 0 );
     }
-    ok( $zombie_row && $zombie_row->{state} eq 'Z',
-        'an unreaped exited child is surfaced as a zombie row' );
-    waitpid( $zombie, 0 );
 }
 
 # --- B. The native parse anchors -----------------------------------------
