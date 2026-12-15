@@ -32,6 +32,8 @@
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
+- (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
 - (void)hintItemClicked:(NSMenuItem *)sender;
@@ -154,20 +156,25 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _inputBuffer = [NSMutableData data];
     _objectsByName = [NSMutableDictionary dictionary];
     _topLevelNames = [NSMutableSet set];
+    _detailsByName = [NSMutableDictionary dictionary];
     return self;
 }
 
-- (void)emitClick:(NSString *)name
+- (void)emitEvent:(NSDictionary *)event
 {
-    if (!name.length) return;
-
-    NSDictionary *event = @{ @"event": @"click", @"name": name };
     NSError *error = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:&error];
     if (error || !data) return;
 
     (void)write(STDOUT_FILENO, data.bytes, data.length);
     (void)write(STDOUT_FILENO, "\n", 1);
+}
+
+- (void)emitClick:(NSString *)name
+{
+    if (!name.length) return;
+
+    [self emitEvent:@{ @"event": @"click", @"name": name }];
 }
 
 // Why the hint lives in a submenu, as a plain item with no
@@ -205,8 +212,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
-    if (!detail.length) return;
-    [self presentDetailForName:(name ?: @"") text:detail];
+    [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
 }
 
 // The detail window: the entry's full captured text in a
@@ -272,12 +278,66 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     return window;
 }
 
-- (void)presentDetailForName:(NSString *)name text:(NSString *)text
+// The presentation itself, made honest (issue 452): the
+// reused window's view state is re-established on every
+// opening - the string is set, the selection and scroll
+// position are reset to the content's start, and a layout
+// pass is forced to completion before the modal runs - so a
+// populated payload is visibly rendered at first
+// presentation rather than left to whatever state the
+// previous opening, or no opening, left behind. With
+// report set (the detail command's path), the render is
+// then verified against the payload and the outcome is
+// reported on stdout: detail-presented with the payload
+// length, the laid-out length, the origin and the layout
+// state, once the window stands presented and laid out and
+// never before; or detail-failed when the render cannot be
+// verified, so a rendering failure surfaces instead of
+// opening as a silent blank. A genuinely empty payload
+// presents the explicit empty-output message in place of
+// the text, so an empty capture is told apart from a
+// failed render on sight.
+- (void)presentDetailForName:(NSString *)name text:(NSString *)text report:(BOOL)report
 {
     NSWindow *window = [self detailWindowOrCreate];
     window.title = name ?: @"";
-    self.detailTextView.string = text ?: @"";
+    NSUInteger payloadLength = text.length;
+    NSString *shown = payloadLength
+        ? text
+        : @"No output was captured for this item.";
+    NSTextView *textView = self.detailTextView;
+    textView.string = shown;
+    [textView setSelectedRange:NSMakeRange(0, 0)];
     [window center];
+    [window layoutIfNeeded];
+    NSLayoutManager *layoutManager = textView.layoutManager;
+    [layoutManager ensureLayoutForTextContainer:textView.textContainer];
+    [textView scrollRangeToVisible:NSMakeRange(0, 0)];
+    NSRange glyphRange = [layoutManager glyphRangeForTextContainer:textView.textContainer];
+    NSRange charRange = [layoutManager characterRangeForGlyphRange:glyphRange
+                                                actualGlyphRange:NULL];
+    NSUInteger renderedLength = charRange.length;
+    BOOL layoutComplete = renderedLength == shown.length;
+    BOOL originAtStart = textView.visibleRect.origin.y == 0.0;
+    if (report) {
+        if (!layoutComplete) {
+            [self emitEvent:@{
+                @"event" : @"detail-failed",
+                @"name" : (name ?: @""),
+                @"reason" : @"the layout did not cover the payload in full",
+            }];
+            return;
+        }
+        [window makeKeyAndOrderFront:nil];
+        [self emitEvent:@{
+            @"event" : @"detail-presented",
+            @"name" : (name ?: @""),
+            @"payload_length" : @(payloadLength),
+            @"rendered_length" : @(renderedLength),
+            @"origin_at_start" : @(originAtStart),
+            @"layout_complete" : @(layoutComplete),
+        }];
+    }
     self.detailModalActive = YES;
     [NSApp runModalForWindow:window];
     self.detailModalActive = NO;
@@ -328,6 +388,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
     [self.objectsByName removeAllObjects];
     [self.topLevelNames removeAllObjects];
+    [self.detailsByName removeAllObjects];
 }
 
 - (NSMenu *)buildMenu:(NSArray *)specs
@@ -399,6 +460,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // the shape the update path accepts.
                 hintItem.representedObject =
                     @{ @"name" : (name ?: @""), @"detail" : (detail ?: @"") };
+                self.detailsByName[name] = detail ?: @"";
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
@@ -470,6 +532,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)setPayloadsHint:(NSString *)hint detail:(NSString *)detail forName:(NSString *)name
 {
+    // The payloads command is the authority on the item's
+    // current detail: record it by name first, so the detail
+    // presentation path (the detail command, and the rig
+    // session behind it) resolves the same payload the hint
+    // item carries, whether or not the item has a hint
+    // surface to update.
+    self.detailsByName[name] = detail ?: @"";
     id object = self.objectsByName[name];
     if (![object isKindOfClass:[NSMenuItem class]]) return;
     NSMenuItem *item = (NSMenuItem *)object;
@@ -504,6 +573,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (item.menu) [item.menu removeItem:item];
     }
     [self.objectsByName removeObjectForKey:name];
+    [self.detailsByName removeObjectForKey:name];
 }
 
 - (void)handleCommand:(NSDictionary *)command
@@ -526,6 +596,33 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *hint = [command[@"hint"] isKindOfClass:[NSString class]] ? command[@"hint"] : @"";
         NSString *detail = [command[@"detail"] isKindOfClass:[NSString class]] ? command[@"detail"] : @"";
         if (name.length) [self setPayloadsHint:hint detail:detail forName:name];
+        return;
+    }
+    if ([op isEqualToString:@"detail"]) {
+        NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
+        // The detail command opens the named item's detail
+        // window through the same presentation path as the
+        // hint click, on the payload the payloads command
+        // last recorded for the item, and reports the
+        // presentation's verified outcome. An item the
+        // helper does not hold cannot be presented: the
+        // failure is reported, never a silent blank.
+        if (!name.length || (!self.objectsByName[name] && !self.detailsByName[name])) {
+            [self emitEvent:@{
+                @"event" : @"detail-failed",
+                @"name" : (name ?: @""),
+                @"reason" : @"no item is held under that name",
+            }];
+            return;
+        }
+        [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
+        return;
+    }
+    if ([op isEqualToString:@"detail-close"]) {
+        // Ends the presentation as the window's Close
+        // button does: closing the window stops the modal
+        // session in windowWillClose:.
+        if (self.detailWindow) [self.detailWindow close];
         return;
     }
     if ([op isEqualToString:@"remove"]) {
