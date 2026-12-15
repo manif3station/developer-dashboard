@@ -292,8 +292,14 @@
   // flushes each holder's buffer into its own lines
   // ahead of the closing frame.
   function notifyShieldHolders(identity, kind, countsRemain) {
-    for (var i = 0; i < pendingRunCalls.length; i++) {
-      var rec = pendingRunCalls[i];
+    // Iterate a snapshot: a holder's resolution can
+    // settle the call, and settlement's cleanup splices
+    // its record out of pendingRunCalls - stepping an
+    // index over the live array would pass over the
+    // next holder and leave its buffer unprocessed.
+    var holders = pendingRunCalls.slice();
+    for (var i = 0; i < holders.length; i++) {
+      var rec = holders[i];
       if (rec.inheritedShield && rec.identity === identity
         && typeof rec.resolveShield === 'function') {
         rec.resolveShield(kind, countsRemain);
