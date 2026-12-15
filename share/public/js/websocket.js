@@ -190,7 +190,7 @@
       var closing = closingTexts(identity);
       if (frame.raw === closing.end || frame.raw === closing.error) {
         delete sub.staleLeaveRefusals;
-        sub.shieldResolution = 'silent';
+        notifyShieldHolders(identity, 'silent', false);
       }
     }
     if (identity.indexOf('ws:cmd:') === 0
@@ -222,6 +222,24 @@
     }
   }
 
+  // The outcome of a stale-leave count lives on each
+  // call holding buffered frames for the identity, not
+  // on the shared entry: the resolvers push it to every
+  // such call at the moment the count resolves - a
+  // consumed refusal discards each holder's buffer
+  // there and then, and the closing line's retirement
+  // flushes each holder's buffer into its own lines
+  // ahead of the closing frame.
+  function notifyShieldHolders(identity, kind, countsRemain) {
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec.inheritedShield && rec.identity === identity
+        && typeof rec.resolveShield === 'function') {
+        rec.resolveShield(kind, countsRemain);
+      }
+    }
+  }
+
   function deliverRefusal(identity, frame) {
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
@@ -242,8 +260,9 @@
             + identity + "'") === 0;
       if (answersLeave) {
         shield.count -= 1;
-        shielded.shieldResolution = 'refusal';
         if (shield.count <= 0) delete shielded.staleLeaveRefusals;
+        notifyShieldHolders(identity, 'refusal',
+          !!shielded.staleLeaveRefusals);
         return;
       }
       // This refusal is the standing declaration's own:
@@ -253,6 +272,7 @@
       // left to come, and its counts lapse with the
       // declaration they belonged to.
       delete shielded.staleLeaveRefusals;
+      notifyShieldHolders(identity, 'refusal', false);
     }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
@@ -953,7 +973,6 @@
         // group does in between. A leave never
         // transmitted owes nothing and counts nothing.
         if (staleLeaveSent) {
-          delete sub.shieldResolution;
           if (sub.staleLeaveRefusals
             && sub.staleLeaveRefusals.socket === socket) {
             sub.staleLeaveRefusals.count += 1;
@@ -1022,6 +1041,28 @@
           watches: [],
           watchReplacement: null,
           inheritedShield: false,
+          shieldBuffer: [],
+          resolveShield: function (kind, countsRemain) {
+            // The count this call inherited has resolved,
+            // and the outcome is this call's own: consumed
+            // by the leave's refusal, the frames held so
+            // far were written ahead of the response and
+            // are discarded; retired by the current run's
+            // closing line with no refusal - the leave
+            // succeeded silently - they are the current
+            // run's, collected in order. The inheritance
+            // stands while further counts remain.
+            if (kind === 'refusal') {
+              record.shieldBuffer = [];
+            }
+            else {
+              for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
+                lines.push(record.shieldBuffer[bi]);
+              }
+              record.shieldBuffer = [];
+            }
+            if (!countsRemain) record.inheritedShield = false;
+          },
           generatedName: options.identity == null
         };
 
@@ -1426,39 +1467,16 @@
           if (settled || !frame || typeof frame.raw !== 'string') return;
           if (record.inheritedShield && record.identities.length === 1) {
             var shieldEntry = subscriptions[record.identity];
-            if (/^(Subscription|Send) refused:/.test(frame.raw)) {
-              // A refusal reaching this handler was not
-              // consumed as the leave's answer: it is the
-              // call's own, the held frames were the
-              // earlier run's, and it settles the call
-              // with the buffer discarded.
-              record.inheritedShield = false;
-              record.shieldBuffer = [];
-            }
-            else if (shieldEntry && shieldEntry.staleLeaveRefusals) {
+            if (shieldEntry && shieldEntry.staleLeaveRefusals) {
               // The leave's response is still
               // outstanding: hold the frame undecided.
+              // Its ownership is decided on this call
+              // alone when the count resolves, by the
+              // resolver's push to resolveShield.
               record.shieldBuffer.push(frame.raw);
               return;
             }
-            else {
-              // The count has resolved. Consumed by the
-              // leave's refusal, the held frames were
-              // written ahead of it and are discarded;
-              // lapsed with no refusal - the leave
-              // succeeded silently - they are the
-              // current run's, collected in order ahead
-              // of the frame that finds them so.
-              if (!(shieldEntry
-                && shieldEntry.shieldResolution === 'refusal')) {
-                for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
-                  lines.push(record.shieldBuffer[bi]);
-                }
-              }
-              if (shieldEntry) delete shieldEntry.shieldResolution;
-              record.shieldBuffer = [];
-              record.inheritedShield = false;
-            }
+            record.inheritedShield = false;
           }
           var line = frame.raw;
           if (/^(Subscription|Send) refused:/.test(line)) {
