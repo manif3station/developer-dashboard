@@ -152,18 +152,18 @@
   // key when held, otherwise the one held key sharing the
   // frame's bare identity, otherwise the identity itself
   // (held nowhere, and the frame is delivered nowhere).
-  // The bare fallback is for named identities only - the
-  // two-segment form and its folded spelling - whose runs
-  // the server replaces under one name, carrying the
-  // subscribers over. An argument-specific identity, the
-  // command alone with no name segment, names its run by
-  // its exact arguments: a frame under different arguments
-  // is a different run's frame and resolves nowhere here.
+  // The bare fallback is for named identities only
+  // (ws:cmd:<name>:<command>), whose runs the server
+  // replaces under one name, carrying the subscribers
+  // over. The short form (ws:cmd@<command>) names its run
+  // by the command and its arguments together, and
+  // different arguments run side by side: a frame under
+  // different arguments is a different run's frame and
+  // resolves nowhere here.
   function resolveKey(identity) {
     if (subscriptions[identity]) return identity;
     var bare = bareForm(identity);
-    if (bare.indexOf('ws:cmd:') === 0
-      && bare.slice('ws:cmd:'.length).indexOf(':') < 0) {
+    if (bare.indexOf('ws:cmd@') === 0) {
       return identity;
     }
     var matches = Object.keys(subscriptions).filter(function (key) {
@@ -1247,8 +1247,22 @@
               record.shieldBuffer = [];
             }
             else {
+              // A buffered frame keeps the classification
+              // it arrived with: an ordinary line joins the
+              // collection, and a refusal held in the buffer
+              // takes the refusal road here, failing the
+              // call as refused rather than flushing into
+              // its lines as successful output.
               for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
-                lines.push(record.shieldBuffer[bi]);
+                var entry = record.shieldBuffer[bi];
+                if (entry.kind === 'refusal'
+                  || (entry.kind === undefined
+                    && /^(Subscription|Send) refused:/.test(entry.raw))) {
+                  record.shieldBuffer = [];
+                  fail('refused', 'D2WS.runCommand: ' + entry.raw, true);
+                  break;
+                }
+                lines.push(entry.raw);
               }
               record.shieldBuffer = [];
             }
@@ -1674,8 +1688,10 @@
               // the lines that followed it. Ownership is
               // decided on this call alone when the
               // count resolves, by the resolver's push
-              // to resolveShield.
-              record.shieldBuffer.push(frame.raw);
+              // to resolveShield. The frame is held with
+              // its kind, so a refusal buffered here keeps
+              // its classification for the flush.
+              record.shieldBuffer.push({ raw: frame.raw, kind: frame.kind });
               return;
             }
             record.inheritedShield = false;
