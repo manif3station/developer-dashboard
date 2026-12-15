@@ -285,15 +285,17 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // pass is forced to completion before the modal runs - so a
 // populated payload is visibly rendered at first
 // presentation rather than left to whatever state the
-// previous opening, or no opening, left behind. With
-// report set (the detail command's path), the render is
-// then verified against the payload and the outcome is
-// reported on stdout: detail-presented with the payload
-// length, the laid-out length, the origin and the layout
-// state, once the window stands presented and laid out and
-// never before; or detail-failed when the render cannot be
-// verified, so a rendering failure surfaces instead of
-// opening as a silent blank. A genuinely empty payload
+// previous opening, or no opening, left behind. The render
+// is then verified against the payload on every path: a
+// layout that does not cover the payload is reported as
+// detail-failed and no modal runs, whichever path opened
+// the window, so a rendering failure surfaces instead of
+// opening as a silent blank. With report set (the detail
+// command's path), a verified render is also reported:
+// detail-presented with the payload length, the laid-out
+// length, the origin and the layout state, once the window
+// stands presented and laid out and never before. A
+// genuinely empty payload
 // presents the explicit empty-output message in place of
 // the text, so an empty capture is told apart from a
 // failed render on sight.
@@ -319,15 +321,23 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     NSUInteger renderedLength = charRange.length;
     BOOL layoutComplete = renderedLength == shown.length;
     BOOL originAtStart = textView.visibleRect.origin.y == 0.0;
+    if (!layoutComplete) {
+        // The failure report belongs to the presentation
+        // itself, not to the detail command's path alone:
+        // a layout that does not cover the payload is
+        // reported whichever path opened the window - the
+        // hint click the user takes included - and no modal
+        // runs on an unverified render, so a rendering
+        // failure is never swallowed into a silent blank.
+        // The report flag governs only the success report.
+        [self emitEvent:@{
+            @"event" : @"detail-failed",
+            @"name" : (name ?: @""),
+            @"reason" : @"the layout did not cover the payload in full",
+        }];
+        return;
+    }
     if (report) {
-        if (!layoutComplete) {
-            [self emitEvent:@{
-                @"event" : @"detail-failed",
-                @"name" : (name ?: @""),
-                @"reason" : @"the layout did not cover the payload in full",
-            }];
-            return;
-        }
         [window makeKeyAndOrderFront:nil];
         [self emitEvent:@{
             @"event" : @"detail-presented",
