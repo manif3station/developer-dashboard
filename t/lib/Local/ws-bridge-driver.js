@@ -700,6 +700,12 @@ async function runcmdMain() {
   {
     const lib = freshLib();
     const built = 'ws:cmd:preabort1:runfix.sleeper8';
+    let subscribeCalls = 0;
+    const subscribe = lib.subscribe;
+    lib.subscribe = function (...args) {
+      subscribeCalls++;
+      return subscribe.apply(this, args);
+    };
     const controller = new AbortController();
     controller.abort();
     const callEpoch = Math.floor(Date.now() / 1000);
@@ -708,12 +714,15 @@ async function runcmdMain() {
     );
     const settled = await rcAwait(rec, done, 6000);
     await sleep(2500);
+    const preAbortSubscribeCalls = subscribeCalls;
+    lib.subscribe = subscribe;
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_pre_aborted',
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
+      preAbortSubscribeCalls,
       callEpoch,
       followEpoch: follow.firstStart,
     });
@@ -1554,21 +1563,14 @@ async function runcmdMain() {
     lib.close();
   }
 
-  // A group's deferred retirements settle when its last
-  // pending helper detaches: two calls share one identity
-  // and one abort signal, a replacement is declared, and
-  // the shared abort settles both, each leaving a deferred
-  // retirement against the declared identity. The
-  // replacement then detaches on its own abort signal, so
-  // no pending helper is left anywhere in the group when
-  // the probe subscribes: the vacated entry stops reporting
-  // live through the group-empty settling, judged in two
-  // windows - a fresh producer for the vacated identity
-  // stands before the release (its started marker, cleared
-  // of the earlier producers first), and its start line
-  // arrives only after the release opens the gate.
+  // Only the group-empty sweep can retire the handlerless
+  // short-form entry: it never gets its own helper cleanup
+  // and is outside the named declaration list. Hold and
+  // discard its initial send so only a fresh probe can
+  // start its producer.
   {
-    const lib = freshLib();
+    const lib = loadLibrary(GatedWS, HTTP_PAGE);
+    lib.connect({ url });
     const tmp = process.env.TMPDIR || '/tmp';
     const startedFile = tmp + '/d2-slow6-started';
     const releaseFile = tmp + '/d2-slow6-release';
@@ -1582,29 +1584,52 @@ async function runcmdMain() {
       }
       return fs.existsSync(startedFile);
     };
+    const probeIdentity = 'ws:cmd@runfix.slow6?wait';
+    gateReleased = false;
+    gateHeldSend = null;
+    const sock = await rcWaitFor(() => currentSocket?.readyState === 1 && currentSocket, 6000);
+    if (sock) {
+      sock.holdText = probeIdentity;
+      lib.subscribe(probeIdentity);
+      sock.holdText = null;
+    }
+    const probeSeeded = !!gateHeldSend;
+    gateHeldSend = null;
     const shared = new AbortController();
-    const a1 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 's6', signal: shared.signal }));
-    const a2 = rcSettle(lib.runCommand('runfix.slow6 wait', { identity: 's6', signal: shared.signal }));
+    const a1 = rcSettle(lib.runCommand('runfix.slow6 wait a', { identity: 'runfix.slow6', signal: shared.signal }));
+    const a2 = rcSettle(lib.runCommand('runfix.slow6 wait a', { identity: 'runfix.slow6', signal: shared.signal }));
     const aStood = await stood();
     try { fs.unlinkSync(startedFile); } catch (err) {}
     const bController = new AbortController();
-    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 's6', signal: bController.signal }));
+    const b = rcSettle(lib.runCommand('runfix.slow6 wait x', { identity: 'runfix.slow6', signal: bController.signal }));
     const bStood = await stood();
     shared.abort();
     const a1Settled = await rcAwait(a1.rec, a1.done, 6000);
     const a2Settled = await rcAwait(a2.rec, a2.done, 6000);
+    // A's per-identity cleanup must leave the handlerless
+    // entry live while B is still pending.
+    if (probeSeeded) {
+      sock.holdText = probeIdentity;
+      lib.subscribe(probeIdentity);
+      sock.holdText = null;
+    }
+    const probeStillLive = probeSeeded && !gateHeldSend;
+    gateHeldSend = null;
     bController.abort();
     const bSettled = await rcAwait(b.rec, b.done, 6000);
     try { fs.unlinkSync(startedFile); } catch (err) {}
     try { fs.unlinkSync(releaseFile); } catch (err) {}
     let probeStart = false;
-    lib.subscribe('ws:cmd:s6:runfix.slow6?wait', (frame) => {
-      if (frame && typeof frame.raw === 'string'
-        && /^start \d+$/.test(frame.raw)) probeStart = true;
-    });
-    const probeStood = await stood();
+    const canProbe = probeStillLive && a1Settled && a2Settled && bSettled;
+    if (canProbe) {
+      lib.subscribe(probeIdentity, (frame) => {
+        if (frame && typeof frame.raw === 'string'
+          && /^start \d+$/.test(frame.raw)) probeStart = true;
+      });
+    }
+    const probeStood = canProbe && await stood();
     try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
-    const probeStartSeen = !!(await rcWaitFor(() => probeStart, 8000));
+    const probeStartSeen = probeStood && !!(await rcWaitFor(() => probeStart, 8000));
     obs({
       check: 'runcmd_deferred_last_detach',
       aStood, bStood, a1Settled, a2Settled,
@@ -1612,7 +1637,7 @@ async function runcmdMain() {
       a2Rejected: a2.rec.rejected,
       bSettled,
       bRejected: b.rec.rejected,
-      probeStood, probeStart: probeStartSeen,
+      probeSeeded, probeStillLive, probeStood, probeStart: probeStartSeen,
     });
     lib.close();
   }
@@ -2453,34 +2478,50 @@ async function runcmdMain() {
     throwSpyArmed = false;
     const lib = loadLibrary(ThrowSpyWS, HTTP_PAGE);
     lib.connect({ url });
-    await sleep(600);
-    if (currentSocket) { try { currentSocket.close(); } catch (err) {} }
-    await sleep(300);
-    throwSpyArmed = true;
-    const a = rcSettle(lib.runCommand('runfix.slow6 wait',
-      { identity: 'runfix.slow6' }));
-    const aSettled = await rcAwait(a.rec, a.done, 8000);
-    const tmp = process.env.TMPDIR || '/tmp';
-    const startedFile = tmp + '/d2-slow6-started';
-    const releaseFile = tmp + '/d2-slow6-release';
-    try { fs.unlinkSync(startedFile); } catch (err) {}
-    try { fs.unlinkSync(releaseFile); } catch (err) {}
-    const ctlB = new AbortController();
-    const b = rcSettle(lib.runCommand('runfix.slow6 wait',
-      { identity: 'runfix.slow6', signal: ctlB.signal }));
-    const deadline = Date.now() + 10000;
-    while (!fs.existsSync(startedFile) && Date.now() < deadline) await sleep(120);
-    const bStood = fs.existsSync(startedFile);
-    spySent = [];
-    ctlB.abort();
-    const bSettled = await rcAwait(b.rec, b.done, 6000);
-    await sleep(500);
-    const leaveSent = spySent.some(
-      (f) => f === 'unsubscribe ws:cmd@runfix.slow6?wait');
-    try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
-    obs({ check: 'runcmd_setup_throw_retry_cancels',
-      aSettled, aRejected: a.rec.rejected, bStood, bSettled, leaveSent });
-    lib.close();
+    const sock = await rcWaitFor(() => currentSocket?.readyState === 1 && currentSocket, 6000);
+    const command = 'runfix.slow6 wait setup-retry';
+    let a = null;
+    let setupConsumedThrow = false;
+    let stageArmed = !!sock;
+    lib.onstate((state) => {
+      if (!stageArmed || state !== 'close') return;
+      stageArmed = false;
+      throwSpyArmed = true;
+      a = rcSettle(lib.runCommand(command,
+        { identity: 'runfix.slow6' }));
+      setupConsumedThrow = !throwSpyArmed;
+      throwSpyArmed = false;
+    });
+    if (sock) sock.close();
+    await rcWaitFor(() => a, 6000);
+    const aSettled = !!a && await rcAwait(a.rec, a.done, 8000);
+    if (!setupConsumedThrow || !aSettled || a.rec.rejected?.kind !== 'connection') {
+      obs({ check: 'runcmd_setup_throw_retry_cancels',
+        setupConsumedThrow, aSettled, aRejected: a?.rec.rejected });
+      lib.close();
+    } else {
+      const tmp = process.env.TMPDIR || '/tmp';
+      const startedFile = tmp + '/d2-slow6-started';
+      const releaseFile = tmp + '/d2-slow6-release';
+      try { fs.unlinkSync(startedFile); } catch (err) {}
+      try { fs.unlinkSync(releaseFile); } catch (err) {}
+      const ctlB = new AbortController();
+      const b = rcSettle(lib.runCommand(command,
+        { identity: 'runfix.slow6', signal: ctlB.signal }));
+      const deadline = Date.now() + 10000;
+      while (!fs.existsSync(startedFile) && Date.now() < deadline) await sleep(120);
+      const bStood = fs.existsSync(startedFile);
+      spySent = [];
+      ctlB.abort();
+      const bSettled = await rcAwait(b.rec, b.done, 6000);
+      await sleep(500);
+      const leaveSent = spySent.some(
+        (f) => f === 'unsubscribe ws:cmd@runfix.slow6?wait setup-retry');
+      try { fs.writeFileSync(releaseFile, ''); } catch (err) {}
+      obs({ check: 'runcmd_setup_throw_retry_cancels',
+        setupConsumedThrow, aSettled, aRejected: a.rec.rejected, bStood, bSettled, leaveSent });
+      lib.close();
+    }
   }
 
   // CodeRabbit 4909464952: the watched run's frames are
@@ -2504,46 +2545,43 @@ async function runcmdMain() {
     for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
     const a = rcSettle(lib.runCommand('runfix.slow7 wait1 a', { identity: 'p5' }));
     const aStood = await stood(s1);
-    lib.subscribe('ws:cmd:p5:runfix.slow7?wait2 b', () => {});
+    const B = 'ws:cmd:p5:runfix.slow7?wait2 b';
+    lib.subscribe(B, () => {});
     const bStood = await stood(s2);
     const sock = currentSocket;
     sock.holdInbound = true; sock.heldInbound = [];
     try { fs.writeFileSync(r2, ''); } catch (err) {}
-    let refusedSeen = false;
-    if (fix7 && fs.existsSync(fix7)) {
-      try { if (!fs.existsSync(fix7 + '.bak')) fs.copyFileSync(fix7, fix7 + '.bak'); } catch (err) {}
-      try { fs.unlinkSync(fix7); } catch (err) {}
-    }
-    lib.subscribe('ws:cmd:p5:runfix.slow7?wait1 c', (f) => {
-      if (/^(Subscription|Send) refused:/.test(f.raw)) refusedSeen = true;
+    const C = 'ws:cmd:p5:runfix.slow7?wait1 c';
+    const closing = "Command 'runfix.slow7' finished - stream ended";
+    const refusal = "Subscription refused: unknown command 'runfix.slow7'";
+    const queuedIndex = (identity, payload) => sock.heldInbound.findIndex((ev) => {
+      try {
+        const frame = JSON.parse(ev.data);
+        return frame.identity === identity && frame.payload === payload;
+      } catch (err) { return false; }
     });
-    // The order is enforced by the queue, not by a delay.
-    // The declaration is made at once, while the watched
-    // run still has its fixture's three-second post-gate
-    // sleep to run, so the refusal is queued first by
-    // construction; both frames must be in the held queue,
-    // the refusal ahead of the closing frame, before
-    // anything is delivered.
-    const queueOrder = await rcWaitFor(() => {
-      const datas = sock.heldInbound.map((ev) => String(ev.data));
-      const ri = datas.findIndex((d) => d.indexOf('refused') >= 0);
-      const ci = datas.findIndex((d) => d.indexOf(
-        "Command 'runfix.slow7' finished - stream ended") >= 0);
-      return (ri >= 0 && ci >= 0) ? { ri, ci } : null;
-    }, 45000);
-    const refusalQueued = !!(queueOrder && queueOrder.ri >= 0);
-    const bClosingQueued = !!(queueOrder && queueOrder.ci >= 0);
-    const refusalFirst = !!(queueOrder && queueOrder.ri < queueOrder.ci);
-    if (fix7 && fs.existsSync(fix7 + '.bak')) {
-      try { fs.copyFileSync(fix7 + '.bak', fix7); fs.chmodSync(fix7, 0o755); } catch (err) {}
+    const bClosingQueued = !!(await rcWaitFor(() => queuedIndex(B, closing) >= 0, 12000));
+    let refusedSeen = false;
+    let refusalQueued = false;
+    let closingFirst = false;
+    if (bClosingQueued && fix7 && fs.existsSync(fix7)) {
+      const backup = fix7 + '.timerbak';
+      fs.renameSync(fix7, backup);
+      try {
+        lib.subscribe(C, (f) => { if (f.raw === refusal) refusedSeen = true; });
+        refusalQueued = !!(await rcWaitFor(() => queuedIndex(C, refusal) >= 0, 10000));
+        const bIndex = queuedIndex(B, closing);
+        closingFirst = refusalQueued && bIndex >= 0 && bIndex < queuedIndex(C, refusal);
+      } finally {
+        fs.renameSync(backup, fix7);
+      }
     }
-    sock.releaseInbound();
-    const aSettled = await rcAwait(a.rec, a.done, 10000);
+    if (closingFirst) sock.releaseInbound();
+    const aSettled = closingFirst && await rcAwait(a.rec, a.done, 10000);
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     obs({ check: 'runcmd_watch_timer_declaration',
-      aStood, bStood, bClosingQueued, refusalQueued, refusalFirst,
-      refusedSeen, aSettled,
-      aSegments: rcSegments(a.rec.resolved) });
+      aStood, bStood, bClosingQueued, refusalQueued, closingFirst,
+      refusedSeen, aSettled, aSegments: rcSegments(a.rec.resolved) });
     lib.close();
   }
 
@@ -2963,32 +3001,37 @@ async function runcmdMain() {
     lib.unsubscribe(B);
     await sleep(400);
     const slow7Path = process.argv[14];
-    try { fs.copyFileSync(slow7Path, slow7Path + '.cr16bak'); } catch (err) {}
-    try { fs.unlinkSync(slow7Path); } catch (err) {}
-    // Stage the disconnected calls from the library's
-    // own close notification: the handler runs while
-    // the socket reference is already cleared and the
-    // scheduled reconnect (1000 ms out) has not opened,
-    // so the calls land in the pre-open window with the
-    // library's bookkeeping intact.
+    let moved = false;
     let call = null;
-    let stageArmed = true;
-    lib.onstate((state) => {
-      if (!stageArmed || state !== 'close') return;
+    let stageArmed = false;
+    try {
+      fs.renameSync(slow7Path, slow7Path + '.cr16bak');
+      moved = true;
+      // Stage while the library has cleared the socket and
+      // before its close handler schedules reconnect.
+      lib.onstate((state) => {
+        if (!stageArmed || state !== 'close') return;
+        stageArmed = false;
+        lib.resubscribe(A);
+        call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+          { identity: 'rz4' }));
+      });
+      stageArmed = true;
+      if (currentSocket) currentSocket.close();
+      const callStaged = !!(await rcWaitFor(() => call, 6000));
+      const settled = callStaged && await rcAwait(call.rec, call.done, 9000);
+      const pageRefusals = pageFrames.filter(
+        (x) => /^(Subscription|Send) refused:/.test(x)).length;
+      obs({ check: 'runcmd_disconnected_shield_refusal',
+        bStood, callStaged, settled, rejected: call?.rec.rejected, pageRefusals });
+    } finally {
       stageArmed = false;
-      lib.resubscribe(A);
-      call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
-        { identity: 'rz4' }));
-    });
-    if (currentSocket) currentSocket.close();
-    await sleep(6000);
-    const settled = await rcAwait(call.rec, call.done, 3000);
-    const pageRefusals = pageFrames.filter(
-      (x) => /^(Subscription|Send) refused:/.test(x)).length;
-    try { fs.copyFileSync(slow7Path + '.cr16bak', slow7Path); } catch (err) {}
-    obs({ check: 'runcmd_disconnected_shield_refusal',
-      bStood, settled, rejected: call.rec.rejected, pageRefusals });
-    lib.close();
+      try {
+        if (moved) fs.renameSync(slow7Path + '.cr16bak', slow7Path);
+      } finally {
+        lib.close();
+      }
+    }
   }
   // A same-turn retry must keep the shield its
   // resubscribe armed: the stale leave's refusal is
@@ -3532,14 +3575,16 @@ async function runcmdMain() {
     lib.connect({ url });
     await sleep(800);
     const before = lib.__mapCounts();
-    let settledCount = 0;
+    let resolvedCount = 0;
     for (let i = 0; i < 12; i++) {
       const c = rcSettle(lib.runCommand('runfix.lines'));
-      if (await rcAwait(c.rec, c.done, 8000)) settledCount++;
+      if (await rcAwait(c.rec, c.done, 8000) && typeof c.rec.resolved === 'string') {
+        resolvedCount++;
+      }
     }
     await sleep(600);
     const after = lib.__mapCounts();
-    obs({ check: 'runcmd_map_residue', settledCount,
+    obs({ check: 'runcmd_map_residue', resolvedCount,
       groups: after.groups - before.groups,
       confirmed: after.confirmed - before.confirmed,
       frames: after.frames - before.frames,

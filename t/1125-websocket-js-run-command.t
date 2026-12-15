@@ -541,7 +541,8 @@ SKIP: {
         ok( $cell->{settled}, 'the promise settles' );
         is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
         is( ( $cell->{rejected} || {} )->{output}, '',
-            'the rejection carries no output: nothing was subscribed' );
+            'the rejection carries no output' );
+        is( $cell->{preAbortSubscribeCalls}, 0, 'the helper did not call subscribe' );
         ok( defined $cell->{followEpoch} && defined $cell->{callEpoch}
               && $cell->{followEpoch} >= $cell->{callEpoch} + 2,
             'the run an ordinary subscription observes starts only then' );
@@ -863,22 +864,24 @@ SKIP: {
             'the retry completes on a fresh run of its own' );
     };
 
-    subtest 'deferred last detach: the vacated entry stops reporting live when the group empties' => sub {
+    subtest 'last detach: the handlerless entry stops reporting live when the group empties' => sub {
         my $cell = $obs->{runcmd_deferred_last_detach} || {};
         ok( $cell->{aStood}, 'the shared run stood' );
-        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{bStood}, 'the second run stood' );
+        ok( $cell->{probeSeeded}, 'the handlerless entry was staged without sending its verb' );
         ok( $cell->{a1Settled}, 'the first call settles on the shared abort' );
         is( $cell->{a1Rejected} ? $cell->{a1Rejected}{kind} : undef,
             'cancelled', 'the first call rejects as cancelled' );
         ok( $cell->{a2Settled}, 'the second call settles on the shared abort' );
         is( $cell->{a2Rejected} ? $cell->{a2Rejected}{kind} : undef,
             'cancelled', 'the second call rejects as cancelled' );
-        ok( $cell->{bSettled}, 'the replacement settles on its own abort, leaving the group empty' );
+        ok( $cell->{probeStillLive}, 'the handlerless entry is still live after A detaches' );
+        ok( $cell->{bSettled}, 'B settles on its own abort, leaving the group empty' );
         is( $cell->{bRejected} ? $cell->{bRejected}{kind} : undef,
-            'cancelled', 'the replacement rejects as cancelled' );
-        ok( $cell->{probeStood}, 'a fresh producer for the vacated identity stands before the release' );
+            'cancelled', 'B rejects as cancelled' );
+        ok( $cell->{probeStood}, 'a fresh producer for the swept identity stands before the release' );
         ok( $cell->{probeStart},
-            'an ordinary subscription to the vacated identity starts a fresh run' );
+            'an ordinary subscription to the swept identity starts a fresh run' );
     };
 
     subtest 'resubscribe declares: the pending call follows a replacement declared by resubscribe' => sub {
@@ -985,6 +988,7 @@ SKIP: {
 
     subtest 'setup throw on the same instance: the retry cancellation sends its unsubscribe' => sub {
         my $cell = $obs->{runcmd_setup_throw_retry_cancels} || {};
+        ok($cell->{setupConsumedThrow}, 'the first helper setup consumes the armed throw');
         ok($cell->{aSettled}, 'the first call settles');
         is(($cell->{aRejected} || {})->{kind}, 'connection',
             'the first call rejects as connection');
@@ -999,11 +1003,11 @@ SKIP: {
         ok($cell->{aStood}, 'the call run stood');
         ok($cell->{bStood}, 'the watched run stood');
         ok($cell->{bClosingQueued},
-            'the watched run closing frame is queued before delivery');
+            'the watched run closing frame is queued before C declares');
         ok($cell->{refusalQueued},
             'the refusal is queued before delivery');
-        ok($cell->{refusalFirst},
-            'the refusal is queued ahead of the closing frame');
+        ok($cell->{closingFirst},
+            'the refusal for C is queued behind the closing frame for B');
         ok($cell->{refusedSeen}, 'the timer declaration is refused');
         ok($cell->{aSettled}, 'the call settles on the watched run');
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
@@ -1139,6 +1143,7 @@ SKIP: {
 
     subtest 'disconnected resubscribe: the genuine refusal reaches both consumers' => sub {
         my $cell = $obs->{runcmd_disconnected_shield_refusal} || {};
+        ok( $cell->{callStaged}, 'the close notification staged the joined call' );
         ok( $cell->{bStood}, 'the replacement stood before the withdrawal' );
         ok( $cell->{settled}, 'the joined call settles' );
         is( $cell->{rejected} ? $cell->{rejected}{kind} : undef,
@@ -1307,7 +1312,8 @@ SKIP: {
 
     subtest 'settled calls leave no declaration-tracking residue' => sub {
         my $cell = $obs->{runcmd_map_residue} || {};
-        is( $cell->{settledCount} || 0, 12, 'all twelve calls settle' );
+        is( $cell->{resolvedCount}, 12, 'all twelve calls resolve successfully' );
+        is( $cell->{spelling}, 0, 'no spelling mark outlives the settled calls' );
         is( $cell->{groups} || 0, 0,
             'no group key outlives the settled calls' );
         is( $cell->{confirmed} || 0, 0,
