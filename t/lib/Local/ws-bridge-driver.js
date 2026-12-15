@@ -3209,6 +3209,44 @@ async function runcmdMain() {
     const r2 = tmp3 + '/d2-slow7-release-2';
     try { fs.writeFileSync(r2, 'go\n'); } catch (err) {}
     const settled = await rcAwait(call.rec, call.done, 9000);
+    {
+    const lib = loadLibrary(HoldWS, HTTP_PAGE);
+    lib.connect({ url });
+    await sleep(800);
+    const tmp3 = process.env.TMPDIR || '/tmp';
+    const s1 = tmp3 + '/d2-slow7-started-1';
+    const s2 = tmp3 + '/d2-slow7-started-2';
+    const r1 = tmp3 + '/d2-slow7-release-1';
+    for (const f of [s1, s2, r1]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz10:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz10:runfix.slow7?wait2 b';
+    const sock = currentSocket;
+    sock.holdInbound = true; sock.heldInbound = [];
+    lib.subscribe(A, () => {});
+    const aStood = await stood(s1);
+    try { fs.writeFileSync(r1, 'go\n'); } catch (err) {}
+    const oldFrameHeld = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /start \d+/.test(ev.data)), 10000);
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.resubscribe(A);
+    const call = rcSettle(lib.runCommand('runfix.slow7 wait1 a',
+      { identity: 'rz10' }));
+    const refusalHeld = await rcWaitFor(() => sock.heldInbound.some(
+      (ev) => typeof ev.data === 'string'
+        && ev.data.indexOf(A) >= 0 && /refused/.test(ev.data)), 10000);
+    sock.releaseInbound();
+    const settled = await rcAwait(call.rec, call.done, 12000);
+    obs({ check: 'runcmd_earlier_output', aStood, oldFrameHeld,
+      bStood, refusalHeld, settled, rejected: call.rec.rejected,
+      segments: typeof call.rec.resolved === 'string'
+        ? rcSegments(call.rec.resolved) : [] });
+    lib.close();
+    }
+
     obs({ check: 'runcmd_late_declaration', bStood, cStood, aRefusalHeld,
       settled, rejected: call.rec.rejected,
       segments: typeof call.rec.resolved === 'string'

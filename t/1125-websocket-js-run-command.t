@@ -374,7 +374,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 71 if !$NODE || !$started;
+    skip 'node is not available', 72 if !$NODE || !$started;
 
     my $obs = _run_driver();
 
@@ -1162,6 +1162,21 @@ SKIP: {
         ok( $cell->{bStood}, 'the replacement stood' );
         ok( $cell->{cStood}, 'the late declaration stood on its own marker' );
         ok( $cell->{aRefusalHeld},
+            'the leave refusal was in flight before the release' );
+        ok( $cell->{settled}, 'the joined call settles' );
+        ok( !$cell->{rejected}, 'the joined call is not rejected' );
+        my $segs = $cell->{segments} || [];
+        ok( @$segs == 2 && $segs->[0] =~ /^start \d+$/ && $segs->[1] eq 'slow end',
+            'the joined call receives its run output' );
+    };
+
+    subtest 'earlier output: the stale-leave count survives an earlier frame' => sub {
+        my $cell = $obs->{runcmd_earlier_output} || {};
+        ok( $cell->{aStood}, 'the earlier run stood' );
+        ok( $cell->{oldFrameHeld},
+            'the earlier frame was in flight before the leave' );
+        ok( $cell->{bStood}, 'the replacement stood' );
+        ok( $cell->{refusalHeld},
             'the leave refusal was in flight before the release' );
         ok( $cell->{settled}, 'the joined call settles' );
         ok( !$cell->{rejected}, 'the joined call is not rejected' );
