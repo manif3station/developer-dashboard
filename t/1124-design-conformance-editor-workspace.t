@@ -2582,7 +2582,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     # columns defeats the stacking rule; the checker must name
     # the missing stack.
     my $media = $html;
-    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
+    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
     my ($media_diffs) = _conformance_differences($media);
     ok( ( grep { /^layout: responsive rule/ } @$media_diffs ),
         'media rule precedence is resolved before the stacking judgement' );
@@ -3345,12 +3345,12 @@ subtest 'quoting, attribute selectors, signed widths and the hidden strip' => su
 subtest 'the responsive judgement resolves the cascade at the width' => sub {
     my $imp = $html;
     $imp =~ s/(\.editor-workspace \{[^}]*grid-template-columns: 240px minmax\(0, 1fr\) 270px;)/$1/;
-    $imp =~ s/(<\/style>)/.editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
+    $imp =~ s/(<\/style>)/.editor-workspace { display: grid !important; grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
     my ($imp_d) = _conformance_differences($imp);
     ok( ( grep { /^layout: responsive rule/ } @$imp_d ),
         'an important desktop declaration wins at the breakpoint and is named' );
     my $mw = $html;
-    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($mw_d) = _conformance_differences($mw);
     ok( ( grep { /^layout: responsive rule/ } @$mw_d ),
         'a media rule applying at the width joins the cascade' );
@@ -3401,12 +3401,12 @@ subtest 'media chains, alternatives and the responsive range' => sub {
     ok( !( grep { /^layout: responsive/ } @$nest_d ),
         'a nested rule whose outer condition excludes the width stays out' );
     my $alt = $html;
-    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($alt_d) = _conformance_differences($alt);
     ok( ( grep { /^layout: responsive/ } @$alt_d ),
         'a media list applies when any alternative applies' );
     my $low = $html;
-    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($low_d) = _conformance_differences($low);
     ok( ( grep { /^layout: responsive/ } @$low_d ),
         'a narrower rule restoring three columns below the breakpoint is named' );
@@ -3414,7 +3414,7 @@ subtest 'media chains, alternatives and the responsive range' => sub {
     $blk =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: block; } }\n$1/;
     my ($blk_d) = _conformance_differences($blk);
     ok( ( grep { /^layout: responsive/ } @$blk_d ),
-        'the workspace must remain a grid at the breakpoint' );
+        'the workspace must keep its stacking form at the breakpoint' );
     my $hide = $html;
     $hide =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { display: none; } }\n$1/;
     my ($hide_d) = _conformance_differences($hide);
@@ -3536,7 +3536,7 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
 
     # CC6: grid placement is judged in the responsive cascade.
     my $cc6 = $html;
-    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { grid-column: 2; } }\n$1/;
+    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: minmax(0, 1fr); } .editor-workspace > form { grid-column: 2; } }\n$1/;
     my ($cc6_diffs) = _conformance_differences($cc6);
     ok( ( grep { /responsive placement at 900px/ } @$cc6_diffs ),
         'a placement override in the responsive cascade is named' );
