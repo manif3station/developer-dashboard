@@ -17,6 +17,7 @@ use Developer::Dashboard::GoRoutine qw(
   terminate_process
   wait_process
 );
+use Developer::Dashboard::Platform qw(passwd_home_directory);
 use Developer::Dashboard::SystemMenu;
 
 # new(%args)
@@ -54,12 +55,13 @@ sub new {
 # as JSON on the worker's stdin, and the parent never needs to pump an
 # engine while the foreground web service blocks in its server loop.
 # The menu is a singleton per machine (issue 436): before spawning, the
-# start takes the machine-wide instance lock below; a start that finds
-# the lock held yields - it returns undef and spawns nothing - because
-# another service's menu already stands. The lock is held for the
-# worker's whole life and released by stop, and the operating system
-# releases it if the holding process dies, so the yield is a standing
-# check, never a latch.
+# start claims the machine-wide instance lock below; a start that finds
+# a live instance standing yields - it returns undef and spawns
+# nothing. The claim is held for the worker's whole life and released
+# by stop, and the operating system releases it if the holding process
+# dies, so the yield is a standing check, never a latch; and the yield
+# follows the standing worker itself, so a worker that dies under its
+# live runner frees the next start to stand a new instance.
 # Input: runner object.
 # Output: worker process id when started, or undef when the menu is
 #         disabled or an instance already stands.
@@ -101,29 +103,145 @@ sub start {
     $self->{menu_pid}      = $pid;
     $self->{items_file}    = $items_file;
     $self->{instance_lock} = $lock_fh;
+    $self->_record_instance($pid);
     return $pid;
 }
 
+# _instance_lock_path()
+# The instance lock's home: one fixed place per machine and user -
+# the account's home directory as the passwd entry records it, so
+# the path follows neither the caller's temp directory nor any
+# other part of its environment (a start under a different TMPDIR
+# must still find the standing instance). The temp directory is
+# only the last resort, when no home can be resolved at all.
+# Input: runner object.
+# Output: the lock file's path.
+sub _instance_lock_path {
+    my ($self) = @_;
+    my $home = passwd_home_directory($>) || $ENV{HOME} || File::Spec->tmpdir;
+    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
+}
+
 # _take_instance_lock()
-# Takes the machine-wide system menu instance lock: an exclusive
-# flock on a standing file in the system temp directory, held by
-# whichever runner stands the machine's one menu. The file itself
-# is never removed - removing a lock file races the next taker -
-# only the lock is held or released.
+# Claims the machine-wide system menu instance for this start. The
+# claim is an exclusive flock on the standing lock file, and the
+# file carries the standing worker's record - its pid and its
+# process-table start token - written by its holder. A start that
+# finds the flock held reads the record: a live worker standing
+# under it means this start yields; a record naming a worker that
+# has died (or whose pid now names another process) means the
+# instance is gone though its holder stands, and this start takes
+# the instance over by replacing the lock file; no record at all
+# means a claim is mid-start, and this start yields. The file
+# itself is never removed by a holder - removing a lock file races
+# the next taker - only replaced by a taker-over, whose unlink
+# leaves the old holder's handle pointing at an unlinked file its
+# stop closes without touching the new claim. On a successful
+# claim the record is cleared at once, so no contender can read a
+# stale record in the window before the new worker is recorded.
 # Input: runner object.
 # Output: the open lock handle when this start may stand the menu,
 #         or undef when an instance already stands.
 sub _take_instance_lock {
     my ($self) = @_;
-    my $lock_path = File::Spec->catfile( File::Spec->tmpdir,
-        'developer-dashboard-system-menu.lock' );
+    my $lock_path = $self->_instance_lock_path;
     open my $lock_fh, '>>', $lock_path
       or die "Unable to open system menu instance lock '$lock_path': $!";
-    if ( !flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
-        close $lock_fh;
+    $lock_fh->autoflush(1);
+    if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+        $self->_clear_instance_record($lock_fh);
+        return $lock_fh;
+    }
+    my ( $standing_pid, $standing_token ) = $self->_read_instance_record($lock_path);
+    close $lock_fh;
+    return if !$standing_pid;
+    return if $self->_standing_instance_alive( $standing_pid, $standing_token );
+
+    # The recorded worker is gone: take the instance over.
+    unlink $lock_path;
+    open my $takeover_fh, '>>', $lock_path
+      or die "Unable to open system menu instance lock '$lock_path': $!";
+    $takeover_fh->autoflush(1);
+    if ( !flock( $takeover_fh, LOCK_EX | LOCK_NB ) ) {
+        close $takeover_fh;
         return;
     }
-    return $lock_fh;
+    $self->_clear_instance_record($takeover_fh);
+    return $takeover_fh;
+}
+
+# _read_instance_record($lock_path)
+# Reads the standing worker's record from the lock file: its pid
+# and, when the holder could read one, its start token.
+# Input: the lock file's path.
+# Output: the recorded pid and start token, either possibly undef.
+sub _read_instance_record {
+    my ( $self, $lock_path ) = @_;
+    open my $fh, '<', $lock_path or return ( undef, undef );
+    my $line = <$fh>;
+    close $fh;
+    return ( undef, undef ) if !defined $line;
+    my ( $pid, $token ) = split /\s+/, $line;
+    return ( undef, undef ) if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    return ( $pid + 0, $token );
+}
+
+# _standing_instance_alive($pid, $token)
+# Judges whether the recorded worker still stands as itself: the
+# pid must name a running process, and when a start token was
+# recorded the process standing at the pid must carry that token -
+# a recycled pid is another process, not the instance. Where the
+# platform has no process table the token cannot be judged and
+# the existence check alone decides.
+# Input: the recorded pid and start token.
+# Output: true when the recorded instance still stands.
+sub _standing_instance_alive {
+    my ( $self, $pid, $token ) = @_;
+    return 0 if !process_running($pid);
+    return 1 if !defined $token || $token eq '';
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return 1 if !$table || $table->{table_absent};
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || $row->{pid} != $pid;
+        return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
+    }
+    return 0;
+}
+
+# _record_instance($pid)
+# Writes the standing worker's record into the held lock file,
+# through the held handle: the worker's pid and its start token
+# as the process table reads it now, while the pid is known to
+# name the worker this start just spawned.
+# Input: runner object and the worker's process id.
+# Output: none; the record stands in the lock file.
+sub _record_instance {
+    my ( $self, $pid ) = @_;
+    my $lock_fh = $self->{instance_lock} or return;
+    my $token;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    if ( $table && !$table->{table_absent} ) {
+        for my $row ( @{ $table->{rows} || [] } ) {
+            next if !$row->{pid} || $row->{pid} != $pid;
+            $token = $row->{start_token};
+            last;
+        }
+    }
+    seek( $lock_fh, 0, 0 ) or return;
+    truncate( $lock_fh, 0 ) or return;
+    print {$lock_fh} defined $token ? "$pid $token\n" : "$pid\n";
+    $lock_fh->flush;
+}
+
+# _clear_instance_record($lock_fh)
+# Empties the lock file's record through a held handle.
+# Input: the open lock handle.
+# Output: none; the record is cleared.
+sub _clear_instance_record {
+    my ( $self, $lock_fh ) = @_;
+    seek( $lock_fh, 0, 0 );
+    truncate( $lock_fh, 0 );
+    return;
 }
 
 # stop()
@@ -144,6 +262,7 @@ sub stop {
         $self->{items_file} = undef;
     }
     if ( $self->{instance_lock} ) {
+        $self->_clear_instance_record( $self->{instance_lock} );
         close $self->{instance_lock};
         $self->{instance_lock} = undef;
     }
