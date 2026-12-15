@@ -65,11 +65,15 @@ sub new {
 # record names. The marker write is checked, and a spawner whose
 # token cannot be captured on a platform that has tokens never
 # leaves a tokenless record standing: the start unwinds before
-# anything spawns. The arbiter is held across the whole claim -
-# the judgement, the marker, the spawn and the completed record
-# - and the yield follows the standing worker itself, so a
-# worker that dies under its live runner frees the next start
-# to stand a new instance.
+# anything spawns. The arbiter is held across the claim window
+# only - the judgement, the takeover and the marker - and is
+# then released: the marker protects the spawn window, the
+# claim waits the worker's publish without holding the lock,
+# and the arbiter is re-acquired to validate the publish and
+# complete the record where the worker has not. The yield
+# follows the standing worker itself, so a worker that dies
+# under its live runner frees the next start to stand a new
+# instance.
 # Input: runner object.
 # Output: worker process id when started, or undef when the menu is
 #         disabled or an instance already stands.
@@ -108,11 +112,17 @@ sub start {
         close $arbiter_fh;
         die "Unable to record the system menu instance in '$lock_path': $error\n";
     }
+    # The claim window closes with the marker standing: the
+    # arbiter is released before the spawn, and the marker
+    # protects the window the publish lands in - a contender
+    # reads the live spawner's marker and yields, so the lock
+    # is not held across the wait.
+    close $arbiter_fh;
 
-    # Anything that fails between the marker and the completed
-    # record clears the record again before it propagates: a
-    # marker left standing names this live process, and a later
-    # start in it would yield to its own dead claim.
+    # Anything that fails at the spawn clears the record again
+    # before it propagates: a marker left standing names this
+    # live process, and a later start in it would yield to its
+    # own dead claim.
     my ( $pid, $items_file );
     my $spawn_ok = eval {
         my $items_json = JSON::XS->new->utf8->canonical->encode($items);
@@ -126,10 +136,21 @@ sub start {
         # that pid and ends itself when the service dies without
         # unwinding this runner's stop (a signal death of the foreground
         # process never reaches stop) - removing the items file on that
-        # exit, as stop does on the clean path.
+        # exit, as stop does on the clean path. The worker is also
+        # handed the service's own start token, in its environment:
+        # its service watch judges the service by that token, and a
+        # token captured by the worker after its bootstrap could
+        # name a recycled pid's process instead.
         my @command = @{ $self->{worker_command} || $self->_default_worker_command };
         push @command, $items_file, $$;
-        $pid = spawn( \@command, { stdin => $items_file } );
+        my %options = ( stdin => $items_file );
+        if ( defined $own_token ) {
+            $options{env} = {
+                %ENV,
+                DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN => $own_token,
+            };
+        }
+        $pid = spawn( \@command, \%options );
         die "the menu worker could not be spawned\n" if !$pid;
         1;
     };
@@ -137,7 +158,6 @@ sub start {
         my $error = $@ || "the menu worker could not be spawned\n";
         unlink $items_file if defined $items_file;
         $self->_clear_instance_record;
-        close $arbiter_fh;
         die $error;
     }
     $self->{menu_pid}   = $pid;
@@ -145,43 +165,53 @@ sub start {
 
     # The claim's second phase: the record completed. The
     # worker completes it with its own identity as its first
-    # act; the claim waits a short grace for that publish, still
-    # under the arbiter, and completes the record itself from
-    # the spawned pid when the worker has not - a worker that
-    # cannot record itself (a test double) still leaves a
-    # record naming it, never a standing worker no record
-    # names. The completion is checked like the marker was:
-    # the worker's token lands in the record, or the whole
-    # start unwinds - the worker stopped, the record cleared -
-    # before the error propagates; and a worker the completion
-    # finds already ended (its row at state Z, its process
-    # gone) completes nothing - the claim clears its marker
-    # and reports none standing, so the dead claim latches no
-    # later start. The rollback works inside the arbiter the
-    # start already holds: it never reacquires it, so a failed
-    # start returns its error inside a bound instead of
-    # wedging on its own lock with every later start behind
-    # it.
+    # act; the claim waits a short grace for that publish,
+    # holding no lock, and where the worker has not published
+    # the arbiter is re-acquired to validate the record and
+    # complete it from the spawned pid - a worker that cannot
+    # record itself (a test double) still leaves a record
+    # naming it, never a standing worker no record names. The
+    # completion is checked like the marker was: the worker's
+    # token lands in the record, or the start unwinds before
+    # the error propagates. A worker the completion finds
+    # already ended (its row at state Z, its process gone)
+    # completes nothing - the claim clears its marker and
+    # reports none standing, so the dead claim latches no
+    # later start. A completion that fails unwinds the other
+    # way: the worker is shut down inside the shutdown bound
+    # and the error reports, with the claim left standing as
+    # a record - the marker, judged by its dead or living
+    # spawner like any other - rather than a held lock, and
+    # the arbiter is never left held across the wait.
     if ( !$self->_record_completed_by_worker( $pid, $mode ) ) {
-        my ( $status, $error ) = $self->_complete_instance_record( $pid, $mode );
-        if ( $status eq 'dead' ) {
+        open my $validate_fh, '>>', $self->_instance_arbiter_path
+          or die "Unable to open system menu instance arbiter: $!";
+        flock( $validate_fh, LOCK_EX )
+          or die "Unable to take system menu instance arbiter: $!";
+        my ( $status, $error );
+        if ( !$self->_record_completed_now( $pid, $mode ) ) {
+            ( $status, $error ) = $self->_complete_instance_record( $pid, $mode );
+            $self->_clear_instance_record if defined $status && $status eq 'dead';
+        }
+        close $validate_fh;
+        if ( defined $status && $status eq 'dead' ) {
             $self->_shutdown_worker;
-            $self->_clear_instance_record;
-            close $arbiter_fh;
             return;
         }
-        if ( $status eq 'error' ) {
+        if ( defined $status && $status eq 'error' ) {
             $self->_shutdown_worker;
-            $self->_clear_instance_record;
-            close $arbiter_fh;
             die "Unable to record the system menu instance in '$lock_path': $error\n";
         }
     }
-    # The arbiter is released with the record standing
-    # completed: a waiting taker now reads the worker's record,
-    # and only a crash inside the claim leaves a marker for the
-    # contender's bounded completion wait.
-    close $arbiter_fh;
+    # The completed record this start stands behind, read
+    # back for stop: stop clears the record only when it
+    # still stands exactly as this start left it, pid and
+    # token together - a successor's record at the same pid
+    # is not this stop's to clear.
+    my ( $record_pid, $record_token, $record_spawning ) = $self->_read_instance_record($lock_path);
+    if ( $record_pid && $record_pid == $pid && !$record_spawning ) {
+        $self->{_instance_record} = [ $record_pid, $record_token ];
+    }
     return $pid;
 }
 
@@ -203,15 +233,26 @@ sub start {
 sub _record_completed_by_worker {
     my ( $self, $pid, $mode ) = @_;
     require Time::HiRes;
-    my $lock_path = $self->_instance_lock_path;
     for ( 1 .. 20 ) {
-        my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
-        return 1 if !$spawning && $record_pid && $record_pid == $pid
-          && ( $mode eq 'none' || defined $record_token );
+        return 1 if $self->_record_completed_now( $pid, $mode );
+        my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record( $self->_instance_lock_path );
         return 0 if !$spawning;
         Time::HiRes::sleep(0.05);
     }
-    my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
+    return $self->_record_completed_now( $pid, $mode ) ? 1 : 0;
+}
+
+# _record_completed_now($pid, $mode)
+# A single read of the completion question the grace polls:
+# whether the record stands completed by the worker now,
+# under the same token discipline.
+# Input: runner object, the worker's process id and the
+#        claim's token mode.
+# Output: true when the record stands completed naming the
+#         worker.
+sub _record_completed_now {
+    my ( $self, $pid, $mode ) = @_;
+    my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record( $self->_instance_lock_path );
     return ( !$spawning && $record_pid && $record_pid == $pid
           && ( $mode eq 'none' || defined $record_token ) ) ? 1 : 0;
 }
@@ -275,7 +316,7 @@ sub _instance_lock_path {
     my ($self) = @_;
     my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
     return $seam if defined $seam && $seam ne '';
-    my $home = passwd_home_directory($>) || $ENV{HOME} || File::Spec->tmpdir;
+    my $home = passwd_home_directory($>) || File::Spec->tmpdir;
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
 }
 
@@ -299,8 +340,9 @@ sub _instance_arbiter_path {
 # not hold the instance, and standing the new claim's marker -
 # is serialized on the arbiter: a stable file, never replaced,
 # whose blocking flock this start holds from its fresh record
-# read until its claim stands completed (the caller releases
-# it, after the record lands). A second taker therefore waits out
+# read until its marker stands written (the caller releases
+# it there; the completion is validated under a re-acquired
+# arbiter, in start). A second taker therefore waits out
 # the whole claim and then reads a completed record or a live
 # claim's marker, where the earlier constructions raced: two
 # contenders reading the same dead record before either
@@ -461,15 +503,13 @@ sub _standing_instance_alive {
         return ( defined $ticks && $ticks eq $token ) ? 1 : 0;
     }
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-    if ( $table && !$table->{table_absent} ) {
-        for my $row ( @{ $table->{rows} || [] } ) {
-            next if !$row->{pid} || $row->{pid} != $pid;
-            return 0 if $row->{state} && $row->{state} eq 'Z';
-            return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
-        }
-        return 0;
+    return 0 if !$table || $table->{table_absent};
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || $row->{pid} != $pid;
+        return 0 if $row->{state} && $row->{state} eq 'Z';
+        return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
     }
-    return process_running($pid) ? 1 : 0;
+    return 0;
 }
 
 # _token_mode()
@@ -612,23 +652,74 @@ sub _clear_instance_record {
 # _shutdown_worker()
 # Stops the spawned worker and removes its items file,
 # without touching the claim's record or the arbiter: the
-# half of stop a start's rollback can run while the start
-# itself still holds the arbiter, where reacquiring it
-# would wedge the start on its own lock.
+# half of stop a start's rollback can run whether or not
+# the arbiter is in hand, where reacquiring it would wedge
+# the start on its own lock. The shutdown is bounded: the
+# worker is asked with TERM and given a five-second grace
+# to be reaped, then sent KILL and given a bounded reap
+# wait - a worker ignoring TERM must not wedge the start
+# (and the arbiter it may hold) forever behind it.
 # Input: runner object.
 # Output: nothing.
 sub _shutdown_worker {
     my ($self) = @_;
     if ( my $pid = $self->{menu_pid} ) {
-        terminate_process( $pid, 'TERM' ) if process_running($pid);
-        wait_process($pid);
         $self->{menu_pid} = undef;
+        if ( process_running($pid) ) {
+            terminate_process( $pid, 'TERM' );
+            if ( !$self->_reap_within( $pid, 5 ) ) {
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                $self->_reap_within( $pid, 5 );
+            }
+        }
+        else {
+            $self->_reap_within( $pid, 1 );
+        }
     }
     if ( defined $self->{items_file} ) {
         unlink $self->{items_file};
         $self->{items_file} = undef;
     }
     return;
+}
+
+# _reap_within($pid, $seconds)
+# Polls for a spawned child to complete, up to the bound,
+# and collects it when it has: the platform's completion
+# check reports the child ended, and the wait then
+# collects it without blocking. A child already gone from
+# the process table also counts as collected.
+# Input: runner object, the child's process id and the
+#        bound in seconds.
+# Output: true when the child stands collected inside
+#         the bound.
+sub _reap_within {
+    my ( $self, $pid, $seconds ) = @_;
+    require Time::HiRes;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if $self->_collect_if_exited($pid);
+        Time::HiRes::sleep(0.05);
+    }
+    return $self->_collect_if_exited($pid) ? 1 : 0;
+}
+
+# _collect_if_exited($pid)
+# Collects one spawned child when it has already exited:
+# the completion check speaks first, and the wait that
+# follows it cannot block on a child already ended. A
+# child no longer in the process table at all is already
+# collected in every way that matters here.
+# Input: runner object and the child's process id.
+# Output: true when the child stands collected.
+sub _collect_if_exited {
+    my ( $self, $pid ) = @_;
+    my $exited = eval { Developer::Dashboard::GoRoutine::process_exited($pid) };
+    if ($exited) {
+        wait_process($pid);
+        return 1;
+    }
+    return !process_running($pid) ? 1 : 0;
 }
 
 # stop()
@@ -643,21 +734,27 @@ sub stop {
     my $pid = $self->{menu_pid} or return 0;
     $self->_shutdown_worker;
     # The claim's record is cleared under the arbiter, and only
-    # when it still names this runner's own start - the
-    # completed record naming its worker, or its spawning
-    # marker - because a takeover may already have replaced
-    # the claim with a new holder's, whose record is not this
-    # stop's to clear. Best effort throughout: stop is called
-    # on unwind paths and must not fail on the record's
-    # account.
+    # when it still names this runner's own start exactly -
+    # the completed record naming its worker with the token
+    # this start left in it, or its spawning marker - because
+    # a takeover may already have replaced the claim with a
+    # new holder's, whose record is not this stop's to clear,
+    # and a successor's record can stand at the same pid with
+    # a token of its own. Best effort throughout: stop is
+    # called on unwind paths and must not fail on the
+    # record's account.
     eval {
         my $lock_path    = $self->_instance_lock_path;
         my $arbiter_path = $self->_instance_arbiter_path;
         open my $arbiter_fh, '>>', $arbiter_path or die "arbiter: $!";
         flock( $arbiter_fh, LOCK_EX ) or die "arbiter flock: $!";
         my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
+        my $snapshot = $self->{_instance_record};
         my $mine = $record_pid
-          && ( ( !$spawning && $record_pid == $pid ) || ( $spawning && $record_pid == $$ ) );
+          && ( ( !$spawning && $record_pid == $pid
+                 && $snapshot && defined $snapshot->[1] && defined $record_token
+                 && $record_token eq $snapshot->[1] )
+               || ( $spawning && $record_pid == $$ ) );
         $self->_clear_instance_record if $mine;
         close $arbiter_fh;
     };

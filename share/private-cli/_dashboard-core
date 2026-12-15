@@ -1477,16 +1477,19 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # under the claim arbiter it reads the record it would
     # replace, and publishes only over its own claim's marker
     # (or an empty record) - a record naming another claim or
-    # another worker is a successor's, and overwriting it
-    # would unname a standing instance. The publish is atomic
-    # - a temp file renamed over the lock path - and checked:
-    # where the platform has a token source, a worker that
-    # cannot read its own token or publish its record ends
-    # here rather than stand unrecorded, because an unrecorded
-    # worker defeats every later contender's record judgement
-    # for its whole life. Where the platform has no token
-    # source the record carries the pid alone, as judgements
-    # there have always read it.
+    # another worker is a successor's, and a worker whose
+    # publish is refused is superseded: it ends here, quietly,
+    # rather than run on into a menu that is not the standing
+    # instance's. The publish is atomic - a temp file renamed
+    # over the lock path - and checked: the token requirement
+    # keys on the platform's capability, not on any one table
+    # read - where a token source exists, a worker that
+    # cannot read its own token ends here rather than stand
+    # unrecorded, because an unrecorded worker defeats every
+    # later contender's record judgement for its whole life;
+    # where the platform has no token source the record
+    # carries the pid alone, as judgements there have always
+    # read it.
     {
         require Developer::Dashboard::Platform;
         require File::Spec;
@@ -1494,7 +1497,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $lock_path = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
         if ( !defined $lock_path || $lock_path eq '' ) {
             my $home = Developer::Dashboard::Platform::passwd_home_directory($>)
-              || $ENV{HOME} || File::Spec->tmpdir;
+              || File::Spec->tmpdir;
             $lock_path = File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
         }
         my $arbiter_path = "$lock_path-arbiter";
@@ -1509,45 +1512,46 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             $standing = $buffer if $read;
             close $sfh;
         }
-        my $publish = 0;
+        my $publish    = 0;
+        my $superseded = 0;
         if ( $standing eq '' ) {
             $publish = 1;
         }
-        elsif ( $standing =~ /\Aspawning ([0-9]+)/ && $1 == $service_pid ) {
+        elsif ( $standing =~ /\Aspawning ([0-9]+)/ ) {
+            if ( $1 == $service_pid ) { $publish = 1; }
+            else                      { $superseded = 1; }
+        }
+        elsif ( $standing =~ /\A([0-9]+)/ ) {
+            $superseded = 1 if $1 != $$;
+        }
+        else {
             $publish = 1;
         }
         if ($publish) {
             require Developer::Dashboard::GoRoutine;
+            my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
+            my $token_required = !defined $caps->{token_source} || $caps->{token_source} ne 'none';
+            my $token;
             my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-            my $record;
-            if ( $table && !$table->{table_absent} && @{ $table->{rows} || [] } ) {
-                my $token;
+            if ( $table && !$table->{table_absent} ) {
                 for my $row ( @{ $table->{rows} || [] } ) {
                     next if !$row->{pid} || $row->{pid} != $$;
                     $token = $row->{start_token};
                     last;
                 }
-                die "system-menu-foreground cannot read its own start token\n"
-                  if !defined $token;
-                $record = "$$ $token\n";
             }
-            else {
-                my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
-                my $token;
-                if ( !defined $caps->{token_source} || $caps->{token_source} ne 'none' ) {
-                    if ( open my $pfh, '<', '/proc/self/stat' ) {
-                        my $stat = <$pfh>;
-                        close $pfh;
-                        if ( defined $stat && ( my $rp = rindex( $stat, ')' ) ) >= 0 ) {
-                            my @fields = split /\s+/, substr( $stat, $rp + 2 );
-                            $token = $fields[19] if defined $fields[19] && $fields[19] =~ /\A[0-9]+\z/;
-                        }
-                    }
+            if ( !defined $token && $token_required && open my $pfh, '<', '/proc/self/stat' ) {
+                my $stat = <$pfh>;
+                close $pfh;
+                if ( defined $stat && ( my $rp = rindex( $stat, ')' ) ) >= 0 ) {
+                    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                    $token = $fields[19] if defined $fields[19] && $fields[19] =~ /\A[0-9]+\z/;
                 }
-                die "system-menu-foreground cannot read its own start token\n"
-                  if !defined $token && $table && !$table->{table_absent};
-                $record = defined $token ? "$$ $token\n" : "$$\n";
             }
+            if ( $token_required && !defined $token ) {
+                die "system-menu-foreground cannot read its own start token\n";
+            }
+            my $record = defined $token ? "$$ $token\n" : "$$\n";
             my $tmp_path = "$lock_path.completing-$$";
             open my $rfh, '>', $tmp_path
               or die "system-menu-foreground cannot write its instance record: $!";
@@ -1559,6 +1563,9 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
               or die "system-menu-foreground cannot publish its instance record: $!";
         }
         close $arbiter_fh;
+        if ($superseded) {
+            exit 0;
+        }
     }
 
     my $menu = Developer::Dashboard::System::Menu::menu();
@@ -1604,8 +1611,8 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # the watch falls back to the existence check alone.
     require Developer::Dashboard::GoRoutine;
     require Errno;
-    my $service_start_token;
-    if ( defined $service_pid && $service_pid != $$ ) {
+    my $service_start_token = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN};
+    if ( !defined $service_start_token && defined $service_pid && $service_pid != $$ ) {
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
         if ( $table && !$table->{table_absent} ) {
             for my $row ( @{ $table->{rows} || [] } ) {
