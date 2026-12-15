@@ -243,20 +243,23 @@ process_running(pid)
   CODE:
 #ifdef _WIN32
     {
-        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-        if (process == NULL) {
-            DWORD error = GetLastError();
-            if (error == ERROR_ACCESS_DENIED) RETVAL = 1;
-            else if (error == ERROR_INVALID_PARAMETER) RETVAL = 0;
-            else RETVAL = 0;
-        }
+        if (pid == 0) RETVAL = 0;
         else {
-            DWORD result = WaitForSingleObject(process, 0);
-            CloseHandle(process);
-            if (result == WAIT_FAILED)
-                croak("unable to inspect GoRoutine child process (Windows error %lu)",
-                      (unsigned long)GetLastError());
-            RETVAL = result == WAIT_TIMEOUT ? 1 : 0;
+            HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+            if (process == NULL) {
+                DWORD error = GetLastError();
+                if (error == ERROR_ACCESS_DENIED) RETVAL = 1;
+                else if (error == ERROR_INVALID_PARAMETER) RETVAL = 0;
+                else RETVAL = 0;
+            }
+            else {
+                DWORD result = WaitForSingleObject(process, 0);
+                CloseHandle(process);
+                if (result == WAIT_FAILED)
+                    croak("unable to inspect GoRoutine child process (Windows error %lu)",
+                          (unsigned long)GetLastError());
+                RETVAL = result == WAIT_TIMEOUT ? 1 : 0;
+            }
         }
     }
 #else
