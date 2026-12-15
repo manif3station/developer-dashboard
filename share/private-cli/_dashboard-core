@@ -1501,9 +1501,11 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # its existence alone. The service's start_token is captured from
     # the process table here, while the pid is known to name the
     # service that spawned this worker; a watch cycle then ends the
-    # worker when the pid has gone OR when the process standing at
-    # the pid carries a different token - the pid was recycled to an
-    # unrelated process, which a bare kill 0 would sustain forever.
+    # worker when the pid has gone, when the service stands in the
+    # table as a zombie its parent never reaped, or when the
+    # process standing at the pid carries a different token - the
+    # pid was recycled to an unrelated process, which a bare kill 0
+    # would sustain forever.
     # Where the platform has no table (or the token cannot be read),
     # the watch falls back to the existence check alone.
     require Developer::Dashboard::GoRoutine;
@@ -1521,11 +1523,12 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     my $service_ended = sub {
         return 0 if !defined $service_pid || $service_pid == $$;
         return 1 if !kill 0, $service_pid;
-        return 0 if !defined $service_start_token;
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
         return 0 if !$table || $table->{table_absent};
         for my $row ( @{ $table->{rows} || [] } ) {
             next if !$row->{pid} || $row->{pid} != $service_pid;
+            return 1 if $row->{state} && $row->{state} eq 'Z';
+            return 0 if !defined $service_start_token;
             return 1 if !defined $row->{start_token}
               || $row->{start_token} ne $service_start_token;
             return 0;

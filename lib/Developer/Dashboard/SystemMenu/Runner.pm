@@ -187,25 +187,30 @@ sub _read_instance_record {
 }
 
 # _standing_instance_alive($pid, $token)
-# Judges whether the recorded worker still stands as itself: the
-# pid must name a running process, and when a start token was
-# recorded the process standing at the pid must carry that token -
-# a recycled pid is another process, not the instance. Where the
-# platform has no process table the token cannot be judged and
-# the existence check alone decides.
+# Judges whether the recorded worker still stands as itself, on
+# the process table wherever the platform has one: a row at state
+# Z is a dead worker its service never reaped - no instance,
+# whatever its token says, though kill 0 still answers for it; a
+# missing row is a process gone from the table; and when a start
+# token was recorded the row must carry that token - a recycled
+# pid is another process, not the instance. Where the platform
+# has no table the token cannot be judged and the existence
+# check alone decides.
 # Input: the recorded pid and start token.
 # Output: true when the recorded instance still stands.
 sub _standing_instance_alive {
     my ( $self, $pid, $token ) = @_;
-    return 0 if !process_running($pid);
-    return 1 if !defined $token || $token eq '';
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-    return 1 if !$table || $table->{table_absent};
-    for my $row ( @{ $table->{rows} || [] } ) {
-        next if !$row->{pid} || $row->{pid} != $pid;
-        return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
+    if ( $table && !$table->{table_absent} ) {
+        for my $row ( @{ $table->{rows} || [] } ) {
+            next if !$row->{pid} || $row->{pid} != $pid;
+            return 0 if $row->{state} && $row->{state} eq 'Z';
+            return 1 if !defined $token || $token eq '';
+            return ( defined $row->{start_token} && $row->{start_token} eq $token ) ? 1 : 0;
+        }
+        return 0;
     }
-    return 0;
+    return process_running($pid) ? 1 : 0;
 }
 
 # _record_instance($pid)
