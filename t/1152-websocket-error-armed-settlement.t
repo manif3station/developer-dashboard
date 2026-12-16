@@ -59,6 +59,18 @@ use warnings;
 # by elapsed time, so a stalled event loop cannot fail
 # it on correct behaviour.
 #
+# Phase N (added on CodeRabbit review 6369639254,
+# staged and upheld): onclose publishes 'reconnecting'
+# before it installs the retry timer, so a state
+# listener that closes the library synchronously during
+# the publication cancels the handle that stands at that
+# moment - and the interrupted handler then arms a fresh
+# timer after the explicit close, which constructs a
+# socket in the next session after that session's socket
+# errors. The retry must be installed before the state
+# is published, so the close can cancel the very timer
+# the publication announces.
+#
 # Phase M (added on CodeRabbit review 6368801688,
 # staged and upheld): a first socket's reconnect timer,
 # orphaned when a second socket's close replaces the
@@ -156,9 +168,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 59 if !$served;
-    skip 'node is not available on this machine', 59 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 59 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 62 if !$served;
+    skip 'node is not available on this machine', 62 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 62 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -257,6 +269,11 @@ SKIP: {
     ok( $pm->{premiseThreeSockets}, 'surviving callback, premise: three sockets stood across the two sessions and the third replayed the standing subscription' );
     is( $pm->{constructionsAfterFirstTimer}, 3, 'surviving callback: the first socket timer, orphaned by the second arming and surviving the explicit close, constructs nothing in the later session' );
     is( $pm->{constructionsFinal}, 3, 'surviving callback: no further construction follows - the newer timer was the explicit close own to cancel, and the older one is spent with its session' );
+
+    my $pn = $obs{phaseN} || {};
+    ok( $pn->{premiseClosedDuringPublication} && $pn->{premiseTwoSockets}, 'arming order, premise: the listener closed the library synchronously during the reconnecting publication, and the page then connected a second socket' );
+    is( $pn->{replayedOnB}, 1, 'arming order, premise: the second socket replayed the standing subscription before it errored' );
+    is( $pn->{constructions}, 2, 'arming order: the explicit close inside the publication cancels the closing socket recovery - no timer installed after it constructs a socket in the later session' );
 }
 
 done_testing();

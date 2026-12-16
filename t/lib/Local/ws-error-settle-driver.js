@@ -585,6 +585,50 @@ function watch(lib, command, options) {
     });
   }
 
+  // Phase N (the arming order): a state listener that
+  // answers 'reconnecting' by closing the library,
+  // synchronously, during the publication itself. The
+  // explicit close must cancel the closing socket's
+  // recovery outright: if the retry timer is installed
+  // only after the publication returns, the close
+  // cancels a handle that is not the one that ends up
+  // armed, and the post-close timer constructs a socket
+  // in the next session after that session's socket
+  // errors. The page then connects B; B errors only.
+  {
+    const IDENTITY = 'ws:cmd:standing:runfix.live';
+    const { ScriptedWS, stats } = makeTransport([
+      [['open', 20]],
+      [['open', 20]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    let closedDuringPublication = false;
+    lib.onstate((s) => {
+      if (String(s) === 'reconnecting' && !closedDuringPublication) {
+        closedDuringPublication = true;
+        lib.close();
+      }
+    });
+    lib.subscribe(IDENTITY, () => {});
+    const socketA = ScriptedWS.last;
+    await sleep(150);
+    socketA._step('close');
+    await sleep(80);
+    lib.connect({});
+    const socketB = ScriptedWS.last;
+    await sleep(150);
+    const replayedOnB = socketB.sent.filter((s) => s === IDENTITY).length;
+    socketB._step('error');
+    await sleep(1100); // Past the closing socket's retry interval.
+    obs('phaseN', {
+      premiseClosedDuringPublication: closedDuringPublication,
+      premiseTwoSockets: stats.constructions >= 2 && socketA !== socketB,
+      replayedOnB,
+      constructions: stats.constructions,
+    });
+  }
+
   obs('done', { ok: true });
   process.exit(0);
 })().catch((err) => {
