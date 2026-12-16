@@ -126,11 +126,34 @@ sub _capture_collector {
 # hint is a summary naming the entry's status and capture time
 # with the first captured line. A collector with no capture yet
 # gets one plain statement for both payloads.
+# Captures are read in filing-name space, never by the entry's
+# standing name by default: the entry keeps its record name for
+# identity, state and display, and carries the collector's filing
+# (configuration) name as capture_name from the summary build,
+# where both names are known, when the two differ - so an entry
+# whose indicator carries its own name still composes from the
+# capture filed under the collector's name (issue 444, cell 8).
+# A run that captured nothing says so in words: a composed detail
+# that is empty or whitespace-only - the capture itself printed
+# nothing, a click-run overwrote a readable held detail with an
+# empty capture, or the layered read handed over an empty earlier
+# file under a real last run - is handed to the window as the
+# statement "The last run captured no output.", so the window
+# always opens on text and never swallows the opening silently.
+# The substitution sits after composition and judges the composed
+# detail, stdout with stderr appended, never stdout alone, so a
+# stderr-only capture stands verbatim. The hint's composition
+# does not change.
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
     my ( $entry, $collector ) = @_;
-    my $output = eval { $collector->read_output( $entry->{name} ) } // {};
+    my $capture_name =
+      defined $entry->{capture_name} && !ref( $entry->{capture_name} )
+      && $entry->{capture_name} ne ''
+      ? $entry->{capture_name}
+      : $entry->{name};
+    my $output = eval { $collector->read_output($capture_name) } // {};
     my $last_run = $output->{last_run};
     if ( !defined $last_run || $last_run eq '' ) {
         my $statement = 'No captured result yet.';
@@ -139,6 +162,7 @@ sub _entry_payloads {
     my $stdout = defined $output->{stdout} ? $output->{stdout} : '';
     my $stderr = defined $output->{stderr} ? $output->{stderr} : '';
     my $detail = $stdout . $stderr;
+    $detail = 'The last run captured no output.' if $detail !~ /\S/;
     my $first = '';
     for my $line ( split /\n/, $stdout ne '' ? $stdout : $stderr ) {
         next if $line !~ /\S/;
@@ -431,6 +455,12 @@ sub _macos_summary_items {
         push @entries,
           {
             name => $record_name,
+            # The filing (configuration) name rides on the entry
+            # only when it differs from the record name, so the
+            # payload build can read this collector's captures in
+            # filing-name space (see _entry_payloads); an entry
+            # whose two names agree carries no extra field.
+            ( $name ne $record_name ? ( capture_name => $name ) : () ),
             icon => $state && defined $state->{icon} && !ref( $state->{icon} )
               ? $state->{icon}
               : defined $indicator->{icon} && !ref( $indicator->{icon} )
