@@ -124,32 +124,29 @@ my $live_record;
 
 # The after cells below are premises of a successful run: the
 # fixture command produces its JSON and the run materializes it.
-# That premise cannot be staged on Windows - the command is a
-# POSIX shell builtin (printf) and the Windows run path offers
-# PowerShell, which cannot resolve it, so the run there records
-# the command's own failure instead (issue 468, builds 869, 874
-# and 917). The cells stand down on that platform only; the
-# stand-down retires when a ticket takes the Windows shell
-# question. The refresh family in Case 3 stands down with them.
-SKIP: {
-    skip 'the successful-run premise cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 4
-      if $^O eq 'MSWin32';
-    my $run = $runner->run_once($cpu_job);
-    is( $run->{exit_code}, 0, 'after: the collector run succeeds (premise)' );
-    $live_record = $store->get_indicator('cpu.status');
-    is( $live_record->{icon}, '7 CPU',
-        'after: the run materializes the rendered icon into the record (premise)' );
+# These cells stood down on Windows under issue 468, when the
+# run path offered PowerShell only and the fixture's printf, a
+# POSIX shell builtin, could not resolve there. Issue 494 took
+# the Windows shell question: where a POSIX-capable shell is
+# present the run travels the POSIX route, the premise stages
+# on Windows as it does on the POSIX legs, and the stand-down
+# is retired - the cells judge live on every platform. The
+# refresh family in Case 3 shares the premise.
+my $run = $runner->run_once($cpu_job);
+is( $run->{exit_code}, 0, 'after: the collector run succeeds (premise)' );
+$live_record = $store->get_indicator('cpu.status');
+is( $live_record->{icon}, '7 CPU',
+    'after: the run materializes the rendered icon into the record (premise)' );
 
-    my $after = _project( [ $store->list_indicators ] );
-    is( _entry( $after, 'cpu.status' )->{icon}, '7 CPU',
-        'after: the projected entry icon is the rendered value from the record' );
+my $after = _project( [ $store->list_indicators ] );
+is( _entry( $after, 'cpu.status' )->{icon}, '7 CPU',
+    'after: the projected entry icon is the rendered value from the record' );
 
-    $ps1_line = $prompt->render( mode => 'extended' );
-    my $wire_after = eval { Developer::Dashboard::SystemMenu->wire_items( [$after] ) };
-    my ($wire_cpu_after) = grep { $_->{name} eq 'cpu.status' } @{ $wire_after->[0]{menu} // [] };
-    ok( defined $wire_cpu_after->{icon} && index( $ps1_line, $wire_cpu_after->{icon} ) >= 0,
-        'after: the entry text handed to the helper is found in what d2 ps1 itself renders for that collector' );
-}
+$ps1_line = $prompt->render( mode => 'extended' );
+my $wire_after = eval { Developer::Dashboard::SystemMenu->wire_items( [$after] ) };
+my ($wire_cpu_after) = grep { $_->{name} eq 'cpu.status' } @{ $wire_after->[0]{menu} // [] };
+ok( defined $wire_cpu_after->{icon} && index( $ps1_line, $wire_cpu_after->{icon} ) >= 0,
+    'after: the entry text handed to the helper is found in what d2 ps1 itself renders for that collector' );
 
 # --- Case 3: refresh follows successive change, no restart ----------
 # Michael's live-update standard: if anything changes, the menu items
@@ -169,40 +166,36 @@ sub _status_sources {
 }
 
 # The refresh family is staged on the same two successful runs
-# as Case 2's after cells, so it stands down on Windows with
-# them, on the same reason (issue 468).
-SKIP: {
-    skip 'the successful-run premise cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 6
-      if $^O eq 'MSWin32';
-    my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
-        $at_start, _status_sources(), [ $store->list_indicators ] );
-    is( _entry( $refreshed, 'cpu.status' )->{icon}, '7 CPU',
-        'refresh: the entry icon is re-derived from the current record on the refresh cycle' );
+# as Case 2's after cells; its Windows stand-down under issue
+# 468 is retired with theirs by issue 494.
+my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
+    $at_start, _status_sources(), [ $store->list_indicators ] );
+is( _entry( $refreshed, 'cpu.status' )->{icon}, '7 CPU',
+    'refresh: the entry icon is re-derived from the current record on the refresh cycle' );
 
-    my $second_job = {
-        %$cpu_job,
-        command   => q{printf '{"cpu":{"load":42}}'},
-        indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
-    };
-    $runner->run_once($second_job);
-    $live_record = $store->get_indicator('cpu.status');
-    is( $live_record->{icon}, '42 CPU',
-        'refresh: the second run renders a different figure into the record (premise)' );
-    is( $live_record->{label}, 'CPU load',
-        'refresh: the second run moves the record label (premise)' );
-    $ps1_line = $prompt->render( mode => 'extended' );
+my $second_job = {
+    %$cpu_job,
+    command   => q{printf '{"cpu":{"load":42}}'},
+    indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
+};
+$runner->run_once($second_job);
+$live_record = $store->get_indicator('cpu.status');
+is( $live_record->{icon}, '42 CPU',
+    'refresh: the second run renders a different figure into the record (premise)' );
+is( $live_record->{label}, 'CPU load',
+    'refresh: the second run moves the record label (premise)' );
+$ps1_line = $prompt->render( mode => 'extended' );
 
-    my $refreshed2 = Developer::Dashboard::SystemMenu->refresh_summary(
-        $refreshed, _status_sources(), [ $store->list_indicators ] );
-    is( _entry( $refreshed2, 'cpu.status' )->{icon}, '42 CPU',
-        'refresh: a successive change moves the entry to the new figure on the next cycle, without a restart' );
-    is( _entry( $refreshed2, 'cpu.status' )->{label}, 'CPU load',
-        'refresh: the entry label is re-derived from the current record on the refresh cycle' );
-    my $wire_refreshed = eval { Developer::Dashboard::SystemMenu->wire_items( [$refreshed2] ) };
-    my ($wire_cpu_refreshed) = grep { $_->{name} eq 'cpu.status' } @{ $wire_refreshed->[0]{menu} // [] };
-    ok( defined $wire_cpu_refreshed->{icon} && index( $ps1_line, $wire_cpu_refreshed->{icon} ) >= 0,
-        'refresh: the refreshed entry text matches what d2 ps1 renders for that collector' );
-}
+my $refreshed2 = Developer::Dashboard::SystemMenu->refresh_summary(
+    $refreshed, _status_sources(), [ $store->list_indicators ] );
+is( _entry( $refreshed2, 'cpu.status' )->{icon}, '42 CPU',
+    'refresh: a successive change moves the entry to the new figure on the next cycle, without a restart' );
+is( _entry( $refreshed2, 'cpu.status' )->{label}, 'CPU load',
+    'refresh: the entry label is re-derived from the current record on the refresh cycle' );
+my $wire_refreshed = eval { Developer::Dashboard::SystemMenu->wire_items( [$refreshed2] ) };
+my ($wire_cpu_refreshed) = grep { $_->{name} eq 'cpu.status' } @{ $wire_refreshed->[0]{menu} // [] };
+ok( defined $wire_cpu_refreshed->{icon} && index( $ps1_line, $wire_cpu_refreshed->{icon} ) >= 0,
+    'refresh: the refreshed entry text matches what d2 ps1 renders for that collector' );
 
 # -------------------------------------------------------------------
 # Case 4: the ps1 move - macmenu-true leaves ps1 on macOS only.
@@ -361,28 +354,19 @@ is( _entry( $cycle1, 'cronout.status' )->{status}, 'paused',
 # Two cells in this case judge the status the staging runs
 # produced, and two more below do the same (the good count after
 # the stop, and the restarted collector's return). The staging
-# runs are printf 'ok' - a POSIX shell builtin the Windows run
-# path cannot resolve - so on Windows the runs record the
-# command's own failure and the statuses read error, not ok
-# (issue 468, builds 869, 874, 917 and 919). Those four cells
-# stand down on that platform only, each in its own block where
-# it stands; the stand-down retires when a ticket takes the
-# Windows shell question. The window, stop and membership cells
-# around them do not read the runs' exit codes and stay live.
-SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
-    is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
-        'membership: a cron collector inside its window keeps the status its runs produced' );
-}
+# runs are printf 'ok' - a POSIX shell builtin. These four
+# cells stood down on Windows under issue 468, when the run
+# path could not resolve printf there and the statuses read
+# error, not ok; issue 494 retired the stand-down, and they
+# judge live on every platform. The window, stop and
+# membership cells around them do not read the runs' exit
+# codes and stayed live throughout.
+is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
+    'membership: a cron collector inside its window keeps the status its runs produced' );
 is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
-SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
-    is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
-        'membership: the title counts the two paused apart from the two good' );
-}
+is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
+    'membership: the title counts the two paused apart from the two good' );
 
 # Stop removes, on the refresh cycle and in ps1 on every platform.
 # The timed writes are a second apart so the later-than comparisons
@@ -396,12 +380,8 @@ my $cycle2 = _refresh3( $cycle1, $config3 );
 my $life_after_stop = grep { $_->{name} eq 'life.status' } @{ $cycle2->{menu} };
 is( $life_after_stop, 0,
     'membership: a user-stopped collector is removed from the menu on the refresh cycle' );
-SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
-    is( $cycle2->{counts}{good}, 1,
-        'membership: a stopped collector is uncounted - the good count drops to the inside-window cron alone' );
-}
+is( $cycle2->{counts}{good}, 1,
+    'membership: a stopped collector is uncounted - the good count drops to the inside-window cron alone' );
 my $prompt3 = Developer::Dashboard::Prompt->new( indicators => $store3, paths => $paths3 );
 for my $platform (qw(windows macos)) {
     my @parts = $prompt3->_indicator_parts( mode => 'extended', platform => $platform );
@@ -413,12 +393,8 @@ for my $platform (qw(windows macos)) {
 sleep 1;
 $runner3->run_once($life_job);
 my $cycle3 = _refresh3( $cycle2, $config3 );
-SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
-    is( _entry( $cycle3, 'life.status' )->{status}, 'ok',
-        'membership: a stop older than a later start is a member again - the restarted collector returns, good' );
-}
+is( _entry( $cycle3, 'life.status' )->{status}, 'ok',
+    'membership: a stop older than a later start is a member again - the restarted collector returns, good' );
 
 # The gap case: stopping a never-run collector records the stop.
 $manager3->stop_target( scope => 'collector', name => 'never.status' );
@@ -490,9 +466,31 @@ my $runner4 = Developer::Dashboard::CollectorRunner->new(
 );
 my $value_file = File::Spec->catfile( $home4, 'value.json' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
+# The job's command is written in the POSIX command language
+# on every platform - the ground issue 494 takes from issue
+# 468's premise, and the form build 932 ruled on: on the
+# POSIX legs that is cat with the path as built. On Windows
+# the run travels the POSIX route where a shell is present,
+# so the command takes the shell's own forms there: the path
+# in slash form with the drive as the shell mounts it, and
+# the read done by the shell itself, because an external cat
+# is the ambient route's provision, not the shell's - the
+# POSIX route on that host carries no cat for the shell to
+# resolve (build 932: exit 127), and a backslash path is
+# read by the shell as escapes, not as a path (exit 1).
+my $rt_command;
+if ( $^O eq 'MSWin32' ) {
+    my $shell_path = $value_file;
+    $shell_path =~ s{\\}{/}g;
+    $shell_path =~ s{\A([A-Za-z]):}{ '/' . lc $1 }e;
+    $rt_command = qq{printf '%s' "\$(< $shell_path)"};
+}
+else {
+    $rt_command = "cat $value_file";
+}
 my $rt_job = {
     name      => 'rt.status',
-    command   => "cat $value_file",
+    command   => $rt_command,
     cwd       => $home4,
     indicator => { macmenu => 1, icon => $TEMPLATE, label => 'RT' },
 };
