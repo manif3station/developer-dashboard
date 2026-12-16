@@ -618,7 +618,15 @@ function watch(lib, command, options) {
     lib.connect({});
     const socketB = ScriptedWS.last;
     await sleep(150);
-    const replayedOnB = socketB.sent.filter((s) => s === IDENTITY).length;
+    // The rejoin is counted in either spelling (issue 486):
+    // a colon-form entry that stood at the drop rejoins
+    // with the attach form (issue 437), never its raw
+    // spelling, so the raw form alone would read a real
+    // rejoin as absent. What this premise establishes is
+    // that B carried the standing subscription before it
+    // errored, which either spelling proves.
+    const attachSpelling = 'ws:attach:' + IDENTITY.split('?')[0].slice('ws:cmd:'.length);
+    const replayedOnB = socketB.sent.filter((s) => s === IDENTITY || s === attachSpelling).length;
     socketB._step('error');
     await sleep(1100); // Past the closing socket's retry interval.
     obs('phaseN', {
