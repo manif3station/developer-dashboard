@@ -336,24 +336,44 @@ if ( $mode eq 'real' ) {
     $result{old_lock}
       = -f '/tmp/.developer-dashboard-system-menu.lock' ? 'yes' : 'no';
 }
-my $result_tmp = "$result_path.tmp-$$";
-open my $rfh, '>', $result_tmp or die "result: $!";
-print {$rfh} "$_=$result{$_}\n" for sort keys %result;
-close $rfh or die "result close: $!";
-rename $result_tmp, $result_path or die "result publish: $!";
+my $publish_result = sub {
+    my $result_tmp = "$result_path.tmp-$$";
+    open my $rfh, '>', $result_tmp or die "result: $!";
+    print {$rfh} "$_=$result{$_}\n" for sort keys %result;
+    close $rfh or die "result close: $!";
+    rename $result_tmp, $result_path or die "result publish: $!";
+};
+$publish_result->();
 if ($pid) {
+    my $shutdown;
     for ( 1 .. 600 ) {
         if ( -f File::Spec->catfile( $ctl_dir, 'stop' ) ) {
-            $runner->stop;
-            open my $sfh, '>', File::Spec->catfile( $state_dir, 'stopped' )
-              or die "stopped: $!";
-            print {$sfh} "stopped\n";
-            close $sfh or die "stopped close: $!";
-            exit 0;
+            $shutdown = $runner->stop ? 'confirmed' : 'unconfirmed';
+            last;
         }
         select undef, undef, undef, 0.2;
     }
-    $runner->stop;
+    if ( !defined $shutdown ) {
+        $shutdown = $runner->stop ? 'confirmed' : 'unconfirmed';
+    }
+
+    # Termination and its confirmation stay here, in
+    # the child that owns the worker: the runner's
+    # stop signals the worker while the parent-child
+    # relationship stands, confirms the exit, and
+    # clears the claim only on that confirmation.
+    # The outcome is reported as a result field; the
+    # parent reads the report and signals nothing.
+    # An unconfirmed shutdown is reported as such -
+    # the runner leaves the claim standing, and the
+    # parent's identity-bound cleanup preserves it.
+    $result{shutdown} = $shutdown;
+    $publish_result->();
+    my $report_file = $shutdown eq 'confirmed' ? 'stopped' : 'stop-unconfirmed';
+    open my $sfh, '>', File::Spec->catfile( $state_dir, $report_file )
+      or die "shutdown report: $!";
+    print {$sfh} "$shutdown\n";
+    close $sfh or die "shutdown report close: $!";
 }
 exit 0;
 
@@ -426,24 +446,42 @@ sub _stop_account {
     open my $fh, '>', File::Spec->catfile( $account->{ctl}, 'stop' ) or return;
     print {$fh} "stop\n";
     close $fh;
-    _wait_for_file( File::Spec->catfile( $account->{dir}, 'stopped' ), 15 );
+
+    # The parent signals nothing. Termination and
+    # shutdown confirmation belong wholly to the
+    # child, which owns the worker: the child stops
+    # it while the relationship stands and reports
+    # the outcome as a result field, with the
+    # stopped file standing for a confirmed shutdown
+    # and the stop-unconfirmed file for one it could
+    # not confirm. The verdict's outcome field is a
+    # report here, never a target: no process number
+    # it names is consulted or signalled by the
+    # parent, so a foreign or recycled number cannot
+    # be aimed by it. An unconfirmed shutdown is
+    # reported, not forced - the claim stands, and
+    # the identity-bound cleanup preserves it.
+    my $stopped_file      = File::Spec->catfile( $account->{dir}, 'stopped' );
+    my $unconfirmed_file  = File::Spec->catfile( $account->{dir}, 'stop-unconfirmed' );
+    for ( 1 .. 400 ) {
+        last if -f $stopped_file || -f $unconfirmed_file;
+        select undef, undef, undef, 0.05;
+    }
     wait_process( $account->{child_pid} );
 
-    # The child's exit is not the worker's: the
-    # runner retains a claim whose shutdown it
-    # cannot confirm, and its worker may still
-    # stand. Confirm the worker the start named is
-    # gone - and end it if it stands - before any
-    # cleanup touches the shared fallback root.
-    if ( ( $account->{outcome} // '' ) =~ /\Astarted ([0-9]+)\z/ ) {
-        my $worker_pid = $1;
-        if ( process_running($worker_pid) ) {
-            terminate_process($worker_pid);
-            for ( 1 .. 50 ) {
-                last unless process_running($worker_pid);
-                select undef, undef, undef, 0.1;
-            }
+    my $result_path = File::Spec->catfile( $account->{dir}, 'result' );
+    if ( open my $in, '<', $result_path ) {
+        while (<$in>) {
+            chomp;
+            my ( $k, $v ) = split /=/, $_, 2;
+            $account->{$k} = $v if defined $k && $k eq 'shutdown';
         }
+        close $in;
+    }
+    $account->{shutdown} = 'unconfirmed' if -f $unconfirmed_file;
+    if ( ( $account->{shutdown} // '' ) eq 'unconfirmed' ) {
+        diag 'issue 459 staging: the child could not confirm the worker shutdown; '
+          . 'the claim is preserved for identity-bound cleanup';
     }
     return;
 }
