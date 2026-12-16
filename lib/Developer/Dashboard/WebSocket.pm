@@ -573,6 +573,33 @@ sub _parse_subscription {
           if $rest eq '';
         return ( { kind => 'collector', name => $rest, identity => "ws:collector:$rest" }, undef );
     }
+    if ( $raw =~ /\Aws:attach:(.*)\z/s ) {
+        # Issue 437: the attach form names a colon-form command
+        # id - a name and a command, and no arguments: the form
+        # claims nothing about the run it joins, so it can join
+        # the standing run and can never replace it. An attach
+        # carrying an arguments part is refused, as is one with
+        # no command.
+        my ( $name, $rest ) = split /:/, $1, 2;
+        return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
+          if !defined $rest;
+        my ( $command, $args ) = split /\?/, $rest, 2;
+        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+          if defined $args;
+        return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
+          if $command eq '';
+        return (
+            {
+                kind     => 'attach',
+                form     => 'attach',
+                name     => $name,
+                command  => $command,
+                args     => undef,
+                identity => _cmd_identity( $name, $command, undef ),
+            },
+            undef
+        );
+    }
     if ( $raw =~ /\Aws:cmd\@(.*)\z/s ) {
         my ( $command, $args ) = split /\?/, $1, 2;
         return ( undef, 'Subscription refused: malformed subscription (a cmd subscription needs a command)' )
@@ -1742,7 +1769,7 @@ sub _route_subscription {
     }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
+    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
         # The loopback exemption (item 92, completed by item 109):
         # a subscription of any kind from a loopback peer needs no
         # helper-login session, on either bind - the exemption
@@ -1766,6 +1793,28 @@ sub _route_subscription {
         }
     }
     my $identity = $parsed->{identity};
+    if ( $parsed->{kind} eq 'attach' ) {
+        # Issue 437: the attach joins the id's standing run
+        # under the run's own identity - the common path below
+        # registers this client on that producer, which is also
+        # what revives the run inside its idle grace - and it
+        # never creates or replaces a run. With nothing
+        # standing it is refused by name: never run, swept
+        # after its grace, or already terminating (the id
+        # lookup excludes terminating records) all read the
+        # same, and the built-in status run is @-keyed, so no
+        # id addresses it.
+        my $standing = $parsed->{command} eq 'd2.ws.status'
+          ? undef
+          : _id_run_for( $state, $parsed );
+        if ( !$standing ) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+            _flush_client( $state, $client );
+            return;
+        }
+        $identity = $standing->{identity};
+    }
     my $producer = $state->{producers}{$identity};
     if ( $producer && $producer->{terminating_at} ) {
         # Issue 342: a subscribe landing in the record's

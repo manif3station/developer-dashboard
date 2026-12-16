@@ -99,7 +99,22 @@
 // subscription, and when the server no longer holds it (the
 // ended case) the refusal that answers that unsubscribe is
 // stale for the subscription the resubscribe has just opened,
-// so it is delivered without clearing the new liveness. The frame
+// so it is delivered without clearing the new liveness.
+// On a reconnect, a colon-form command subscription rejoins
+// its id rather than re-sending a spelling (issue 437): the
+// replay sends the attach form
+// (ws:attach:<name>:<command>), which names the id, claims
+// no arguments, and joins whatever run stands - a run
+// replaced inside the disconnect window under arguments no
+// frame here observed survives it, and so does a run whose
+// replacement was observed before the drop, which the
+// window may have replaced again since. The server refuses an
+// attach that finds nothing standing, by name through the
+// refusal channel, and that refusal marks the subscription
+// not-live like any subscription refusal. A replacement the
+// page declares while the socket is down is never carried
+// by the replay: it follows the rejoin as its own explicit
+// subscribe, replacing in the open. The frame
 // that ends a run carries kind "closing" and is delivered the
 // same way, so consumers settle on the field, never on the
 // closing text. Classification is on the kind field only:
@@ -148,6 +163,21 @@
     return q < 0 ? identity : identity.slice(0, q);
   }
 
+  // The attach form of a colon-form command identity
+  // (issue 437): ws:attach:<name>:<command> - the id named
+  // with no arguments claimed, so a reconnect replay can
+  // join the run standing under the id without any chance
+  // of replacing it. Only the colon form has an attach
+  // form; the short form's runs are keyed by their full
+  // spelling and stand outside the id rule.
+  function attachForm(identity) {
+    return 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
+  }
+
+  function isColonCmd(identity) {
+    return identity.indexOf('ws:cmd:') === 0;
+  }
+
   // The held key a frame's identity answers to: the exact
   // key when held, otherwise the one held key sharing the
   // frame's bare identity, otherwise the identity itself
@@ -162,6 +192,34 @@
   // resolves nowhere here.
   function resolveKey(identity) {
     if (subscriptions[identity]) return identity;
+    if (identity.indexOf('ws:attach:') === 0) {
+      // A frame answering an attach (its refusal) names the
+      // attach spelling, which no entry is held under: it
+      // answers to the entries the attach covered - the
+      // held entries of the id it names that stood at the
+      // drop, whose rejoin the attach was. Where exactly
+      // one stood, it is that entry. The group's latest
+      // declaration is never the answer on its own: a
+      // declaration made inside the window is the group's
+      // latest and the attach did not cover it - it
+      // travelled as its own explicit subscribe and stands
+      // or falls by its own answer.
+      var target = 'ws:cmd:' + identity.slice('ws:attach:'.length);
+      var cands = Object.keys(subscriptions).filter(function (key) {
+        return bareForm(key) === target;
+      });
+      if (cands.length === 1) return cands[0];
+      if (cands.length > 1) {
+        var stood = cands.filter(function (key) {
+          return subscriptions[key].stoodAtClose;
+        });
+        if (stood.length) return stood[0];
+        var latest = latestByGroup[target.split(':')[2] + '\n'
+          + identityBaseCommand(target)];
+        if (latest && cands.indexOf(latest) >= 0) return latest;
+      }
+      return identity;
+    }
     var bare = bareForm(identity);
     if (bare.indexOf('ws:cmd@') === 0) {
       return identity;
@@ -392,8 +450,12 @@
     var payload = env.payload;
     // The last spelling seen on the wire for this subscription:
     // it names the run actually standing under the identity,
-    // with that run's arguments, and it is the spelling the
-    // reconnect replay joins on. Only a frame that evidences
+    // with that run's arguments, as of the frame that carried
+    // it. The reconnect replay does not join on it - a
+    // colon-form rejoin attaches instead (issue 437), since
+    // the window may have replaced the observed run again -
+    // but the recording still stands for the shapes that read
+    // it. Only a frame that evidences
     // a standing run may record it - the run's own output and
     // closing frames. A refusal names an attempt that did not
     // stand and can arrive under a superseded spelling (a send
@@ -404,6 +466,36 @@
       || (typeof payload === 'string' && env.kind === undefined
           && /^(Subscription|Send) refused:/.test(payload));
     if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
+    // The attached run's frames (issue 437): where the
+    // frame's spelling is held by no entry - the run the
+    // attach rejoined stands under another actor's
+    // spelling - and the id has entries the attach
+    // covered (they stood at the drop and this socket's
+    // replay rejoined them), the frame is delivered to
+    // every covered entry: the attach joined each of
+    // them to the run, so each is a recipient, and
+    // delivering to only one would silently drop the
+    // other's stream. The recording above applies to
+    // each covered entry on the same terms. Identities
+    // the page does not hold at all stay discarded, and
+    // a refusal is never fanned out: it answers an
+    // attempt, and the attach's own refusal resolves to
+    // a covered entry through the attach branch above.
+    var fanout = null;
+    if (!routedSub && !isRefusal
+        && env.identity.indexOf('ws:cmd:') === 0) {
+      var fbare = bareForm(env.identity);
+      var covered = Object.keys(subscriptions).filter(function (key) {
+        var sub = subscriptions[key];
+        return sub.live && sub.stoodAtClose && bareForm(key) === fbare;
+      });
+      if (covered.length) {
+        fanout = covered;
+        covered.forEach(function (key) {
+          subscriptions[key].wireSpelling = env.identity;
+        });
+      }
+    }
     if (typeof payload === 'string') {
       // Issue 389: classification is on the envelope kind field
       // only, never on the payload text. A refusal is delivered
@@ -439,6 +531,26 @@
             && identity.indexOf('ws:collector:') !== 0) {
           closingSub.serverEnded = true;
         }
+        if (fanout) {
+          // The attached run's closing reaches every
+          // entry the attach covered, with the same
+          // per-entry effects as the resolved path: the
+          // ended state is remembered for each, the frame
+          // is delivered to each, and each covered
+          // declaration completes.
+          fanout.forEach(function (key) {
+            var sub = subscriptions[key];
+            if (sub && key !== 'ws:collectors'
+                && key.indexOf('ws:collector:') !== 0) {
+              sub.serverEnded = true;
+            }
+            deliver(key, { raw: payload, json: env, kind: env.kind });
+            if (key.indexOf('ws:cmd:') === 0) {
+              noteDeclarationCompleted(key);
+            }
+          });
+          return;
+        }
         deliver(identity, { raw: payload, json: env, kind: env.kind });
         // A command's closing line completes its declaration,
         // the same completion the untyped path below records
@@ -458,6 +570,25 @@
       }
       var json = null;
       try { json = JSON.parse(payload); } catch (err) { json = null; }
+      if (fanout) {
+        // The attached run's output reaches every entry
+        // the attach covered, on the same terms as the
+        // closing fan-out above.
+        fanout.forEach(function (key) {
+          deliver(key, {
+            raw: payload,
+            json: json && typeof json === 'object' ? json : null,
+            kind: env.kind
+          });
+          if (env.kind === undefined && key.indexOf('ws:cmd:') === 0) {
+            var ftexts = closingTexts(key);
+            if (payload === ftexts.end || payload === ftexts.error) {
+              noteDeclarationCompleted(key);
+            }
+          }
+        });
+        return;
+      }
       deliver(identity, {
         raw: payload,
         json: json && typeof json === 'object' ? json : null,
@@ -474,6 +605,12 @@
           noteDeclarationCompleted(identity);
         }
       }
+      return;
+    }
+    if (fanout) {
+      fanout.forEach(function (key) {
+        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
+      });
       return;
     }
     deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
@@ -971,23 +1108,69 @@
       return;
     }
     socket = ws;
+    // Whether this socket ever opened. A connection
+    // attempt that never opens carries no standing
+    // evidence of its own, and its close must not rewrite
+    // the standing snapshot the last opened socket left
+    // (issue 437, phase X).
+    var opened = false;
     ws.onopen = function () {
+      opened = true;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
       if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
-      Object.keys(subscriptions).forEach(function (identity) {
+      var entryKeys = Object.keys(subscriptions);
+      // The replay's first pass rejoins what stood on the
+      // socket that dropped. A colon-form command entry
+      // rejoins its id with the attach form (issue 437),
+      // never with a spelling: a spelling observed on the
+      // wire before the drop proves a replacement stood
+      // then, but the window is exactly the period in which
+      // it may have been replaced again, under arguments no
+      // frame here ever carried - and re-sending any
+      // spelling whose arguments differ from the run now
+      // standing displaces that run. The attach names the
+      // id, claims no arguments, and joins whatever stands
+      // under its own identity. One rejoin frame goes out
+      // per id, however many of its spellings stood. Every
+      // other stood entry rejoins on its recorded spelling,
+      // as before.
+      var rejoinedIds = {};
+      entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
-        if (!sub.live) return;
-        // The replay joins on the last spelling seen on the
-        // wire: under the server's replacement rule a frame
-        // whose argument part differs from the standing
-        // run's - the original arguments, or none - displaces
-        // that run and terminates it, while the observed
-        // spelling names the standing run's own arguments
-        // and joins it undisplaced.
+        if (!sub.live || !sub.stoodAtClose) return;
+        if (isColonCmd(identity)) {
+          var bare = bareForm(identity);
+          if (rejoinedIds[bare]) {
+            // The id's attach went out on this entry's
+            // behalf too: it stands on this socket, and
+            // the drop snapshot reads this mark beside
+            // the transmitted one.
+            sub.rejoined = true;
+            return;
+          }
+          rejoinedIds[bare] = true;
+          sub.transmitted = true;
+          ws.send(attachForm(identity));
+          return;
+        }
+        ws.send(sub.wireSpelling || identity);
+        sub.transmitted = true;
+      });
+      // The second pass: an entry declared while no socket
+      // stood - a replacement issued inside the window is
+      // the staged case - travels as its own explicit
+      // subscribe, after the rejoin for its id, so the
+      // replay itself never carries it (issue 437). On the
+      // first connect nothing stood, so every live entry
+      // takes this pass with its own spelling, as the
+      // replay has always sent them.
+      entryKeys.forEach(function (identity) {
+        var sub = subscriptions[identity];
+        if (!sub.live || sub.stoodAtClose) return;
         ws.send(sub.wireSpelling || identity);
         sub.transmitted = true;
       });
@@ -1006,6 +1189,46 @@
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        // Issue 437: which entries stood on the socket that
+        // just dropped, judged on transmitted evidence: an
+        // entry stood when its verb went out on this
+        // socket, or when this socket's attach rejoined
+        // its id on its behalf (the deduplicated sibling).
+        // An entry declared while the socket was still
+        // connecting - live, but its verb never went out -
+        // never stood: the next connection starts its
+        // command with its own spelling, as a fresh
+        // declaration. The next socket's replay rejoins
+        // exactly the entries this snapshot names; an entry
+        // declared while no socket stands is no rejoin -
+        // it travels as its own explicit subscribe, after
+        // any rejoin for its id. The snapshot is taken
+        // before the per-connection marks below clear.
+        // The snapshot is rewritten only by a socket that
+        // opened: an attempt that never opens leaves the
+        // standing snapshot of the last opened socket as
+        // it stands, since nothing on the attempt could
+        // have earned or lost any entry's standing.
+        if (opened) {
+          subscriptions[identity].stoodAtClose
+            = !!subscriptions[identity].live
+              && !!(subscriptions[identity].transmitted
+                || subscriptions[identity].rejoined);
+        }
+        // The transmitted mark is scoped to the connection
+        // that earned it, like the two marks above: it
+        // records that the entry's verb went out on a
+        // socket the server still holds, and the withdrawal
+        // rule reads it for exactly that. It dies with the
+        // socket; the next socket's replay or a fresh send
+        // earns it again - and under the attach rejoin
+        // (issue 437) only the entry whose attach went out
+        // earns it, so a deduplicated sibling stands
+        // untransmitted on the new socket however its
+        // earlier declarations went out. The rejoined mark
+        // dies with the socket on the same terms.
+        subscriptions[identity].transmitted = false;
+        subscriptions[identity].rejoined = false;
       });
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
@@ -1049,8 +1272,13 @@
         // below or at the socket-open replay, and a stale
         // mark would let a later withdrawal retire
         // displaced entries this declaration never
-        // displaced.
+        // displaced. The standing stamp clears on the same
+        // terms (issue 437): a declaration made again is a
+        // new declaration, and the next connection starts
+        // it with its own spelling, never an attach for a
+        // run this declaration has not started.
         sub.transmitted = false;
+        sub.stoodAtClose = false;
         if (socket && socket.readyState === 1) {
           socket.send(identity);
           sub.transmitted = true;
@@ -1103,6 +1331,28 @@
         if (wasLatest && wasTransmitted) {
           retireDisplacedEntries(identity);
         }
+        // The ruled dual (issue 437): withdrawing an entry
+        // whose verb never went out on this socket - the
+        // deduplicated sibling of the attach rejoin is the
+        // staged case - still sends its leave, and the
+        // leave resolves to the run this connection holds
+        // under the id, detaching the connection from it.
+        // The hold is single for the whole id, so it is
+        // gone for every entry of the id: the other held
+        // entries end their liveness here, plainly,
+        // without the displaced mark - nothing displaced
+        // them, no leave is owed for them, and their
+        // resubscribe is a clean revival. The transmitted
+        // withdrawals above keep their own ground, the
+        // 317 displacement, untouched by this.
+        if (!wasTransmitted && socket && socket.readyState === 1) {
+          var bare = bareForm(identity);
+          Object.keys(subscriptions).forEach(function (other) {
+            if (other !== identity && bareForm(other) === bare) {
+              subscriptions[other].live = false;
+            }
+          });
+        }
       }
     },
     resubscribe: function (identity) {
@@ -1131,8 +1381,12 @@
       var displaced = !!sub.displaced;
       // A revival is a new declaration: it starts
       // untransmitted, like a fresh subscribe, until its
-      // own send below or the replay earns the mark.
-      if (!wasLive) sub.transmitted = false;
+      // own send below or the replay earns the mark. The
+      // standing stamp clears on the same terms (issue
+      // 437): the revived entry is a new declaration, and
+      // the next connection starts it with its own
+      // spelling, never an attach.
+      if (!wasLive) { sub.transmitted = false; sub.stoodAtClose = false; }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
       // The stale-refusal exception is armed only for the
@@ -1183,6 +1437,18 @@
       if (socket && socket.readyState === 1) {
         socket.send(identity);
         sub.transmitted = true;
+        // The emission above re-declares the entry's own
+        // spelling, on the live restart and the inactive
+        // revival alike: the recorded standing spelling
+        // is spent from this point, since the connection
+        // now holds the entry under its own spelling and
+        // the server refuses the recorded one. Invalidate
+        // it; the new run's frames record the standing
+        // spelling afresh as they arrive (issue 437).
+        // The superseded entry's no-op above returns
+        // before any emission and keeps its recording, as
+        // nothing was re-declared there.
+        sub.wireSpelling = null;
       }
       else openSocket();
       // Reviving a lapsed subscription is a declaration;
@@ -1194,7 +1460,22 @@
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
-        socket.send('send ' + canonicalIdentity(identity) + ' ' + text);
+        var target = canonicalIdentity(identity);
+        var sub = subscriptions[target];
+        // Where the run stands under another spelling -
+        // a replacement observed on the wire, or the run
+        // an attach rejoined under another actor's
+        // spelling - the server holds this connection
+        // under the standing spelling, and a send
+        // addressed to the entry's own superseded
+        // spelling is refused, the input lost. Address
+        // the standing spelling instead: it is the
+        // identity the attach rejoined to, the one the
+        // run's own frames arrive under (issue 437).
+        if (sub && sub.wireSpelling && sub.wireSpelling !== target) {
+          target = sub.wireSpelling;
+        }
+        socket.send('send ' + target + ' ' + text);
         return true;
       }
       return false;
