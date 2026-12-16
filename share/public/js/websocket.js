@@ -101,14 +101,14 @@
 // stale for the subscription the resubscribe has just opened,
 // so it is delivered without clearing the new liveness.
 // On a reconnect, a colon-form command subscription rejoins
-// its id rather than re-sending a spelling (issue 437): if a
-// replacement was observed on the wire before the drop, the
-// replay sends the observed standing spelling, which joins
-// that run undisplaced; otherwise it sends the attach form
+// its id rather than re-sending a spelling (issue 437): the
+// replay sends the attach form
 // (ws:attach:<name>:<command>), which names the id, claims
 // no arguments, and joins whatever run stands - a run
 // replaced inside the disconnect window under arguments no
-// frame here observed survives it. The server refuses an
+// frame here observed survives it, and so does a run whose
+// replacement was observed before the drop, which the
+// window may have replaced again since. The server refuses an
 // attach that finds nothing standing, by name through the
 // refusal channel, and that refusal marks the subscription
 // not-live like any subscription refusal. A replacement the
@@ -442,11 +442,12 @@
     var payload = env.payload;
     // The last spelling seen on the wire for this subscription:
     // it names the run actually standing under the identity,
-    // with that run's arguments. Where it differs from the
-    // spelling subscribed with, a replacement was observed on
-    // the wire, and it is the spelling the reconnect replay
-    // joins on; where it agrees, the replay attaches instead
-    // (issue 437). Only a frame that evidences
+    // with that run's arguments, as of the frame that carried
+    // it. The reconnect replay does not join on it - a
+    // colon-form rejoin attaches instead (issue 437), since
+    // the window may have replaced the observed run again -
+    // but the recording still stands for the shapes that read
+    // it. Only a frame that evidences
     // a standing run may record it - the run's own output and
     // closing frames. A refusal names an attempt that did not
     // stand and can arrive under a superseded spelling (a send
@@ -1034,19 +1035,19 @@
       var entryKeys = Object.keys(subscriptions);
       // The replay's first pass rejoins what stood on the
       // socket that dropped. A colon-form command entry
-      // rejoins its id, never its own spelling: where a
-      // replacement was observed on the wire before the
-      // drop, the recorded spelling names the standing run
-      // and joins it undisplaced, as before; where none was
-      // observed, the standing run's arguments are not
-      // known - another actor may have replaced the run
-      // inside the window under arguments no frame here
-      // ever carried - so the rejoin is the attach form
-      // (issue 437), which names the id, claims no
-      // arguments, and can join but never displace. One
-      // rejoin frame goes out per id, however many of its
-      // spellings stood. Every other stood entry rejoins on
-      // its recorded spelling, as before.
+      // rejoins its id with the attach form (issue 437),
+      // never with a spelling: a spelling observed on the
+      // wire before the drop proves a replacement stood
+      // then, but the window is exactly the period in which
+      // it may have been replaced again, under arguments no
+      // frame here ever carried - and re-sending any
+      // spelling whose arguments differ from the run now
+      // standing displaces that run. The attach names the
+      // id, claims no arguments, and joins whatever stands
+      // under its own identity. One rejoin frame goes out
+      // per id, however many of its spellings stood. Every
+      // other stood entry rejoins on its recorded spelling,
+      // as before.
       var rejoinedIds = {};
       entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
@@ -1056,16 +1057,7 @@
           sub.transmitted = true;
           if (rejoinedIds[bare]) return;
           rejoinedIds[bare] = true;
-          var standingSpelling = null;
-          entryKeys.forEach(function (other) {
-            var o = subscriptions[other];
-            if (!o.live || !o.stoodAtClose) return;
-            if (bareForm(other) !== bare) return;
-            if (o.wireSpelling && o.wireSpelling !== other) {
-              standingSpelling = o.wireSpelling;
-            }
-          });
-          ws.send(standingSpelling || attachForm(identity));
+          ws.send(attachForm(identity));
           return;
         }
         ws.send(sub.wireSpelling || identity);
