@@ -1782,6 +1782,97 @@ HAMMER
           . 'previous capture\'s bytes read before it' );
 }
 
+# --- The displayed capture, second interleave --------
+#
+# The display section's completion, ruled after the
+# first hostile read of the recheck implementation:
+# the settle-time re-read the correction added closes
+# the window above but opens the mirror one - a run
+# completing between the generation check and the
+# re-read leaves the entry displaying the newer run's
+# bytes under the generation the check validated,
+# because the re-read takes whatever stands and
+# compares nothing. The re-read validates against
+# the generation the check judged - the same state
+# and sequence, or the marker the check validated -
+# and withholds on a mismatch, as a torn generation
+# withholds.
+
+{
+    my $job_e1a = {
+        name    => 'e1',
+        command => 'echo E1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'e1a.status', macmenu => 1, icon => 'E', label => 'E1' },
+    };
+    my $job_e1b = {
+        name    => 'e1',
+        command => 'echo E1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'e1b.status', macmenu => 1, icon => 'E', label => 'E1' },
+    };
+    $store->sync_collectors( [ $job_e1a, $job_e1b ] );
+    $collectors->write_job( 'e1', $job_e1b );
+    $runner->run_once($job_e1b);
+    $collectors->write_job( 'e1', $job_e1a );
+    $runner->run_once($job_e1a);
+    my $e_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_e1a, $job_e1b ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $e_detail_a = sub {
+        my ($wire) = @_;
+        my ($e) =
+          grep { $_->{name} eq 'e1a.status' } @{ $wire->[0]{menu} };
+        return $e->{detail};
+    };
+    my $e_control =
+      Developer::Dashboard::SystemMenu->wire_items( [$e_summary] );
+    is( $e_detail_a->($e_control), "E1A_RUN\n",
+        'display, second interleave, control: with '
+          . 'no run inside the rebuild, A\'s entry '
+          . 'settles its own capture' );
+    my $e_checked = 0;
+    my $e_fired   = 0;
+    my $orig_cg2 = \&Developer::Dashboard::SystemMenu::_capture_generation;
+    my $orig_ro  = \&Developer::Dashboard::Collector::read_output;
+    my $e_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_capture_generation = sub {
+            my @result = $orig_cg2->(@_);
+            $e_checked = 1;
+            return @result;
+        };
+        local *Developer::Dashboard::Collector::read_output = sub {
+            my ( $self, $name ) = @_;
+            if ( $name eq 'e1' && $e_checked && !$e_fired ) {
+                $e_fired = 1;
+                $collectors->write_job( 'e1', $job_e1b );
+                $runner->run_once($job_e1b);
+            }
+            return $orig_ro->(@_);
+        };
+        $e_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$e_summary] );
+    }
+    my $e_standing = $collectors->read_output('e1');
+    ok( $e_fired && $e_standing->{combined} eq "E1B_RUN\n",
+        'display, second interleave, premise held: '
+          . 'a run under B completed between the '
+          . 'generation check and the settle-time '
+          . 're-read, and its capture stands' );
+    is( $e_detail_a->($e_wire), 'No captured result yet.',
+        'display, second interleave: the entry '
+          . 'withholds - the re-read\'s capture is '
+          . 'not the generation the check validated, '
+          . 'so B\'s bytes are not displayed under '
+          . 'A\'s judgement' );
+}
+
 # --- Index freshness is judged in one stamp space ----
 #
 # Recheck Minor on PR 483 (comment 4953178180), staged
