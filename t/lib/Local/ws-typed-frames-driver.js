@@ -636,18 +636,23 @@ function recorder(bucket) {
   D2WS.unsubscribe(tBeta);
   await sleep(20);
   const tLeave = wsT.sent.slice();
-  wsT.sent.length = 0;
-  D2WS.resubscribe(tAlpha);
-  await sleep(20);
-  const tResub = wsT.sent.slice();
-  wsT.receive(env(tAlpha, "Subscription refused: this connection is not subscribed to '" + tAlpha + "'", { kind: 'refusal', refusal_kind: 'subscription' }));
-  await sleep(20);
   wsT.readyState = 3;
   if (wsT.onclose) wsT.onclose();
   await sleep(1400);
   const wsT2 = FakeWebSocket.last;
-  const tResent = wsT2.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
-  obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resubFrames: tResub, staleLeaveSent: tResub.indexOf('unsubscribe ' + tAlpha) >= 0, resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
+  const tAfterWithdrawal = wsT2.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
+  wsT2.sent.length = 0;
+  D2WS.resubscribe(tAlpha);
+  await sleep(20);
+  const tResub = wsT2.sent.slice();
+  wsT2.receive(env(tAlpha, "Subscription refused: this connection is not subscribed to '" + tAlpha + "'", { kind: 'refusal', refusal_kind: 'subscription' }));
+  await sleep(20);
+  wsT2.readyState = 3;
+  if (wsT2.onclose) wsT2.onclose();
+  await sleep(1400);
+  const wsT3 = FakeWebSocket.last;
+  const tResent = wsT3.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
+  obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resentAfterWithdrawal: tAfterWithdrawal.length > 0, afterWithdrawalFrames: tAfterWithdrawal, resubFrames: tResub, resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
   // Phase U: the attach refusal settles the entries the
   // attach covered (CodeRabbit 4942171816 on PR 466,
   // staged and upheld). Alpha stood at the drop and its

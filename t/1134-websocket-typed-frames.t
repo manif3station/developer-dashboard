@@ -469,8 +469,8 @@ SKIP: {
     my $pt = $obs{phaseT} || {};
     ok( $pt->{rejoinAttachOnly} && $pt->{leaveWentOut},
         'client dedup leave, premise: two spellings of one id stood at the drop, the rejoin sent the one attach, and the deduplicated entry leave goes out' );
-    ok( !$pt->{staleLeaveSent},
-        'client dedup leave: the deduplicated entry was never transmitted on this socket, so its withdrawal retires nothing - the sibling resubscribe sends no stale leave' );
+    ok( $pt->{resentAfterWithdrawal},
+        'client dedup leave: the deduplicated entry was never transmitted on this socket, so its withdrawal retires nothing - the sibling stands undisplaced, and a reconnect after the withdrawal re-attaches for the id on its standing (restaged: the resubscribe frame judgement conflated the stale leave with the live re-send leave every live resubscribe sends, so the retirement is judged where it differs, the sibling liveness across a reconnect)' );
     ok( !$pt->{resentAfterRefusal},
         'client dedup leave: no refusal count arms on the withdrawal - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
     my $pu = $obs{phaseU} || {};
