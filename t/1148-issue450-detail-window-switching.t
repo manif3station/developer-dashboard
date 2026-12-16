@@ -240,6 +240,31 @@ my $presents_on_landing = $deferred && $deferred =~ /presentDetailForName/ ? 1 :
 ok( $ends_standing || $presents_on_landing,
     'a deferred successor can land: the displacement ends the standing it replaces, or the landing presents (AC1)' );
 
+# Review 6368088744, comment 4943421559 (Maya's staging:
+# HELD): a close is the user's last word on the window.
+# A deferred successor still pending when the window
+# closes must not land afterwards and reopen it: the
+# close supersedes the pending selection, in the one
+# funnel every close crosses.
+ok( $willclose && $willclose =~ /cancelPreviousPerformRequestsWithTarget/
+      && $willclose =~ /\@selector\(presentDeferredDetail:\)/
+      && $willclose =~ /pendingDeferredDetail/,
+    'a close cancels a pending deferred selection, so the window cannot reopen behind the user (AC3)' );
+
+# Review 6368088744, comment 4943421574 (Maya's staging:
+# HELD): freshness runs across the roads, not only
+# within one. A presentation the command road makes
+# while a hint deferral is pending is the newer
+# selection; the older deferral must not land after it
+# and displace it. The cancellation may live in the
+# shared presentation or in the command branch - either
+# home leaves no presentation standing over a live
+# pending deferral.
+my $presentation_cancels = $present && $present =~ /cancelPreviousPerformRequestsWithTarget/ ? 1 : 0;
+my $branch_cancels = $detail_branch && $detail_branch =~ /cancelPreviousPerformRequestsWithTarget/ ? 1 : 0;
+ok( $presentation_cancels || $branch_cancels,
+    'a newer presentation cancels a pending hint deferral, so the last selection stands (AC3)' );
+
 done_testing;
 
 __END__
