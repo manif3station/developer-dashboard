@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 83 if !$served;
-    skip 'node is not available on this machine', 83 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 83 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 83 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 86 if !$served;
+    skip 'node is not available on this machine', 86 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 86 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 86 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -546,6 +546,13 @@ SKIP: {
         'client offline revival closing, staging: the entry holds transmission on the socket now closing and stands at its snapshot, so the replay only attaches for it' );
     ok( $pcl->{afterNamesGamma} && !$pcl->{afterNamesAlpha},
         'client offline revival closing: a resubscribe landing while the socket is closing keeps the recorded spelling - the unfinished stamp does not spend what the entry transmission on the closing socket proves it still needs' );
+    my $prj = $obs{phaseABrejoined} || {};
+    ok( $prj->{rejoinAttachOnly},
+        'client offline revival rejoined, premise: the rejoin sent the one attach for the id, so the second spelling stands as the rejoined sibling the revival later concerns' );
+    ok( $prj->{betaDeclared},
+        'client offline revival rejoined: the sibling lapses and is resubscribed inside the closing window, and the replay declares its own spelling - the revival clears the rejoined mark with its stamps, so the snapshot cannot name the revived entry stood' );
+    ok( $prj->{replayAttachAndBeta},
+        'client offline revival rejoined: the replay carries the standing sibling attach and then the revived entry own declaration, in that order' );
 }
 
 $server->stop;

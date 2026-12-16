@@ -1002,6 +1002,47 @@ function recorder(bucket) {
   await sleep(20);
   const clAfter = wsCL1.sent.slice();
   obs('phaseABclosing', { beforeNamesGamma: clBefore.indexOf('send ' + clGamma + ' before') >= 0, replayFrames: clReplay, attachOnly: clReplay.length === 1 && clReplay[0] === 'ws:attach:cls:wsfixture.lines', afterNamesGamma: clAfter.indexOf('send ' + clGamma + ' after') >= 0, afterNamesAlpha: clAfter.indexOf('send ' + clAlpha + ' after') >= 0 });
+  // Phase AB, rejoined arm: a deduplicated sibling,
+  // marked rejoined by an attach rejoin, lapses on the
+  // new socket and is resubscribed while that socket
+  // is closing - after the lapse, before the close
+  // snapshot (CodeRabbit comment 4948692578 on PR 482,
+  // staged and upheld). The revival clears its
+  // transmitted and standing stamps but must clear the
+  // rejoined mark with them: the snapshot judges
+  // standing as live and (transmitted or rejoined),
+  // and a stale rejoined mark would name the revived
+  // entry stood, so its replay attaches for the id
+  // instead of declaring the entry's own spelling -
+  // the revival is a new declaration and the next
+  // connection must start it with its own spelling,
+  // never an attach.
+  const rjAlpha = 'ws:cmd:rjc:wsfixture.lines?alpha';
+  const rjBeta = 'ws:cmd:rjc:wsfixture.lines?beta';
+  const rjAttach = 'ws:attach:rjc:wsfixture.lines';
+  const wsRJ0 = FakeWebSocket.last;
+  D2WS.subscribe(rjAlpha, function () {});
+  await sleep(20);
+  D2WS.subscribe(rjBeta, function () {});
+  await sleep(20);
+  wsRJ0.receive(env(rjBeta, 'beta run line', { kind: 'output' }));
+  wsRJ0.readyState = 3;
+  if (wsRJ0.onclose) wsRJ0.onclose();
+  await sleep(1400);
+  const wsRJ1 = FakeWebSocket.last;
+  const rjRejoin = wsRJ1.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
+  D2WS.unsubscribe(rjBeta);
+  await sleep(20);
+  wsRJ1.readyState = 2;
+  await sleep(20);
+  D2WS.resubscribe(rjBeta);
+  await sleep(20);
+  wsRJ1.readyState = 3;
+  if (wsRJ1.onclose) wsRJ1.onclose();
+  await sleep(1400);
+  const wsRJ2 = FakeWebSocket.last;
+  const rjReplay = wsRJ2 === wsRJ1 ? [] : wsRJ2.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
+  obs('phaseABrejoined', { rejoinFrames: rjRejoin, rejoinAttachOnly: rjRejoin.length === 1 && rjRejoin[0] === rjAttach, replayFrames: rjReplay, betaDeclared: rjReplay.indexOf(rjBeta) >= 0, replayAttachAndBeta: rjReplay.length === 2 && rjReplay[0] === rjAttach && rjReplay[1] === rjBeta });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
