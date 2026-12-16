@@ -81,8 +81,14 @@ sub _tick_command {
     # run through a shell, which would expand them out of the
     # double-quoted -e string before Perl ever saw them (the
     # first local run's zero ticks taught this). A bareword
-    # handle keeps the command free of them.
-    return qq{perl -e "use Time::HiRes (); open TICKF, '>>', '$tickfile' or die; print TICKF sprintf(qq(%.3f\\n), Time::HiRes::time()); close TICKF"};
+    # handle keeps the command free of them. The path itself is
+    # escaped for the double-quoted shell context - the four
+    # characters that stay live inside double quotes - so the
+    # interpolation is closed structurally, not by the luck of
+    # what File::Temp happens to generate (PR 496, CodeRabbit).
+    my $escaped = $tickfile;
+    $escaped =~ s/([\\"\$`])/\$1/g;
+    return qq{perl -e "use Time::HiRes (); open TICKF, '>>', '$escaped' or die; print TICKF sprintf(qq(%.3f\\n), Time::HiRes::time()); close TICKF"};
 }
 
 sub _read_ticks {
@@ -94,12 +100,10 @@ sub _read_ticks {
     return @ticks;
 }
 
-# Starts a loop under a sleep wrapper chosen by $mode:
-#   overshoot - every slice takes its stated length plus 0.06 s
-#   stall     - the first slice over 0.05 s takes an extra 2.5 s
-#   plain     - no wrapper
-# The wrapper is installed only across start_loop; the forked
-# loop child keeps its copy, the parent process is unaffected.
+# Starts a loop. (An earlier staging wrapped the runner's
+# sleep across this call; proof 914's investigation established
+# the wrapper could not reach the detached loop child, and the
+# machinery was deleted - nothing is staged here any more.)
 sub _start_loop {
     my ($job) = @_;
     return $runner->start_loop($job);
@@ -192,7 +196,12 @@ SKIP: {
 
     # ------------------------------------------------ Group 3
     # No silent loss: the loop child is frozen with SIGSTOP for
-    # 2.5 s across a due time, then released. (The first staging
+    # 4.5 s across a due time, then released. The freeze spans a
+    # full interval past any due time, so the first tick fired
+    # after the release is at least 2.5 s late by construction -
+    # the expected slip is derived from the schedule, not from
+    # the freeze duration and a leg's latency (PR 496,
+    # CodeRabbit). (The first staging
     # stalled a sleep slice through the wrapper, but which sleep
     # a slice belongs to differs between implementations, so the
     # stall landed inconsistently; a stopped process is the same
@@ -219,7 +228,7 @@ SKIP: {
         my $cont_at;
         if ( $pid2 && @ticks2 ) {
             kill 'STOP', $pid2;
-            Time::HiRes::sleep(2.5);
+            Time::HiRes::sleep(4.5);
             $cont_at = Time::HiRes::time();
             kill 'CONT', $pid2;
         }
@@ -241,7 +250,7 @@ SKIP: {
               . ( @ticks2 >= 2 && defined $cont_at ? sprintf( '%.2f', $ticks2[1] - $cont_at ) : 'n/a' ) );
         ok( defined $max_slip, 'the slip is visible: the loop state record carries last_tick_slip_ms' );
         ok( defined $max_slip && $max_slip >= 1500,
-            'the recorded slip measures the freeze (at least 1500 ms of the 2.5 s stop)' )
+            'the recorded slip measures the freeze (at least 1500 ms; the schedule guarantees 2500)' )
           or diag( 'max slip seen: ' . ( defined $max_slip ? $max_slip : 'none' ) );
     }
     $runner->stop_loop('stall.one') if $pid2;
@@ -344,7 +353,11 @@ SKIP: {
 # from a second cause. The loop child's due-time arithmetic
 # must read a monotonic source (CLOCK_MONOTONIC), whatever the
 # wall clock does. This cell reads the runner's source the way
-# t/1150's construction pins read the native header.
+# t/1150's construction pins read the native header, and it
+# counts EXECUTABLE clock reads - the call shape, which the
+# implementation's own comment does not contain - so a comment
+# left standing over regressed wall-clock code cannot pass it
+# (PR 496, CodeRabbit).
 {
     my $source_file = File::Spec->catfile( 'lib', 'Developer', 'Dashboard', 'CollectorRunner.pm' );
     my $source = do {
@@ -365,8 +378,10 @@ SKIP: {
             last if $seen && $depth == 0;
         }
     }
-    ok( $body =~ /CLOCK_MONOTONIC/,
-        'construction: the loop schedule reads a monotonic clock, so a wall-clock step cannot stretch it silently' );
+    my $clock_reads = () = $body =~ /clock_gettime\(\s*Time::HiRes::CLOCK_MONOTONIC/g;
+    ok( $clock_reads >= 2,
+        'construction: the loop schedule reads a monotonic clock in executable code, so a wall-clock step cannot stretch it silently' )
+      or diag( "monotonic clock reads in the loop child: $clock_reads" );
 }
 
 done_testing();
