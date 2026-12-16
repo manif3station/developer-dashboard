@@ -44,6 +44,52 @@ sub owner_loses {
     return join '+', @lost;
 }
 
+# purpose: decide whether a file stages its denials under a dropped-uid child -
+#          a spawned child script, written in the file as a heredoc, that drops
+#          from uid 0 to a non-zero uid before it runs, with the drop itself
+#          asserted, so the parent's privileges cannot defeat the denial.
+# input:   $lines - the file's comment-stripped lines; $span - the chmod span
+#          under judgement, which must itself launch the child.
+# output:  true when the whole shape stands.
+sub dropped_uid_child_guard {
+    my ( $lines, $span ) = @_;
+
+    # The span must launch a child: the denial is staged under
+    # the spawn, not in this process.
+    return 0 if $span !~ /\b(?:spawn|system|exec)\s*\(/;
+
+    # Find the heredocs - the child scripts this file writes -
+    # and look for the asserted drop inside one of them. The
+    # drop must be the child's own code: a setuid in the
+    # parent's body would change what the parent itself is,
+    # which is a different staging entirely.
+    for my $i ( 0 .. $#$lines ) {
+        next if $lines->[$i] !~ /<<\s*'(\w+)'/;
+        my $tag = $1;
+        my @body;
+        for my $j ( $i + 1 .. $#$lines ) {
+            last if $lines->[$j] =~ /\A\Q$tag\E\s*\z/;
+            push @body, $lines->[$j];
+        }
+        my $body = join "\n", @body;
+
+        # The drop: a setuid to a literal non-zero uid, itself
+        # checked on the same statement.
+        next if $body !~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/;
+        my $uid = $1;
+
+        # And the drop asserted after the fact: the effective
+        # uid compared against the same target, with a death
+        # on mismatch. A drop nobody verifies is a hope, not
+        # a guard - if it silently failed, the child would run
+        # privileged and the denial would vanish exactly as
+        # in the unguarded shape.
+        next if $body !~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/;
+        return 1;
+    }
+    return 0;
+}
+
 # purpose: report every place a test removes the owner's access and then asserts
 #          on the resulting denial WITHOUT probing that a denial is observable.
 # input:   $path - a test file to scan.
@@ -145,6 +191,20 @@ sub unguarded_denial_sites {
             next if $span =~ /\bskip\b .{0,200}? \bif \b .{0,80}? \$\Q$var\E\b/xs;
         }
 
+        # The dropped-uid child shape: the denial is not
+        # exercised in this process at all, but in a child the
+        # span launches, whose own code - a heredoc earlier in
+        # the file - drops from uid 0 to a non-zero uid before
+        # it runs and asserts that the drop took effect. The
+        # denial is then observable whatever the parent's
+        # privileges, which is the guard's whole intent; the
+        # probe shapes above cannot see it because the drop
+        # stands outside the span, in the child's text. The
+        # helper requires the drop AND its assertion: a denial
+        # staged under a drop nobody verified still fails
+        # this scan, as does one whose span launches nothing.
+        next if dropped_uid_child_guard( \@lines, $span );
+
         push @findings, { line => $i + 1, mode => $mode, target => $target, lost => $lost };
     }
     return @findings;
@@ -174,7 +234,9 @@ is( $total, 0, 'every assertion on a permission denial is guarded by a probe tha
       . "Under uid 0 with CAP_DAC_OVERRIDE these assertions cannot pass.\n"
       . "Guard with the probe form already used in t/103, t/115 and t/95:\n"
       . "    chmod 0000, \$file or skip 'chmod not honored on this filesystem', 1;\n"
-      . "    skip 'running as root defeats the unreadable-file open failure', 1 if -r \$file;\n\n"
+      . "    skip 'running as root defeats the unreadable-file open failure', 1 if -r \$file;\n"
+      . "Or stage the denial under a child that drops from uid 0 to a non-zero uid\n"
+      . "before it runs, with the drop itself asserted - the t/1144 abort shape.\n\n"
       . join( "\n",
         map { my $t = $_; map { sprintf '  %s:%d  chmod %s %s  (owner loses %s)', $t, $_->{line}, $_->{mode}, $_->{target}, $_->{lost} } @{ $offenders{$t} } }
           sort keys %offenders )
@@ -236,6 +298,15 @@ Guarded, and therefore accepted:
     chmod 0000, $file or skip 'chmod not honored on this filesystem', 1;
     skip 'running as root defeats the unreadable-file open failure', 1 if -r $file;
     like( ( eval { $runner->loop_state('x'); 1 } ? '' : $@ ), qr/Unable to read/, '...' );
+
+Also guarded: a denial staged under a dropped-uid child. Where the operation
+under test runs in a spawned child script, the child may drop from uid 0 to a
+non-zero uid before it runs, so the denial bites whatever the parent's
+privileges. The scan accepts that shape only with the drop itself asserted -
+the setuid checked on its own statement, and the effective uid compared
+against the target afterwards - and only where the chmod's own span launches
+the child. A drop nobody verified, or a heredoc drop in a file whose denial
+window launches nothing, is still reported.
 
 Unguarded, and reported:
 
