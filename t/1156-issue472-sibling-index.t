@@ -491,26 +491,61 @@ for my $job_a (@mid_jobs) {
 
 # (3) A direct-only rebuild lists zero times: no entry
 # reaches the tie, so no index is built at all. At the
-# eager head this rebuild listed once.
+# eager head this rebuild listed once. The fixture is
+# genuinely direct-only - each collector records under
+# its own name exactly, so the direct read settles it -
+# and the premise is asserted on the per-entry shape
+# itself: the two-argument calls for these entries list
+# zero times, while a bridged-to-filing control entry's
+# call lists once, so the instrument is proven able to
+# tell a tie consultation from none before the zero is
+# judged. (The first staging of this section used
+# .status-named records, which bridge to the filing name
+# and do reach the tie - Yusuf's instrumented catch.)
 {
     my @direct_jobs;
-    for my $pair ( [ 'p1', 'P1_MARKER' ], [ 'p2', 'P2_MARKER' ] ) {
+    for my $pair ( [ 'q1', 'Q1_MARKER' ], [ 'q2', 'Q2_MARKER' ] ) {
         my ( $name, $marker ) = @{$pair};
-        my $job = {
-            name    => $name,
+        push @direct_jobs,
+          { name    => $name,
             command => "echo $marker",
             cwd     => $home,
-            indicator => {
-                name    => "$name.status",
-                macmenu => 1,
-                icon    => 'P',
-                label   => uc $name,
-            },
-        };
-        push @direct_jobs, $job;
+            indicator =>
+              { name => $name, macmenu => 1, icon => 'Q', label => uc $name },
+          };
     }
-    $store->sync_collectors( \@direct_jobs );
-    $runner->run_once($_) for @direct_jobs;
+    my $control_job = {
+        name    => 'p1',
+        command => 'echo P1_MARKER',
+        cwd     => $home,
+        indicator =>
+          { name => 'p1.status', macmenu => 1, icon => 'P', label => 'P1' },
+    };
+    $store->sync_collectors( [ @direct_jobs, $control_job ] );
+    $runner->run_once($_) for @direct_jobs, $control_job;
+    my $all_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ @direct_jobs, $control_job ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my %projected = map { $_->{name} => $_ } @{ $all_summary->{menu} };
+    my $before_direct = $listings;
+    my ( $q_hint, $q_detail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        $projected{'q1'}, $collectors );
+    is( $listings - $before_direct, 0,
+        'lazy premise: the direct entry\'s per-entry call '
+          . 'lists zero times - it never reaches the tie' );
+    like( $q_detail, qr/Q1_MARKER/,
+        'lazy premise: the direct entry settles on the '
+          . 'direct read and carries its capture' );
+    my $before_control = $listings;
+    Developer::Dashboard::SystemMenu::_entry_payloads(
+        $projected{'p1.status'}, $collectors );
+    is( $listings - $before_control, 1,
+        'lazy control: the bridged-to-filing entry\'s '
+          . 'per-entry call lists once - the instrument '
+          . 'tells a tie consultation from none' );
     my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => { collectors => \@direct_jobs },
         indicators => [ $store->list_indicators ],
@@ -519,8 +554,9 @@ for my $job_a (@mid_jobs) {
     my $before = $listings;
     my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
     my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
-    like( $entry{'p1.status'}{detail} || '', qr/P1_MARKER/,
-        'lazy premise: the direct entry carries its capture' );
+    like( $entry{'q1'}{detail} || '', qr/Q1_MARKER/,
+        'lazy premise: the rebuilt direct entry carries '
+          . 'its capture' );
     is( $listings - $before, 0,
         'lazy: a direct-only rebuild lists the store zero '
           . 'times - no entry reaches the tie, no index is '
