@@ -37,6 +37,24 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Wait until a condition a phase asserts has actually been met,
+// polling on a short cadence to a bounded deadline, in the shape
+// the row-shape phase already uses (issue 404). A phase reads its
+// observation when the condition holds, or when the bound expires
+// and the observation stands as the failure evidence: a loaded
+// leg stretches the wait, never the verdict. The bounds are set
+// well past the cycles they wait on - the library's one-second
+// reconnect schedule, the server's tick cadence - so a green run
+// is fast and only a genuinely absent condition spends the bound.
+async function waitFor(condition, boundMs) {
+  const deadline = Date.now() + boundMs;
+  while (Date.now() < deadline) {
+    if (condition()) return true;
+    await sleep(250);
+  }
+  return condition();
+}
+
 // --- transports -------------------------------------------------
 
 // The built-in client, instrumented: the number of underlying
@@ -93,6 +111,40 @@ class DelayedWS extends CountingWS {
 }
 DelayedWS.holdText = null;
 DelayedWS.delayMs = 2000;
+
+// A refused-connect transport, standing at the same seam for the
+// dead-endpoint phase (issue 404). A real client's refused
+// connect delivers its error event and, on some legs, never its
+// close event - the library schedules its retries off the close
+// path, so a phase judging the retry behaviour through the real
+// client judges the leg's networking instead (deterministic on
+// the ARM64 leg, intermittent on macOS, recorded on issue 404).
+// This transport has no network life to wrap: construction
+// counts as a socket, as CountingWS's does, and the refusal is
+// delivered the way the contract reads - the error event, then
+// the close the library's own error handler asks for - on a
+// short deterministic schedule, identically on every leg.
+class RefusedWS {
+  constructor(url) {
+    socketCount += 1;
+    currentSocket = this;
+    this.url = String(url);
+    this.readyState = 0;
+    this._refused = false;
+    setTimeout(() => {
+      if (this._refused) return;
+      if (this.onerror) this.onerror({ type: 'error' });
+      this.close();
+    }, 25);
+  }
+  send() {}
+  close() {
+    if (this._refused) return;
+    this._refused = true;
+    this.readyState = 3;
+    setTimeout(() => { if (this.onclose) this.onclose({ type: 'close', code: 1006 }); }, 0);
+  }
+}
 
 // A CountingWS that records every frame the library sends,
 // so a scenario can judge a verb the library owes the server
@@ -3685,7 +3737,8 @@ async function runcmdMain() {
   D2WS.unsubscribe('ws:collector:flowA');
   const aAtUnsub = frames.A.length;
   const bAtUnsub = frames.B.length;
-  await sleep(2500);
+  const unsubAt = Date.now();
+  await waitFor(() => frames.B.length - bAtUnsub >= 2, 10000);
   obs({
     check: 'unsubscribe_stops_delivery',
     aGrew: frames.A.length - aAtUnsub,
@@ -3695,12 +3748,16 @@ async function runcmdMain() {
   // The server was built with a 2 second idle window: once A's
   // producer has idled out, resubscribe restarts it and the
   // re-prime replays ticks written while unsubscribed.
-  const unsubWindowStart = Math.floor((Date.now() - 2500) / 1000);
+  const unsubWindowStart = Math.floor(unsubAt / 1000);
   await sleep(4000);
   const aBeforeResub = frames.A.length;
   const resubAt = Date.now();
   D2WS.resubscribe('ws:collector:flowA');
-  await sleep(3000);
+  await waitFor(() => frames.A.slice(aBeforeResub).some((f) => {
+    const m = f.raw.match(/flowA tick (\d+)/);
+    return m && parseInt(m[1], 10) >= unsubWindowStart
+      && parseInt(m[1], 10) * 1000 < resubAt - 1000;
+  }), 12000);
   const newA = frames.A.slice(aBeforeResub);
   const primedEpochs = newA
     .map((f) => {
@@ -3722,7 +3779,12 @@ async function runcmdMain() {
   const sBeforeKill = frames.S.length;
   const statesBeforeKill = states.length;
   if (currentSocket) currentSocket.close();
-  await sleep(6000);
+  await waitFor(() => {
+    const st = states.slice(statesBeforeKill).join(' ');
+    return socketCount === 2 && /close/.test(st) && /reconnect/.test(st)
+      && frames.B.length - bBeforeKill >= 1
+      && frames.S.length - sBeforeKill >= 1;
+  }, 15000);
   obs({
     check: 'reconnect_after_drop',
     sockets: socketCount,
@@ -3746,7 +3808,11 @@ async function runcmdMain() {
     lib.connect({ url });
     lib.subscribe('ws:cmd@d2.ws.status', recorder(st));
     lib.subscribe('ws:collectors', recorder(col));
-    await sleep(3500);
+    await waitFor(
+      () => st.some((f) => f.json && typeof f.json.server_uptime_seconds === 'number')
+        && st.some((f) => f.json && typeof f.json.identity === 'string')
+        && col.some((f) => f.raw.indexOf('"hash"') >= 0),
+      6000);
     const summaries = st.filter((f) => f.json && typeof f.json.server_uptime_seconds === 'number');
     const rows = st.filter((f) => f.json && typeof f.json.identity === 'string');
     obs({
@@ -3766,8 +3832,8 @@ async function runcmdMain() {
     const stBefore = st.length;
     const colBefore = col.length;
     lib.subscribe('ws:cmd@jsonfix.plain', recorder(cmdBucket));
-    await sleep(3000);
     const isPlain = (f) => f.json && f.json.note === 'plain object';
+    await waitFor(() => cmdBucket.some(isPlain), 6000);
     obs({
       check: 'plain_json_routed_by_identity',
       statusGot: st.slice(stBefore).some(isPlain),
@@ -3793,9 +3859,9 @@ async function runcmdMain() {
     lib.subscribe('ws:collector:flowA', recorder(a));
     lib.subscribe('ws:collector:flowB', recorder(b));
     lib.subscribe('ws:collectors', recorder(s));
-    await sleep(2500);
+    await waitFor(() => a.length >= 1 && b.length >= 1 && s.length >= 1, 6000);
     lib.subscribe('ws:cmd@wsfixture.echo', recorder(cmd));
-    await sleep(1500);
+    await waitFor(() => cmd.some((f) => /refused/i.test(f.raw)), 6000);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
     obs({
       check: 'refusal_attributed',
@@ -3810,7 +3876,8 @@ async function runcmdMain() {
     // answers and delivered to that identity's handler alone.
     const aBefore = a.length;
     lib.send('ws:collector:flowA', 'hello');
-    await sleep(1200);
+    await waitFor(
+      () => a.slice(aBefore).some((f) => /refused/i.test(f.raw)), 6000);
     obs({
       check: 'send_refusal_attributed',
       newRefusalAtA: a.slice(aBefore).some((f) => /refused/i.test(f.raw)),
@@ -3831,15 +3898,26 @@ async function runcmdMain() {
     libFallback.connect({ port: 7599 });
     const port = new URL(url).port;
     const ticks = [];
+    const st4 = [];
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.onstate((state) => st4.push(String(state)));
     lib.connect({ port: parseInt(port, 10) });
     lib.subscribe('ws:collector:flowA', recorder(ticks));
-    await sleep(3000);
+    // The state trail and the connected flag are diagnostic
+    // only (issue 404): this connect follows the previous
+    // phase's close with the tightest spacing in the file and
+    // has twice read no tick on the Windows leg, so the
+    // observation carries whether its socket ever opened, so
+    // a further failure names its own mechanism.
+    await waitFor(
+      () => ticks.some((f) => f.raw.indexOf('flowA tick') >= 0), 10000);
     obs({
       check: 'default_endpoint',
       httpsUrl: fakeUrls[0] || '',
       fallbackUrl: fakeUrls[1] || '',
       realTicks: ticks.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+      connected: st4.some((s) => s === 'open' || s === 'reconnected'),
+      states: st4,
     });
     lib.close();
   }
@@ -3887,7 +3965,10 @@ async function runcmdMain() {
     lib.connect({ url });
     lib.subscribe('ws:collector:flowA', () => { throw new Error('handler boom'); });
     lib.subscribe('ws:collector:flowA', recorder(healthy));
-    await sleep(3000);
+    await waitFor(
+      () => healthy.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1
+        && st6.length >= 1,
+      10000);
     obs({
       check: 'handler_isolation',
       healthyTicks: healthy.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
@@ -3898,17 +3979,25 @@ async function runcmdMain() {
     if (deadPort) {
       const stErr = [];
       const before = socketCount;
-      const libErr = loadLibrary(CountingWS, HTTP_PAGE);
+      // The dead-endpoint phase runs over the refused-connect
+      // transport, not the leg's real client: the retry behaviour
+      // judged here is the library's, and the real client's
+      // close delivery on a refused connect is a leg property
+      // (issue 404's named exclusion), not the library's.
+      const libErr = loadLibrary(RefusedWS, HTTP_PAGE);
       libErr.onstate((state) => stErr.push(String(state)));
       libErr.connect({ url: 'ws://127.0.0.1:' + deadPort });
       libErr.subscribe('ws:collector:flowA', () => {});
-      await sleep(4200);
+      await waitFor(() => {
+        const st = stErr.join(' ');
+        return socketCount - before >= 2 && /close/.test(st) && /reconnect/.test(st);
+      }, 12000);
       const attemptsAtResub = socketCount - before;
       // Resubscribe while no socket is open: the verb's
       // open-a-socket arm, exercised against the dead endpoint -
       // the library must keep retrying, not wedge or throw.
       libErr.resubscribe('ws:collector:flowA');
-      await sleep(2500);
+      await waitFor(() => socketCount - before > attemptsAtResub, 12000);
       obs({
         check: 'error_path',
         attempts: socketCount - before,
@@ -3926,22 +4015,29 @@ async function runcmdMain() {
     const b = [];
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
     lib.connect({ url });
-    await sleep(1200);
+    await waitFor(() => currentSocket && currentSocket.readyState === 1, 10000);
     const socketsBefore = socketCount;
     lib.subscribe('ws:collector:flowB', recorder(b));
-    await sleep(2500);
+    await waitFor(
+      () => b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length >= 1, 10000);
     const recA = recorder(a1);
     lib.subscribe('ws:collector:flowA', recA);
     lib.subscribe('ws:collector:flowA', recA);
     lib.subscribe('ws:collector:flowA', recorder(a2));
-    await sleep(2300);
+    await waitFor(
+      () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1
+        && a2.filter((f) => f.raw.indexOf('flowA tick') >= 0).length >= 1,
+      10000);
     const a1Ticks = a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
     const a2Ticks = a2.filter((f) => f.raw.indexOf('flowA tick') >= 0).length;
     lib.unsubscribe('ws:collector:never-held');
     lib.resubscribe('ws:collector:never-held');
     const bAt = b.length;
     lib.resubscribe('ws:collector:flowA');
-    await sleep(2300);
+    await waitFor(
+      () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length > a1Ticks
+        && b.length > bAt,
+      10000);
     obs({
       check: 'verb_arms',
       openSubscribeTicks: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,
