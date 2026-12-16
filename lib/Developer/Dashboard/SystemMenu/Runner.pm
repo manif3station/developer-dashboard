@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Capture::Tiny qw(capture);
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -710,42 +711,82 @@ sub _table_row {
 }
 
 # _start_ticks($pid)
-# One process's start ticks from the platform's token
-# source read per process - the collector's portable read,
-# whose values are the table's own start tokens on POSIX -
-# or undef when they cannot be read.
+# One process's start token from the platform's token
+# source read per process: the collector's portable read -
+# the procfs start ticks, whose values are the table's own
+# start tokens on POSIX. Where the ticks cannot be read
+# the token falls back to the collector's creation-epoch
+# read, the platform-true start value the collector's own
+# identity validation already trusts: ps reports no ticks,
+# so on a platform without procfs the epoch is the only
+# per-process start value on offer, and a token read in
+# this mode is written and judged by the same read, so the
+# value is consistent within the mode. Undef only where
+# neither read can answer.
 # Input: runner object and a process id.
-# Output: the start ticks, or undef.
+# Output: the start token, or undef.
 sub _start_ticks {
     my ( $self, $pid ) = @_;
     require Developer::Dashboard::CollectorRunner;
-    return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    return $ticks if defined $ticks;
+    return Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
 }
 
 # _start_state($pid)
 # One process's state letter from the same per-process
 # source the start ticks ride on - the procfs stat read's
-# state field - so the degraded mode's identity judgement
-# reads the state with the token: a process at state Z has
-# ended and stands unreaped, and is not a standing instance
-# whatever its token says, in this mode as in the table's.
-# An empty string where the state cannot be read (no
-# procfs on the platform), where the token comparison
-# alone judges, as it did before the state rode along.
+# state field, taken through the collector's procfs root
+# seam so the read stands where every other procfs read in
+# the collector stands - so the degraded mode's identity
+# judgement reads the state with the token: a process at
+# state Z has ended and stands unreaped, and is not a
+# standing instance whatever its token says, in this mode
+# as in the table's. Where the seam's stat cannot be read
+# (no procfs on the platform), the state falls back to the
+# platform's own per-process state read, ps, whose first
+# state letter is the table's one letter. An empty string
+# only where neither read can answer, where the token
+# comparison alone judges, as it did before the state rode
+# along.
 # Input: runner object and a process id.
 # Output: the state letter, or an empty string.
 sub _start_state {
     my ( $self, $pid ) = @_;
     return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
-    open my $fh, '<', "/proc/$pid/stat" or return '';
-    local $/;
-    my $stat = <$fh>;
-    close $fh;
-    return '' if !defined $stat;
-    my $rp = rindex( $stat, ')' );
-    return '' if $rp < 0;
-    my @fields = split /\s+/, substr( $stat, $rp + 2 );
-    return $fields[0] || '';
+    require Developer::Dashboard::CollectorRunner;
+    my $stat = Developer::Dashboard::CollectorRunner->_read_proc_file(
+        "$Developer::Dashboard::CollectorRunner::PROCFS_ROOT/$pid/stat" );
+    if ( defined $stat ) {
+        my $rp = rindex( $stat, ')' );
+        return '' if $rp < 0;
+        my @fields = split /\s+/, substr( $stat, $rp + 2 );
+        return $fields[0] || '';
+    }
+    return $self->_platform_state($pid);
+}
+
+# _platform_state($pid)
+# One process's state letter from the platform's own
+# per-process read, ps, for the platforms procfs does not
+# reach: the first letter of the state ps reports, the
+# same one letter the process table carries (Z for a
+# zombie). An empty string where ps cannot answer - the
+# process is gone, or ps itself failed.
+# Input: runner object and a process id.
+# Output: the state letter, or an empty string.
+sub _platform_state {
+    my ( $self, $pid ) = @_;
+    return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    local $?;
+    my ( $state, undef, $exit_code ) = capture {
+        system 'ps', '-o', 'state=', '-p', $pid;
+        return $? >> 8;
+    };
+    return '' if defined $exit_code && $exit_code != 0;
+    return '' if !defined $state;
+    $state =~ s/\s+//g;
+    return substr( $state, 0, 1 );
 }
 
 # _own_start_token($mode)
