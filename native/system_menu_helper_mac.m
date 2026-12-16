@@ -31,14 +31,16 @@
 @property(nonatomic, strong) NSMutableSet<NSString *> *topLevelNames;
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
-@property(nonatomic, assign) BOOL detailModalActive;
+@property(nonatomic, assign) BOOL detailPresented;
+@property(nonatomic, strong) NSString *presentedDetailName;
+@property(nonatomic, strong) NSDictionary *pendingDeferredDetail;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
 @property(nonatomic, assign) BOOL drainDeferred;
-@property(nonatomic, assign) BOOL detailWindowClosed;
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
+- (void)presentDeferredDetail:(NSDictionary *)held;
 - (void)hintItemClicked:(NSMenuItem *)sender;
 @end
 
@@ -200,11 +202,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // time. Third (test shape at 4351a600): the hint item with no
 // view at all - hint as title, detail on the item - fired the
 // handler on a human-speed click, and the window was created,
-// centred, stood in the window list and held its modal run.
+// centred and stood in the window list.
 // So the hint item is a standard item: title, representedObject,
 // target, action. Choosing it closes the menu chain as any
-// selection does; the modal session runs as the chain closes,
-// and its Close button ends the session.
+// selection does; the presentation stands modeless as the chain
+// closes, and its Close button ends it.
 - (void)hintItemClicked:(NSMenuItem *)sender
 {
     NSDictionary *held = [sender.representedObject isKindOfClass:[NSDictionary class]]
@@ -216,13 +218,72 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
+    // A new selection supersedes a deferred one that
+    // has not landed: the pending request is cancelled
+    // with the exact selection it carries, so at most
+    // one deferred selection is ever outstanding, and
+    // it is always the latest - an earlier selection
+    // can never land after a later one and displace it.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
+    if (self.detailPresented) {
+        // A presentation is standing: the new selection
+        // displaces it. The presentation is modeless, so
+        // nothing needs unwinding - and the displacement
+        // itself ends the standing it replaces, here:
+        // the modeless shape has no presentation tail to
+        // clear the record, and the deferred successor
+        // re-enters this consult at its landing, where a
+        // standing still set would defer it against its
+        // own predecessor at zero delay for ever. No
+        // closing is reported for the displaced
+        // presentation: its window never closed. The
+        // successor is presented deferred, scheduled in
+        // the default run-loop mode, so it lands after
+        // this arrival's own turn and the order the
+        // selections arrived in is the order they are
+        // presented in. The selection presented is the
+        // one the user clicked, with the detail its
+        // hint carried.
+        self.detailPresented = NO;
+        self.presentedDetailName = nil;
+        NSDictionary *deferred = @{
+            @"name" : (name ?: @""),
+            @"detail" : (detail ?: @""),
+        };
+        self.pendingDeferredDetail = deferred;
+        [self performSelector:@selector(presentDeferredDetail:)
+                   withObject:deferred
+                   afterDelay:0.0
+                      inModes:@[ NSDefaultRunLoopMode ]];
+        return;
+    }
     [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
 }
 
+- (void)presentDeferredDetail:(NSDictionary *)held
+{
+    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
+    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
+    // The deferred selection has landed: it is no
+    // longer the pending one, and it re-enters the
+    // road it was deferred from, so the consult
+    // applies again at its landing instant - if a
+    // later selection is standing by then, this one
+    // displaces it in the same discipline and defers
+    // again behind it.
+    self.pendingDeferredDetail = nil;
+    [self openDetailForName:name detail:detail];
+}
+
 // The detail window: the entry's full captured text in a
-// scrollable, read-only text view, with a Close button. It runs
-// as an application-modal session; closing it stops the session
-// - the helper's items are never rebuilt or removed for it.
+// scrollable, read-only text view, with a Close button. It
+// stands modeless; closing it reports the closing - the
+// helper's items are never rebuilt or removed for it.
 - (NSWindow *)detailWindowOrCreate
 {
     if (self.detailWindow) return self.detailWindow;
@@ -286,13 +347,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // reused window's view state is re-established on every
 // opening - the string is set, the selection and scroll
 // position are reset to the content's start, and a layout
-// pass is forced to completion before the modal runs - so a
+// pass is forced to completion before the window stands - so a
 // populated payload is visibly rendered at first
 // presentation rather than left to whatever state the
 // previous opening, or no opening, left behind. The render
 // is then verified against the payload on every path: a
 // layout that does not cover the payload is reported as
-// detail-failed and no modal runs, whichever path opened
+// detail-failed and nothing stands presented, whichever path opened
 // the window, so a rendering failure surfaces instead of
 // opening as a silent blank. With report set (the detail
 // command's path), a verified render is also reported:
@@ -305,6 +366,22 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // failed render on sight.
 - (void)presentDetailForName:(NSString *)name text:(NSString *)text report:(BOOL)report
 {
+    // A presentation is the newest selection made:
+    // any deferred successor still pending from an
+    // earlier one is superseded by it, cancelled
+    // against its held dictionary, so no presentation
+    // ever stands over a live pending deferral and
+    // the older selection cannot land after this one
+    // and displace it. On the roads that already
+    // cancelled at their own head this finds nothing
+    // pending; the command road's presentation is
+    // the one it exists for.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
     NSWindow *window = [self detailWindowOrCreate];
     window.title = name ?: @"";
     NSUInteger payloadLength = text.length;
@@ -330,8 +407,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // itself, not to the detail command's path alone:
         // a layout that does not cover the payload is
         // reported whichever path opened the window - the
-        // hint click the user takes included - and no modal
-        // runs on an unverified render, so a rendering
+        // hint click the user takes included - and nothing
+        // is presented on an unverified render, so a rendering
         // failure is never swallowed into a silent blank.
         // The report flag governs only the success report.
         [self emitEvent:@{
@@ -341,8 +418,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }];
         return;
     }
+    [window makeKeyAndOrderFront:nil];
     if (report) {
-        [window makeKeyAndOrderFront:nil];
         [self emitEvent:@{
             @"event" : @"detail-presented",
             @"name" : (name ?: @""),
@@ -352,33 +429,22 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
             @"layout_complete" : @(layoutComplete),
         }];
     }
-    self.detailModalActive = YES;
-    self.detailWindowClosed = NO;
-    // Commands queued behind the one that presented
-    // this window are serviced while its modal stands:
-    // arm a drain in the modes the modal session runs.
-    [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
-    [NSApp runModalForWindow:window];
-    self.detailModalActive = NO;
-    if (self.detailWindowClosed) {
-        // The presentation ended with its window
-        // closed - by a close command or by the
-        // window's own Close button - and the closing
-        // is reported on the same protocol as the
-        // presentation was: detail-closed, with the
-        // item's name. A presentation displaced by a
-        // successor ends by the modal stopping with
-        // its window standing (the defer in
-        // handleCommand:), and no closing is reported
-        // for it: the window never closed.
-        [self emitEvent:@{ @"event" : @"detail-closed", @"name" : (name ?: @"") }];
-    }
+    // The presentation stands modeless: its standing
+    // and its entry's name are recorded on the
+    // controller, so a successor selection can displace
+    // it and a closing can be reported under its name
+    // (windowWillClose:). No session runs, so nothing
+    // filters the menu's actions while it stands - a
+    // further selection is delivered, and displaces
+    // this presentation on the reused window.
+    self.detailPresented = YES;
+    self.presentedDetailName = name;
 }
 
 - (void)closeDetail:(id)sender
 {
     (void)sender;
-    // Closing the window ends the modal session in
+    // Closing the window reports the closing in
     // windowWillClose:, whichever control closed it.
     [self.detailWindow close];
 }
@@ -386,9 +452,37 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)windowWillClose:(NSNotification *)notification
 {
     if (notification.object == self.detailWindow) {
-        self.detailWindowClosed = YES;
-        if (self.detailModalActive) {
-            [NSApp stopModal];
+        // A close is the user's last word on the
+        // window: a deferred successor still pending
+        // is superseded by it - cancelled against its
+        // held dictionary, exactly as a superseding
+        // selection cancels it - so the window cannot
+        // reopen behind the user. Every close crosses
+        // this funnel: the Close button, the
+        // detail-close command and a system close
+        // alike.
+        if (self.pendingDeferredDetail) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                     selector:@selector(presentDeferredDetail:)
+                                                       object:self.pendingDeferredDetail];
+            self.pendingDeferredDetail = nil;
+        }
+        if (self.detailPresented) {
+            // The presentation ended with its window
+            // closed - by a close command or by the
+            // window's own Close button - and the
+            // closing is reported on the same protocol
+            // as the presentation was: detail-closed,
+            // under the presented entry's name, and the
+            // standing is cleared. A presentation
+            // displaced by a successor reports no
+            // closing: its window never closed.
+            [self emitEvent:@{
+                @"event" : @"detail-closed",
+                @"name" : (self.presentedDetailName ?: @""),
+            }];
+            self.detailPresented = NO;
+            self.presentedDetailName = nil;
         }
     }
 }
@@ -653,7 +747,12 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // last recorded for the item, and reports the
         // presentation's verified outcome. An item the
         // helper does not hold cannot be presented: the
-        // failure is reported, never a silent blank.
+        // failure is reported, never a silent blank. The
+        // presentation is modeless, so a successor is
+        // presented at once on the reused window: a
+        // standing presentation is displaced by the
+        // presentation itself, and the drain's own order
+        // is already the order the commands arrived in.
         if (!name.length || (!self.objectsByName[name] && !self.detailsByName[name])) {
             [self emitEvent:@{
                 @"event" : @"detail-failed",
@@ -662,35 +761,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
             }];
             return;
         }
-        if (self.detailModalActive) {
-            // A presentation is standing modal: it ends
-            // before the new one is handled - the modal
-            // stops, with the window left standing for
-            // the successor to reuse - and this
-            // command goes back to the front of the queue,
-            // ahead of everything queued behind it, so the
-            // order the commands arrived in is the order
-            // they are handled in: a close queued behind
-            // this detail is spent on this detail's
-            // presentation, never on the one it replaces.
-            // The drain stops here and resumes in the
-            // default mode once the modal has unwound, so
-            // no presentation begins inside another
-            // presentation's modal session.
-            [NSApp stopModal];
-            @synchronized(self.commandQueue) {
-                [self.commandQueue insertObject:command atIndex:0];
-            }
-            self.drainDeferred = YES;
-            return;
-        }
         [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
         return;
     }
     if ([op isEqualToString:@"detail-close"]) {
         // Ends the presentation as the window's Close
-        // button does: closing the window stops the modal
-        // session in windowWillClose:.
+        // button does: closing the window reports the
+        // closing in windowWillClose:.
         if (self.detailWindow) [self.detailWindow close];
         return;
     }
@@ -731,15 +808,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (error || ![json isKindOfClass:[NSDictionary class]]) continue;
 
         // Commands are handled from the main run loop in
-        // the default and the modal-panel modes, not from
-        // the main dispatch queue: a presentation's modal
-        // session services its run loop in the modal mode
-        // and does not drain the dispatch queue, so a
-        // command handed over through the queue - a
-        // detail-close above all - would wait behind a
-        // modal that only that command can end (issue 452,
-        // proof 827: the queued close never ran, the first
-        // modal never ended, and the next detail command
+        // the default mode, not from the main dispatch
+        // queue: the run loop does not drain the dispatch
+        // queue on its own turn, so a command handed over
+        // through the queue - a detail-close above all -
+        // can wait behind work that only that command can
+        // end (issue 452, proof 827, under the modal
+        // session this helper no longer runs: the queued
+        // close never ran, and the next detail command
         // was never dispatched).
         // The queue is fed from this handler's context
         // while the drain runs on the main run loop: the
@@ -749,7 +825,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         @synchronized(self.commandQueue) {
             [self.commandQueue addObject:(NSDictionary *)json];
         }
-        [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
+        [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
     }
 }
 
@@ -781,11 +857,10 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (!command) return;
         [self handleCommand:command];
         if (self.drainDeferred) {
-            // A presentation deferred itself behind the
-            // standing modal's unwind: the rest of the
-            // queue keeps its order behind it, and the
-            // drain resumes in the default mode only, once
-            // the modal has ended.
+            // A handling deferred the rest of the queue
+            // behind itself: the rest of the queue keeps
+            // its order behind it, and the drain resumes
+            // in the default mode only.
             self.drainDeferred = NO;
             [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
             return;
