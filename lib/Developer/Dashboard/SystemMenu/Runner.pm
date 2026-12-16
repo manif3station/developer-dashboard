@@ -407,21 +407,28 @@ sub _complete_instance_record {
 # the account's home directory as the passwd entry records it, so
 # the path follows neither the caller's temp directory nor any
 # other part of its environment (a start under a different TMPDIR
-# must still find the standing instance). A fixed system path is
-# the last resort, when no home can be resolved at all - never
-# the caller's TMPDIR, which two starts may differ in. The
-# DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK seam stands ahead of the
-# home: a test suite sets it per run so its starts contend on its
-# own lock file and never the account's; production never sets
-# it.
+# must still find the standing instance). Where no passwd home
+# exists, the fallback is a fixed system path keyed by the
+# account's uid - per-account in fact as well as in intent: two
+# passwd-less accounts on one machine resolve different locks
+# (and, the arbiter deriving from the lock, different arbiters),
+# so neither account's start dies at the other's files, while
+# the same account still resolves the one lock under any TMPDIR.
+# The fallback never derives from the caller's TMPDIR, which two
+# starts may differ in. The DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK
+# seam stands ahead of the home: a test suite sets it per run so
+# its starts contend on its own lock file and never the
+# account's; production never sets it.
 # Input: runner object.
 # Output: the lock file's path.
 sub _instance_lock_path {
     my ($self) = @_;
     my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
     return $seam if defined $seam && $seam ne '';
-    my $home = passwd_home_directory($>) || '/tmp';
-    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
+    my $home = passwd_home_directory($>);
+    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' )
+      if defined $home;
+    return File::Spec->catfile( '/tmp', ".developer-dashboard-system-menu-$>.lock" );
 }
 
 # _instance_arbiter_path()
