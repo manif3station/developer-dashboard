@@ -200,6 +200,118 @@ is( _count_lines($broken_counter), 1,
     'premise: the separately-named failing collector has run '
       . 'exactly once' );
 
+# --- The guard against an inherited runtime layer --------
+#
+# PathRegistry reads DEVELOPER_DASHBOARD_RUNTIME_LAYERS from
+# the environment, so without the guard at the top of this
+# file an inherited layer joins the fixture's roots, and
+# IndicatorStore's sync cleanup - which deletes every
+# managed record whose collector is not in the synced set,
+# across all roots - would delete that layer's records when
+# this fixture syncs only its own collectors. The staging
+# below proves both directions: the exposed construction
+# deletes a staged layer record (the control), and the
+# guarded construction leaves it standing.
+
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'guard: the inherited runtime layers variable is '
+      . 'deleted in this process before the paths are built' );
+
+{
+    require File::Path;
+    my $layer_root = File::Spec->catdir( $home, 'inherited-layer' );
+    File::Path::make_path(
+        File::Spec->catdir( $layer_root, '.developer-dashboard' ) );
+
+    # A registry rescans its layers on every unscoped call, so
+    # each construction is used only inside the environment
+    # scope it was built for: the exposed half lives inside
+    # the set-variable scope, the guarded half inside the
+    # deleted-variable scope, and the verdicts are carried out
+    # as plain facts.
+    my ( $saw_extra_root, $saw_record, $control_deleted,
+        $guarded_blind, $guarded_left_standing );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} =
+          $layer_root;
+        my $epaths = Developer::Dashboard::PathRegistry->new;
+        my $estore = Developer::Dashboard::IndicatorStore->new(
+            files => Developer::Dashboard::FileRegistry->new(
+                paths => $epaths
+            ),
+            paths => $epaths,
+        );
+        my %guarded_root;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            my $gpaths = Developer::Dashboard::PathRegistry->new;
+            %guarded_root =
+              map { $_ => 1 } $gpaths->indicators_roots;
+        }
+        my ($layer_indicators) =
+          grep { !$guarded_root{$_} } $epaths->indicators_roots;
+        $saw_extra_root = $layer_indicators ? 1 : 0;
+        my $outside_dir =
+          File::Spec->catdir( $layer_indicators, 'outside.status' );
+        my $stage_outside = sub {
+            File::Path::make_path($outside_dir);
+            open my $fh, '>',
+              File::Spec->catfile( $outside_dir, 'status.json' )
+              or die "Unable to stage the layer record: $!";
+            print {$fh} JSON::XS->new->canonical->encode(
+                {   name                 => 'outside.status',
+                    collector_name       => 'outside',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                }
+            );
+            close $fh or die "Unable to close the layer record: $!";
+        };
+        $stage_outside->();
+        $saw_record = ( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+        $estore->sync_collectors( [$plain_job] );
+        $control_deleted = !( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+        $stage_outside->();
+        {
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            my $gpaths = Developer::Dashboard::PathRegistry->new;
+            my $gstore = Developer::Dashboard::IndicatorStore->new(
+                files => Developer::Dashboard::FileRegistry->new(
+                    paths => $gpaths
+                ),
+                paths => $gpaths,
+            );
+            $guarded_blind = !( grep { $_->{name} eq 'outside.status' }
+                  $gstore->list_indicators ) ? 1 : 0;
+            $gstore->sync_collectors( [$plain_job] );
+        }
+        $guarded_left_standing =
+          ( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+    }
+    ok( $saw_extra_root,
+        'layer premise: with the variable set, an extra '
+          . 'indicators root - the layer\'s - joins the paths, '
+          . 'and the guarded paths do not carry it' );
+    ok( $saw_record,
+        'layer premise: the staged layer record is listed '
+          . 'through the exposed paths' );
+    ok( $guarded_blind,
+        'layer premise: the guarded paths do not see the '
+          . 'layer record - it lives only in the layer' );
+    ok( $control_deleted,
+        'layer control: syncing only the fixture collectors '
+          . 'through the exposed paths deletes the layer '
+          . 'record - the exposure is live' );
+    ok( $guarded_left_standing,
+        'guarded: the layer record stands after the same '
+          . 'sync through the guarded paths' );
+}
+
 sub _wire {
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => $config,
