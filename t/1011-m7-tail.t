@@ -1867,11 +1867,15 @@ sub _m7_read_file {
         'watcher run: a numeric web pid below 1 returns at once' );
 }
 
-# --- _send_signal, Windows wait (lines 3470-3474) ----------------------
+# --- _send_signal, Windows wait (from line 5470) ------------------------
 # The fake taskkill ends the pid it is given and exits 1, so the
 # TERM wait sees a dead target at once. The no-op fake exits 1
-# without ending anything, so the wait runs its full budget, the
-# target is still running, and the stop dies.
+# without ending anything, so the wait runs its full budget and
+# the target is still running. What the two sends then do is
+# the settled contract (issue 343): the TERM send returns 0
+# and does not die, because a standing target after a graceful
+# TERM is the caller's escalation to make; the KILL send to
+# the same survivor dies, naming the pid.
 {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -1902,10 +1906,13 @@ sub _m7_read_file {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
-    my $died = eval { $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
-    ok( !$died, 'send signal: a surviving target makes the stop die' );
+    my $term_ret;
+    my $term_ok = eval { $term_ret = $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
+    ok( $term_ok && defined $term_ret && $term_ret == 0,
+        'send signal: a TERM the target survives returns 0 and does not die - the caller escalates' );
+    eval { $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
     like( $@, qr/Failed to stop Windows process ids $victim/,
-        'send signal: the die names the surviving pid' );
+        'send signal: a KILL the target survives dies, naming the surviving pid' );
     _m7_kill_child($victim);
 }
 
@@ -2156,6 +2163,16 @@ SKIP: {
                 'web runtime ready: the fake tree makes the dead pid foreign' );
         }
     }
+    # The stale state is staged as a real serve leaves it:
+    # the web_pid file beside the state, naming the live
+    # listener. A state standing alone is a stopped serve's
+    # leftover to running_web - its port's listener is a
+    # spawned child whose parent stands outside the listener
+    # set, which is issue 384's evidence of orphanhood - so
+    # the state is cleaned up before the readiness call can
+    # adopt it, and the adoption assertion below dereferences
+    # the missing state and kills the file.
+    $M7_FILES->write( 'web_pid', "$listener\n" );
     $M7_MANAGER->_write_web_state( { pid => 111111, port => $p1, host => '127.0.0.1', status => 'running' } );
     is( $M7_MANAGER->_web_runtime_ready( $$, $p2 ), 1,
         'web runtime ready: a live pid with a stale web state reads ready and adopts the listener' );
@@ -2163,6 +2180,8 @@ SKIP: {
         'web runtime ready: the web state pid becomes the listener pid' );
     my $web_state_file = $M7_FILES->web_state;
     unlink $web_state_file if -f $web_state_file;
+    my $web_pid_file = $M7_FILES->web_pid;
+    unlink $web_pid_file if -f $web_pid_file;
     _m7_kill_child($listener);
 }
 

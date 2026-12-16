@@ -18,9 +18,13 @@ use utf8;
 # engine through the staged helper, the way t/1081 drives it. The
 # macOS shape is pinned at the Perl seam and at the menu
 # projection, because the C engine's own platform answer is
-# compile-time and on this leg is always the Linux one. Whatever
-# stands red is the fault's seat; whatever stands green is the
-# locked guarantee.
+# compile-time: on a Linux leg it is always the Linux one, and
+# on a macOS leg it is "macos", where the gate hides a
+# macmenu-true indicator by design - so the two C-engine
+# renders cells below stand down on a macOS leg, with the
+# mechanism named in their skip. Whatever stands red is the
+# fault's seat; whatever stands green is the locked
+# guarantee.
 
 use Config ();
 use File::Path qw(make_path);
@@ -174,13 +178,21 @@ for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
 # this leg: its own platform answer, no caller-supplied value.
 {
     my $out = _run_ps1( $home, '--mode', 'compact' );
-    like( $out, qr/✅M/, 'C ps1 (compact): the macmenu collector renders' );
+  SKIP: {
+        skip 'the C engine answers macos on this leg, and the gate hides a macmenu-true indicator by design (issue 293)', 1
+          if $^O eq 'darwin';
+        like( $out, qr/✅M/, 'C ps1 (compact): the macmenu collector renders' );
+    }
     like( $out, qr/✅P/, 'C ps1 (compact): the plain collector renders' );
     unlike( $out, qr/✅S/, 'C ps1 (compact): the stopped collector stays off the line' );
 }
 {
     my $out = _run_ps1( $home, '--mode', 'tmux-status-top', '--width', '200' );
-    like( $out, qr/✅M/, 'C ps1 (tmux status): the macmenu collector renders' );
+  SKIP: {
+        skip 'the C engine answers macos on this leg, and the gate hides a macmenu-true indicator by design (issue 293)', 1
+          if $^O eq 'darwin';
+        like( $out, qr/✅M/, 'C ps1 (tmux status): the macmenu collector renders' );
+    }
     like( $out, qr/✅P/, 'C ps1 (tmux status): the plain collector renders' );
 }
 

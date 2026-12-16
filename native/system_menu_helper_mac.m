@@ -32,6 +32,11 @@
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
+@property(nonatomic, assign) BOOL drainDeferred;
+@property(nonatomic, assign) BOOL detailWindowClosed;
+- (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
 - (void)hintItemClicked:(NSMenuItem *)sender;
@@ -154,20 +159,26 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _inputBuffer = [NSMutableData data];
     _objectsByName = [NSMutableDictionary dictionary];
     _topLevelNames = [NSMutableSet set];
+    _detailsByName = [NSMutableDictionary dictionary];
+    _commandQueue = [NSMutableArray array];
     return self;
 }
 
-- (void)emitClick:(NSString *)name
+- (void)emitEvent:(NSDictionary *)event
 {
-    if (!name.length) return;
-
-    NSDictionary *event = @{ @"event": @"click", @"name": name };
     NSError *error = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:&error];
     if (error || !data) return;
 
     (void)write(STDOUT_FILENO, data.bytes, data.length);
     (void)write(STDOUT_FILENO, "\n", 1);
+}
+
+- (void)emitClick:(NSString *)name
+{
+    if (!name.length) return;
+
+    [self emitEvent:@{ @"event": @"click", @"name": name }];
 }
 
 // Why the hint lives in a submenu, as a plain item with no
@@ -205,8 +216,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
-    if (!detail.length) return;
-    [self presentDetailForName:(name ?: @"") text:detail];
+    [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
 }
 
 // The detail window: the entry's full captured text in a
@@ -272,15 +282,97 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     return window;
 }
 
-- (void)presentDetailForName:(NSString *)name text:(NSString *)text
+// The presentation itself, made honest (issue 452): the
+// reused window's view state is re-established on every
+// opening - the string is set, the selection and scroll
+// position are reset to the content's start, and a layout
+// pass is forced to completion before the modal runs - so a
+// populated payload is visibly rendered at first
+// presentation rather than left to whatever state the
+// previous opening, or no opening, left behind. The render
+// is then verified against the payload on every path: a
+// layout that does not cover the payload is reported as
+// detail-failed and no modal runs, whichever path opened
+// the window, so a rendering failure surfaces instead of
+// opening as a silent blank. With report set (the detail
+// command's path), a verified render is also reported:
+// detail-presented with the payload length, the laid-out
+// length, the origin and the layout state, once the window
+// stands presented and laid out and never before. A
+// genuinely empty payload
+// presents the explicit empty-output message in place of
+// the text, so an empty capture is told apart from a
+// failed render on sight.
+- (void)presentDetailForName:(NSString *)name text:(NSString *)text report:(BOOL)report
 {
     NSWindow *window = [self detailWindowOrCreate];
     window.title = name ?: @"";
-    self.detailTextView.string = text ?: @"";
+    NSUInteger payloadLength = text.length;
+    NSString *shown = payloadLength
+        ? text
+        : @"No output was captured for this item.";
+    NSTextView *textView = self.detailTextView;
+    textView.string = shown;
+    [textView setSelectedRange:NSMakeRange(0, 0)];
     [window center];
+    [window layoutIfNeeded];
+    NSLayoutManager *layoutManager = textView.layoutManager;
+    [layoutManager ensureLayoutForTextContainer:textView.textContainer];
+    [textView scrollRangeToVisible:NSMakeRange(0, 0)];
+    NSRange glyphRange = [layoutManager glyphRangeForTextContainer:textView.textContainer];
+    NSRange charRange = [layoutManager characterRangeForGlyphRange:glyphRange
+                                                actualGlyphRange:NULL];
+    NSUInteger renderedLength = charRange.length;
+    BOOL layoutComplete = renderedLength == shown.length;
+    BOOL originAtStart = textView.visibleRect.origin.y == 0.0;
+    if (!layoutComplete) {
+        // The failure report belongs to the presentation
+        // itself, not to the detail command's path alone:
+        // a layout that does not cover the payload is
+        // reported whichever path opened the window - the
+        // hint click the user takes included - and no modal
+        // runs on an unverified render, so a rendering
+        // failure is never swallowed into a silent blank.
+        // The report flag governs only the success report.
+        [self emitEvent:@{
+            @"event" : @"detail-failed",
+            @"name" : (name ?: @""),
+            @"reason" : @"the layout did not cover the payload in full",
+        }];
+        return;
+    }
+    if (report) {
+        [window makeKeyAndOrderFront:nil];
+        [self emitEvent:@{
+            @"event" : @"detail-presented",
+            @"name" : (name ?: @""),
+            @"payload_length" : @(payloadLength),
+            @"rendered_length" : @(renderedLength),
+            @"origin_at_start" : @(originAtStart),
+            @"layout_complete" : @(layoutComplete),
+        }];
+    }
     self.detailModalActive = YES;
+    self.detailWindowClosed = NO;
+    // Commands queued behind the one that presented
+    // this window are serviced while its modal stands:
+    // arm a drain in the modes the modal session runs.
+    [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
     [NSApp runModalForWindow:window];
     self.detailModalActive = NO;
+    if (self.detailWindowClosed) {
+        // The presentation ended with its window
+        // closed - by a close command or by the
+        // window's own Close button - and the closing
+        // is reported on the same protocol as the
+        // presentation was: detail-closed, with the
+        // item's name. A presentation displaced by a
+        // successor ends by the modal stopping with
+        // its window standing (the defer in
+        // handleCommand:), and no closing is reported
+        // for it: the window never closed.
+        [self emitEvent:@{ @"event" : @"detail-closed", @"name" : (name ?: @"") }];
+    }
 }
 
 - (void)closeDetail:(id)sender
@@ -293,8 +385,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)windowWillClose:(NSNotification *)notification
 {
-    if (notification.object == self.detailWindow && self.detailModalActive) {
-        [NSApp stopModal];
+    if (notification.object == self.detailWindow) {
+        self.detailWindowClosed = YES;
+        if (self.detailModalActive) {
+            [NSApp stopModal];
+        }
     }
 }
 
@@ -328,6 +423,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
     [self.objectsByName removeAllObjects];
     [self.topLevelNames removeAllObjects];
+    [self.detailsByName removeAllObjects];
 }
 
 - (NSMenu *)buildMenu:(NSArray *)specs
@@ -345,6 +441,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         BOOL clickStay = [spec[@"click_stay"] boolValue];
         if (!name.length) continue;
+        // Every named item's detail is recorded as the
+        // run states it, whatever surface the item
+        // carries - an item with a real submenu included,
+        // whose detail no hint item holds.
+        if (detail) self.detailsByName[name] = detail;
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
@@ -399,6 +500,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // the shape the update path accepts.
                 hintItem.representedObject =
                     @{ @"name" : (name ?: @""), @"detail" : (detail ?: @"") };
+                self.detailsByName[name] = detail ?: @"";
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
@@ -427,7 +529,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
         NSString *name = [spec[@"name"] isKindOfClass:[NSString class]] ? spec[@"name"] : nil;
         NSString *icon = [spec[@"icon"] isKindOfClass:[NSString class]] ? spec[@"icon"] : @"";
+        NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         if (!name.length) continue;
+        // The top-level items are installed here, not by
+        // the menu build: record the item's detail as the
+        // run states it, matching buildMenu's recording,
+        // so a top-level item carrying a submenu presents
+        // its own payload rather than the empty message.
+        if (detail) self.detailsByName[name] = detail;
 
         NSStatusItem *statusItem = [[NSStatusBar systemStatusBar]
             statusItemWithLength:NSVariableStatusItemLength];
@@ -470,6 +579,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)setPayloadsHint:(NSString *)hint detail:(NSString *)detail forName:(NSString *)name
 {
+    // The payloads command is the authority on the item's
+    // current detail: record it by name first, so the detail
+    // presentation path (the detail command, and the rig
+    // session behind it) resolves the same payload the hint
+    // item carries, whether or not the item has a hint
+    // surface to update.
+    self.detailsByName[name] = detail ?: @"";
     id object = self.objectsByName[name];
     if (![object isKindOfClass:[NSMenuItem class]]) return;
     NSMenuItem *item = (NSMenuItem *)object;
@@ -504,6 +620,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (item.menu) [item.menu removeItem:item];
     }
     [self.objectsByName removeObjectForKey:name];
+    [self.detailsByName removeObjectForKey:name];
 }
 
 - (void)handleCommand:(NSDictionary *)command
@@ -526,6 +643,55 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *hint = [command[@"hint"] isKindOfClass:[NSString class]] ? command[@"hint"] : @"";
         NSString *detail = [command[@"detail"] isKindOfClass:[NSString class]] ? command[@"detail"] : @"";
         if (name.length) [self setPayloadsHint:hint detail:detail forName:name];
+        return;
+    }
+    if ([op isEqualToString:@"detail"]) {
+        NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
+        // The detail command opens the named item's detail
+        // window through the same presentation path as the
+        // hint click, on the payload the payloads command
+        // last recorded for the item, and reports the
+        // presentation's verified outcome. An item the
+        // helper does not hold cannot be presented: the
+        // failure is reported, never a silent blank.
+        if (!name.length || (!self.objectsByName[name] && !self.detailsByName[name])) {
+            [self emitEvent:@{
+                @"event" : @"detail-failed",
+                @"name" : (name ?: @""),
+                @"reason" : @"no item is held under that name",
+            }];
+            return;
+        }
+        if (self.detailModalActive) {
+            // A presentation is standing modal: it ends
+            // before the new one is handled - the modal
+            // stops, with the window left standing for
+            // the successor to reuse - and this
+            // command goes back to the front of the queue,
+            // ahead of everything queued behind it, so the
+            // order the commands arrived in is the order
+            // they are handled in: a close queued behind
+            // this detail is spent on this detail's
+            // presentation, never on the one it replaces.
+            // The drain stops here and resumes in the
+            // default mode once the modal has unwound, so
+            // no presentation begins inside another
+            // presentation's modal session.
+            [NSApp stopModal];
+            @synchronized(self.commandQueue) {
+                [self.commandQueue insertObject:command atIndex:0];
+            }
+            self.drainDeferred = YES;
+            return;
+        }
+        [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
+        return;
+    }
+    if ([op isEqualToString:@"detail-close"]) {
+        // Ends the presentation as the window's Close
+        // button does: closing the window stops the modal
+        // session in windowWillClose:.
+        if (self.detailWindow) [self.detailWindow close];
         return;
     }
     if ([op isEqualToString:@"remove"]) {
@@ -564,9 +730,66 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         id json = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:&error];
         if (error || ![json isKindOfClass:[NSDictionary class]]) continue;
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self handleCommand:(NSDictionary *)json];
-        });
+        // Commands are handled from the main run loop in
+        // the default and the modal-panel modes, not from
+        // the main dispatch queue: a presentation's modal
+        // session services its run loop in the modal mode
+        // and does not drain the dispatch queue, so a
+        // command handed over through the queue - a
+        // detail-close above all - would wait behind a
+        // modal that only that command can end (issue 452,
+        // proof 827: the queued close never ran, the first
+        // modal never ended, and the next detail command
+        // was never dispatched).
+        // The queue is fed from this handler's context
+        // while the drain runs on the main run loop: the
+        // add and the drain's pop are each locked, never
+        // across a command's handling, so the two never
+        // race and no command of a burst is lost.
+        @synchronized(self.commandQueue) {
+            [self.commandQueue addObject:(NSDictionary *)json];
+        }
+        [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
+    }
+}
+
+- (void)scheduleCommandDrainInModes:(NSArray<NSString *> *)modes
+{
+    [self performSelectorOnMainThread:@selector(processCommandQueue)
+                           withObject:nil
+                        waitUntilDone:NO
+                                modes:modes];
+}
+
+- (void)processCommandQueue
+{
+    // One at a time, off the front: a command appended
+    // while an earlier one is being handled - a startup
+    // burst above all - is never caught between a copy of
+    // the queue and a clear of it and dropped unhandled.
+    // A dropped command is a silent failure, the family
+    // this ticket exists to kill. The pop is locked, the
+    // handling is not: the lock never spans handleCommand.
+    for (;;) {
+        NSDictionary *command = nil;
+        @synchronized(self.commandQueue) {
+            if (self.commandQueue.count) {
+                command = self.commandQueue.firstObject;
+                [self.commandQueue removeObjectAtIndex:0];
+            }
+        }
+        if (!command) return;
+        [self handleCommand:command];
+        if (self.drainDeferred) {
+            // A presentation deferred itself behind the
+            // standing modal's unwind: the rest of the
+            // queue keeps its order behind it, and the
+            // drain resumes in the default mode only, once
+            // the modal has ended.
+            self.drainDeferred = NO;
+            [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
+            return;
+        }
     }
 }
 
