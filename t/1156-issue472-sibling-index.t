@@ -674,6 +674,85 @@ for my $job_a (@mid_jobs) {
           . 'from the snapshot\'s frozen membership' );
 }
 
+# --- The reload must revalidate the filing name --------
+#
+# Receipt (3) on PR 483 (review 6374963467), staged as
+# holding and ruled for the recompute. The lazy build
+# reloads the entry's record; if a successor collector's
+# record write lands during the build - the record under
+# the entry's name now naming the successor - the filing
+# computed from the pre-build record is stale, and the
+# ownership tie, which runs only when the standing record
+# names the filing collector, is skipped on the mismatch,
+# leaving the filed capture to settle unjudged on its
+# default. The filing must be recomputed from the
+# reloaded record, so the threaded path resolves exactly
+# as the live call resolves.
+
+{
+    my $job_a = {
+        name    => 'x1',
+        command => 'echo X1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'x1a.status', macmenu => 1, icon => 'X', label => 'X1' },
+    };
+    my $job_b = {
+        name    => 'x1',
+        command => 'echo X1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'x1b.status', macmenu => 1, icon => 'X', label => 'X1' },
+    };
+    $store->sync_collectors( [$job_a] );
+    $runner->run_once($job_a);
+    $collectors->write_job( 'x1', $job_b );
+    $runner->run_once($job_b);
+    $collectors->write_job( 'x1', $job_a );
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+
+    my $control_wire =
+      Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %control_entry =
+      map { $_->{name} => $_ } @{ $control_wire->[0]{menu} };
+    is( $control_entry{'x1a.status'}{detail} || '',
+        'No captured result yet.',
+        'reload control: with no owner change during the '
+          . 'build, the wire entry withholds the B capture '
+          . '- the tie rejects it in the standing shape' );
+
+    $inject = sub {
+        my ($rec) = grep { $_->{name} eq 'x1a.status' }
+          $store->list_indicators;
+        $store->set_indicator( 'x1a.status',
+            %{ $rec || {} }, collector_name => 'xd' );
+    };
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    my ($rec_now) = grep { $_->{name} eq 'x1a.status' }
+      $store->list_indicators;
+    is( $rec_now->{collector_name} || '', 'xd',
+        'reload premise held: the record under the entry '
+          . 'now names the successor - its write really '
+          . 'landed during the build' );
+    my ( $live_hint, $live_detail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        $entry{'x1a.status'}, $collectors );
+    is( $live_detail, 'No captured result yet.',
+        'reload control: the live per-entry call withholds '
+          . 'on the same state - it resolves the filing '
+          . 'from the current record' );
+    is( $entry{'x1a.status'}{detail} || '', $live_detail,
+        'reload: the wire entry resolves exactly as the '
+          . 'live call does after the owner change - the '
+          . 'filing recomputed from the reloaded record, '
+          . 'the B capture never settling unjudged' );
+}
+
 done_testing();
 
 __END__
