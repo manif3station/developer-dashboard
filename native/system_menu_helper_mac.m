@@ -32,6 +32,7 @@
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
 @property(nonatomic, assign) BOOL detailModalActive;
+@property(nonatomic, strong) NSDictionary *pendingDeferredDetail;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
 @property(nonatomic, assign) BOOL drainDeferred;
@@ -217,6 +218,18 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
+    // A new selection supersedes a deferred one that
+    // has not landed: the pending request is cancelled
+    // with the exact selection it carries, so at most
+    // one deferred selection is ever outstanding, and
+    // it is always the latest - an earlier selection
+    // can never land after a later one and displace it.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
     if (self.detailModalActive) {
         // A presentation is standing modal: this road
         // takes the command road's displacement
@@ -232,11 +245,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // the one the user clicked, with the detail its
         // hint carried.
         [NSApp stopModal];
+        NSDictionary *deferred = @{
+            @"name" : (name ?: @""),
+            @"detail" : (detail ?: @""),
+        };
+        self.pendingDeferredDetail = deferred;
         [self performSelector:@selector(presentDeferredDetail:)
-                   withObject:@{
-                       @"name" : (name ?: @""),
-                       @"detail" : (detail ?: @""),
-                   }
+                   withObject:deferred
                    afterDelay:0.0
                       inModes:@[ NSDefaultRunLoopMode ]];
         return;
@@ -248,7 +263,15 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 {
     NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
     NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
-    [self presentDetailForName:name text:detail report:NO];
+    // The deferred selection has landed: it is no
+    // longer the pending one, and it re-enters the
+    // road it was deferred from, so the consult
+    // applies again at its landing instant - if a
+    // later selection is standing by then, this one
+    // displaces it in the same discipline and defers
+    // again, never presenting into its session.
+    self.pendingDeferredDetail = nil;
+    [self openDetailForName:name detail:detail];
 }
 
 // The detail window: the entry's full captured text in a
