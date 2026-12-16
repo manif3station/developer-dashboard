@@ -38,11 +38,61 @@ use Developer::Dashboard::CronSchedule;
 # Michael's open product call and is pinned here only as
 # it stands today, a guard that must not move under this
 # fix.
+#
+# The clock guard (CodeRabbit finding on PR 489, staged
+# and upheld): the expressions are built from one
+# snapshot while the library reads the live clock at
+# every call, so a minute or hour boundary crossed
+# mid-run leaves a phase judging a different minute than
+# its construction - every such crossing is a false red,
+# never a false green. Each guarded phase therefore
+# computes its values first, then re-reads the clock:
+# where a field the phase's expressions are built from
+# has moved since the snapshot, the phase's assertions
+# are emitted as visible skips naming the crossing, and
+# everywhere else they stand at full strength.
 
 my @now  = localtime();
 my $hour = $now[2];
 my $min  = $now[1];
 my $wday = $now[6];    # 0 is Sunday, as cron counts it.
+
+my %snapshot = ( min => $min, hour => $hour, wday => $wday );
+
+sub _crossed {
+    my (@fields) = @_;
+    my @t = localtime();
+    my %live = ( min => $t[1], hour => $t[2], wday => $t[6] );
+    for my $f (@fields) {
+        return 1 if $live{$f} != $snapshot{$f};
+    }
+    return 0;
+}
+
+# _guarded($label, \@fields, $code)
+# $code returns assertion triples [got, expected, name],
+# expected undef meaning a plain ok on got. The triples
+# are asserted at full strength, unless a clock field
+# named in \@fields moved between the snapshot and the
+# phase's own calls - then each is emitted as a skip
+# naming the crossing, visible in the output.
+sub _guarded {
+    my ( $label, $fields, $code ) = @_;
+    my @triples = $code->();
+    my $crossed = _crossed( @{$fields} );
+    for my $triple (@triples) {
+        my ( $got, $exp, $name ) = @{$triple};
+        if ($crossed) {
+            SKIP: {
+                skip "clock crossed a boundary during $label - the phase ran against a moved clock", 1;
+                if ( defined $exp ) { is( $got, $exp, $name ) }
+                else                { ok( $got, $name ) }
+            }
+        }
+        elsif ( defined $exp ) { is( $got, $exp, $name ) }
+        else                   { ok( $got, $name ) }
+    }
+}
 
 my ( $m1, $m2 );
 for my $pair ( [ 0, 30 ], [ 15, 45 ], [ 5, 35 ], [ 20, 50 ], [ 10, 40 ] ) {
@@ -83,158 +133,161 @@ sub _status_for {
 # Phase 1: a sparse schedule, last run clean, read at a
 # non-firing minute inside its window: the derived
 # status shows, not the pause.
-{
-    ok( !Developer::Dashboard::CronSchedule::cron_expression_matches_now($sparse),
-        'phase 1 premise: the sparse expression does not match the current minute' );
-    is(
-        _status_for(
-            name   => 'sparse.clean',
-            cron   => $sparse,
-            source => {
-                running           => 0,
-                last_exit_code    => 0,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'ok',
-        'phase 1: inside its window at a non-firing minute, a clean last run reads ok, not paused'
+_guarded( 'phase 1', [ 'min', 'hour' ], sub {
+    return (
+        [ !Developer::Dashboard::CronSchedule::cron_expression_matches_now($sparse), undef,
+            'phase 1 premise: the sparse expression does not match the current minute' ],
+        [ _status_for(
+                name   => 'sparse.clean',
+                cron   => $sparse,
+                source => {
+                    running           => 0,
+                    last_exit_code    => 0,
+                    last_started_at   => $stamp,
+                    last_completed_at => $stamp,
+                },
+            ),
+            'ok',
+            'phase 1: inside its window at a non-firing minute, a clean last run reads ok, not paused' ],
     );
-}
+} );
 
 # Phase 2: the same schedule with a run in flight at a
 # non-firing minute: running - the pause judgement must
 # not override a live run.
-{
-    is(
-        _status_for(
-            name   => 'sparse.flight',
-            cron   => $sparse,
-            source => {
-                running         => 1,
-                last_started_at => $stamp,
-            },
-        ),
-        'running',
-        'phase 2: inside its window at a non-firing minute, a run in flight reads running, not paused'
+_guarded( 'phase 2', [ 'min', 'hour' ], sub {
+    return (
+        [ _status_for(
+                name   => 'sparse.flight',
+                cron   => $sparse,
+                source => {
+                    running         => 1,
+                    last_started_at => $stamp,
+                },
+            ),
+            'running',
+            'phase 2: inside its window at a non-firing minute, a run in flight reads running, not paused' ],
     );
-}
+} );
 
 # Phase 3: the same schedule, last run failed, at a
 # non-firing minute inside its window: error.
-{
-    is(
-        _status_for(
-            name   => 'sparse.failed',
-            cron   => $sparse,
-            source => {
-                running           => 0,
-                last_exit_code    => 3,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'error',
-        'phase 3: inside its window at a non-firing minute, a failed last run reads error, not paused'
+_guarded( 'phase 3', [ 'min', 'hour' ], sub {
+    return (
+        [ _status_for(
+                name   => 'sparse.failed',
+                cron   => $sparse,
+                source => {
+                    running           => 0,
+                    last_exit_code    => 3,
+                    last_started_at   => $stamp,
+                    last_completed_at => $stamp,
+                },
+            ),
+            'error',
+            'phase 3: inside its window at a non-firing minute, a failed last run reads error, not paused' ],
     );
-}
+} );
 
 # Phase 4: controls. At a firing minute the derived
 # status already shows today; an every-minute schedule
 # shows it at any minute. Both must stand unchanged.
-{
-    ok( Developer::Dashboard::CronSchedule::cron_expression_matches_now($firing),
-        'phase 4 premise: the control expression matches the current minute' );
-    is(
-        _status_for(
-            name   => 'control.firing',
-            cron   => $firing,
-            source => {
-                running           => 0,
-                last_exit_code    => 0,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'ok',
-        'phase 4: at a firing minute the clean run reads ok, as today'
+# The every-minute control is built from no clock field
+# and stands outside the guard.
+_guarded( 'phase 4', [ 'min', 'hour' ], sub {
+    return (
+        [ Developer::Dashboard::CronSchedule::cron_expression_matches_now($firing), undef,
+            'phase 4 premise: the control expression matches the current minute' ],
+        [ _status_for(
+                name   => 'control.firing',
+                cron   => $firing,
+                source => {
+                    running           => 0,
+                    last_exit_code    => 0,
+                    last_started_at   => $stamp,
+                    last_completed_at => $stamp,
+                },
+            ),
+            'ok',
+            'phase 4: at a firing minute the clean run reads ok, as today' ],
     );
-    is(
-        _status_for(
-            name   => 'control.everyminute',
-            cron   => '* * * * *',
-            source => {
-                running           => 0,
-                last_exit_code    => 0,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'ok',
-        'phase 4: an every-minute schedule reads ok, as today'
-    );
-}
+} );
+is(
+    _status_for(
+        name   => 'control.everyminute',
+        cron   => '* * * * *',
+        source => {
+            running           => 0,
+            last_exit_code    => 0,
+            last_started_at   => $stamp,
+            last_completed_at => $stamp,
+        },
+    ),
+    'ok',
+    'phase 4: an every-minute schedule reads ok, as today'
+);
 
 # Phase 5: outside its window - the firing hour is two
 # hours away - the same collector with the same clean
-# record still reads paused, exactly as today.
-{
-    ok( !Developer::Dashboard::CronSchedule::cron_expression_matches_now($outside),
-        'phase 5 premise: the outside-window expression does not match the current minute' );
-    is(
-        _status_for(
-            name   => 'sparse.outside',
-            cron   => $outside,
-            source => {
-                running           => 0,
-                last_exit_code    => 0,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'paused',
-        'phase 5: outside its window the collector still reads paused'
+# record still reads paused, exactly as today. Only the
+# hour field can move this phase's verdicts.
+_guarded( 'phase 5', ['hour'], sub {
+    return (
+        [ !Developer::Dashboard::CronSchedule::cron_expression_matches_now($outside), undef,
+            'phase 5 premise: the outside-window expression does not match the current minute' ],
+        [ _status_for(
+                name   => 'sparse.outside',
+                cron   => $outside,
+                source => {
+                    running           => 0,
+                    last_exit_code    => 0,
+                    last_started_at   => $stamp,
+                    last_completed_at => $stamp,
+                },
+            ),
+            'paused',
+            'phase 5: outside its window the collector still reads paused' ],
     );
-}
+} );
 
 # Phase 6: the not-started shape - matching now, no run
 # stamps at all - reads paused as it stands today.
 # Clause 2 is untouched by this ticket; this pin is a
-# guard, green before and after.
-{
-    is(
-        _status_for(
-            name   => 'fresh.unstarted',
-            cron   => '* * * * *',
-            source => { running => 0 },
-        ),
-        'paused',
-        'phase 6: the not-started shape reads paused, as it stands today (clause 2 guard)'
-    );
-}
+# guard, green before and after. Its expression is
+# built from no clock field and stands outside the
+# guard.
+is(
+    _status_for(
+        name   => 'fresh.unstarted',
+        cron   => '* * * * *',
+        source => { running => 0 },
+    ),
+    'paused',
+    'phase 6: the not-started shape reads paused, as it stands today (clause 2 guard)'
+);
 
 # Phase 7: a weekday-restricted schedule read on a
 # non-firing day, inside its firing hour, at a
 # non-firing minute: outside its window by the day
 # limb, whatever the hour says, and paused.
-{
-    ok( !Developer::Dashboard::CronSchedule::cron_expression_matches_now($wrong_day),
-        'phase 7 premise: the weekday-restricted expression does not match today' );
-    is(
-        _status_for(
-            name   => 'sparse.wrongday',
-            cron   => $wrong_day,
-            source => {
-                running           => 0,
-                last_exit_code    => 0,
-                last_started_at   => $stamp,
-                last_completed_at => $stamp,
-            },
-        ),
-        'paused',
-        'phase 7: on a non-firing day the collector reads paused, outside its window by the day limb'
+_guarded( 'phase 7', [ 'hour', 'wday' ], sub {
+    return (
+        [ !Developer::Dashboard::CronSchedule::cron_expression_matches_now($wrong_day), undef,
+            'phase 7 premise: the weekday-restricted expression does not match today' ],
+        [ _status_for(
+                name   => 'sparse.wrongday',
+                cron   => $wrong_day,
+                source => {
+                    running           => 0,
+                    last_exit_code    => 0,
+                    last_started_at   => $stamp,
+                    last_completed_at => $stamp,
+                },
+            ),
+            'paused',
+            'phase 7: on a non-firing day the collector reads paused, outside its window by the day limb' ],
     );
-}
+} );
 
 done_testing();
 
@@ -272,6 +325,13 @@ questions.
 =head1 HOW TO USE
 
 prove -Ilib -Iblib/lib -Iblib/arch t/1157-system-menu-cron-window-membership.t
+
+The file drives refresh_summary in its four-argument
+form, as the live menu worker calls it, with cron
+expressions built relative to the run moment from one
+clock snapshot. A phase whose clock boundary was
+crossed mid-run reports its assertions as visible
+skips naming the crossing rather than failing.
 
 =head1 WHAT USES IT
 
