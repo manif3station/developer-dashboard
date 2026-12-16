@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 70 if !$served;
-    skip 'node is not available on this machine', 70 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 70 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 70 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 74 if !$served;
+    skip 'node is not available on this machine', 74 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 74 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 74 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -516,6 +516,15 @@ SKIP: {
         'client send handle, premise: the attach rejoined the id, the replacement run output reaches the entry, and a send while the page spelling stood named that spelling' );
     ok( $pz->{lateSendAcceptable} && !$pz->{lateSendSuperseded},
         'client send handle: after the rejoin, a send through the page argument-qualified handle names a spelling the server accepts for the held run - the bare id or the standing spelling - never the superseded spelling it refuses' );
+    my $paa = $obs{phaseAA} || {};
+    ok( $paa->{beforeNamesGamma} && $paa->{resubPair},
+        'client resubscribe spelling, premise: while the observed replacement stands a send addresses it, and the explicit resubscribe emits the leave and the entry own spelling' );
+    ok( $paa->{afterNamesAlpha},
+        'client resubscribe spelling: after the explicit resubscribe, a send names the entry own spelling - the recorded spelling it superseded is spent, and the server refuses it now the connection holds the entry' );
+    ok( $paa->{revEmitted},
+        'client resubscribe spelling, revival premise: the resubscribe of the withdrawn entry emits its own spelling' );
+    ok( $paa->{revAfterNamesAlpha},
+        'client resubscribe spelling: after the revival resubscribe, a send names the entry own spelling on the same terms' );
 }
 
 $server->stop;

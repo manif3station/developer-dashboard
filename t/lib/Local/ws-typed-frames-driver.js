@@ -837,6 +837,56 @@ function recorder(bucket) {
   await sleep(20);
   const zLate = wsZ.sent.slice();
   obs('phaseZ', { rejoin: zRejoin, attachSent: zRejoin.indexOf('ws:attach:snd:wsfixture.lines') >= 0, gammaOutputDelivered: zA.some((x) => x.raw === 'gamma run line'), earlySendNamesAlpha: zEarly.indexOf('send ' + zAlpha + ' early input') >= 0, lateSendFrame: zLate.length ? zLate[0] : null, lateSendAcceptable: zLate.indexOf('send ' + zBare + ' late input') >= 0 || zLate.indexOf('send ' + zGamma + ' late input') >= 0, lateSendSuperseded: zLate.indexOf('send ' + zAlpha + ' late input') >= 0 });
+  // Phase AA: an explicit resubscribe re-declares the
+  // entry's own spelling, so the recorded standing
+  // spelling from before it is spent (comment
+  // 4943896277 on PR 466, staged and upheld). While
+  // gamma stands observed, a send addresses gamma -
+  // phase Z's ground. The resubscribe then emits the
+  // entry's own spelling, live restart and inactive
+  // revival alike, and from that emission the entry's
+  // own spelling is the standing one: a send after it
+  // names the entry's own spelling, never the recorded
+  // one the resubscribe superseded, which the server
+  // now refuses because the connection holds the entry.
+  const aaAlpha = 'ws:cmd:inv:wsfixture.lines?alpha';
+  const aaGamma = 'ws:cmd:inv:wsfixture.lines?gamma';
+  const wsAA = FakeWebSocket.last;
+  D2WS.subscribe(aaAlpha, function () {});
+  await sleep(20);
+  wsAA.receive(env(aaAlpha, 'alpha run line', { kind: 'output' }));
+  wsAA.receive(env(aaGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsAA.sent.length = 0;
+  D2WS.send(aaAlpha, 'before');
+  await sleep(20);
+  const aaBefore = wsAA.sent.slice();
+  wsAA.sent.length = 0;
+  D2WS.resubscribe(aaAlpha);
+  await sleep(20);
+  const aaResub = wsAA.sent.slice();
+  wsAA.sent.length = 0;
+  D2WS.send(aaAlpha, 'after');
+  await sleep(20);
+  const aaAfter = wsAA.sent.slice();
+  const abAlpha = 'ws:cmd:rinv:wsfixture.lines?alpha';
+  const abGamma = 'ws:cmd:rinv:wsfixture.lines?gamma';
+  D2WS.subscribe(abAlpha, function () {});
+  await sleep(20);
+  wsAA.receive(env(abAlpha, 'alpha run line', { kind: 'output' }));
+  wsAA.receive(env(abGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  D2WS.unsubscribe(abAlpha);
+  await sleep(20);
+  wsAA.sent.length = 0;
+  D2WS.resubscribe(abAlpha);
+  await sleep(20);
+  const abRev = wsAA.sent.slice();
+  wsAA.sent.length = 0;
+  D2WS.send(abAlpha, 'revived');
+  await sleep(20);
+  const abAfter = wsAA.sent.slice();
+  obs('phaseAA', { beforeNamesGamma: aaBefore.indexOf('send ' + aaGamma + ' before') >= 0, resubPair: aaResub.length === 2 && aaResub[0] === 'unsubscribe ' + aaAlpha && aaResub[1] === aaAlpha, afterNamesAlpha: aaAfter.indexOf('send ' + aaAlpha + ' after') >= 0, revEmitted: abRev.indexOf(abAlpha) >= 0, revAfterNamesAlpha: abAfter.indexOf('send ' + abAlpha + ' revived') >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
