@@ -1453,20 +1453,30 @@
       else {
         // The offline branch mirrors the emission path
         // (issue 480), conditioned on the revival
-        // declaring: where the entry does not stand at
-        // the close - its stoodAtClose stamp clear as
-        // this resubscribe leaves it, lapsed revivals
-        // and live entries that never stood alike - its
-        // replay declares in the second pass, so the
-        // recorded spelling is spent here, or that pass
-        // sends the recorded replacement spelling and
-        // the revived run carries the other actor's
-        // arguments. Where the entry stands at the
-        // close, its replay only attaches and declares
-        // nothing: the recorded spelling is still the
-        // standing one the connection holds the run
-        // under, and it is kept.
-        if (!sub.stoodAtClose) sub.wireSpelling = null;
+        // declaring, judged on two limbs: the entry
+        // neither stood at the close - its stoodAtClose
+        // stamp clear as this resubscribe leaves it,
+        // lapsed revivals and live entries that never
+        // stood alike - nor holds transmission on the
+        // socket now closing. The second limb covers the
+        // resubscribe that lands while the socket is
+        // closing, before the close snapshot finalizes
+        // the stamp: an entry declared on this very
+        // socket still reads clear on the unfinished
+        // stamp, but its transmission here stands it at
+        // the snapshot, so its replay attaches. Where
+        // either limb holds, the replay only attaches
+        // and declares nothing: the recorded spelling is
+        // still the standing one the connection holds
+        // the run under, and it is kept. Where neither
+        // holds, the replay declares in the second pass,
+        // so the recorded spelling is spent here, or
+        // that pass sends the recorded replacement
+        // spelling and the revived run carries the other
+        // actor's arguments.
+        if (!sub.stoodAtClose && !sub.transmitted) {
+          sub.wireSpelling = null;
+        }
         openSocket();
       }
       // Reviving a lapsed subscription is a declaration;
