@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 65 if !$served;
-    skip 'node is not available on this machine', 65 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 65 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 65 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 70 if !$served;
+    skip 'node is not available on this machine', 70 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 70 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 70 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -504,6 +504,18 @@ SKIP: {
         'client failed attempt: a connection attempt that never opens does not rewrite the standing snapshot - the next connection rejoins the entry by the attach' );
     ok( !$px->{spellingSent},
         'client failed attempt: the entry own spelling is not sent on the next connection - an explicit subscribe there could replace a run another client started under the id during the disconnect' );
+    my $py = $obs{phaseY} || {};
+    ok( $py->{attachSent} && $py->{betaControlDelivered},
+        'client attached routing, premise: the rejoin sent the one attach, and a frame addressed to a held spelling is delivered as ever' );
+    ok( $py->{gammaOutputReached},
+        'client attached routing: output from the run the attach selected, travelling under a spelling the page never held, reaches an entry the attach covered instead of falling to the unheld identity' );
+    ok( $py->{gammaClosingReached},
+        'client attached routing: the attached run closing frame reaches a covered entry on the same terms' );
+    my $pz = $obs{phaseZ} || {};
+    ok( $pz->{attachSent} && $pz->{gammaOutputDelivered} && $pz->{earlySendNamesAlpha},
+        'client send handle, premise: the attach rejoined the id, the replacement run output reaches the entry, and a send while the page spelling stood named that spelling' );
+    ok( $pz->{lateSendAcceptable} && !$pz->{lateSendSuperseded},
+        'client send handle: after the rejoin, a send through the page argument-qualified handle names a spelling the server accepts for the held run - the bare id or the standing spelling - never the superseded spelling it refuses' );
 }
 
 $server->stop;

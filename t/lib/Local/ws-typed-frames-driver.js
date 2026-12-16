@@ -770,6 +770,73 @@ function recorder(bucket) {
     }
   }
   obs('phaseX', { stoodWitness: xStood, frames: xFrames, attachSent: xFrames.indexOf('ws:attach:snap:wsfixture.lines') >= 0, spellingSent: xFrames.indexOf(xAlpha) >= 0 });
+  // Phase Y: frames from the attached run reach the
+  // entries the attach covered (review 6367145163,
+  // architecture finding 3 and the inline Major, staged
+  // and upheld). The page holds two spellings of one id;
+  // another actor replaces the run in the window with
+  // gamma, whose spelling the page has never held; the
+  // attach rejoins the id to gamma's run, whose frames
+  // travel under gamma's spelling. With two bare-form
+  // candidates and no exact match, those frames must
+  // still reach the covered entries - output and
+  // closing alike - not fall to an unheld identity.
+  const yA = [], yB = [];
+  const yAlpha = 'ws:cmd:route:wsfixture.lines?alpha';
+  const yBeta = 'ws:cmd:route:wsfixture.lines?beta';
+  const yGamma = 'ws:cmd:route:wsfixture.lines?gamma';
+  const wsY0 = FakeWebSocket.last;
+  D2WS.subscribe(yAlpha, recorder(yA));
+  await sleep(20);
+  D2WS.subscribe(yBeta, recorder(yB));
+  await sleep(20);
+  wsY0.receive(env(yBeta, 'beta run line', { kind: 'output' }));
+  wsY0.readyState = 3;
+  if (wsY0.onclose) wsY0.onclose();
+  await sleep(1400);
+  const wsY = FakeWebSocket.last;
+  const yRejoin = wsY.sent.filter((f) => f.indexOf('route') >= 0 || f.indexOf('ws:attach:route') === 0);
+  wsY.receive(env(yGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsY.receive(env(yGamma, 'gamma closing', { kind: 'closing' }));
+  await sleep(20);
+  wsY.receive(env(yBeta, 'beta addressed line', { kind: 'output' }));
+  await sleep(20);
+  obs('phaseY', { rejoin: yRejoin, attachSent: yRejoin.indexOf('ws:attach:route:wsfixture.lines') >= 0, betaControlDelivered: yB.some((x) => x.raw === 'beta addressed line'), gammaOutputReached: yA.concat(yB).some((x) => x.raw === 'gamma run line'), gammaClosingReached: yA.concat(yB).some((x) => x.raw === 'gamma closing') });
+  // Phase Z: the input handle after an attach rejoin
+  // (review 6367145163, architecture finding 4, staged
+  // and upheld). One held spelling; another actor's
+  // gamma run stands after the window and its output
+  // reaches the entry. A send through the page's
+  // argument-qualified handle must name a spelling the
+  // server accepts for the run the connection holds -
+  // the bare id or the standing spelling - never the
+  // superseded spelling, which the server refuses, so
+  // the input reaches the run the output came from.
+  const zA = [];
+  const zAlpha = 'ws:cmd:snd:wsfixture.lines?alpha';
+  const zGamma = 'ws:cmd:snd:wsfixture.lines?gamma';
+  const zBare = 'ws:cmd:snd:wsfixture.lines';
+  const wsZ0 = FakeWebSocket.last;
+  D2WS.subscribe(zAlpha, recorder(zA));
+  await sleep(20);
+  wsZ0.receive(env(zAlpha, 'alpha run line', { kind: 'output' }));
+  wsZ0.sent.length = 0;
+  D2WS.send(zAlpha, 'early input');
+  await sleep(20);
+  const zEarly = wsZ0.sent.slice();
+  wsZ0.readyState = 3;
+  if (wsZ0.onclose) wsZ0.onclose();
+  await sleep(1400);
+  const wsZ = FakeWebSocket.last;
+  const zRejoin = wsZ.sent.filter((f) => f.indexOf('snd') >= 0 || f.indexOf('ws:attach:snd') === 0);
+  wsZ.receive(env(zGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsZ.sent.length = 0;
+  D2WS.send(zAlpha, 'late input');
+  await sleep(20);
+  const zLate = wsZ.sent.slice();
+  obs('phaseZ', { rejoin: zRejoin, attachSent: zRejoin.indexOf('ws:attach:snd:wsfixture.lines') >= 0, gammaOutputDelivered: zA.some((x) => x.raw === 'gamma run line'), earlySendNamesAlpha: zEarly.indexOf('send ' + zAlpha + ' early input') >= 0, lateSendFrame: zLate.length ? zLate[0] : null, lateSendAcceptable: zLate.indexOf('send ' + zBare + ' late input') >= 0 || zLate.indexOf('send ' + zGamma + ' late input') >= 0, lateSendSuperseded: zLate.indexOf('send ' + zAlpha + ' late input') >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
