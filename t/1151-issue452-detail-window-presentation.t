@@ -99,6 +99,25 @@ sub _send {
     return;
 }
 
+# The next detail-lifecycle events in arrival order,
+# up to $count of them or the bound, whichever comes
+# first - for the cells that judge a sequence rather
+# than a single event.
+sub _next_detail_events {
+    my ( $timeout, $count ) = @_;
+    my @events;
+    my $deadline = time + $timeout;
+    while ( @events < $count ) {
+        my $left = $deadline - time;
+        last if $left <= 0;
+        my $event = _next_event( $left, undef );
+        last unless $event;
+        next unless ( $event->{event} // q{} ) =~ /\Adetail-/;
+        push @events, $event;
+    }
+    return @events;
+}
+
 # Several commands in a single write, so they stand in
 # the helper's input together, in this order.
 sub _send_lines {
@@ -182,9 +201,11 @@ subtest 'a presentation that cannot be verified surfaces as a failure' => sub {
 # the command queue was built for: the queue is fed
 # from the input handler's own context while the
 # drain runs on the main run loop, so the two must
-# not race - every command of the burst is handled,
-# in order, and none is lost (PR 461, Q 4938691021
-# and CodeRabbit 4938758453).
+# not race. The span is judged at its head, its
+# middle and its tail - the points a racing drain
+# puts at risk (PR 461, Q 4938691021 and CodeRabbit
+# 4938758453; the span sampling per the second-tester
+# check and the review 6362608379 staging).
 subtest 'a burst of commands is handled in full and in order' => sub {
     my @names = map { "burst$_" } 1 .. 40;
     _send_lines(
@@ -210,7 +231,7 @@ subtest 'a burst of commands is handled in full and in order' => sub {
     my $first = _next_event( 15, 'detail-presented' );
     ok( $first, 'the burst head presentation is reported' );
     is( $first->{rendered_length}, length 'detail for burst1',
-        'the burst head payload stands in full - no command of the burst was lost' );
+        'the burst head payload stands in full' );
     _send( { op => 'detail-close' } );
 };
 
@@ -237,7 +258,7 @@ subtest 'commands batched during a modal keep their order' => sub {
     is( $beta->{name}, 'beta', 'the deferred presentation is the second item' );
     my $gamma = _next_event( 15, 'detail-presented' );
     ok( $gamma,
-        'the presentation behind the batched close is reported - the close was spent on its own presentation' );
+        'the presentation behind the batched close is reported in its order' );
     is( $gamma->{name}, 'gamma', 'the third presentation is the third item' );
     _send( { op => 'detail-close' } );
 
@@ -266,6 +287,88 @@ subtest 'an item with a real submenu presents its own detail' => sub {
         'the payload is the detail the producer sent for the item' );
     is( $event->{rendered_length}, length $parent_detail,
         'the submenu item payload renders in full' );
+    _send( { op => 'detail-close' } );
+};
+
+# The nested form of the same claim: a parent inside
+# another item's submenu, carrying a detail and a
+# submenu of its own, reaches the menu builder's
+# children branch - its detail is recorded there too
+# (PR 461, review 6362608379).
+subtest 'a nested submenu parent presents its own detail' => sub {
+    my $nested_detail = 'the nested parent captured output';
+    _send( { op => 'run', items => [
+        { name => 'root', menu => [
+            { name => 'nested', detail => $nested_detail,
+              menu => [ { name => 'leaf', click => 'callback' } ] },
+        ] },
+    ] } );
+    _send( { op => 'detail', name => 'nested' } );
+    my $event = _next_event( 15, 'detail-presented' );
+    ok( $event, 'the nested parent presentation is reported' );
+    is( $event->{payload_length}, length $nested_detail,
+        'the payload is the detail the producer sent for the nested parent' );
+    is( $event->{rendered_length}, length $nested_detail,
+        'the nested parent payload renders in full' );
+    _send( { op => 'detail-close' } );
+};
+
+# Order inside the burst, on one name: three updates
+# with lengths that tell them apart, sent in one
+# write - the presentation must carry the LAST
+# update, not the first and not the longest, so a
+# queue that reorders same-name commands serves a
+# stale payload and fails here (PR 461, review
+# 6362608379).
+subtest 'repeated updates to one name in a burst land in order' => sub {
+    _send_lines(
+        { op => 'payloads', name => 'flux',
+          hint => 'flux hint', detail => 'one' },
+        { op => 'payloads', name => 'flux',
+          hint => 'flux hint', detail => 'twenty-two characters!' },
+        { op => 'payloads', name => 'flux',
+          hint => 'flux hint', detail => 'mid length text' },
+    );
+    _send( { op => 'detail', name => 'flux' } );
+    my $event = _next_event( 15, 'detail-presented' );
+    ok( $event, 'the updated item presentation is reported' );
+    is( $event->{rendered_length}, length 'mid length text',
+        'the presentation carries the last update of the burst, in order' );
+    _send( { op => 'detail-close' } );
+};
+
+# The close's own effect, observed on its own event:
+# batched behind a standing modal, a detail, its
+# close and a further detail must report presented,
+# closed, presented in that order - the close is
+# spent on the presentation it was sent for, and its
+# report is what proves it (PR 461, review
+# 6362608379; the detail-closed emission is the
+# protocol's symmetric answer to detail-presented).
+subtest 'a batched close reports its own closing before the next presentation' => sub {
+    _next_detail_events( 1, 10 );
+    _send( { op => 'payloads', name => 'gamma',
+             hint => 'gamma hint', detail => 'gamma detail text' } );
+    _send( { op => 'detail', name => 'alpha' } );
+    my $alpha = _next_event( 15, 'detail-presented' );
+    ok( $alpha, 'close premise: the standing presentation is reported' );
+    _send_lines(
+        { op => 'detail',       name => 'beta' },
+        { op => 'detail-close' },
+        { op => 'detail',       name => 'gamma' },
+    );
+    my @sequence = _next_detail_events( 15, 3 );
+    is( scalar @sequence, 3,
+        'the batched sequence reports three lifecycle events' );
+    is( ( $sequence[0]{event} // q{} ) . ' ' . ( $sequence[0]{name} // q{} ),
+        'detail-presented beta',
+        'first the deferred presentation is reported' );
+    is( ( $sequence[1]{event} // q{} ) . ' ' . ( $sequence[1]{name} // q{} ),
+        'detail-closed beta',
+        'then its closing is reported on its own event' );
+    is( ( $sequence[2]{event} // q{} ) . ' ' . ( $sequence[2]{name} // q{} ),
+        'detail-presented gamma',
+        'then the next presentation is reported' );
     _send( { op => 'detail-close' } );
 };
 
