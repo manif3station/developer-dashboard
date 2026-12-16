@@ -227,6 +227,27 @@ sub _indicator_records {
     return @records;
 }
 
+# _sibling_index($collector)
+# The sibling-record index a wire rebuild threads through its
+# entries (issue 472): the record list, built once from
+# _indicator_records, plus whether the rebuild has spent its
+# one refresh. When an entry's tie evidence against the
+# snapshot comes back empty - a run landing inside the rebuild
+# wrote its record after the snapshot was taken - the entry
+# refreshes the index once from the live store and is judged
+# again against it, and later entries judge against the
+# refreshed list; a rebuild lists the store twice at the
+# ceiling, never per entry.
+# Input: the collector store.
+# Output: a hash reference with records and refreshed keys.
+sub _sibling_index {
+    my ($collector) = @_;
+    return {
+        records   => [ _indicator_records($collector) ],
+        refreshed => 0,
+    };
+}
+
 # _sibling_records($collector, $filing_name, $records?)
 # Every indicator record naming a filing collector - the
 # records one collector's captures could belong to, across its
@@ -354,13 +375,13 @@ sub _filing_name_for {
 # does not change.
 # Input: one summary menu entry and the collector store, an
 # optional held record (the live-entry path's third argument)
-# and an optional record list built once per wire rebuild
+# and an optional sibling index built once per wire rebuild
 # (issue 472), threaded through to the ownership tie so the
 # rebuild scans the store once; without it the tie scans per
 # entry, as before.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
-    my ( $entry, $collector, $record, $records ) = @_;
+    my ( $entry, $collector, $record, $index ) = @_;
     # A direct read under the entry's name settles only when
     # the job filed under that name records under that same
     # name - the test _filing_name_for applies to its own
@@ -431,15 +452,51 @@ sub _entry_payloads {
                         my $capture_mtime =
                           _capture_file_mtime( $collector, $filing );
                         if ( defined $capture_mtime ) {
-                            my @timed =
-                              grep { defined $_->[0] }
-                              map {
-                                [ _record_file_mtime( $collector, $_->{name} ),
-                                  $_->{name} ]
-                              } _sibling_records( $collector, $filing, $records );
-                            if (@timed) {
-                                my @after = sort { $a->[0] <=> $b->[0] }
-                                  grep { $_->[0] >= $capture_mtime } @timed;
+                            # The tie's evidence: the sibling
+                            # records standing against the filing
+                            # name, timed by their files' writes,
+                            # and among them the writes following
+                            # the capture's stamp. Judged first
+                            # against the threaded list when the
+                            # rebuild built one.
+                            my $evidence = sub {
+                                my ($list) = @_;
+                                my @timed =
+                                  grep { defined $_->[0] }
+                                  map {
+                                    [ _record_file_mtime( $collector, $_->{name} ),
+                                      $_->{name} ]
+                                  } _sibling_records( $collector, $filing, $list );
+                                return ( 0, () ) if !@timed;
+                                return ( 1,
+                                    sort { $a->[0] <=> $b->[0] }
+                                    grep { $_->[0] >= $capture_mtime } @timed );
+                            };
+                            my ( $judged, @after ) =
+                              $evidence->( $index ? $index->{records} : undef );
+                            if ( $index
+                                && !$index->{refreshed}
+                                && !( $judged && @after ) )
+                            {
+                                # The snapshot's tie evidence
+                                # came back empty: a run landing
+                                # inside the rebuild writes its
+                                # record after the snapshot was
+                                # taken, so the rebuild refreshes
+                                # its index once from the live
+                                # store and this entry is judged
+                                # again against it; later entries
+                                # judge against the refreshed
+                                # list. A genuinely removed owner
+                                # refreshes to the same emptiness
+                                # and withholds identically.
+                                $index->{records} =
+                                  [ _indicator_records($collector) ];
+                                $index->{refreshed} = 1;
+                                ( $judged, @after ) =
+                                  $evidence->( $index->{records} );
+                            }
+                            if ($judged) {
                                 # The tie requires the following
                                 # write it names as its evidence:
                                 # where no sibling write follows
@@ -614,14 +671,14 @@ sub wire_items {
     die "items must be an array reference\n" if ref($items) ne 'ARRAY';
     my @wire;
     my $collector;
-    my $records;
+    my $index;
     for my $item ( @{$items} ) {
         if ( ref($item) eq 'HASH'
             && ref( $item->{counts} ) eq 'HASH'
             && ref( $item->{menu} ) eq 'ARRAY' )
         {
             $collector ||= _capture_collector();
-            $records   ||= [ _indicator_records($collector) ];
+            $index     ||= _sibling_index($collector);
             push @wire,
               {
                 name => $item->{name},
@@ -629,7 +686,7 @@ sub wire_items {
                 menu => [
                     map {
                         my ( $hint, $detail ) =
-                          _entry_payloads( $_, $collector, undef, $records );
+                          _entry_payloads( $_, $collector, undef, $index );
                         +{
                             name   => $_->{name},
                             icon   => _wire_entry_text($_),
