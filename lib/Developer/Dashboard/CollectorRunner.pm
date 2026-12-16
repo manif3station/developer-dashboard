@@ -733,13 +733,20 @@ sub _run_loop_child {
     # nominal slice lengths. On a loaded host every relative
     # slice overshoots and the overshoot is invisible, so the
     # cadence stretches permanently and silently. Here the loop
-    # sleeps until the next due time by the clock, a wake past a
-    # due time ticks at once, due times missed entirely are
-    # skipped rather than burst, and each fired tick's lateness
-    # is carried in the loop state as last_tick_slip_ms beside
-    # the ticks_due and ticks_fired counts, so a degraded
-    # cadence is a measured fact in the run.
-    my $next_due          = time();
+    # sleeps only the time left to the next due time, a wake
+    # past a due time ticks at once, due times missed entirely
+    # are skipped rather than burst, and each fired tick's
+    # lateness is carried in the loop state as last_tick_slip_ms
+    # beside the ticks_due and ticks_fired counts, so a degraded
+    # cadence is a measured fact in the run. The anchor and
+    # every comparison read a monotonic clock
+    # (CLOCK_MONOTONIC), never the wall clock: a wall step - an
+    # NTP correction, a stepped rig clock - would otherwise
+    # stretch every due time by the step while the recorded
+    # slip read zero, the same invisible stretch from a second
+    # cause. The state's started_at and heartbeat fields keep
+    # the wall clock exactly as they are.
+    my $next_due          = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
     my $ticks_due         = 0;
     my $ticks_fired       = 0;
     my $last_tick_slip_ms;
@@ -752,12 +759,15 @@ sub _run_loop_child {
         my $started_at_fallback = $recorded_state->{started_at}
           ? $loop_started_at
           : undef;
-        my $cycle_now = time();
+        my $cycle_now = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
         my $cycle_slip_ms;
         if ( $schedule_mode eq 'interval' && $cycle_now >= $next_due ) {
-            $ticks_due++;
             $cycle_slip_ms = int( ( $cycle_now - $next_due ) * 1000 + 0.5 );
-            while ( $next_due <= $cycle_now ) { $next_due += $interval }
+
+            # Count every due time the skip passes, not one per
+            # cycle: ticks_due names the beats the schedule owed,
+            # however many a long stall swallowed at once.
+            while ( $next_due <= $cycle_now ) { $ticks_due++; $next_due += $interval }
         }
         $self->_write_loop_state(
             $name,
@@ -855,7 +865,7 @@ sub _run_loop_child {
             # the due time reaches the next cycle at once, and
             # that cycle ticks immediately instead of sleeping
             # again.
-            my $until_due = $next_due - time();
+            my $until_due = $next_due - Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
             $self->_sleep_until_next_tick(
                 interval       => $until_due > 0 ? $until_due : 0,
                 active_workers => \%active_workers,
