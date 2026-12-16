@@ -280,11 +280,14 @@ sub _capture_sidecar {
 # earliest numbered record, the same wrong owner by another
 # door.
 # Input: the collector store and the filing (job) name.
-# Output: a list of (state, sequence number, domain); the
-# number and domain are undef unless the state is 'numbered'.
+# Output: a list of (state, sequence number, domain,
+# validated marker); the number and domain are undef unless
+# the state is 'numbered', and the marker is the marker
+# value the judgement validated, returned so the settle-time
+# re-read can validate against the generation judged here.
 sub _capture_generation {
     my ( $collector, $filing_name ) = @_;
-    return ( 'unnumbered', undef, undef )
+    return ( 'unnumbered', undef, undef, undef )
       if !defined $filing_name || ref($filing_name) || $filing_name eq '';
     my $status = eval { $collector->read_status($filing_name) };
     $status = undef if ref($status) ne 'HASH';
@@ -300,7 +303,7 @@ sub _capture_generation {
     }
     my ( $sidecar_seq, $sidecar_domain ) =
       _capture_sidecar( $collector, $filing_name );
-    return ( 'unnumbered', undef, undef )
+    return ( 'unnumbered', undef, undef, undef )
       if !defined $status_seq && !defined $sidecar_seq;
     if ( defined $status_seq ) {
         my $output = eval { $collector->read_output($filing_name) } // {};
@@ -309,18 +312,21 @@ sub _capture_generation {
              defined $marker
           && defined $status->{last_run}
           && $marker eq $status->{last_run};
-        return ( 'unjudgeable', undef, undef ) if !$marker_agrees;
+        return ( 'unjudgeable', undef, undef, undef ) if !$marker_agrees;
         if ( defined $sidecar_seq ) {
-            return ( 'unjudgeable', undef, undef )
+            return ( 'unjudgeable', undef, undef, undef )
               if $status_seq != $sidecar_seq
               || !_same_domain( $status_domain, $sidecar_domain );
             return ( 'numbered', $status_seq,
                 defined $status_domain ? $status_domain
-                : $sidecar_domain );
+                : $sidecar_domain,
+                $marker );
         }
-        return ( 'numbered', $status_seq, $status_domain );
+        return ( 'numbered', $status_seq, $status_domain, $marker );
     }
-    return ( 'numbered', $sidecar_seq, $sidecar_domain );
+    my $output = eval { $collector->read_output($filing_name) } // {};
+    return ( 'numbered', $sidecar_seq, $sidecar_domain,
+        $output->{last_run} );
 }
 
 # _same_domain($a, $b)
@@ -681,6 +687,8 @@ sub _entry_payloads {
                 # which is already correct.
                 my $filed = eval { $collector->read_output($filing) } // {};
                 my $capture_is_own = 1;
+                my ( $judged_state, $judged_seq, $judged_domain,
+                    $judged_marker );
                 if ( ref($record) eq 'HASH'
                     && defined $record->{collector_name}
                     && $record->{collector_name} eq $filing )
@@ -719,9 +727,25 @@ sub _entry_payloads {
                             # order among themselves by their
                             # files' stamps, as before.
                             my ( $capture_state, $capture_seq,
-                                $capture_domain ) =
+                                $capture_domain, $capture_marker ) =
                               _capture_generation( $collector,
                                 $filing );
+                            ( $judged_state, $judged_seq,
+                                $judged_domain ) =
+                              ( $capture_state, $capture_seq,
+                                $capture_domain );
+
+                            # The marker the settle-time
+                            # re-read validates against: for
+                            # a numbered generation, the
+                            # marker the check itself
+                            # validated; for an unnumbered
+                            # one, the marker of the filed
+                            # read the evidence judged.
+                            $judged_marker =
+                              $capture_state eq 'numbered'
+                              ? $capture_marker
+                              : ( $filed ? $filed->{last_run} : undef );
 
                             # A capture whose numbered
                             # generation stands torn is
@@ -935,19 +959,58 @@ sub _entry_payloads {
                     # the new generation while the entry
                     # would display the previous capture's
                     # bytes under it. The settling entry
-                    # re-reads the filed capture, so what
-                    # it shows is the capture the check
-                    # judged.
+                    # re-reads the filed capture - and the
+                    # re-read itself validates against the
+                    # generation the check judged, the
+                    # same state and sequence and the
+                    # marker the check validated, because
+                    # a run completing between the check
+                    # and the re-read would otherwise
+                    # display the newer run's bytes under
+                    # the judged generation. A mismatch
+                    # withholds, as a torn generation
+                    # withholds.
                     if ( defined $filing ) {
                         my $fresh =
                           eval { $collector->read_output($filing) }
                           // {};
-                        $filed = $fresh
-                          if ref($fresh) eq 'HASH'
-                          && defined $fresh->{last_run}
-                          && $fresh->{last_run} ne '';
+                        if ( ref($fresh) eq 'HASH'
+                            && defined $fresh->{last_run}
+                            && $fresh->{last_run} ne '' )
+                        {
+                            my $validates = 1;
+                            if ( defined $judged_state ) {
+                                my ( $state2, $seq2, $domain2,
+                                    $marker2 ) =
+                                  _capture_generation( $collector,
+                                    $filing );
+                                $validates = 0
+                                  if $state2 ne $judged_state
+                                  || ( $judged_state eq 'numbered'
+                                    && ( !defined $seq2
+                                        || !defined $judged_seq
+                                        || $seq2 != $judged_seq
+                                        || !_same_domain( $domain2,
+                                            $judged_domain )
+                                        || !defined $marker2
+                                        || !defined $judged_marker
+                                        || $marker2 ne $judged_marker
+                                        || $fresh->{last_run}
+                                        ne $marker2 ) )
+                                  || ( $judged_state eq 'unnumbered'
+                                    && ( !defined $judged_marker
+                                        || $fresh->{last_run}
+                                        ne $judged_marker ) );
+                            }
+                            if ($validates) {
+                                $filed = $fresh;
+                            }
+                            else {
+                                $capture_is_own = 0;
+                            }
+                        }
                     }
-                    $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+                    $output = $filed if $capture_is_own && defined $filed->{last_run} && $filed->{last_run} ne '';
                 }
             }
         }
