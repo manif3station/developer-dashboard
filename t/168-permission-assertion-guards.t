@@ -74,7 +74,10 @@ sub dropped_uid_child_guard {
 
         # Walk the child's own lines, skipping any nested
         # heredoc's text - a script the child itself writes is
-        # data, not the child's execution.
+        # data, not the child's execution. The assertion
+        # search below skips nested text on the same terms:
+        # an assertion-shaped line inside a script the child
+        # writes verifies nothing the child does.
         my ( $drop_at, $assert_at, $call_at );
         my $skip_tag;
         for my $j ( $i + 1 .. $#$lines ) {
@@ -96,9 +99,15 @@ sub dropped_uid_child_guard {
                 # it silently failed, the child would run
                 # privileged and the denial would vanish
                 # exactly as in the unguarded shape.
+                my $askip;
                 for my $k ( $j + 1 .. $#$lines ) {
                     my $later = $lines->[$k];
+                    if ( defined $askip ) {
+                        $askip = undef if $later =~ /\A\Q$askip\E\s*\z/;
+                        next;
+                    }
                     last if $later =~ /\A\Q$tag\E\s*\z/;
+                    if ( $later =~ /<<\s*'(\w+)'/ ) { $askip = $1; next; }
                     if ( $later =~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
                         $assert_at = $k;
                         last;
