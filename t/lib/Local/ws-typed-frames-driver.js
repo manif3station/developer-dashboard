@@ -887,6 +887,172 @@ function recorder(bucket) {
   await sleep(20);
   const abAfter = wsAA.sent.slice();
   obs('phaseAA', { beforeNamesGamma: aaBefore.indexOf('send ' + aaGamma + ' before') >= 0, resubPair: aaResub.length === 2 && aaResub[0] === 'unsubscribe ' + aaAlpha && aaResub[1] === aaAlpha, afterNamesAlpha: aaAfter.indexOf('send ' + aaAlpha + ' after') >= 0, revEmitted: abRev.indexOf(abAlpha) >= 0, revAfterNamesAlpha: abAfter.indexOf('send ' + abAlpha + ' revived') >= 0 });
+  // Phase AB: a revival while disconnected must replay
+  // the entry's own spelling (issue 480). The entry
+  // lapses while the replacement's spelling stands
+  // recorded against it (phase AA's revival shape),
+  // the socket drops, and the resubscribe lands while
+  // no socket is open: the offline branch opens the
+  // socket and the replay carries the entry. The
+  // recorded spelling must be spent by that revival,
+  // exactly as the emission path spends it, or the
+  // replay's second pass sends the replacement's
+  // spelling and the revived run carries the other
+  // actor's arguments. A control entry with no foreign
+  // spelling recorded rides the same drop and revival
+  // and must replay its own spelling on either code.
+  const ab2Alpha = 'ws:cmd:off:wsfixture.lines?alpha';
+  const ab2Gamma = 'ws:cmd:off:wsfixture.lines?gamma';
+  const ctlAlpha = 'ws:cmd:ctl:wsfixture.lines?alpha';
+  const wsAB0 = FakeWebSocket.last;
+  D2WS.subscribe(ab2Alpha, function () {});
+  D2WS.subscribe(ctlAlpha, function () {});
+  await sleep(20);
+  wsAB0.receive(env(ab2Alpha, 'alpha run line', { kind: 'output' }));
+  wsAB0.receive(env(ab2Gamma, 'gamma run line', { kind: 'output' }));
+  wsAB0.receive(env(ctlAlpha, 'control run line', { kind: 'output' }));
+  await sleep(20);
+  wsAB0.sent.length = 0;
+  D2WS.send(ab2Alpha, 'before');
+  await sleep(20);
+  const ab2Before = wsAB0.sent.slice();
+  D2WS.unsubscribe(ab2Alpha);
+  D2WS.unsubscribe(ctlAlpha);
+  await sleep(20);
+  wsAB0.readyState = 3;
+  if (wsAB0.onclose) wsAB0.onclose();
+  await sleep(20);
+  D2WS.resubscribe(ab2Alpha);
+  D2WS.resubscribe(ctlAlpha);
+  await sleep(400);
+  const wsAB1 = FakeWebSocket.last;
+  const ab2Replay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('off') >= 0);
+  const ctlReplay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('ctl') >= 0);
+  obs('phaseAB', { beforeNamesGamma: ab2Before.indexOf('send ' + ab2Gamma + ' before') >= 0, replayFrames: ab2Replay, replayNamesAlpha: ab2Replay.indexOf(ab2Alpha) >= 0, replayNamesGamma: ab2Replay.indexOf(ab2Gamma) >= 0, controlReplay: ctlReplay, controlNamesOwn: ctlReplay.indexOf(ctlAlpha) >= 0 });
+  // Phase AB, attach arm: a LIVE entry, stood at the
+  // drop with the replacement's spelling recorded, is
+  // resubscribed while the socket is down (CodeRabbit
+  // comment 4947037898 on PR 482, staged and upheld).
+  // Its stamps survive the resubscribe, so the replay
+  // only attaches - it declares nothing - and the
+  // recorded spelling is still the standing one the
+  // connection holds the run under: the revival must
+  // keep it, or a send after the rejoin addresses the
+  // entry's own superseded spelling, which the server
+  // refuses. The spend belongs only to revivals whose
+  // replay declares, as the lapsed arm above.
+  const atAlpha = 'ws:cmd:att:wsfixture.lines?alpha';
+  const atGamma = 'ws:cmd:att:wsfixture.lines?gamma';
+  const wsAT0 = FakeWebSocket.last;
+  D2WS.subscribe(atAlpha, function () {});
+  await sleep(20);
+  wsAT0.receive(env(atAlpha, 'alpha run line', { kind: 'output' }));
+  wsAT0.receive(env(atGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsAT0.sent.length = 0;
+  D2WS.send(atAlpha, 'before');
+  await sleep(20);
+  const atBefore = wsAT0.sent.slice();
+  wsAT0.readyState = 3;
+  if (wsAT0.onclose) wsAT0.onclose();
+  await sleep(20);
+  D2WS.resubscribe(atAlpha);
+  await sleep(400);
+  const wsAT1 = FakeWebSocket.last;
+  const atReplay = wsAT1 === wsAT0 ? [] : wsAT1.sent.filter((f) => f === 'ws:attach:att:wsfixture.lines' || f.indexOf('ws:cmd:att:') === 0);
+  wsAT1.sent.length = 0;
+  D2WS.send(atAlpha, 'after');
+  await sleep(20);
+  const atAfter = wsAT1.sent.slice();
+  obs('phaseABattach', { beforeNamesGamma: atBefore.indexOf('send ' + atGamma + ' before') >= 0, replayFrames: atReplay, attachOnly: atReplay.length === 1 && atReplay[0] === 'ws:attach:att:wsfixture.lines', afterNamesGamma: atAfter.indexOf('send ' + atGamma + ' after') >= 0, afterNamesAlpha: atAfter.indexOf('send ' + atAlpha + ' after') >= 0 });
+  // Phase AB, closing arm: the resubscribe lands while
+  // the socket is CLOSING, before the close snapshot
+  // finalizes the standing stamp (CodeRabbit comment
+  // 4947761992 on PR 482, staged and upheld). The entry
+  // was declared on this very socket, so its stamp
+  // still describes the previous connection and reads
+  // clear - but it holds transmission on the socket
+  // now closing and will stand at the snapshot, so its
+  // replay attaches and the recorded spelling is still
+  // the standing one: the spend must not judge the
+  // unfinished stamp alone.
+  const clAlpha = 'ws:cmd:cls:wsfixture.lines?alpha';
+  const clGamma = 'ws:cmd:cls:wsfixture.lines?gamma';
+  const wsCL0 = FakeWebSocket.last;
+  D2WS.subscribe(clAlpha, function () {});
+  await sleep(20);
+  wsCL0.receive(env(clAlpha, 'alpha run line', { kind: 'output' }));
+  wsCL0.receive(env(clGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsCL0.sent.length = 0;
+  D2WS.send(clAlpha, 'before');
+  await sleep(20);
+  const clBefore = wsCL0.sent.slice();
+  wsCL0.readyState = 2;
+  await sleep(20);
+  D2WS.resubscribe(clAlpha);
+  await sleep(20);
+  wsCL0.readyState = 3;
+  if (wsCL0.onclose) wsCL0.onclose();
+  await sleep(1400);
+  const wsCL1 = FakeWebSocket.last;
+  const clReplay = wsCL1 === wsCL0 ? [] : wsCL1.sent.filter((f) => f === 'ws:attach:cls:wsfixture.lines' || f.indexOf('ws:cmd:cls:') === 0);
+  wsCL1.sent.length = 0;
+  D2WS.send(clAlpha, 'after');
+  await sleep(20);
+  const clAfter = wsCL1.sent.slice();
+  obs('phaseABclosing', { beforeNamesGamma: clBefore.indexOf('send ' + clGamma + ' before') >= 0, replayFrames: clReplay, attachOnly: clReplay.length === 1 && clReplay[0] === 'ws:attach:cls:wsfixture.lines', afterNamesGamma: clAfter.indexOf('send ' + clGamma + ' after') >= 0, afterNamesAlpha: clAfter.indexOf('send ' + clAlpha + ' after') >= 0 });
+  // Phase AB, rejoined arm: a deduplicated sibling,
+  // marked rejoined by an attach rejoin, lapses on the
+  // new socket and is resubscribed while that socket
+  // is closing - after the lapse, before the close
+  // snapshot (CodeRabbit comment 4948692578 on PR 482,
+  // staged and upheld). The revival clears its
+  // transmitted and standing stamps but must clear the
+  // rejoined mark with them: the snapshot judges
+  // standing as live and (transmitted or rejoined),
+  // and a stale rejoined mark would name the revived
+  // entry stood, so its replay attaches for the id
+  // instead of declaring the entry's own spelling -
+  // the revival is a new declaration and the next
+  // connection must start it with its own spelling,
+  // never an attach.
+  const rjAlpha = 'ws:cmd:rjc:wsfixture.lines?alpha';
+  const rjBeta = 'ws:cmd:rjc:wsfixture.lines?beta';
+  const rjAttach = 'ws:attach:rjc:wsfixture.lines';
+  const wsRJ0 = FakeWebSocket.last;
+  D2WS.subscribe(rjAlpha, function () {});
+  await sleep(20);
+  D2WS.subscribe(rjBeta, function () {});
+  await sleep(20);
+  wsRJ0.receive(env(rjBeta, 'beta run line', { kind: 'output' }));
+  wsRJ0.readyState = 3;
+  if (wsRJ0.onclose) wsRJ0.onclose();
+  await sleep(1400);
+  const wsRJ1 = FakeWebSocket.last;
+  const rjRejoin = wsRJ1.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
+  D2WS.unsubscribe(rjBeta);
+  await sleep(20);
+  // Beta's leave ends every entry held under the id
+  // (437's phase T dual, merged and standing), alpha
+  // included - so the sibling's standing is
+  // established afresh after the leave, on its own
+  // holding: alpha re-declares on the rejoin socket
+  // before the closing window opens.
+  wsRJ1.sent.length = 0;
+  D2WS.resubscribe(rjAlpha);
+  await sleep(20);
+  const rjAlphaRedeclared = wsRJ1.sent.indexOf(rjAlpha) >= 0;
+  wsRJ1.readyState = 2;
+  await sleep(20);
+  D2WS.resubscribe(rjBeta);
+  await sleep(20);
+  wsRJ1.readyState = 3;
+  if (wsRJ1.onclose) wsRJ1.onclose();
+  await sleep(1400);
+  const wsRJ2 = FakeWebSocket.last;
+  const rjReplay = wsRJ2 === wsRJ1 ? [] : wsRJ2.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
+  obs('phaseABrejoined', { rejoinFrames: rjRejoin, rejoinAttachOnly: rjRejoin.length === 1 && rjRejoin[0] === rjAttach, alphaRedeclared: rjAlphaRedeclared, replayFrames: rjReplay, betaDeclared: rjReplay.indexOf(rjBeta) >= 0, replayAttachAndBeta: rjReplay.length === 2 && rjReplay[0] === rjAttach && rjReplay[1] === rjBeta });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

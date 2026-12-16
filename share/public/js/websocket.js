@@ -1461,7 +1461,20 @@
       // 437): the revived entry is a new declaration, and
       // the next connection starts it with its own
       // spelling, never an attach.
-      if (!wasLive) { sub.transmitted = false; sub.stoodAtClose = false; }
+      if (!wasLive) {
+        sub.transmitted = false;
+        sub.stoodAtClose = false;
+        // The rejoined mark is taken in the same block
+        // (issue 480): the close snapshot judges standing
+        // as live and (transmitted or rejoined), so a
+        // stale rejoined mark from an earlier attach
+        // rejoin would name the revived entry stood at
+        // the snapshot, and its next replay would attach
+        // for the id instead of declaring - the revival
+        // is a new declaration and starts with the
+        // entry's own spelling, never an attach.
+        sub.rejoined = false;
+      }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
       // The stale-refusal exception is armed only for the
@@ -1525,7 +1538,35 @@
         // nothing was re-declared there.
         sub.wireSpelling = null;
       }
-      else openSocket();
+      else {
+        // The offline branch mirrors the emission path
+        // (issue 480), conditioned on the revival
+        // declaring, judged on two limbs: the entry
+        // neither stood at the close - its stoodAtClose
+        // stamp clear as this resubscribe leaves it,
+        // lapsed revivals and live entries that never
+        // stood alike - nor holds transmission on the
+        // socket now closing. The second limb covers the
+        // resubscribe that lands while the socket is
+        // closing, before the close snapshot finalizes
+        // the stamp: an entry declared on this very
+        // socket still reads clear on the unfinished
+        // stamp, but its transmission here stands it at
+        // the snapshot, so its replay attaches. Where
+        // either limb holds, the replay only attaches
+        // and declares nothing: the recorded spelling is
+        // still the standing one the connection holds
+        // the run under, and it is kept. Where neither
+        // holds, the replay declares in the second pass,
+        // so the recorded spelling is spent here, or
+        // that pass sends the recorded replacement
+        // spelling and the revived run carries the other
+        // actor's arguments.
+        if (!sub.stoodAtClose && !sub.transmitted) {
+          sub.wireSpelling = null;
+        }
+        openSocket();
+      }
       // Reviving a lapsed subscription is a declaration;
       // re-sending a standing one is not.
       if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
