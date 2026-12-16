@@ -101,7 +101,7 @@ sub _read_ticks {
 # The wrapper is installed only across start_loop; the forked
 # loop child keeps its copy, the parent process is unaffected.
 sub _start_loop {
-    my ( $job, $mode ) = @_;
+    my ($job) = @_;
     return $runner->start_loop($job);
 }
 
@@ -157,7 +157,7 @@ SKIP: {
         command  => _tick_command($tickfile1),
         interval => 2,
     );
-    my $pid1 = _start_loop( $job1, 'plain' );
+    my $pid1 = _start_loop( $job1 );
     ok( $pid1, 'the anchoring loop starts' );
     my @ticks1 = _collect_ticks( $tickfile1, 4, 10 );
     my $state1 = $pid1 ? eval { $runner->loop_state('anchor.one') } : undef;
@@ -209,7 +209,7 @@ SKIP: {
         command  => _tick_command($tickfile2),
         interval => 2,
     );
-    my $pid2 = _start_loop( $job2, 'plain' );
+    my $pid2 = _start_loop( $job2 );
     ok( $pid2, 'the stall loop starts' );
     my @ticks2 = _collect_ticks( $tickfile2, 1, 12 );
     is( scalar @ticks2, 1, 'the stall loop delivers its first tick before the freeze' );
@@ -262,7 +262,7 @@ SKIP: {
         command  => _tick_command($tickfile3),
         interval => 2,
     );
-    my $pid3 = _start_loop( $job3, 'plain' );
+    my $pid3 = _start_loop( $job3 );
     ok( $pid3, 'the plain loop starts' );
     my @ticks3 = _collect_ticks( $tickfile3, 3, 16 );
     my $state3 = $pid3 ? eval { $runner->loop_state('plain.one') } : undef;
@@ -325,7 +325,7 @@ SKIP: {
         command => _tick_command($tickfile4),
         cron    => '* * * * *',
     );
-    my $pid4 = _start_loop( $job4, 'plain' );
+    my $pid4 = _start_loop( $job4 );
     ok( $pid4, 'the cron loop starts' );
     my @ticks4 = _collect_ticks( $tickfile4, 1, 10 );
     my $cron_state = $pid4 ? eval { $runner->loop_state('cron.one') } : undef;
