@@ -225,7 +225,8 @@ function recorder(bucket) {
   await sleep(1400);
   const wsI = FakeWebSocket.last;
   wsI.sent.forEach(modelApply);
-  obs('phaseI', { sendRefusalDelivered: i2.some((x) => x.raw === SEND_REFUSAL), replayFrames: wsI.sent.slice(), reassertsOriginalArgs: wsI.sent.some((f) => f.indexOf('?alpha') >= 0 || f === argId), standingArgsAfterReplay: model.standingArgs, standingRunSurvives: model.displacedBy === null && model.standingArgs === 'beta' });
+  const iReplay = wsI.sent.filter((f) => f.indexOf('wsfixture.lines') >= 0 && (f.indexOf('demo') >= 0 || f.indexOf('ws:attach:demo') === 0));
+  obs('phaseI', { sendRefusalDelivered: i2.some((x) => x.raw === SEND_REFUSAL), replayFrames: wsI.sent.slice(), attachSent: iReplay.indexOf('ws:attach:demo:wsfixture.lines') >= 0, cmdSpellingSent: iReplay.some((f) => f.indexOf('ws:cmd:demo:') === 0), reassertsOriginalArgs: wsI.sent.some((f) => f.indexOf('?alpha') >= 0 || f === argId), standingArgsAfterReplay: model.standingArgs, standingRunSurvives: model.displacedBy === null && model.standingArgs === 'beta' });
   // Phase J: the refusal-recording shape (CodeRabbit
   // review 6332656070, staged and adjudicated in). After
   // a replacement is observed on the wire, a refusal
@@ -248,7 +249,7 @@ function recorder(bucket) {
   await sleep(1400);
   const wsJ = FakeWebSocket.last;
   const jReplay = wsJ.sent.filter((f) => f.indexOf('ws389ref') >= 0);
-  obs('phaseJ', { sendRefusalDelivered: j.some((x) => x.raw === SEND_REFUSAL), replayFrames: jReplay, standingSpellingSent: jReplay.indexOf(refBeta) >= 0, supersededSpellingSent: jReplay.indexOf(refId) >= 0 });
+  obs('phaseJ', { sendRefusalDelivered: j.some((x) => x.raw === SEND_REFUSAL), replayFrames: jReplay, attachSent: wsJ.sent.indexOf('ws:attach:ws389ref:wsfixture.lines') >= 0, standingSpellingSent: jReplay.indexOf(refBeta) >= 0, supersededSpellingSent: jReplay.indexOf(refId) >= 0 });
   // Phase K: typed output must not complete a declaration
   // (CodeRabbit review 6360655877 Major, staged and
   // adjudicated in). Alpha is declared, then beta, under
@@ -539,6 +540,71 @@ function recorder(bucket) {
   const wsQ = FakeWebSocket.last;
   const qFrames = wsQ.sent.filter((f) => f.indexOf('swap') >= 0);
   obs('phaseQ', { frames: qFrames, attachSent: qFrames.indexOf(qAttach) >= 0, attachBeforeBeta: qFrames.indexOf(qAttach) >= 0 && qFrames.indexOf(qBeta) > qFrames.indexOf(qAttach), alphaSpellingSent: qFrames.indexOf(qAlpha) >= 0 });
+  // Phase R: the observed case with a quiet window (the
+  // hostile read on the 437 implementation, restaged).
+  // A replacement to beta was observed on the wire
+  // before the drop and nothing replaces it inside the
+  // window. The rejoin must still be the attach form:
+  // the observed spelling is a witness to what stood
+  // before the drop, never to what stands after it, so
+  // no rejoin may send it. The model is phase I's,
+  // extended as in phase O: the attach joins, only a
+  // command spelling with differing arguments displaces.
+  const r = [];
+  const rAlpha = 'ws:cmd:discctl:wsfixture.lines?alpha';
+  const rBeta = 'ws:cmd:discctl:wsfixture.lines?beta';
+  const rAttach = 'ws:attach:discctl:wsfixture.lines';
+  const rRecorder = recorder(r);
+  const wsR0 = FakeWebSocket.last;
+  D2WS.subscribe(rAlpha, rRecorder);
+  await sleep(20);
+  wsR0.receive(env(rBeta, 'beta run line', { kind: 'output' }));
+  wsR0.readyState = 3;
+  if (wsR0.onclose) wsR0.onclose();
+  await sleep(1400);
+  const wsR = FakeWebSocket.last;
+  const rFrames = wsR.sent.filter((f) => f.indexOf('discctl') >= 0);
+  const rModel = { standingArgs: 'beta', displacedBy: null };
+  rFrames.forEach((frame) => {
+    if (frame === rAttach) return;
+    const m = /^ws:cmd:discctl:wsfixture\.lines(?:\?(.*))?$/.exec(frame);
+    if (!m) return;
+    const args = m[1] || '';
+    if (args !== rModel.standingArgs) { rModel.standingArgs = args; rModel.displacedBy = frame; }
+  });
+  obs('phaseR', { frames: rFrames, attachSent: rFrames.indexOf(rAttach) >= 0, cmdSpellingSent: rFrames.some((f) => f.indexOf('ws:cmd:discctl:') === 0), standingRunSurvives: rModel.displacedBy === null && rModel.standingArgs === 'beta' });
+  // Phase S: the observed case with an in-window
+  // replacement - the discriminator's failing shape,
+  // staged by the hostile read and now pinned. Beta was
+  // observed before the drop; inside the window another
+  // actor replaces beta with gamma, which no frame here
+  // can observe. A rejoin on the observed beta spelling
+  // would displace the standing gamma run - the harm
+  // the ticket exists to close. The rejoin must be the
+  // attach form, and gamma must survive it.
+  const s = [];
+  const sAlpha = 'ws:cmd:discatk:wsfixture.lines?alpha';
+  const sBeta = 'ws:cmd:discatk:wsfixture.lines?beta';
+  const sAttach = 'ws:attach:discatk:wsfixture.lines';
+  const sRecorder = recorder(s);
+  const wsS0 = FakeWebSocket.last;
+  D2WS.subscribe(sAlpha, sRecorder);
+  await sleep(20);
+  wsS0.receive(env(sBeta, 'beta run line', { kind: 'output' }));
+  wsS0.readyState = 3;
+  if (wsS0.onclose) wsS0.onclose();
+  await sleep(1400);
+  const wsS = FakeWebSocket.last;
+  const sFrames = wsS.sent.filter((f) => f.indexOf('discatk') >= 0);
+  const sModel = { standingArgs: 'gamma', displacedBy: null };
+  sFrames.forEach((frame) => {
+    if (frame === sAttach) return;
+    const m = /^ws:cmd:discatk:wsfixture\.lines(?:\?(.*))?$/.exec(frame);
+    if (!m) return;
+    const args = m[1] || '';
+    if (args !== sModel.standingArgs) { sModel.standingArgs = args; sModel.displacedBy = frame; }
+  });
+  obs('phaseS', { frames: sFrames, attachSent: sFrames.indexOf(sAttach) >= 0, cmdSpellingSent: sFrames.some((f) => f.indexOf('ws:cmd:discatk:') === 0), standingRunSurvives: sModel.displacedBy === null && sModel.standingArgs === 'gamma' });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
