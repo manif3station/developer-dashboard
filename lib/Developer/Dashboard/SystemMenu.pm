@@ -200,9 +200,16 @@ sub _record_file_mtime {
 }
 
 # _capture_file_sequence($collector, $filing_name)
-# Reads the write-sequence number the runner kept in the
-# sidecar beside the filed capture (issue 472, limb 2), from
-# the first collectors root holding the capture itself.
+# Reads the write-sequence number kept in the sidecar beside
+# the filed capture (issue 472, limb 2), from the first
+# collectors root holding the capture itself. The sidecar
+# carries the number with its counter domain; this reader
+# returns the number alone. The ownership tie does not judge
+# by this reader - it reads the number the capture's status
+# publishes, validated against the marker standing on disk
+# (_capture_status_sequence), so a torn pair (a new marker
+# beside a previous capture's sidecar) can never hand the tie
+# a number that is not the capture's own.
 # Input: the collector store and the filing (job) name.
 # Output: the capture's sequence number, or undef when the
 # capture or its sidecar is absent or unreadable - an
@@ -221,26 +228,84 @@ sub _capture_file_sequence {
         open my $fh, '<:raw', $file or return undef;
         my $text = do { local $/; <$fh> };
         close $fh;
-        return ( defined $text && $text =~ /(\d+)/ ) ? $1 + 0 : undef;
+        return ( defined $text && $text =~ /(\d+)\s*\z/ ) ? $1 + 0 : undef;
     }
     return undef;
 }
 
-# _write_follows($seq, $mtime, $capture_seq, $capture_mtime)
+# _capture_status_sequence($collector, $filing_name)
+# Reads the write-sequence number and counter domain the
+# capture's status carries (issue 472, limb 2): write_result
+# publishes them in the status write alongside the marker's
+# own value, and this reader accepts them only when the
+# status's last_run matches the marker the layered read hands
+# over - the pair belongs to one generation. A torn
+# observation (a new marker beside the previous capture's
+# status, or a status with no number) reads as unnumbered, so
+# the tie never judges a capture by a number that is not its
+# own.
+# Input: the collector store and the filing (job) name.
+# Output: a list of (sequence number, domain), either of
+# which is undef when no trustworthy number stands - an
+# unnumbered capture reads as legacy.
+sub _capture_status_sequence {
+    my ( $collector, $filing_name ) = @_;
+    return ( undef, undef )
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $status = eval { $collector->read_status($filing_name) };
+    return ( undef, undef ) if ref($status) ne 'HASH';
+    my $seq = $status->{capture_seq};
+    return ( undef, undef )
+      if !defined $seq || ref($seq) || $seq !~ /\A\d+\z/;
+    my $output = eval { $collector->read_output($filing_name) } // {};
+    my $marker = $output->{last_run};
+    return ( undef, undef )
+      if !defined $marker
+      || !defined $status->{last_run}
+      || $marker ne $status->{last_run};
+    my $domain = $status->{capture_domain};
+    $domain = undef if defined $domain && ref($domain);
+    return ( $seq + 0, $domain );
+}
+
+# _same_domain($a, $b)
+# Whether two counter domains are the same domain (issue 472,
+# limb 2): two absent domains are the one legacy domain; an
+# absent domain and a present one are different domains.
+# Input: two domain strings, either possibly undef.
+# Output: boolean.
+sub _same_domain {
+    my ( $a, $b ) = @_;
+    return 1 if !defined $a && !defined $b;
+    return 0 if !defined $a || !defined $b;
+    return $a eq $b;
+}
+
+# _write_follows($seq, $domain, $mtime, $capture_seq,
+#   $capture_domain, $capture_mtime)
 # Whether one write follows the capture (or is the capture's
 # own write) under the sequence ordering (issue 472, limb 2):
-# two numbered writes compare by number; a numbered write
-# follows an unnumbered capture and an unnumbered write
-# precedes a numbered capture - the unnumbered write happened
-# before the numbering began; two unnumbered writes compare
-# by their files' stamps, the present rule.
-# Input: the write's sequence number and stamp, and the
-# capture's sequence number and stamp (numbers may be undef).
+# two numbered writes in one counter domain compare by
+# number; a cross-domain pair falls back to the timestamp
+# ordering, the numbers saying nothing across domains; a
+# numbered write follows an unnumbered capture and an
+# unnumbered write precedes a numbered capture - the
+# unnumbered write happened before the numbering began; two
+# unnumbered writes compare by their files' stamps, the
+# present rule.
+# Input: the write's sequence number, domain and stamp, and
+# the capture's sequence number, domain and stamp (numbers
+# and domains may be undef).
 # Output: boolean.
 sub _write_follows {
-    my ( $seq, $mtime, $capture_seq, $capture_mtime ) = @_;
-    return $seq >= $capture_seq
-      if defined $seq && defined $capture_seq;
+    my ( $seq, $domain, $mtime, $capture_seq, $capture_domain,
+        $capture_mtime ) = @_;
+    if ( defined $seq && defined $capture_seq ) {
+        return $seq >= $capture_seq
+          if _same_domain( $domain, $capture_domain );
+        return defined $mtime && defined $capture_mtime
+          && $mtime >= $capture_mtime;
+    }
     return 1 if defined $seq;
     return 0 if defined $capture_seq;
     return $mtime >= $capture_mtime;
@@ -248,24 +313,32 @@ sub _write_follows {
 
 # _write_order($a, $b)
 # Orders two writes ascending under the sequence ordering
-# (issue 472, limb 2): unnumbered writes before numbered
-# ones, numbered by number, unnumbered by stamp, and equal
-# keys by the candidate order the sibling listing supplied,
-# preserving the listing-order behaviour stamp ties have
-# today. Each write is a hash reference with seq, mtime and
-# pos keys.
+# (issue 472, limb 2): two numbered writes in one domain by
+# number; any other pair that carries stamps by stamp (the
+# cross-domain fallback and the unnumbered rule); unnumbered
+# writes before numbered ones when no common measure exists;
+# and equal keys by the candidate order the sibling listing
+# supplied, preserving the listing-order behaviour stamp ties
+# have today. Each write is a hash reference with seq,
+# domain, mtime and pos keys.
 # Input: two write hash references.
 # Output: -1, 0 or 1.
 sub _write_order {
     my ( $a, $b ) = @_;
-    my $class_a = defined $a->{seq} ? 1 : 0;
-    my $class_b = defined $b->{seq} ? 1 : 0;
-    return $class_a <=> $class_b if $class_a != $class_b;
-    if ($class_a) {
+    if (   defined $a->{seq}
+        && defined $b->{seq}
+        && _same_domain( $a->{domain}, $b->{domain} ) )
+    {
         return ( $a->{seq} <=> $b->{seq} )
           || ( $a->{pos} <=> $b->{pos} );
     }
-    return ( $a->{mtime} <=> $b->{mtime} )
+    if ( defined $a->{mtime} && defined $b->{mtime} ) {
+        return ( $a->{mtime} <=> $b->{mtime} )
+          || ( $a->{pos} <=> $b->{pos} );
+    }
+    my $class_a = defined $a->{seq} ? 1 : 0;
+    my $class_b = defined $b->{seq} ? 1 : 0;
+    return ( $class_a <=> $class_b )
       || ( $a->{pos} <=> $b->{pos} );
 }
 
@@ -590,8 +663,9 @@ sub _entry_payloads {
                             # before every numbered write and
                             # order among themselves by their
                             # files' stamps, as before.
-                            my $capture_seq =
-                              _capture_file_sequence( $collector, $filing );
+                            my ( $capture_seq, $capture_domain ) =
+                              _capture_status_sequence( $collector,
+                                $filing );
                             my $evidence = sub {
                                 my ($list) = @_;
                                 my @writes;
@@ -618,6 +692,11 @@ sub _entry_payloads {
                                     $seq = undef
                                       if defined $seq
                                       && $seq !~ /\A\d+\z/;
+                                    my $domain =
+                                      $record->{write_domain};
+                                    $domain = undef
+                                      if defined $domain
+                                      && ref($domain);
                                     my $mtime =
                                       _record_file_mtime( $collector,
                                         $candidate->{name} );
@@ -625,17 +704,20 @@ sub _entry_payloads {
                                       if !defined $seq
                                       && !defined $mtime;
                                     push @writes,
-                                      { name  => $candidate->{name},
-                                        seq   => $seq,
-                                        mtime => $mtime,
-                                        pos   => $position++ };
+                                      { name   => $candidate->{name},
+                                        seq    => $seq,
+                                        domain => $domain,
+                                        mtime  => $mtime,
+                                        pos    => $position++ };
                                 }
                                 return ( 0, () ) if !@writes;
                                 my @after =
                                   grep {
                                     _write_follows(
-                                        $_->{seq},   $_->{mtime},
-                                        $capture_seq, $capture_mtime
+                                        $_->{seq}, $_->{domain},
+                                        $_->{mtime}, $capture_seq,
+                                        $capture_domain,
+                                        $capture_mtime
                                     )
                                   } @writes;
                                 return ( 1,

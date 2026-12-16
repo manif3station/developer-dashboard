@@ -111,9 +111,13 @@ sub set_indicator {
     # write sequence and carries it in the record, taken here
     # inside the record's own lock so the number and the write
     # land together. A re-persist takes a new number, exactly
-    # as it takes a new stamp. The capture-ownership tie orders
+    # as it takes a new stamp. The number carries its counter
+    # domain (this root's key) beside it: numbers compare only
+    # inside one domain, and a cross-domain pair falls back to
+    # the timestamp ordering. The capture-ownership tie orders
     # by this sequence instead of by filesystem clock.
-    $data{write_seq} = next_write_number( $self->{paths} );
+    $data{write_seq}    = next_write_number( $self->{paths} );
+    $data{write_domain} = $self->{paths}->state_root_key;
 
     # DD-989: the staging path used to be the bare literal "$file.pending"
     # (no uniquifier at all) and permissions were secured only AFTER the

@@ -124,17 +124,26 @@ sub write_result {
 
     # Issue 472, limb 2: the capture takes the next number from
     # the state root's monotonic write sequence before the
-    # capture file is written, in the same discipline as the
-    # record writes, and the number is kept in a sidecar beside
-    # the filed capture, where the capture-ownership tie reads
-    # it. The tie orders by this sequence instead of by
-    # filesystem clock.
+    # capture is published, in the same discipline as the
+    # record writes. The number, with its counter domain, is
+    # published in the status write below alongside the
+    # marker's own value (last_run), so the pair a reader is
+    # handed always belongs to one generation: the tie accepts
+    # the number only when the status's last_run matches the
+    # marker standing on disk, and a torn observation (a new
+    # marker beside the previous capture's status) reads as
+    # unnumbered rather than judging by a number that is not
+    # the capture's own. The tie orders by this sequence
+    # instead of by filesystem clock. The last_run.seq sidecar
+    # carries the same value for readers that consult it
+    # directly; the marker file itself stays a bare timestamp.
     my $capture_seq = next_write_number( $self->{paths} );
-    my $timestamp = _now_iso8601( tz => "local" );
+    my $domain      = $self->{paths}->state_root_key;
+    my $timestamp   = _now_iso8601( tz => "local" );
     $self->_atomic_write_text( $paths->{last_run}, $timestamp . "\n" );
     $self->_atomic_write_text(
         File::Spec->catfile( $paths->{dir}, 'last_run.seq' ),
-        $capture_seq . "\n" );
+        $domain . ':' . $capture_seq . "\n" );
 
     my $written = $self->update_status(
         $name,
@@ -159,6 +168,8 @@ sub write_result {
                 running          => exists $result{running} ? $result{running} : ( exists $extra{running} ? $extra{running} : ( defined $status_callback ? 0 : ( $active_runs > 0 ? 1 : 0 ) ) ),
                 active_runs      => $active_runs,
                 last_run         => $timestamp,
+                capture_seq      => $capture_seq,
+                capture_domain   => $domain,
                 last_completed_at=> $timestamp,
                 last_exit_code   => $result{exit_code},
                 last_success     => $result{exit_code} ? 0 : 1,
