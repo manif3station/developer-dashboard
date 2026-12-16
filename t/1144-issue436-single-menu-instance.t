@@ -3229,8 +3229,17 @@ H10CHILD
 # file-size limit on the branch child and SIGXFSZ
 # ignored, so the temp's close fails with EFBIG after
 # its print succeeded: the publish dies at the write,
-# and no temp may remain.
-{
+# and no temp may remain. The limit is set through
+# prlimit64, whose number is the architecture's own
+# (302 on x86_64, 261 on aarch64); a leg with no
+# prlimit64 at all, the Mac among them, cannot stage
+# the limit and the pin stands down there by name.
+my $p2_syscall = $Config::Config{archname} =~ /x86_64/ ? 302
+  : $Config::Config{archname} =~ /aarch64/ ? 261
+  : undef;
+SKIP: {
+    skip 'prlimit64 is not available on this leg, so the file-size limit cannot be staged', 2
+      if !defined $p2_syscall;
     my $p2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $p2_lock = File::Spec->catfile( $p2_dir, 'menu.lock' );
     open my $lf, '>', $p2_lock or die "Unable to write P2 lock '$p2_lock': $!";
@@ -3242,6 +3251,15 @@ H10CHILD
     close $ii or die "Unable to close P2 items '$p2_items': $!";
     my $p2_err = File::Spec->catfile( $p2_dir, 'err.txt' );
     my $p2_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    # The publish-entry carrier: the directory's change
+    # time. Creating the temp advances it, and the
+    # advance survives the cleanup the fix adds - a
+    # fixture that instead asserted the temp standing
+    # would invert under that fix, green at the defect
+    # head and red beside the fixed assertion's green
+    # (Faye's pin check on Part P).
+    require Time::HiRes;
+    my @p2_dir_before = Time::HiRes::stat($p2_dir);
     my $p2_worker;
     {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $p2_lock;
@@ -3252,9 +3270,9 @@ H10CHILD
             [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $p2_core, 'system-menu-foreground', $p2_items, $$ ],
             { stdin => $p2_items, stderr => $p2_err } );
         # RLIMIT_FSIZE 0 on the branch child at once:
-        # prlimit64 is syscall 302 on x86_64, resource 1.
+        # prlimit64 by the leg's own number, resource 1.
         my $p2_lim = pack( 'q< q<', 0, 0 );
-        my $p2_rc = syscall( 302, $p2_worker, 1, $p2_lim, 0 );
+        my $p2_rc = syscall( $p2_syscall, $p2_worker, 1, $p2_lim, 0 );
         die "Unable to limit the P2 branch child\n" if !defined $p2_rc || $p2_rc != 0;
     }
     my $p2_ended = 0;
@@ -3271,14 +3289,18 @@ H10CHILD
     # the write of the message to the error file. The
     # fixture is the shape instead - the branch ended
     # uncleanly, the standing record is still the
-    # marker, and a temp stands, which only the publish
-    # block creates: the publish was entered and died
-    # before its rename. The limbs are computed apart:
-    # a glob inside the assertion's chain would be
-    # swallowed by the chain's own argument list.
-    my @p2_staged = glob( File::Spec->catfile( $p2_dir, '*.completing-*' ) );
+    # marker, and the directory's change time advanced
+    # past its pre-spawn sample: the temp was created,
+    # which only the publish block does, and the death
+    # came before its rename. The carrier is the change
+    # time rather than the temp itself, so the fixture
+    # reads the same at the defect head, where the temp
+    # stands, and at the fixed head, where the cleanup
+    # unlinks it.
+    my @p2_dir_after = Time::HiRes::stat($p2_dir);
     my $p2_shape = $p2_ended && $p2_status != 0
-      && _slurp($p2_lock) eq "spawning $$ 424242\n" && @p2_staged ? 1 : 0;
+      && _slurp($p2_lock) eq "spawning $$ 424242\n"
+      && $p2_dir_after[10] > $p2_dir_before[10] ? 1 : 0;
     ok( $p2_shape,
         'the staged publish dies at its temp write, inside the publish block (P2 fixture)' );
     my @p2_left = glob( File::Spec->catfile( $p2_dir, '*.completing-*' ) );
