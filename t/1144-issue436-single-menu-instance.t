@@ -2800,6 +2800,18 @@ H10CHILD
                     select undef, undef, undef, 0.25;
                     $table = $real_table->(@_);
                 }
+                if ( $l2_exit_confirmed && $pub_pid ) {
+                    # The exit stands confirmed, and the
+                    # table served is settled to match: a
+                    # snapshot still carrying the publisher
+                    # as a live row would let validation
+                    # accept it as standing on the row
+                    # alone, without the rollback this pin
+                    # exists to judge (review 6363524089).
+                    $table = { %{ $table || {} }, rows => [
+                        map { ( $_->{pid} && $_->{pid} == $pub_pid ) ? { %$_, state => 'Z' } : $_ }
+                          @{ $table->{rows} || [] } ] };
+                }
             }
             return $table;
         };
@@ -2981,7 +2993,21 @@ H10CHILD
     open my $npf, '>', $n1_pub or die "Unable to write N1 publisher '$n1_pub': $!";
     print {$npf} "use Fcntl qw(:flock);\n"
       . "require Developer::Dashboard::GoRoutine;\n"
-      . "select undef, undef, undef, 1.2;\n"
+      . "open my \$rf, '>', \$ENV{N1_READY} or die \$!; print {\$rf} 'ready'; close \$rf;\n"
+      . "# The gate: publish only when the suite's gate\n"
+      . "# file appears. The suite raises the gate from a\n"
+      . "# releaser spawned as its last act before the\n"
+      . "# contender's start, on a half-second fuse, so the\n"
+      . "# publication lands inside the await the start\n"
+      . "# opens - a timed sleep from the publisher's own\n"
+      . "# boot lets a paused suite hand it a completion\n"
+      . "# before the wait under test even begins, and the\n"
+      . "# pin would pass on a wait that never happened\n"
+      . "# (review 6363524089). The claim's own arbiter\n"
+      . "# hold is sub-millisecond and cannot be the\n"
+      . "# signal: a prober watching it continuously saw\n"
+      . "# no hold at all across a full staged run.\n"
+      . "for ( 1 .. 4000 ) { last if -e \$ENV{N1_GATE}; select undef, undef, undef, 0.005; }\n"
       . "my \$t = Developer::Dashboard::GoRoutine::process_table();\n"
       . "my ( \$r ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$t->{rows} || [] };\n"
       . "my \$tok = \$r ? \$r->{start_token} : undef;\n"
@@ -2994,8 +3020,22 @@ H10CHILD
       . "sleep 1 while 1;\n"
       or die "Unable to write N1 publisher '$n1_pub': $!";
     close $npf or die "Unable to close N1 publisher '$n1_pub': $!";
-    my $n1_pub_pid = spawn( [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $n1_pub ], {} );
+    my $n1_ready = File::Spec->catfile( $n1_dir, 'publisher-ready' );
+    my $n1_gate  = File::Spec->catfile( $n1_dir, 'publish-gate' );
+    my $n1_pub_pid;
+    {
+        local $ENV{N1_READY} = $n1_ready;
+        local $ENV{N1_GATE}  = $n1_gate;
+        $n1_pub_pid = spawn( [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $n1_pub ], {} );
+    }
+    # The publisher must be standing at its gate before
+    # the releaser is armed, or the gate can fire before
+    # the publisher is waiting on it and the publication
+    # again races the claim instead of landing inside
+    # the await.
+    for ( 1 .. 40 ) { last if -e $n1_ready; select undef, undef, undef, 0.25; }
     my $n1 = _new_runner( $n1_dir, [ $^X, '-e', 'sleep 1 while 1' ] );
+    my $n1_releaser = spawn( [ $^X, '-e', 'select undef, undef, undef, 0.5; open my $g, ">", $ARGV[0] or die $!; print {$g} "go"; close $g;', $n1_gate ], {} );
     my $n1_started = Time::HiRes::time();
     my $n1_pid = eval { $n1->start };
     my $n1_error = $@ || '';
@@ -3032,6 +3072,7 @@ H10CHILD
     my $n2 = _new_runner( $n2_dir, [ $^X, $n2_worker ] );
     my $n2_pid;
     my $n2_error = '';
+    my $n2_exit_confirmed = 0;
     {
         no warnings 'redefine';
         # The table enumerates - the claim's mode consult
@@ -3042,18 +3083,35 @@ H10CHILD
         # fallback's own read rather than by emptying the
         # table, which would resolve the 'source' mode
         # whose existence check already judges it dead.
+        # The filter waits for the exit itself before
+        # omitting: the worker writes its pid out before
+        # it exits, and a filter that engaged on the
+        # receipt alone would omit a live worker's row
+        # and stage a shape the pin does not advertise
+        # (review 6363524089).
         my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
         local *Developer::Dashboard::GoRoutine::process_table = sub {
             my $table = $real_table->(@_);
             if ( -e $n2_pid_file ) {
                 my $wpid = _slurp($n2_pid_file);
-                $table = { %{$table}, rows => [ grep { !( $_->{pid} && $wpid && $_->{pid} == $wpid ) } @{ $table->{rows} || [] } ] };
+                if ( !$n2_exit_confirmed ) {
+                    for ( 1 .. 40 ) {
+                        if ( $wpid && $real_exited->($wpid) ) { $n2_exit_confirmed = 1; last; }
+                        select undef, undef, undef, 0.25;
+                    }
+                }
+                if ( $n2_exit_confirmed ) {
+                    $table = { %{$table}, rows => [ grep { !( $_->{pid} && $wpid && $_->{pid} == $wpid ) } @{ $table->{rows} || [] } ] };
+                }
             }
             return $table;
         };
         $n2_pid = eval { $n2->start };
         $n2_error = $@ || '';
     }
+    ok( $n2_exit_confirmed,
+        'the worker exit stands confirmed before its row is omitted (N2 fixture)' );
     ok( !$n2_pid && !$n2_error,
         'a start whose worker exited and was reaped before the fallback read reports none standing, without an exception (AC1)' );
     ok( _read_lock() eq '',
@@ -3129,6 +3187,104 @@ H10CHILD
     ok( $n4_stopped && _read_lock() eq "$n4_pid\n",
         'a stop does not clear a successor record at the same pid on a none-token platform (AC1)' );
     _write_lock('');
+}
+
+# Part P - CodeRabbit review 6363524089 at 5e627b7b.
+
+# P1 (4939653646): the generation check in stop is
+# skipped when the snapshot's generation is unknown -
+# both stat calls failed as the start read its record
+# back - so a successor at the same pid is cleared on
+# a tokenless platform exactly as if no generation
+# mechanism existed. An unknown identity must fail
+# closed: the record is left standing for the next
+# contender to judge. Staged by stubbing the
+# generation read to unknown throughout, on the N4
+# shape.
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
+    local *Developer::Dashboard::SystemMenu::Runner::_record_generation
+      = sub { return undef };
+    _write_lock('');
+    my $p1_dir = tempdir( CLEANUP => 1 );
+    my $p1 = _new_runner($p1_dir);
+    my $p1_pid = eval { $p1->start };
+    ok( $p1_pid && _read_lock() eq "$p1_pid\n",
+        'the tokenless start leaves its pid-only record standing (P1 fixture)' );
+    _write_lock("$p1_pid\n");
+    my $p1_stopped = eval { $p1->stop } if $p1_pid;
+    ok( $p1_stopped && _read_lock() eq "$p1_pid\n",
+        'a stop whose claim identity is unknown does not clear a successor record at the same pid (AC1)' );
+    _write_lock('');
+}
+
+# P2 (4939653657): the branch's temp cleanup covers
+# only the rename failure - a write or close that
+# fails after the temp opens dies before the cleanup
+# and leaves the temp standing. Staged with a zero
+# file-size limit on the branch child and SIGXFSZ
+# ignored, so the temp's close fails with EFBIG after
+# its print succeeded: the publish dies at the write,
+# and no temp may remain.
+{
+    my $p2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $p2_lock = File::Spec->catfile( $p2_dir, 'menu.lock' );
+    open my $lf, '>', $p2_lock or die "Unable to write P2 lock '$p2_lock': $!";
+    print {$lf} "spawning $$ 424242\n";
+    close $lf or die "Unable to close P2 lock '$p2_lock': $!";
+    my $p2_items = File::Spec->catfile( $p2_dir, 'items.json' );
+    open my $ii, '>', $p2_items or die "Unable to write P2 items '$p2_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close P2 items '$p2_items': $!";
+    my $p2_err = File::Spec->catfile( $p2_dir, 'err.txt' );
+    my $p2_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $p2_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $p2_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $p2_dir;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN} = '424242';
+        local $SIG{XFSZ} = 'IGNORE';
+        $p2_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $p2_core, 'system-menu-foreground', $p2_items, $$ ],
+            { stdin => $p2_items, stderr => $p2_err } );
+        # RLIMIT_FSIZE 0 on the branch child at once:
+        # prlimit64 is syscall 302 on x86_64, resource 1.
+        my $p2_lim = pack( 'q< q<', 0, 0 );
+        my $p2_rc = syscall( 302, $p2_worker, 1, $p2_lim, 0 );
+        die "Unable to limit the P2 branch child\n" if !defined $p2_rc || $p2_rc != 0;
+    }
+    my $p2_ended = 0;
+    for ( 1 .. 80 ) { if ( process_exited($p2_worker) ) { $p2_ended = 1; last; } select undef, undef, undef, 0.25; }
+    my $p2_status = 0;
+    # The status is read from a direct waitpid: the
+    # harness's wait_process leaves $? at zero whatever
+    # the child died of, as a staged run proved - the
+    # branch died at its close with a nonzero code
+    # while $? after wait_process read zero.
+    if ($p2_ended) { waitpid( $p2_worker, 0 ); $p2_status = $?; }
+    # The die's own message cannot be the fixture: the
+    # same limit that fails the temp's close also fails
+    # the write of the message to the error file. The
+    # fixture is the shape instead - the branch ended
+    # uncleanly, the standing record is still the
+    # marker, and a temp stands, which only the publish
+    # block creates: the publish was entered and died
+    # before its rename. The limbs are computed apart:
+    # a glob inside the assertion's chain would be
+    # swallowed by the chain's own argument list.
+    my @p2_staged = glob( File::Spec->catfile( $p2_dir, '*.completing-*' ) );
+    my $p2_shape = $p2_ended && $p2_status != 0
+      && _slurp($p2_lock) eq "spawning $$ 424242\n" && @p2_staged ? 1 : 0;
+    ok( $p2_shape,
+        'the staged publish dies at its temp write, inside the publish block (P2 fixture)' );
+    my @p2_left = glob( File::Spec->catfile( $p2_dir, '*.completing-*' ) );
+    ok( !@p2_left,
+        'a publish that dies at its temp write leaves no temp file behind (AC2)' );
+    if ( !$p2_ended ) { terminate_process( $p2_worker, 'KILL' ); wait_process($p2_worker); }
 }
 
 done_testing;
