@@ -1437,6 +1437,18 @@
       if (socket && socket.readyState === 1) {
         socket.send(identity);
         sub.transmitted = true;
+        // The emission above re-declares the entry's own
+        // spelling, on the live restart and the inactive
+        // revival alike: the recorded standing spelling
+        // is spent from this point, since the connection
+        // now holds the entry under its own spelling and
+        // the server refuses the recorded one. Invalidate
+        // it; the new run's frames record the standing
+        // spelling afresh as they arrive (issue 437).
+        // The superseded entry's no-op above returns
+        // before any emission and keeps its recording, as
+        // nothing was re-declared there.
+        sub.wireSpelling = null;
       }
       else openSocket();
       // Reviving a lapsed subscription is a declaration;
