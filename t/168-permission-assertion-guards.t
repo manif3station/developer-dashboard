@@ -79,11 +79,11 @@ sub dropped_uid_child_guard {
         # an assertion-shaped line inside a script the child
         # writes verifies nothing the child does.
         my ( $drop_at, $assert_at, $call_at );
-        my $skip_tag;
+        my @skip;
         for my $j ( $i + 1 .. $#$lines ) {
             my $line = $lines->[$j];
-            if ( defined $skip_tag ) {
-                $skip_tag = undef if $line =~ /\A\Q$skip_tag\E\s*\z/;
+            if (@skip) {
+                shift @skip if $line =~ /\A\Q$skip[0]\E\s*\z/;
                 next;
             }
             last if $line =~ /\A\Q$tag\E\s*\z/;
@@ -101,13 +101,14 @@ sub dropped_uid_child_guard {
                 # assertion is read on its own line before
                 # any heredoc that line opens - an assertion
                 # carrying a heredoc message is still an
-                # assertion - and a heredoc the drop line
-                # itself opens is skipped from the start.
-                my ($askip) = $line =~ /<<\s*'(\w+)'/;
+                # assertion - and every heredoc the drop
+                # line itself opens is skipped from the
+                # start, in opener order.
+                my @askip = $line =~ /<<\s*'(\w+)'/g;
                 for my $k ( $j + 1 .. $#$lines ) {
                     my $later = $lines->[$k];
-                    if ( defined $askip ) {
-                        $askip = undef if $later =~ /\A\Q$askip\E\s*\z/;
+                    if (@askip) {
+                        shift @askip if $later =~ /\A\Q$askip[0]\E\s*\z/;
                         next;
                     }
                     last if $later =~ /\A\Q$tag\E\s*\z/;
@@ -115,15 +116,18 @@ sub dropped_uid_child_guard {
                         $assert_at = $k;
                         last;
                     }
-                    if ( $later =~ /<<\s*'(\w+)'/ ) { $askip = $1; next; }
+                    push @askip, $later =~ /<<\s*'(\w+)'/g;
                 }
             }
             $call_at //= $j if $line =~ /->\s*\w+\s*\(/;
             # The line is read for what it does first; only
-            # then does a heredoc it opens take the lines
+            # then do the heredocs it opens take the lines
             # that follow - the opener line is code, its
-            # body is data.
-            $skip_tag = $1 if $line =~ /<<\s*'(\w+)'/;
+            # bodies are data. A line can open more than
+            # one heredoc, and every one of them is tracked:
+            # their bodies arrive in opener order, and an
+            # untracked second body would be read as code.
+            push @skip, $line =~ /<<\s*'(\w+)'/g;
         }
         next if !defined $drop_at || !defined $assert_at;
 
