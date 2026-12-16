@@ -160,6 +160,7 @@
       "entries": [
         {
           "description": "Already on this page: Developer Dashboard",
+          "missing_description": "The title of the page.",
           "name": "TITLE",
           "order": 1,
           "state": "active",
@@ -195,6 +196,7 @@
         },
         {
           "description": "Already on this page, empty",
+          "missing_description": "Data the page keeps for its code to read.",
           "name": "STASH",
           "order": 6,
           "state": "normal",
