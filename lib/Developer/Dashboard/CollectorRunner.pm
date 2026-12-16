@@ -726,6 +726,24 @@ sub _run_loop_child {
     # its recorded value exactly.
     my $loop_started_at = _now_iso8601( tz => "local" );
 
+    # Issue 464: an interval loop's ticks are anchored to an
+    # absolute schedule - due times at the loop's start plus k
+    # times the interval - instead of a relative sleep of the
+    # full interval after each tick's work, counted down by
+    # nominal slice lengths. On a loaded host every relative
+    # slice overshoots and the overshoot is invisible, so the
+    # cadence stretches permanently and silently. Here the loop
+    # sleeps until the next due time by the clock, a wake past a
+    # due time ticks at once, due times missed entirely are
+    # skipped rather than burst, and each fired tick's lateness
+    # is carried in the loop state as last_tick_slip_ms beside
+    # the ticks_due and ticks_fired counts, so a degraded
+    # cadence is a measured fact in the run.
+    my $next_due          = time();
+    my $ticks_due         = 0;
+    my $ticks_fired       = 0;
+    my $last_tick_slip_ms;
+
     while (1) {
         $self->_reap_finished_loop_workers( \%active_workers );
         my $recorded_state = eval { $self->loop_state($name) };
@@ -734,6 +752,13 @@ sub _run_loop_child {
         my $started_at_fallback = $recorded_state->{started_at}
           ? $loop_started_at
           : undef;
+        my $cycle_now = time();
+        my $cycle_slip_ms;
+        if ( $schedule_mode eq 'interval' && $cycle_now >= $next_due ) {
+            $ticks_due++;
+            $cycle_slip_ms = int( ( $cycle_now - $next_due ) * 1000 + 0.5 );
+            while ( $next_due <= $cycle_now ) { $next_due += $interval }
+        }
         $self->_write_loop_state(
             $name,
             {
@@ -753,9 +778,21 @@ sub _run_loop_child {
                 started_at   => $started_at,
                 ( defined $started_at_fallback ? ( _started_at_fallback => $started_at_fallback ) : () ),
                 heartbeat_at => _now_iso8601( tz => "local" ),
+                ( $schedule_mode eq 'interval' ? (
+                    ticks_due   => $ticks_due,
+                    ticks_fired => $ticks_fired,
+                    ( defined $last_tick_slip_ms ? ( last_tick_slip_ms => $last_tick_slip_ms ) : () ),
+                ) : () ),
             }
         );
         my $due = $self->_job_is_due( $job, $name );
+        if ( $schedule_mode eq 'interval' ) {
+
+            # An interval job is due only when its anchored due
+            # time has been reached; _job_is_due alone would
+            # fire on every cycle.
+            $due = defined $cycle_slip_ms ? 1 : 0;
+        }
         if ( $due && scalar( keys %active_workers ) < $max_parallel ) {
             my $worker_pid = eval { $self->_start_loop_worker( $job, $name, $title ) };
             if ($@) {
@@ -793,21 +830,47 @@ sub _run_loop_child {
             }
             elsif ($worker_pid) {
                 $active_workers{$worker_pid} = 1;
+                if ( $schedule_mode eq 'interval' ) {
+                    $ticks_fired++;
+                    $last_tick_slip_ms = $cycle_slip_ms if defined $cycle_slip_ms;
+                }
                 $self->_write_loop_state(
                     $name,
                     {
                         active_runs        => scalar keys %active_workers,
                         active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                        ( $schedule_mode eq 'interval' ? (
+                            ticks_due   => $ticks_due,
+                            ticks_fired => $ticks_fired,
+                            ( defined $last_tick_slip_ms ? ( last_tick_slip_ms => $last_tick_slip_ms ) : () ),
+                        ) : () ),
                     }
                 );
             }
         }
-        $self->_sleep_until_next_tick(
-            interval       => $schedule_mode eq 'cron' ? 1 : $interval,
-            active_workers => \%active_workers,
-            name           => $name,
-            lifetime_owner => $lifetime_owner,
-        );
+        if ( $schedule_mode eq 'interval' ) {
+
+            # Sleep only the time the anchored schedule has
+            # left, never a further full interval: a wake past
+            # the due time reaches the next cycle at once, and
+            # that cycle ticks immediately instead of sleeping
+            # again.
+            my $until_due = $next_due - time();
+            $self->_sleep_until_next_tick(
+                interval       => $until_due > 0 ? $until_due : 0,
+                active_workers => \%active_workers,
+                name           => $name,
+                lifetime_owner => $lifetime_owner,
+            );
+        }
+        else {
+            $self->_sleep_until_next_tick(
+                interval       => $schedule_mode eq 'cron' ? 1 : $interval,
+                active_workers => \%active_workers,
+                name           => $name,
+                lifetime_owner => $lifetime_owner,
+            );
+        }
         if ($single_tick) {
             $self->_settle_single_tick_workers( \%active_workers );
             return 1;
