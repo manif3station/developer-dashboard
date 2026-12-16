@@ -854,10 +854,10 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
    macOS reads the kernel's process list through sysctl (whose
    start time is exact, where the ps lstart string the Perl
    layer used carries one-second granularity), and Windows
-   reads no table at all - its command producers terminate over
-   their Job Object, so the table there is absent, as it is on
-   every platform with no table reader: absence means the
-   platform offers no table to read. The escalation sequence and every policy stay in Perl;
+   reads the Toolhelp process snapshot (issue 448), its tokens
+   from each process's creation time. The table is absent only
+   on a platform with no table reader, or when a read fails:
+   absence means the platform offers no table to read. The escalation sequence and every policy stay in Perl;
    these primitives hold no policy. */
 
 typedef struct dd_proc_row {
@@ -1034,6 +1034,92 @@ static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
     return 1;
 }
 
+#elif defined(_WIN32)
+
+#include <tlhelp32.h>
+
+/* One process's token: its creation time, read by opening the
+   process and asking for its times. The creation FILETIME
+   (100-nanosecond units since 1601) is converted to the Unix
+   epoch and rendered in the Apple branch's shape, seconds and
+   microseconds, so the consumers keep treating the token as an
+   opaque string compared for equality. Returns 0 when the
+   process cannot be opened or its times cannot be read - a
+   protected process, or one that exited between the snapshot
+   and the open. */
+static int dd_proc_token_for(DWORD pid, char *token, size_t token_len) {
+    HANDLE proc;
+    FILETIME created;
+    FILETIME exited;
+    FILETIME kernel;
+    FILETIME user;
+    ULARGE_INTEGER ticks;
+    unsigned long long unix_us;
+    proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (proc == NULL) return 0;
+    if (!GetProcessTimes(proc, &created, &exited, &kernel, &user)) {
+        CloseHandle(proc);
+        return 0;
+    }
+    CloseHandle(proc);
+    ticks.LowPart = created.dwLowDateTime;
+    ticks.HighPart = created.dwHighDateTime;
+    if (ticks.QuadPart <= 116444736000000000ULL) return 0;
+    unix_us = (ticks.QuadPart - 116444736000000000ULL) / 10ULL;
+    snprintf(token, token_len, "%llu.%06llu",
+             unix_us / 1000000ULL,
+             unix_us % 1000000ULL);
+    return 1;
+}
+
+/* The whole table, from a Toolhelp snapshot of the process
+   list: pid and parent pid ride on each snapshot entry, and
+   the token comes from the process's creation time. A process
+   whose token cannot be read is left out of the rows rather
+   than emitted half-shaped - every row the table carries is
+   whole, with pid, ppid, state and a non-empty token. State
+   carries no Windows source in a snapshot: every collected row
+   names a process that stood in the list, so state is 'S',
+   presence in the table, never a run-state claim, and 'Z' is
+   never synthesised - an exited process leaves the snapshot,
+   and no zombie row exists to report. Returns 0 when the
+   snapshot cannot be taken - the table is absent - and 1
+   otherwise, with the rows in a malloc'd array the caller
+   frees. */
+static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
+    HANDLE snapshot;
+    PROCESSENTRY32 entry;
+    size_t cap = 256;
+    size_t count = 0;
+    dd_proc_row *rows;
+    snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    rows = (dd_proc_row *)malloc(cap * sizeof(dd_proc_row));
+    if (rows == NULL) { CloseHandle(snapshot); croak("out of memory reading the process table"); }
+    entry.dwSize = sizeof(entry);
+    if (Process32First(snapshot, &entry)) {
+        do {
+            dd_proc_row row;
+            row.pid = (UV)entry.th32ProcessID;
+            row.ppid = (UV)entry.th32ParentProcessID;
+            row.state = 'S';
+            if (!dd_proc_token_for(entry.th32ProcessID, row.token, sizeof(row.token))) continue;
+            if (count == cap) {
+                dd_proc_row *grown;
+                cap *= 2;
+                grown = (dd_proc_row *)realloc(rows, cap * sizeof(dd_proc_row));
+                if (grown == NULL) { free(rows); CloseHandle(snapshot); croak("out of memory reading the process table"); }
+                rows = grown;
+            }
+            rows[count++] = row;
+        } while (Process32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    *rows_out = rows;
+    *count_out = count;
+    return 1;
+}
+
 #endif
 
 /* process_table(): { rows => [{pid, ppid, state,
@@ -1042,7 +1128,7 @@ static SV *dd_proc_table_sv(pTHX) {
     HV *table = newHV();
     AV *rows_av = newAV();
     int absent = 1;
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     dd_proc_row *rows = NULL;
     size_t count = 0;
     size_t i;
@@ -1165,6 +1251,8 @@ static SV *dd_capabilities_sv(pTHX) {
     source = "procfs stat starttime";
 #elif defined(__APPLE__)
     source = "sysctl kinfo_proc start time";
+#elif defined(_WIN32)
+    source = "windows process creation time";
 #endif
     hv_store(caps, "pidfd", 5, newSViv(pidfd), 0);
     hv_store(caps, "token_source", 12, newSVpv(source, 0), 0);
