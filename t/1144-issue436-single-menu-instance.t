@@ -3260,7 +3260,9 @@ SKIP: {
     open my $ii, '>', $p2_items or die "Unable to write P2 items '$p2_items': $!";
     print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
     close $ii or die "Unable to close P2 items '$p2_items': $!";
-    my $p2_err = File::Spec->catfile( $p2_dir, 'err.txt' );
+    my $p2_fifo = File::Spec->catfile( $p2_dir, 'err.fifo' );
+    require POSIX;
+    POSIX::mkfifo( $p2_fifo, 0600 ) or die "Unable to make P2 fifo '$p2_fifo': $!";
     my $p2_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
     # Setup is staged behind the arbiter: the suite
     # precreates the branch's arbiter and holds its
@@ -3278,6 +3280,8 @@ SKIP: {
       or die "Unable to precreate P2 arbiter '$p2_lock-arbiter': $!";
     flock( $p2_arb, Fcntl::LOCK_EX() )
       or die "Unable to hold P2 arbiter '$p2_lock-arbiter': $!";
+    sysopen( my $p2_rd, $p2_fifo, Fcntl::O_RDONLY() | Fcntl::O_NONBLOCK() )
+      or die "Unable to open P2 fifo '$p2_fifo': $!";
     my $p2_worker;
     {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $p2_lock;
@@ -3286,7 +3290,7 @@ SKIP: {
         local $SIG{XFSZ} = 'IGNORE';
         $p2_worker = spawn(
             [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $p2_core, 'system-menu-foreground', $p2_items, $$ ],
-            { stdin => $p2_items, stderr => $p2_err } );
+            { stdin => $p2_items, stderr => $p2_fifo } );
         # RLIMIT_FSIZE 0 on the branch child at once:
         # prlimit64 by the leg's own number, resource 1.
         my $p2_lim = pack( 'q< q<', 0, 0 );
@@ -3294,34 +3298,44 @@ SKIP: {
         die "Unable to limit the P2 branch child\n" if !defined $p2_rc || $p2_rc != 0;
     }
     close $p2_arb;
+    my $p2_text = '';
     my $p2_ended = 0;
-    for ( 1 .. 80 ) { if ( process_exited($p2_worker) ) { $p2_ended = 1; last; } select undef, undef, undef, 0.25; }
+    for ( 1 .. 80 ) {
+        my $buf = '';
+        my $n = sysread( $p2_rd, $buf, 4096 );
+        $p2_text .= $buf if $n;
+        if ( process_exited($p2_worker) ) { $p2_ended = 1; last; }
+        select undef, undef, undef, 0.25;
+    }
     my $p2_status = 0;
     # The status is read from a direct waitpid: the
     # harness's wait_process leaves $? at zero whatever
     # the child died of, as a staged run proved - the
     # branch died at its close with a nonzero code
     # while $? after wait_process read zero.
-    if ($p2_ended) { waitpid( $p2_worker, 0 ); $p2_status = $?; }
-    # The die's own message cannot be the fixture: the
-    # same limit that fails the temp's close also fails
-    # the write of the message to the error file. The
-    # fixture's evidence is the death itself, read
-    # specifically: an uncaught die exits with the
-    # errno standing at the death, and the only write
-    # on the branch's path that this limit can fail is
-    # its staging file's - so the branch must have died
-    # of EFBIG, at its temp's print or close, inside
-    # the publish block, with the standing record still
-    # the marker. A directory-wide carrier (the change
-    # time Faye's shape used) could be satisfied by the
-    # arbiter's own creation on a run where the branch
-    # died earlier, at its start-token read, and never
-    # reached the staging file at all (review
-    # 6363524089, 4940596864).
-    require POSIX;
+    if ($p2_ended) {
+        waitpid( $p2_worker, 0 ); $p2_status = $?;
+        for ( 1 .. 8 ) { my $buf = ''; my $n = sysread( $p2_rd, $buf, 4096 ); $p2_text .= $buf if $n; select undef, undef, undef, 0.1; }
+    }
+    # The fixture's evidence is the death's own error,
+    # carried where the limit cannot touch it. The
+    # exit code alone cannot carry the proof: an
+    # uncaught die exits with the errno standing at the
+    # death, and where the error text goes to a limited
+    # file, the failed write of the diagnostic itself
+    # manufactures that errno - a staged run whose
+    # branch died early, on unreadable items, never
+    # reaching the publish at all, still exited with
+    # EFBIG standing. So the branch's error is taken on
+    # a fifo, which the file-size limit does not reach,
+    # and the fixture requires the publication-write
+    # error itself in it, beside the EFBIG exit and the
+    # standing marker, before the cleanup assertion
+    # below is read at all (review 6365041654,
+    # 4940955197).
     my $p2_efbig = POSIX::EFBIG();
     my $p2_shape = $p2_ended && ( $p2_status >> 8 ) == $p2_efbig && ( $p2_status & 127 ) == 0
+      && $p2_text =~ /cannot write its instance record: File too large/
       && _slurp($p2_lock) eq "spawning $$ 424242\n" ? 1 : 0;
     ok( $p2_shape,
         'the staged publish dies at its temp write, inside the publish block (P2 fixture)' );
