@@ -3898,16 +3898,26 @@ async function runcmdMain() {
     libFallback.connect({ port: 7599 });
     const port = new URL(url).port;
     const ticks = [];
+    const st4 = [];
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
+    lib.onstate((state) => st4.push(String(state)));
     lib.connect({ port: parseInt(port, 10) });
     lib.subscribe('ws:collector:flowA', recorder(ticks));
+    // The state trail and the connected flag are diagnostic
+    // only (issue 404): this connect follows the previous
+    // phase's close with the tightest spacing in the file and
+    // has twice read no tick on the Windows leg, so the
+    // observation carries whether its socket ever opened, so
+    // a further failure names its own mechanism.
     await waitFor(
-      () => ticks.some((f) => f.raw.indexOf('flowA tick') >= 0), 6000);
+      () => ticks.some((f) => f.raw.indexOf('flowA tick') >= 0), 10000);
     obs({
       check: 'default_endpoint',
       httpsUrl: fakeUrls[0] || '',
       fallbackUrl: fakeUrls[1] || '',
       realTicks: ticks.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+      connected: st4.some((s) => s === 'open' || s === 'reconnected'),
+      states: st4,
     });
     lib.close();
   }
