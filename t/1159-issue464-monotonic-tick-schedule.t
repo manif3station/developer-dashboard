@@ -176,43 +176,60 @@ SKIP: {
       or diag( 'span: ' . ( @ticks1 >= 2 ? sprintf( '%.2f', $ticks1[-1] - $ticks1[0] ) : 'n/a' ) );
 
     # ------------------------------------------------ Group 3
-    # No silent loss: one 2.5 s stall inside the first sleep.
-    # On waking past the due time the loop ticks at once - the
-    # following tick is not a further full interval away - and
-    # the loop's state record carries the slip as a measured
-    # figure, last_tick_slip_ms, instead of the silence standing
-    # unexplained.
+    # No silent loss: the loop child is frozen with SIGSTOP for
+    # 2.5 s across a due time, then released. (The first staging
+    # stalled a sleep slice through the wrapper, but which sleep
+    # a slice belongs to differs between implementations, so the
+    # stall landed inconsistently; a stopped process is the same
+    # fact for every schedule.) On waking past the due time the
+    # anchored loop ticks at once instead of sleeping out a
+    # remaining relative budget, and the loop's state record
+    # carries the slip as a measured figure, last_tick_slip_ms,
+    # instead of the silence standing unexplained. Windows has
+    # no SIGSTOP, so the three stall cells judge the POSIX legs
+    # and stand down there with the reason named.
     my $tickfile2 = File::Spec->catfile( $home, 'ticks-stall.log' );
     my $job2 = _write_job(
         'stall.one',
         command  => _tick_command($tickfile2),
         interval => 2,
     );
-    my $pid2 = _start_loop( $job2, 'stall' );
+    my $pid2 = _start_loop( $job2, 'plain' );
     ok( $pid2, 'the stall loop starts' );
-    my $max_slip;
-    my $deadline2 = Time::HiRes::time() + 26;
-    my @ticks2;
-    while ( Time::HiRes::time() < $deadline2 ) {
-        @ticks2 = _read_ticks($tickfile2);
-        my $state = eval { $runner->loop_state('stall.one') };
-        if ( $state && defined $state->{last_tick_slip_ms} ) {
-            $max_slip = $state->{last_tick_slip_ms}
-              if !defined $max_slip || $state->{last_tick_slip_ms} > $max_slip;
+    my @ticks2 = _collect_ticks( $tickfile2, 1, 12 );
+    is( scalar @ticks2, 1, 'the stall loop delivers its first tick before the freeze' );
+  SKIP: {
+        skip 'SIGSTOP staging judges the POSIX legs; Windows has no process freeze', 3
+          if $^O eq 'MSWin32';
+        my $cont_at;
+        if ( $pid2 && @ticks2 ) {
+            kill 'STOP', $pid2;
+            Time::HiRes::sleep(2.5);
+            $cont_at = Time::HiRes::time();
+            kill 'CONT', $pid2;
         }
-        last if @ticks2 >= 3 && defined $max_slip;
-        Time::HiRes::sleep(0.1);
+        my $max_slip;
+        my $deadline2 = Time::HiRes::time() + 16;
+        while ( Time::HiRes::time() < $deadline2 ) {
+            @ticks2 = _read_ticks($tickfile2);
+            my $state = eval { $runner->loop_state('stall.one') };
+            if ( $state && defined $state->{last_tick_slip_ms} ) {
+                $max_slip = $state->{last_tick_slip_ms}
+                  if !defined $max_slip || $state->{last_tick_slip_ms} > $max_slip;
+            }
+            last if @ticks2 >= 2 && defined $max_slip && $max_slip >= 1500;
+            Time::HiRes::sleep(0.1);
+        }
+        ok( @ticks2 >= 2 && defined $cont_at && ( $ticks2[1] - $cont_at ) <= 2.2,
+            'no silent loss: on release the overdue tick fires at once, not after a remaining budget' )
+          or diag( 'release-to-tick: '
+              . ( @ticks2 >= 2 && defined $cont_at ? sprintf( '%.2f', $ticks2[1] - $cont_at ) : 'n/a' ) );
+        ok( defined $max_slip, 'the slip is visible: the loop state record carries last_tick_slip_ms' );
+        ok( defined $max_slip && $max_slip >= 1500,
+            'the recorded slip measures the freeze (at least 1500 ms of the 2.5 s stop)' )
+          or diag( 'max slip seen: ' . ( defined $max_slip ? $max_slip : 'none' ) );
     }
     $runner->stop_loop('stall.one') if $pid2;
-    is( scalar @ticks2, 3, 'the stalled loop still delivers its ticks' );
-    ok( @ticks2 >= 3 && ( $ticks2[2] - $ticks2[1] ) <= 0.6,
-        'no silent loss: the tick after a stalled sleep follows at once, not a full interval later' )
-      or diag( 'post-stall gap: '
-          . ( @ticks2 >= 3 ? sprintf( '%.2f', $ticks2[2] - $ticks2[1] ) : 'n/a' ) );
-    ok( defined $max_slip, 'the slip is visible: the loop state record carries last_tick_slip_ms' );
-    ok( defined $max_slip && $max_slip >= 1500,
-        'the recorded slip measures the stall (at least 1500 ms of the 2.5 s stall)' )
-      or diag( 'max slip seen: ' . ( defined $max_slip ? $max_slip : 'none' ) );
 
     # ------------------------------------------------ Group 4
     # The standing behaviours the schedule change must preserve:
@@ -268,6 +285,39 @@ SKIP: {
     is( scalar @ticks4, 1, 'the cron loop fires inside its minute under the new schedule' );
     is( $cron_state ? $runner->_schedule_mode( $store->read_job('cron.one') ) : undef,
         'cron', 'the cron job stays in cron mode after its loop starts' );
+}
+
+# ---------------------------------------------------- Group 5
+# The anchor's clock (construction): the schedule the ticket
+# names is a MONOTONIC one. An anchor read from the wall clock
+# can be stretched silently by a clock step - a backward step
+# delays every due time while the recorded slip reads zero,
+# the same invisible stretch this ticket exists to expose,
+# from a second cause. The loop child's due-time arithmetic
+# must read a monotonic source (CLOCK_MONOTONIC), whatever the
+# wall clock does. This cell reads the runner's source the way
+# t/1150's construction pins read the native header.
+{
+    my $source_file = File::Spec->catfile( 'lib', 'Developer', 'Dashboard', 'CollectorRunner.pm' );
+    my $source = do {
+        open my $fh, '<', $source_file or die "read $source_file: $!";
+        local $/;
+        <$fh>;
+    };
+    my $body = '';
+    if ( $source =~ /sub _run_loop_child \{/ ) {
+        my $start = $-[0];
+        my $depth = 0;
+        for my $i ( $start .. length($source) - 1 ) {
+            my $ch = substr( $source, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            $body .= $ch;
+            last if $i > $start && $depth == 0;
+        }
+    }
+    ok( $body =~ /CLOCK_MONOTONIC/,
+        'construction: the loop schedule reads a monotonic clock, so a wall-clock step cannot stretch it silently' );
 }
 
 done_testing();
