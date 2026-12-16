@@ -336,6 +336,36 @@ SKIP: {
             'no shell: the run still carries the command\'s own not-found text' );
     }
 
+    # --- The 468 composition --------------------------------
+    #
+    # Issue 468's conversion judges a Windows run that exits
+    # 0 with no stdout and a CLIXML error stream on stderr as
+    # a command that never ran, and records 255. That
+    # inference belongs to the PowerShell route, where the
+    # shape is the masquerade's fingerprint. On the POSIX
+    # route the shape proves nothing of the kind: the shell
+    # ran the command, and a command may carry a CLIXML-shaped
+    # stream as its own output (a wrapped PowerShell call is
+    # the standing example) while succeeding silently. The
+    # conversion must not fire there. (The PowerShell-route
+    # direction is t/1155's own ground and is not restaged
+    # here.)
+    {
+        my $clixml_cmd =
+          q{printf '%s\n' '#< CLIXML' '<S S="Error">boom</S>' >&2};
+        my ( $stdout, $stderr, $exit ) = $run_windows->(
+            path      => $path_with_sh,
+            locations => [],
+            command   => $clixml_cmd,
+        );
+        is( $exit, 0,
+            '468 composition: a POSIX-route run carrying a CLIXML-shaped stream records the success it was' );
+        is( $stdout, '',
+            '468 composition: the run\'s own empty stdout stands as recorded' );
+        like( $stderr, qr/#< CLIXML/,
+            '468 composition: the run\'s stderr stands as its own, unconverted' );
+    }
+
     # --- The perl-inline composition ------------------------
     #
     # Two spellings, two fates, corrected in the pair loop
