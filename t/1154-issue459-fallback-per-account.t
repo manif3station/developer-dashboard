@@ -63,7 +63,7 @@ sub _clean_fallback_root {
     for my $path ( glob('/tmp/.developer-dashboard-system-menu*') ) {
         my $owner = ( stat $path )[4];
         next unless defined $owner
-          && ( $owner == $uids[0] || $owner == $uids[1] || $owner == 0 );
+          && ( $owner == $uids[0] || $owner == $uids[1] );
         unlink $path;
     }
     return;
@@ -147,9 +147,11 @@ else {
 }
 my $arbiter = $result{lock} . '-arbiter';
 $result{arbiter_owner} = -f $arbiter ? ( stat $arbiter )[4] : 'none';
-open my $rfh, '>', $result_path or die "result: $!";
+my $result_tmp = "$result_path.tmp-$$";
+open my $rfh, '>', $result_tmp or die "result: $!";
 print {$rfh} "$_=$result{$_}\n" for sort keys %result;
 close $rfh or die "result close: $!";
+rename $result_tmp, $result_path or die "result publish: $!";
 if ($pid) {
     for ( 1 .. 600 ) {
         if ( -f File::Spec->catfile( $state_dir, 'stop' ) ) {
