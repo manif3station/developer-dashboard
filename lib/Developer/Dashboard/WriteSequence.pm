@@ -47,10 +47,21 @@ sub next_write_number {
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     flock $lock_fh, LOCK_EX or die "Unable to lock $lock: $!";
     my $current = 0;
-    if ( open my $in, '<:raw', $file ) {
+    if ( -e $file || -l $file ) {
+        # A counter that stands is never reset: one that
+        # cannot be opened, or whose contents are not a
+        # bare number, fails the call and is preserved,
+        # because numbers already carried by records and
+        # captures must never be issued again. Only a
+        # counter that does not exist at all may start
+        # from zero.
+        open my $in, '<:raw', $file
+          or die "Unable to read the standing counter $file: $!";
         my $text = do { local $/; <$in> };
         close $in;
-        $current = $1 if defined $text && $text =~ /(\d+)/;
+        die "The standing counter $file does not hold a number"
+          if !defined $text || $text !~ /\A(\d+)\s*\z/;
+        $current = $1;
     }
     my $next = $current + 1;
     my $tmp = sprintf '%s.%s.%s.%s.pending', $file, $$, time,
@@ -92,13 +103,39 @@ C<write_seq>, together with the counter domain as
 C<write_domain>. Capture writes through
 C<Developer::Dashboard::Collector> take a number before the
 capture is published and publish it, with its domain, in the
-status write alongside the capture marker's own value, so the
-pair a reader is handed belongs to one generation: the tie
-accepts the number only when the status's marker value
-matches the marker standing on disk. The capture-ownership
+status write alongside the capture marker's own value and in
+the sidecar beside the marker, so the pair a reader is handed
+belongs to one generation: the tie accepts the number only
+on three-way consistency - status, sidecar and marker
+agreeing. The capture-ownership
 tie in C<Developer::Dashboard::SystemMenu> orders writes by
 these numbers, compared only inside one counter domain,
 instead of by filesystem clock.
+
+=head1 FUNCTIONS
+
+=head2 next_write_number($paths)
+
+Returns the next sequence number for the state root $paths
+names, and persists it as the counter's new standing value
+before returning. The first number issued in a root is 1.
+
+The counter is never reset. Only a counter file that does
+not exist at all starts from zero: a counter that stands but
+cannot be opened, or whose contents are not a bare number,
+fails the call with an exception and is left exactly as it
+stood, because numbers already carried by records and
+captures must never be issued again. The call likewise dies
+when the lock file cannot be opened or locked, or when the
+new value cannot be written - no number is ever issued
+without the counter landing, and none is issued twice.
+
+The update is crash-safe: under the exclusive flock on the
+separate stable lock file, the next value is written
+complete to a per-writer temporary file and atomically
+renamed over the counter file, so an interrupted update
+leaves the previous value intact and the counter is never
+observed empty or torn once it has held a value.
 
 =head1 PURPOSE
 

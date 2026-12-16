@@ -783,10 +783,42 @@ sub _entry_payloads {
                                         $capture_mtime
                                     )
                                   } @writes;
+                                # The ordering takes a winner
+                                # per counter domain first -
+                                # the first eligible write
+                                # within the domain, by the
+                                # within-domain order - then
+                                # orders those winners by
+                                # their stamps with the
+                                # position as the stable
+                                # break. A single pairwise
+                                # comparator over both rules
+                                # composes into a cycle (a
+                                # same-domain pair by
+                                # sequence, a cross-domain
+                                # pair by stamps), and a sort
+                                # over a cycle hands back an
+                                # order the comparator itself
+                                # contradicts.
+                                my %winner_for;
+                                for my $write (@after) {
+                                    my $key =
+                                      defined $write->{domain}
+                                      ? 'domain:' . $write->{domain}
+                                      : 'legacy';
+                                    my $held = $winner_for{$key};
+                                    $winner_for{$key} = $write
+                                      if !$held
+                                      || _write_order( $write, $held )
+                                      < 0;
+                                }
                                 return ( 1,
                                     map { $_->{name} }
-                                      sort { _write_order( $a, $b ) }
-                                      @after );
+                                      sort {
+                                        $a->{mtime} <=> $b->{mtime}
+                                          || $a->{pos} <=> $b->{pos}
+                                      }
+                                      values %winner_for );
                             };
                             my ( $judged, @after );
                             if ( !$index ) {
@@ -818,9 +850,7 @@ sub _entry_payloads {
                                 else {
                                     ( $judged, @after ) =
                                       $evidence->( $index->{records} );
-                                    if ( !$index->{refreshed}
-                                        && !( $judged && @after ) )
-                                    {
+                                    if ( !( $judged && @after ) ) {
                                         # The index's tie evidence
                                         # came back empty: a run
                                         # landing inside the
@@ -837,10 +867,46 @@ sub _entry_payloads {
                                         # refreshes to the same
                                         # emptiness and withholds
                                         # identically.
-                                        _index_build( $collector, $index );
-                                        $index->{refreshed} = 1;
-                                        ( $judged, @after ) =
-                                          $evidence->( $index->{records} );
+                                        if ( !$index->{refreshed} ) {
+                                            _index_build( $collector,
+                                                $index );
+                                            $index->{refreshed} = 1;
+                                            ( $judged, @after ) =
+                                              $evidence->(
+                                                $index->{records} );
+                                        }
+                                        # Freshness is judged
+                                        # in one stamp space:
+                                        # the build stamp is a
+                                        # high-resolution float
+                                        # while the capture's
+                                        # stamp is a whole
+                                        # second, so where the
+                                        # refreshed list still
+                                        # holds no evidence for
+                                        # the entry, a capture
+                                        # from the refreshed
+                                        # build's own second is
+                                        # not read as older than
+                                        # the index - compared
+                                        # in whole seconds, it
+                                        # takes the live
+                                        # fallback, since a
+                                        # sibling written new
+                                        # inside the rebuild is
+                                        # absent from the
+                                        # refreshed list exactly
+                                        # as it is from the
+                                        # snapshot.
+                                        if ( !( $judged && @after )
+                                            && $capture_mtime
+                                            >= int(
+                                                $index->{build_time} )
+                                          )
+                                        {
+                                            ( $judged, @after ) =
+                                              $evidence->(undef);
+                                        }
                                     }
                                 }
                             }
@@ -861,6 +927,26 @@ sub _entry_payloads {
                     }
                 }
                 if ($capture_is_own) {
+                    # The displayed capture is the
+                    # validated one: the filed output was
+                    # read before the generation check, and
+                    # a run completing between the read and
+                    # the check leaves the check validating
+                    # the new generation while the entry
+                    # would display the previous capture's
+                    # bytes under it. The settling entry
+                    # re-reads the filed capture, so what
+                    # it shows is the capture the check
+                    # judged.
+                    if ( defined $filing ) {
+                        my $fresh =
+                          eval { $collector->read_output($filing) }
+                          // {};
+                        $filed = $fresh
+                          if ref($fresh) eq 'HASH'
+                          && defined $fresh->{last_run}
+                          && $fresh->{last_run} ne '';
+                    }
                     $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
                 }
             }

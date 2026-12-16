@@ -118,28 +118,50 @@ sub write_result {
       . ( defined $result{exit_code} ? "'$result{exit_code}'" : 'undef' ) . "\n"
       if !defined $result{exit_code} || $result{exit_code} !~ /\A-?\d+\z/;
 
+    # Issue 472, limb 2: the capture's number is allocated
+    # FIRST, before any output is replaced. A failed
+    # allocation then leaves the previous result standing
+    # entire - no new output bytes beside the previous
+    # generation's marker, sidecar and status, and no
+    # completion recorded - and the failed path still
+    # releases the run mark exactly once through the
+    # caller's status callback, so the collector does not
+    # stay marked running over a run that never completed.
+    my $capture_seq = eval { next_write_number( $self->{paths} ) };
+    if ( !defined $capture_seq ) {
+        my $allocation_error = $@;
+        if ( defined $status_callback ) {
+            $self->update_status(
+                $name,
+                sub {
+                    my ($previous) = @_;
+                    my %extra =
+                      %{ $status_callback->($previous) || {} };
+                    return { %{$previous}, %extra };
+                }
+            );
+        }
+        die $allocation_error;
+    }
+    my $domain = $self->{paths}->state_root_key;
+
     $self->_atomic_write_text( $paths->{stdout}, defined $result{stdout} ? $result{stdout} : '' );
     $self->_atomic_write_text( $paths->{stderr}, defined $result{stderr} ? $result{stderr} : '' );
     $self->_atomic_write_text( $paths->{combined}, ( defined $result{stdout} ? $result{stdout} : '' ) . ( defined $result{stderr} ? $result{stderr} : '' ) );
 
-    # Issue 472, limb 2: the capture takes the next number from
-    # the state root's monotonic write sequence before the
-    # capture is published, in the same discipline as the
-    # record writes. The number, with its counter domain, is
+    # The allocated number, with its counter domain, is
     # published in the status write below alongside the
-    # marker's own value (last_run), so the pair a reader is
-    # handed always belongs to one generation: the tie accepts
-    # the number only when the status's last_run matches the
-    # marker standing on disk, and a torn observation (a new
-    # marker beside the previous capture's status) reads as
-    # unnumbered rather than judging by a number that is not
-    # the capture's own. The tie orders by this sequence
-    # instead of by filesystem clock. The last_run.seq sidecar
-    # carries the same value for readers that consult it
-    # directly; the marker file itself stays a bare timestamp.
-    my $capture_seq = next_write_number( $self->{paths} );
-    my $domain      = $self->{paths}->state_root_key;
-    my $timestamp   = _now_iso8601( tz => "local" );
+    # marker's own value (last_run), and in the last_run.seq
+    # sidecar beside the marker. The binding between marker
+    # and number rests on three-way consistency - status,
+    # sidecar and marker agreeing - never on the timestamp
+    # string alone; a pair that fails validation where a
+    # numbered generation stands reads as unjudgeable at the
+    # tie, and unnumbered is reserved for a collector with
+    # no numbered generation standing at all. The tie orders
+    # by this sequence instead of by filesystem clock. The
+    # marker file itself stays a bare timestamp.
+    my $timestamp = _now_iso8601( tz => "local" );
     $self->_atomic_write_text( $paths->{last_run}, $timestamp . "\n" );
     $self->_atomic_write_text(
         File::Spec->catfile( $paths->{dir}, 'last_run.seq' ),

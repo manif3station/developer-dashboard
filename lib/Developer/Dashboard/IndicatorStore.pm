@@ -115,9 +115,20 @@ sub set_indicator {
     # domain (this root's key) beside it: numbers compare only
     # inside one domain, and a cross-domain pair falls back to
     # the timestamp ordering. The capture-ownership tie orders
-    # by this sequence instead of by filesystem clock.
-    $data{write_seq}    = next_write_number( $self->{paths} );
-    $data{write_domain} = $self->{paths}->state_root_key;
+    # by this sequence instead of by filesystem clock. A
+    # failed allocation does not lose the write: the record
+    # lands carrying its standing number, so a terminal write
+    # over a completed run still reaches its terminal state
+    # when the counter is unavailable at that moment.
+    my $allocated = eval { next_write_number( $self->{paths} ) };
+    if ( defined $allocated ) {
+        $data{write_seq}    = $allocated;
+        $data{write_domain} = $self->{paths}->state_root_key;
+    }
+    elsif ( exists $existing->{write_seq} ) {
+        $data{write_seq}    = $existing->{write_seq};
+        $data{write_domain} = $existing->{write_domain};
+    }
 
     # DD-989: the staging path used to be the bare literal "$file.pending"
     # (no uniquifier at all) and permissions were secured only AFTER the
