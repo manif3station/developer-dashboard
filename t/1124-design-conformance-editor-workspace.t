@@ -2755,6 +2755,101 @@ subtest 'the card order and extra cards are judged' => sub {
     }
 };
 
+# The note strip fixture (issue 473): the shipped
+# specification no longer carries the note_strip region -
+# issue 473 removed it, restoring the issue 368 position -
+# so the subtests below that judge the checker's note
+# strip machinery carry the region themselves, as it
+# stood in the specification, and swap it in for their
+# runs. The checker follows the specification (issue
+# 374): the machinery is judged against a specification
+# carrying the region, and the shipped specification
+# without it judges nothing for the strip.
+my $note_strip_region = {
+    name           => 'note_strip',
+    role           => 'The design note strip under the layout - what the design changes, what it keeps, and its cost or risk',
+    mock_selector  => 'section.note',
+    identification => 'The full-width strip below the three-column layout, identified by role (the design note), not by class name',
+    placement      => { position => 'Below the layout, full width', order_on_page => 'after the layout' },
+    box            => {
+        background  => '#fffbe8',
+        border_top  => '3px solid #c9a227',
+        padding     => '16px 20px',
+        font_size   => '14px',
+        line_height => '1.6',
+    },
+    heading => {
+        element   => 'h2',
+        text      => 'Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)',
+        font_size => '15px',
+        margin    => '0 0 6px',
+    },
+    paragraphs => [
+        {   label => 'What it changes:',
+            text  => 'Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.',
+        },
+        {   label => 'What it keeps:',
+            text  => 'Block editing, blocks labelled from the first line directive, the full section model, and a single save action.',
+        },
+        {   label => 'Cost or risk:',
+            text  => 'The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.',
+        },
+    ],
+    counts => {
+        paragraphs              => 3,
+        paragraph_labels_in_order => [ 'What it changes:', 'What it keeps:', 'Cost or risk:' ],
+    },
+};
+
+# A deep copy of the loaded specification with the
+# fixture region carried, in the page order.
+sub _spec_with_note_strip {
+    my $with = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
+    $with->{regions}{note_strip} = $note_strip_region;
+    $with->{page}{region_order} = [ @{ $with->{page}{region_order} }, 'note_strip' ];
+    return $with;
+}
+
+# A page carrying the strip entire, as the shipped page
+# carried it before issue 473: the section built from
+# the fixture in the page's own emission shape, at the
+# foot of main, and its three style rules in the page's
+# style. Specimens that rewrite or compete with those
+# rules judge against the standing cascade, so the
+# fixture page carries both. A page already carrying a
+# part stands as served for that part.
+sub _page_with_note_strip {
+    my ($page) = @_;
+    if ( $page !~ /<section class="editor-note">/ ) {
+        my $section = '<section class="editor-note"><h2>'
+          . $note_strip_region->{heading}{text} . '</h2>'
+          . join( '', map { '<p><strong>' . $_->{label} . '</strong> ' . $_->{text} . '</p>' }
+                  @{ $note_strip_region->{paragraphs} } )
+          . '</section>';
+        $page =~ s{</main>}{$section</main>};
+    }
+    if ( $page !~ /\.editor-note \{/ ) {
+        my $rules = ".editor-note {\n"
+          . "      background: #fffbe8;\n"
+          . "      border-top: 3px solid #c9a227;\n"
+          . "      padding: 16px 20px;\n"
+          . "      font-size: 14px;\n"
+          . "      line-height: 1.6;\n"
+          . "      color: #435468;\n"
+          . "    }\n"
+          . "    .editor-note h2 {\n"
+          . "      font-size: 15px;\n"
+          . "      margin: 0 0 6px;\n"
+          . "      color: #1c2733;\n"
+          . "    }\n"
+          . "    .editor-note p {\n"
+          . "      margin: 0 0 6px;\n"
+          . "    }\n    ";
+        $page =~ s{</style>}{$rules</style>};
+    }
+    return $page;
+}
+
 subtest 'the panel counts its elements and the note strip counts its paragraphs' => sub {
     my $extra = $html;
     my $done = $extra =~ s{</aside>}{<p>An extra panel paragraph.</p></aside>};
@@ -2763,11 +2858,19 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
     ok( ( grep { /^right_guidance_panel: element count/ } @$panel_diffs ),
         'an extra panel element is named' );
 
-    my $tail = substr( $spec->{regions}{note_strip}{paragraphs}[2]{text}, -20 );
-    my $extra_note = $html;
+    # The note half judges the count machinery against the
+    # fixture region (issue 473): the shipped specification
+    # no longer carries the region, so the specimen page
+    # carries the strip by staging and the run swaps the
+    # carrying specification in, restoring it after.
+    my $tail = substr( $note_strip_region->{paragraphs}[2]{text}, -20 );
+    my $extra_note = _page_with_note_strip($html);
     my $done2 = $extra_note =~ s/\Q$tail\E<\/p>/$tail<\/p><p>An extra note paragraph.<\/p>/;
     ok( $done2, 'the extra note paragraph is staged' );
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
     my ($note_diffs) = _conformance_differences($extra_note);
+    $spec = $loaded_spec;
     ok( ( grep { /^note_strip: paragraph count/ } @$note_diffs ),
         'an extra note paragraph is named' );
 };
@@ -2777,44 +2880,42 @@ subtest 'the note strip is judged only when the specification carries it' => sub
     # specification. It judges the strip only when the
     # specification carries the region - reporting it absent
     # from the page when the region is specified - and reports
-    # nothing when the region is not specified, which is the
-    # specification's shape as corrected under this ticket.
+    # nothing when the region is not specified. Since issue
+    # 473 the shipped specification is the not-specified
+    # shape, and the specified shape is the fixture's.
     my $no_strip = $html;
-    my $cut = $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
-    ok( $cut, 'the strip-less page is staged' );
+    $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
     ok( $no_strip !~ /<section class="editor-note">/,
-        'the staged page carries no note strip section' );
+        'the strip-less page is staged' );
 
-    # The specification without the region: a deep copy of the
-    # loaded specification with the region deleted and the page
-    # order carrying no strip, the corrected shape.
-    my $spec_without = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
-    delete $spec_without->{regions}{note_strip};
-    $spec_without->{page}{region_order} =
-      [ grep { $_ ne 'note_strip' } @{ $spec_without->{page}{region_order} } ];
-
-    # The loaded specification is a file-scope lexical the
-    # checker closes over, and a lexical cannot be localized
-    # from inside a subtest: swap it by assignment and restore
-    # it on every path out.
-    my $loaded_spec = $spec;
-    $spec = $spec_without;
+    # The specification without the region is the loaded
+    # specification itself (issue 473): the shipped
+    # specification carries no note strip region, so its run
+    # against the strip-less page reports nothing for it.
     my $without_diffs;
     my $eval_ok = eval { ($without_diffs) = _conformance_differences($no_strip); 1 };
-    $spec = $loaded_spec;
     ok( $eval_ok, 'the region-less specification run completes' );
     ok( $eval_ok && !( grep { /^note_strip:/ } @$without_diffs ),
         'a specification without the region reports no note strip difference' );
 
-    # The specification carrying the region, read against the
-    # same strip-less page: the strip is still reported missing.
+    # The specification carrying the region is the fixture
+    # (issue 473), swapped in for these runs: the loaded
+    # specification is a file-scope lexical the checker
+    # closes over, and a lexical cannot be localized from
+    # inside a subtest, so it is swapped by assignment and
+    # restored on every path out. Read against the same
+    # strip-less page, the carried region still reports the
+    # strip missing.
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
     my ($carried_diffs) = _conformance_differences($no_strip);
     ok( ( grep { /^note_strip: the note strip/ } @$carried_diffs ),
         'a specification carrying the region still reports the strip missing' );
 
     # And with the strip standing on the page, the carried
     # region judges it present: no note strip difference.
-    my ($present_diffs) = _conformance_differences($html);
+    my ($present_diffs) = _conformance_differences( _page_with_note_strip($html) );
+    $spec = $loaded_spec;
     ok( !( grep { /^note_strip:/ } @$present_diffs ),
         'the standing strip is judged present under the carried region' );
 };
@@ -3379,16 +3480,33 @@ subtest 'the region order check fires on a staged out-of-order page' => sub {
 };
 
 subtest 'quoting, attribute selectors, signed widths and the hidden strip' => sub {
-    my $sq = $html;
+    # The strip specimens judge the cascade machinery against
+    # the fixture region (issue 473): the shipped
+    # specification no longer carries the region, so their
+    # pages carry the strip by staging and their runs swap
+    # the carrying specification in, restoring it after.
+    my $strip_page = _page_with_note_strip($html);
+    my $sq = $strip_page;
     $sq =~ s/(<section class="editor-note">)/<section class="editor-note" style='font-size: 25px'>/;
+    my $at = $strip_page;
+    $at =~ s/(<\/style>)/.editor-note h2 { font-size: 16px; }\n.editor-note h2[data-density] { font-size: 15px; }\n$1/;
+    my $hn = $strip_page;
+    $hn =~ s/(<\/style>)/.editor-note { display: none; }\n$1/;
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
+    # Each run is judged before the next is made: the
+    # checker returns its file-scope differences list, so a
+    # later run overwrites an earlier run's list.
     my ($sq_d) = _conformance_differences($sq);
     ok( ( grep { /^note_strip: note strip font-size/ } @$sq_d ),
         'a single-quoted inline style reaches the cascade' );
-    my $at = $html;
-    $at =~ s/(<\/style>)/.editor-note h2 { font-size: 16px; }\n.editor-note h2[data-density] { font-size: 15px; }\n$1/;
     my ($at_d) = _conformance_differences($at);
     ok( ( grep { /^note_strip: note heading font-size/ } @$at_d ),
         'a rule whose attribute condition the element fails does not win' );
+    my ($hn_d) = _conformance_differences($hn);
+    $spec = $loaded_spec;
+    ok( ( grep { /^note_strip:/ } @$hn_d ),
+        'a note strip that generates no box is reported' );
     my $sz = $html;
     $sz =~ s/(<\/style>)/.editor-topbar-actions button { border-style: solid; border-width: +0px; }\n$1/;
     my ($sz_d) = _conformance_differences($sz);
@@ -3399,11 +3517,6 @@ subtest 'quoting, attribute selectors, signed widths and the hidden strip' => su
     my ($uc_d) = _conformance_differences($uc);
     ok( ( grep { /^centre_column: .*border/ } @$uc_d ),
         'an unresolved width on a required border is named, not passed over' );
-    my $hn = $html;
-    $hn =~ s/(<\/style>)/.editor-note { display: none; }\n$1/;
-    my ($hn_d) = _conformance_differences($hn);
-    ok( ( grep { /^note_strip:/ } @$hn_d ),
-        'a note strip that generates no box is reported' );
     my $cr = $html;
     $cr =~ s/(<\/style>)/main { flex-direction: column-reverse; }\n$1/;
     my ($cr_d) = _conformance_differences($cr);
@@ -3501,34 +3614,45 @@ subtest 'media chains, alternatives and the responsive range' => sub {
 };
 
 subtest 'attribute names, values and body attributes' => sub {
-    my $dg = $html;
+    # Every specimen in this subtest works on the strip's
+    # heading, so the whole subtest judges against the
+    # fixture region (issue 473): its pages carry the strip
+    # by staging and its runs swap the carrying
+    # specification in, restoring it after.
+    my $strip_page = _page_with_note_strip($html);
+    my $dg = $strip_page;
     $dg =~ s/(<h2>Note)/<h2 data-density2="x">Note/;
     $dg =~ s/(<\/style>)/.editor-note h2[data-density] { font-size: 15px; }\n.editor-note h2 { font-size: 16px; }\n$1/;
+    my $sp = $strip_page;
+    $sp =~ s/(<h2>Note)/<h2 data-density="wide mode">Note/;
+    $sp =~ s/(<\/style>)/.editor-note h2[data-density="wide mode"] { font-size: 16px; }\n$1/;
+    my $op = $strip_page;
+    $op =~ s/(<h2>Note)/<h2 data-density="wide">Note/;
+    $op =~ s/(<\/style>)/.editor-note h2[data-density^="zz"] { font-size: 16px; }\n$1/;
+    my $bd = $strip_page;
+    $bd =~ s/<body>/<body data-density="wide">/;
+    $bd =~ s/(<\/style>)/body[data-density] .editor-note h2 { font-size: 16px; }\n$1/;
+    my $spec_case = $strip_page;
+    $spec_case =~ s/(<h2>Note)/<h2 class="red" data-tone="hot.red">Note/;
+    $spec_case =~ s/(<\/style>)/.editor-note h2[data-tone="hot.red"] { font-size: 15px; }\n.editor-note h2[data-tone] { font-size: 16px; }\n$1/;
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
+    # Judged run by run, as in the quoting subtest: a later
+    # run overwrites an earlier run's differences list.
     my ($dg_d) = _conformance_differences($dg);
     ok( ( grep { /^note_strip: note heading font-size/ } @$dg_d ),
         'an attribute name is read whole, digits included' );
-    my $sp = $html;
-    $sp =~ s/(<h2>Note)/<h2 data-density="wide mode">Note/;
-    $sp =~ s/(<\/style>)/.editor-note h2[data-density="wide mode"] { font-size: 16px; }\n$1/;
     my ($sp_d) = _conformance_differences($sp);
     ok( ( grep { /^note_strip: note heading font-size/ } @$sp_d ),
         'a quoted attribute value with a space matches as one condition' );
-    my $op = $html;
-    $op =~ s/(<h2>Note)/<h2 data-density="wide">Note/;
-    $op =~ s/(<\/style>)/.editor-note h2[data-density^="zz"] { font-size: 16px; }\n$1/;
     my ($op_d) = _conformance_differences($op);
     ok( !( grep { /^note_strip: note heading font-size/ } @$op_d ),
         'a prefix attribute condition is evaluated, not passed over' );
-    my $bd = $html;
-    $bd =~ s/<body>/<body data-density="wide">/;
-    $bd =~ s/(<\/style>)/body[data-density] .editor-note h2 { font-size: 16px; }\n$1/;
     my ($bd_d) = _conformance_differences($bd);
     ok( ( grep { /^note_strip: note heading font-size/ } @$bd_d ),
         'the body carries its attributes to the matcher' );
-    my $spec_case = $html;
-    $spec_case =~ s/(<h2>Note)/<h2 class="red" data-tone="hot.red">Note/;
-    $spec_case =~ s/(<\/style>)/.editor-note h2[data-tone="hot.red"] { font-size: 15px; }\n.editor-note h2[data-tone] { font-size: 16px; }\n$1/;
     my ($spec_d) = _conformance_differences($spec_case);
+    $spec = $loaded_spec;
     ok( ( grep { /^note_strip: note heading font-size/ } @$spec_d ),
         'specificity counts tokens, not punctuation inside values' );
 };
@@ -3539,9 +3663,12 @@ subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
     my ($sw_d) = _conformance_differences($sw);
     ok( !( grep { /^top_bar: .*border/ } @$sw_d ),
         'a signed zero in the border shorthand is zero' );
-    my $ct = $html;
+    my $ct = _page_with_note_strip($html);
     $ct =~ s/(<\/style>)/.editor-note { display: contents; }\n$1/;
+    my $loaded_spec_ct = $spec;
+    $spec = _spec_with_note_strip();
     my ($ct_d) = _conformance_differences($ct);
+    $spec = $loaded_spec_ct;
     ok( ( grep { /^note_strip:/ } @$ct_d ),
         'a contents strip generates no box and is reported' );
     my $ff = $html;
@@ -3563,19 +3690,24 @@ subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
 
 subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals are honoured' => sub {
     # CC1: a comma inside a quoted attribute value does not
-    # split the selector list.
-    my $cc1 = $html;
+    # split the selector list. (Fixture region, issue 473:
+    # CC1 and CC2 judge the strip, so their pages carry it
+    # by staging and their runs swap the carrying
+    # specification in.)
+    my $cc1 = _page_with_note_strip($html);
     $cc1 =~ s/(<\/style>)/.editor-note h2[data-tone="a,b"] { font-size: 16px; }\n$1/;
+    # CC2: a > inside a quoted attribute does not end the tag;
+    # the inline style after it still reads.
+    my $cc2 = _page_with_note_strip($html);
+    my $cc2_done = $cc2 =~ s/(<section class="editor-note")/${1} data-label="A > B" style="font-size: 25px"/;
+    ok( $cc2_done, 'the quoted tag end case is staged' );
+    my $loaded_spec_cc = $spec;
+    $spec = _spec_with_note_strip();
     my ($cc1_diffs) = _conformance_differences($cc1);
     ok( !( grep { /^note_strip: note heading/ } @$cc1_diffs ),
         'a quoted comma does not split a selector list' );
-
-    # CC2: a > inside a quoted attribute does not end the tag;
-    # the inline style after it still reads.
-    my $cc2 = $html;
-    my $cc2_done = $cc2 =~ s/(<section class="editor-note")/${1} data-label="A > B" style="font-size: 25px"/;
-    ok( $cc2_done, 'the quoted tag end case is staged' );
     my ($cc2_diffs) = _conformance_differences($cc2);
+    $spec = $loaded_spec_cc;
     ok( ( grep { /^note_strip: note strip font-size/ } @$cc2_diffs ),
         'a tag end inside a quoted attribute does not lose the tag' );
 
@@ -3642,9 +3774,15 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
 
 subtest 'comments, spaced slashes, family-less fonts and the flex scope are honoured' => sub {
     # DD3: a comment's apostrophe does not stop the parse.
-    my $dd3 = $html;
+    # (Fixture region, issue 473: the specimen judges the
+    # strip, so its page carries it by staging and its run
+    # swaps the carrying specification in.)
+    my $dd3 = _page_with_note_strip($html);
     $dd3 =~ s/(<section class="editor-note">)/<!-- author's note -->$1/;
+    my $loaded_spec_dd = $spec;
+    $spec = _spec_with_note_strip();
     my ($dd3_diffs) = _conformance_differences($dd3);
+    $spec = $loaded_spec_dd;
     ok( !( grep { /^note_strip: the note strip/ } @$dd3_diffs ),
         'an HTML comment does not stop the parse' );
 
@@ -3689,17 +3827,26 @@ subtest 'invalid fonts fall before duplicates, and grid containers order their i
 
 subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => sub {
     # FF1: font: inherit is a valid declaration and resolves
-    # through the ancestors.
-    my $ff1 = $html;
+    # through the ancestors. (Fixture region, issue 473:
+    # the specimen rewrites the strip's own rule, so its
+    # page carries the strip entire by staging and its run
+    # swaps the carrying specification in.)
+    my $ff1 = _page_with_note_strip($html);
     my $ff1_done = $ff1 =~ s/\.editor-note h2 \{[^}]*\}/.editor-note h2 { font: 15px Arial; font: inherit; }/;
     ok( $ff1_done, 'the CSS-wide font case is staged' );
+    my $loaded_spec_ff = $spec;
+    $spec = _spec_with_note_strip();
     my ($ff1_diffs) = _conformance_differences($ff1);
+    $spec = $loaded_spec_ff;
     ok( ( grep { /^note_strip: note heading font-size/ } @$ff1_diffs ),
         'a CSS-wide font resolves to the inherited value' );
 
     # FF2: definite grid rows place their items; order governs
-    # only the auto-placed remainder.
-    my $ff2 = $html;
+    # only the auto-placed remainder. (Its page carries the
+    # strip element by staging, as the third placed item;
+    # the judgement is the page's own order machinery, under
+    # the loaded specification.)
+    my $ff2 = _page_with_note_strip($html);
     $ff2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 2; order: 1; } .editor-note { grid-row: 3; }\n$1/;
     my ($ff2_diffs) = _conformance_differences($ff2);
     ok( !( grep { /^page: visible region order/ } @$ff2_diffs ),
@@ -3708,14 +3855,19 @@ subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => su
 
 subtest 'unset follows inheritance, and placed rows run past the item count' => sub {
     # GG1: unset on a non-inherited property resets it.
-    my $gg1 = $html;
+    # (Fixture region, issue 473, as FF1.)
+    my $gg1 = _page_with_note_strip($html);
     $gg1 =~ s/(<\/style>)/main { border-top-style: solid; } .editor-note { border-top-style: unset; }\n$1/;
+    my $loaded_spec_gg = $spec;
+    $spec = _spec_with_note_strip();
     my ($gg1_diffs) = _conformance_differences($gg1);
+    $spec = $loaded_spec_gg;
     ok( ( grep { /^note_strip:/ } @$gg1_diffs ),
         'unset on a non-inherited property does not inherit' );
 
     # GG2: a region placed beyond the item count still stands.
-    my $gg2 = $html;
+    # (Fixture page, as FF2.)
+    my $gg2 = _page_with_note_strip($html);
     $gg2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 5; }\n$1/;
     my ($gg2_diffs) = _conformance_differences($gg2);
     ok( !( grep { /^page: visible region order/ } @$gg2_diffs ),
@@ -3724,16 +3876,20 @@ subtest 'unset follows inheritance, and placed rows run past the item count' => 
 
 subtest 'initial border colours compare, and far rows cost no walk' => sub {
     # HH4: an unset border colour resolves to currentcolor and
-    # is compared, not skipped.
-    my $hh4 = $html;
+    # is compared, not skipped. (Fixture region, issue 473,
+    # as FF1.)
+    my $hh4 = _page_with_note_strip($html);
     $hh4 =~ s/(<\/style>)/main { border-top-color: red; } .editor-note { border-top-color: unset; }\n$1/;
+    my $loaded_spec_hh = $spec;
+    $spec = _spec_with_note_strip();
     my ($hh4_diffs) = _conformance_differences($hh4);
+    $spec = $loaded_spec_hh;
     ok( ( grep { /^note_strip:.*border/ } @$hh4_diffs ),
         'an unset border colour is compared as currentcolor' );
 
     # HH5: a region placed at a far row is sequenced without
-    # walking every row up to it.
-    my $hh5 = $html;
+    # walking every row up to it. (Fixture page, as FF2.)
+    my $hh5 = _page_with_note_strip($html);
     $hh5 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 1000000000; }\n$1/;
     my $started = time();
     my ($hh5_diffs) = _conformance_differences($hh5);
@@ -3746,18 +3902,23 @@ subtest 'a border colour resolving through currentcolor compares resolved' => su
     # inheritance - the note's colour resolves to main's, and
     # the unset border colour (initial currentcolor) compares
     # as that resolved colour, not as the literal keyword.
-    my $cc = $html;
+    # (Fixture region, issue 473: both specimens judge the
+    # strip, so their pages carry it by staging and their
+    # runs swap the carrying specification in.)
+    my $cc = _page_with_note_strip($html);
     $cc =~ s/(<\/style>)/main { color: #c9a227; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
-    my ($cc_diffs) = _conformance_differences($cc);
-    ok( !( grep { /^note_strip:.*border/ } @$cc_diffs ),
-        'a currentcolor resolution matching the design names no difference' );
-
     # The control: the inherited colour differs from the
     # design, and the difference is named with the resolved
     # colour.
-    my $cc2 = $html;
+    my $cc2 = _page_with_note_strip($html);
     $cc2 =~ s/(<\/style>)/main { color: #111111; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my $loaded_spec_ccx = $spec;
+    $spec = _spec_with_note_strip();
+    my ($cc_diffs) = _conformance_differences($cc);
+    ok( !( grep { /^note_strip:.*border/ } @$cc_diffs ),
+        'a currentcolor resolution matching the design names no difference' );
     my ($cc2_diffs) = _conformance_differences($cc2);
+    $spec = $loaded_spec_ccx;
     ok( ( grep { /^note_strip:.*border.*#111111/ } @$cc2_diffs ),
         'a currentcolor resolution away from the design is named resolved' );
 };
@@ -3888,14 +4049,20 @@ subtest 'review pins: the flex message anchoring and the unresolved border colou
     # colour stands at initial, on the element or up the
     # walk) is skipped by the defined guard - the required
     # comparison must be named unresolved instead.
-    my $uc = $html;
+    # (Fixture region, issue 473: both unresolved specimens
+    # judge the strip, so their pages carry it by staging
+    # and their runs swap the carrying specification in.)
+    my $uc = _page_with_note_strip($html);
     $uc =~ s/(<\/style>)/.editor-note { color: initial; border-top-color: currentcolor; }\n$1/;
+    my $uc2 = _page_with_note_strip($html);
+    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { color: inherit; border-top-color: currentcolor; }\n$1/;
+    my $loaded_spec_uc = $spec;
+    $spec = _spec_with_note_strip();
     my ($uc_diffs) = _conformance_differences($uc);
     ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc_diffs ),
         'unresolved pin: a currentcolor border on an initial colour is named unresolved, not skipped' );
-    my $uc2 = $html;
-    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { color: inherit; border-top-color: currentcolor; }\n$1/;
     my ($uc2_diffs) = _conformance_differences($uc2);
+    $spec = $loaded_spec_uc;
     ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc2_diffs ),
         'unresolved pin: the walk reaching an initial colour is named unresolved too' );
     # The walk arm stages color: inherit on the note because
@@ -4065,7 +4232,7 @@ A difference line, as the first run printed them:
   top_bar: buttons - design says '1 (Save page)', page has '2 (Play, Save page)'
 
 Differences are grouped by region - page, layout, top_bar,
-left_rail, centre_column, right_guidance_panel, note_strip - and
+left_rail, centre_column, right_guidance_panel - and
 name the property, the design's value and the page's value, or
 state that the page has nothing where the design specifies a
 piece.

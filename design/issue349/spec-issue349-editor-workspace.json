@@ -18,10 +18,9 @@
       "top_bar",
       "left_rail",
       "centre_column",
-      "right_guidance_panel",
-      "note_strip"
+      "right_guidance_panel"
     ],
-    "layout_note": "top_bar sits above the three-column layout; left_rail, centre_column and right_guidance_panel are its columns 1, 2 and 3; note_strip sits below the layout."
+    "layout_note": "top_bar sits above the three-column layout; left_rail, centre_column and right_guidance_panel are its columns 1, 2 and 3."
   },
   "regions": {
     "top_bar": {
@@ -462,51 +461,6 @@
           "text": "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
         }
       ]
-    },
-    "note_strip": {
-      "name": "note_strip",
-      "role": "The design note strip under the layout - what the design changes, what it keeps, and its cost or risk",
-      "mock_selector": "section.note",
-      "identification": "The full-width strip below the three-column layout, identified by role (the design note), not by class name",
-      "placement": {
-        "position": "Below the layout, full width",
-        "order_on_page": "after the layout"
-      },
-      "box": {
-        "background": "#fffbe8",
-        "border_top": "3px solid #c9a227",
-        "padding": "16px 20px",
-        "font_size": "14px",
-        "line_height": "1.6"
-      },
-      "heading": {
-        "element": "h2",
-        "text": "Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)",
-        "font_size": "15px",
-        "margin": "0 0 6px"
-      },
-      "paragraphs": [
-        {
-          "label": "What it changes:",
-          "text": "Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it."
-        },
-        {
-          "label": "What it keeps:",
-          "text": "Block editing, blocks labelled from the first line directive, the full section model, and a single save action."
-        },
-        {
-          "label": "Cost or risk:",
-          "text": "The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail."
-        }
-      ],
-      "counts": {
-        "paragraphs": 3,
-        "paragraph_labels_in_order": [
-          "What it changes:",
-          "What it keeps:",
-          "Cost or risk:"
-        ]
-      }
     }
   },
   "check_notes": {
@@ -523,7 +477,7 @@
     "issue_373_update": "Updated under issue 373 (14 Dec 2026) to the approved after mock of the design loop pass 6 (design/issue373/after.html, branch design/issue373-after-mock). The top bar carries one button, Save page: the Preview button is removed, Preview and Play having been the same render action under two names, and Play stands outside this specification as the product chrome control it always was. The page script keeps its null-guarded lookup of the removed button.",
     "issue_375_update": "Updated under issue 375 (14 Dec 2026) to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock): the welcome card paragraph closes with \"The missing sections are shown below in place, so you can add them in order.\" - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.",
     "issue_380_update": "Updated under issue 380 (15 Dec 2026) to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock): the guidance panel gains its existing-page form - the heading reads \"This page\" and the summary reads \"On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.\", with the count, the present list and the missing list computed from the page as it stands; the fresh-install form's heading and summary stand untouched.",
-    "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it.",
+    "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it. Update, issue 473 (16 Dec 2026): the note_strip region and its region_order entry are removed from this specification, restoring the issue 368 position; the retention recorded in this note does not stand.",
     "issue_378_update": "Updated under issue 378 (15 Dec 2026) to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes."
   }
 }
