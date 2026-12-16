@@ -1450,7 +1450,18 @@
         // nothing was re-declared there.
         sub.wireSpelling = null;
       }
-      else openSocket();
+      else {
+        // The offline branch mirrors the emission path
+        // (issue 480): a revival while disconnected
+        // re-declares the entry in intent, and the replay
+        // on the socket opened here is its emission - so
+        // the recorded spelling is spent here too, or the
+        // replay's second pass sends the recorded
+        // replacement spelling and the revived run
+        // carries the other actor's arguments.
+        sub.wireSpelling = null;
+        openSocket();
+      }
       // Reviving a lapsed subscription is a declaration;
       // re-sending a standing one is not.
       if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
