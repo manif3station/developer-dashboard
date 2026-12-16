@@ -38,6 +38,36 @@ my $TMPDIR = tempdir( CLEANUP => 1 );
           && $header =~ /CreateToolhelp32Snapshot/
           && $header =~ /Process32Next/,
         'construction: the native header carries a Windows collector over the Toolhelp snapshot (tlhelp32.h, CreateToolhelp32Snapshot, Process32Next)' );
+
+    # The absent-on-failure contract, judged on the Windows
+    # collector's own body (extracted by brace counting, comments
+    # stripped, in the t/1150 shape): a snapshot whose first entry
+    # cannot be read is a collection failure, and a failure returns
+    # 0, so the builder leaves the table absent. A collector that
+    # returned success with zero rows here would hand the consumers
+    # a present-but-empty table - the misread issue 442 closed.
+    my $collect;
+    if ( defined $header && $header =~ /#elif defined\(_WIN32\)(.*?)\n#endif/s ) {
+        my $region = $1;
+        if ( $region =~ /static int dd_proc_collect\(dd_proc_row \*\*rows_out, size_t \*count_out\) \{/g ) {
+            my $rest  = substr( $region, $-[0] );
+            my $depth = 0;
+            my $opened = 0;
+            for my $i ( 0 .. length($rest) - 1 ) {
+                my $ch = substr( $rest, $i, 1 );
+                $depth++ if $ch eq '{';
+                $depth-- if $ch eq '}';
+                $opened = 1 if $depth > 0;
+                if ( $opened && $depth == 0 ) { $collect = substr( $rest, 0, $i + 1 ); last; }
+            }
+        }
+    }
+    my $collect_code = defined $collect ? $collect : '';
+    $collect_code =~ s{/\*.*?\*/}{}gs;
+    $collect_code =~ s{//[^\n]*}{}g;
+    ok( $collect_code =~ /!Process32First\(snapshot, &entry\)\)\s*\{[^}]*return 0;/s
+          || $collect_code =~ /Process32First\(snapshot, &entry\)\)\s*\{.*\}\s*else\s*\{[^}]*return 0;/s,
+        'construction: a first-entry read failure in the Windows collector returns failure, leaving the table absent rather than present-but-empty' );
 }
 
 # --- Live: the census path over a populated Windows table ------------------
