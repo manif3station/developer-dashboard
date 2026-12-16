@@ -90,6 +90,8 @@ ok( $fn_code =~ /hv_store\(table, "table_absent", 12, newSViv\(absent\)/,
     'table_absent is stored from the absent variable the branches set' );
 ok( defined $branch && $branch =~ /dd_proc_collect\(&rows, &count\)/ && $branch =~ /av_push\(rows_av/,
     'the Linux and Apple branch collects through dd_proc_collect and pushes one row per process' );
+ok( defined $branch && $branch =~ /defined\(_WIN32\)/,
+    'issue 448: the collecting branch names _WIN32 alongside linux and darwin, so Windows collects through the same branch and the fallback serves only platforms with no collector' );
 
 # --- Live behaviour on a collecting platform --------------------------------
 # Green at master and required green at the fix head: the platforms that

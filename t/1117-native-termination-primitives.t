@@ -36,6 +36,18 @@ sub _spawn_named_sleeper {
     return spawn( [ $path, '300' ], {} );
 }
 
+# The Windows form of the named sleeper (issue 448): the platform has
+# no POSIX sleep binary to copy, so the copy is of the Perl executable
+# itself, under the awkward name with its .exe suffix, and the sleep
+# travels as its one-liner argument - a bare '300' argument, which a
+# copied sleep binary runs, a copied Perl cannot.
+sub _spawn_named_perl_sleeper {
+    my ($name) = @_;
+    my $path = File::Spec->catfile( $TMPDIR, $name );
+    copy( $^X, $path ) or die "copy $^X to $path: $!";
+    return spawn( [ $path, '-e', 'sleep 300' ], {} );
+}
+
 sub _reap {
     my ($pid) = @_;
     return if !$pid;
@@ -85,10 +97,13 @@ sub _row_for {
     # the absence itself is what the absence family below judges. At
     # master these cells ran on Windows against the fallback's
     # present-but-empty table - the first passed on that misread, and
-    # the row cells could not pass at any head.
+    # the row cells could not pass at any head. Issue 448 collects a
+    # real table on Windows, so the four row cells below run there
+    # too; the zombie cell keeps its own block under this one, because
+    # its Windows form is an open product question (see there).
   SKIP: {
-        skip 'the live-table cells judge a collecting platform (linux or darwin)', 5
-          if $^O ne 'linux' && $^O ne 'darwin';
+        skip 'the live-table cells judge a collecting platform (linux, darwin or MSWin32)', 4
+          if $^O ne 'linux' && $^O ne 'darwin' && $^O ne 'MSWin32';
 
         my ( $table, $error ) = _table();
         ok( $table && !$table->{table_absent} && ref( $table->{rows} ) eq 'ARRAY',
@@ -109,6 +124,19 @@ sub _row_for {
         ok( $sleeper_row && $sleeper_row->{ppid} == $$,
             'a spawned child appears in the table under its true parent' );
         _reap($sleeper);
+
+    }
+
+    # The zombie cell stands down on Windows alone (issue 448): a
+    # Windows process list holds no zombie - an exited process leaves
+    # the Toolhelp snapshot - so no collector can surface this row
+    # there, and what the Windows census should show for an exited,
+    # unreaped child is a product question standing open with Michael.
+    # The cell's pin is not built for Windows until he answers; on the
+    # collecting POSIX platforms it runs as it always has.
+  SKIP: {
+        skip 'the zombie cell judges a platform whose process list holds zombies (linux or darwin); its Windows form awaits a product ruling (issue 448)', 1
+          if $^O ne 'linux' && $^O ne 'darwin';
 
         my $zombie = spawn( [ $^X, '-e', 'exit 0' ], {} );
         my $zombie_row;
@@ -133,28 +161,44 @@ sub _row_for {
     # sleep binary by path, which a platform with no table reader
     # does not have: at ee25827a the Windows leg died on that copy
     # (proof 806) before the first anchor could run. The anchors
-    # stand down whole off the collecting platforms.
+    # stand down whole off the collecting platforms. Issue 448 runs
+    # them on Windows in the platform's own staging form: the copies
+    # are of the Perl executable itself, under the same awkward
+    # names with an .exe suffix, and the judgement is the same - an
+    # awkward image name does not corrupt a row's fields. The
+    # truncation anchor's Windows form judges a long image name:
+    # the 15-byte kernel name limit it names on Linux is a property
+    # of the /proc comm field and has no Windows counterpart.
   SKIP: {
-        skip 'the parse anchors judge a collecting platform (linux or darwin)', 3
-          if $^O ne 'linux' && $^O ne 'darwin';
+        skip 'the parse anchors judge a collecting platform (linux, darwin or MSWin32)', 3
+          if $^O ne 'linux' && $^O ne 'darwin' && $^O ne 'MSWin32';
 
         my $sleep_bin = -x '/bin/sleep' ? '/bin/sleep' : '/usr/bin/sleep';
+        my $windows = $^O eq 'MSWin32';
 
-        my $paren = _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
+        my $paren = $windows
+          ? _spawn_named_perl_sleeper('sl) (eep.exe')
+          : _spawn_named_sleeper( $sleep_bin, 'sl) (eep' );
         ($table) = _table();
         my $paren_row = _row_for( $table, $paren );
         ok( $paren_row && $paren_row->{ppid} == $$ && defined $paren_row->{start_token},
             'a name carrying a parenthesis and a space parses to the true fields' );
         _reap($paren);
 
-        my $truncated = _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
+        my $truncated = $windows
+          ? _spawn_named_perl_sleeper('abcdefghijklmn).exe')
+          : _spawn_named_sleeper( $sleep_bin, 'abcdefghijklmn)' );
         ($table) = _table();
         my $trunc_row = _row_for( $table, $truncated );
         ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
-            'a name truncated at the kernel limit ending in a parenthesis still parses' );
+            $windows
+              ? 'a long image name ending in a parenthesis still parses to the true fields'
+              : 'a name truncated at the kernel limit ending in a parenthesis still parses' );
         _reap($truncated);
 
-        my $spaced = _spawn_named_sleeper( $sleep_bin, 'my sleep' );
+        my $spaced = $windows
+          ? _spawn_named_perl_sleeper('my sleep.exe')
+          : _spawn_named_sleeper( $sleep_bin, 'my sleep' );
         ($table) = _table();
         my $spaced_row = _row_for( $table, $spaced );
         ok( $spaced_row && $spaced_row->{ppid} == $$,
@@ -212,14 +256,28 @@ sub _row_for {
     # collecting platforms; the tree staging exists only to serve
     # them, so it stands down with them. The read-after-exit cell
     # below passes truthfully on the absent shape and stays live.
+    # Issue 448 runs the cells on Windows with the helper in its
+    # Windows form: a Perl fork there is a pseudo-process, a thread
+    # inside the middle process with no row of its own in the
+    # Toolhelp snapshot, so the helper spawns the grandchild as a
+    # real process instead, and the cleanup kills the tree's pids
+    # one by one rather than by negative process group.
   SKIP: {
-        skip 'the live-walk cells judge a collecting platform (linux or darwin)', 2
-          if $^O ne 'linux' && $^O ne 'darwin';
+        skip 'the live-walk cells judge a collecting platform (linux, darwin or MSWin32)', 2
+          if $^O ne 'linux' && $^O ne 'darwin' && $^O ne 'MSWin32';
 
         my $tree_script = File::Spec->catfile( $TMPDIR, 't1117-tree.pl' );
         open my $tree_fh, '>', $tree_script
           or die "Unable to write the tree helper '$tree_script': $!";
-        print {$tree_fh} join( "\n",
+        my @tree_lines = $^O eq 'MSWin32'
+          ? (
+            'use strict;',
+            'use warnings;',
+            'my $grand = system( 1, $^X, "-e", "sleep 300" );',
+            'sleep 300;',
+            '',
+          )
+          : (
             'use strict;',
             'use warnings;',
             'use POSIX ();',
@@ -227,7 +285,9 @@ sub _row_for {
             'if ( defined $grand && $grand == 0 ) { sleep 300; POSIX::_exit(0); }',
             'sleep 300;',
             'POSIX::_exit(0);',
-            '' );
+            '',
+          );
+        print {$tree_fh} join( "\n", @tree_lines );
         close $tree_fh or die "Unable to close the tree helper '$tree_script': $!";
         my $tree_pid = spawn( [ $^X, $tree_script ], { process_group => 1 } );
         select( undef, undef, undef, 0.3 );
@@ -239,7 +299,13 @@ sub _row_for {
             'the live walk finds the spawned tree below its root' );
         ok( $walk && !grep { $_ == $tree_pid } @{$walk},
             'the live walk excludes the root itself' );
-        kill 'KILL', -$tree_pid;
+        if ( $^O eq 'MSWin32' ) {
+            kill 'KILL', $_ for @{ $walk || [] };
+            kill 'KILL', $tree_pid;
+        }
+        else {
+            kill 'KILL', -$tree_pid;
+        }
         waitpid( $tree_pid, 0 );
     }
 
