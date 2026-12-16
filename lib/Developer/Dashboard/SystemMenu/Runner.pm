@@ -1023,13 +1023,18 @@ sub stop {
         # generation, though: a successor whose worker
         # received this worker's reaped pid leaves a record
         # of identical text, and only the generation tells
-        # its record from the one this start left.
+        # its record from the one this start left. An
+        # unknown generation fails closed on both sides -
+        # a snapshot that could not read one, or a standing
+        # record that cannot be read now, leaves the record
+        # standing for the next contender to judge, never
+        # cleared on the pid match alone.
         my $mine = $record_pid
           && ( ( !$spawning && $record_pid == $pid
                  && $snapshot
                  && ( ( !defined $snapshot->[1] && !defined $record_token
-                        && ( !defined $snapshot->[2]
-                             || ( defined $generation && $generation eq $snapshot->[2] ) ) )
+                        && defined $snapshot->[2]
+                        && defined $generation && $generation eq $snapshot->[2] )
                       || ( defined $snapshot->[1] && defined $record_token
                            && $record_token eq $snapshot->[1] ) ) )
                || ( $spawning && $record_pid == $$ ) );

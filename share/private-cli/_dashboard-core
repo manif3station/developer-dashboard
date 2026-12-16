@@ -1580,10 +1580,16 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             my $tmp_path = "$lock_path.completing-$$";
             open my $rfh, '>', $tmp_path
               or die "system-menu-foreground cannot write its instance record: $!";
-            print {$rfh} $record
-              or die "system-menu-foreground cannot write its instance record: $!";
-            close $rfh
-              or die "system-menu-foreground cannot write its instance record: $!";
+            if ( !print {$rfh} $record ) {
+                my $write_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot write its instance record: $write_error";
+            }
+            if ( !close $rfh ) {
+                my $write_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot write its instance record: $write_error";
+            }
             if ( !rename $tmp_path, $lock_path ) {
                 my $publish_error = $!;
                 unlink $tmp_path;
