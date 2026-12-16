@@ -3,6 +3,7 @@ use warnings;
 use utf8;
 use File::Spec;
 use File::Temp qw(tempdir);
+use Fcntl ();
 use FindBin qw($RealBin);
 use Test::More;
 use JSON::XS ();
@@ -58,16 +59,24 @@ use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process proc
 
 my $repo = File::Spec->catdir( $RealBin, '..' );
 
-# The staging accounts are picked at run time: a
-# uid qualifies only with no passwd entry, no
-# process standing under it, and no fallback
-# artefacts of its own already in the shared root -
-# so a live workload under a candidate uid, or
-# another run of this file already standing, is
-# visible to the picker and passed over, and no
-# run's cleanup can take another's arbiter.
+# The staging accounts are picked at run time,
+# inside the skip block below - never at load, so
+# the file reaches its platform skip on a leg
+# whose Perl lacks the lookups this staging needs.
+# A uid qualifies with no passwd entry and no
+# process standing under it, and is then RESERVED:
+# an exclusive-create reservation file in the
+# shared root, held for the run's life, so two
+# runs of this file can never select the same
+# account and contend on its lock. Eligibility is
+# rechecked after the reservation is acquired.
+# Artefacts already standing at a reserved uid's
+# keyed paths are a finished claim's residue - no
+# process stands under the uid - and the run
+# clears them at selection, as its cleanup would.
 my @uids;
-sub _pick_uids {
+my @reservations;
+sub _busy_uids {
     my %busy;
     for my $stat ( glob('/proc/[0-9]*/status') ) {
         open my $fh, '<', $stat or next;
@@ -76,17 +85,34 @@ sub _pick_uids {
         }
         close $fh;
     }
+    return \%busy;
+}
+sub _pick_uids {
+    my $busy = _busy_uids();
     for my $uid ( 31000 .. 31999 ) {
-        next if $busy{$uid};
+        next if $busy->{$uid};
         next if getpwuid($uid);
-        next if -e "/tmp/.developer-dashboard-system-menu-$uid.lock"
-          || -e "/tmp/.developer-dashboard-system-menu-$uid.lock-arbiter";
+        my $reservation = "/tmp/.developer-dashboard-system-menu-$uid.reserved";
+        sysopen my $rfh, $reservation, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL()
+          or next;
+        close $rfh;
+        push @reservations, $reservation;
+        my $recheck = _busy_uids();
+        if ( $recheck->{$uid} || getpwuid($uid) ) {
+            unlink $reservation;
+            pop @reservations;
+            next;
+        }
+        unlink "/tmp/.developer-dashboard-system-menu-$uid.lock",
+          "/tmp/.developer-dashboard-system-menu-$uid.lock-arbiter";
         push @uids, $uid;
         return if @uids == 2;
     }
     return;
 }
-_pick_uids();
+END {
+    unlink @reservations if @reservations;
+}
 
 sub _wait_for_file {
     my ( $path, $seconds ) = @_;
@@ -122,7 +148,7 @@ use warnings;
 use File::Spec;
 use POSIX ();
 use JSON::XS ();
-my ( $uid, $state_dir, $result_path, $tmpdir, $repo, $mode ) = @ARGV;
+my ( $uid, $state_dir, $result_path, $tmpdir, $repo, $mode, $ctl_dir ) = @ARGV;
 require Developer::Dashboard::Platform;
 require Developer::Dashboard::SystemMenu::Runner;
 
@@ -141,7 +167,18 @@ require Developer::Dashboard::SystemMenu::Runner;
 my $repo_lib = File::Spec->catdir( $repo, 'lib' );
 @INC = grep { $_ ne $repo_lib && $_ !~ /\A\Q$repo\E/ } @INC;
 if ( $mode eq 'real' ) {
-    my $stage = File::Spec->catdir( $state_dir, 'stage' );
+
+    # The privileged copies run under a parent only
+    # root can write: a root staging directory of
+    # this child's own. The finished tree is moved
+    # into the account's directory and given to the
+    # account only when the copies are done, so the
+    # selected account - and any workload standing
+    # under it - never holds the parent while root
+    # is writing into it.
+    require File::Temp;
+    my $stage_root = File::Temp::tempdir( 'dd459-stage-XXXXXX', DIR => '/tmp', CLEANUP => 1 );
+    my $stage = File::Spec->catdir( $stage_root, 'stage' );
     mkdir $stage or die "stage: $!";
     system( 'cp', '-r', $repo_lib, File::Spec->catdir( $stage, 'lib' ) ) == 0
       or die "stage lib failed";
@@ -181,10 +218,12 @@ if ( $mode eq 'real' ) {
         system( 'cp', '-r', $dir, $copy ) == 0 or die "stage perl5 failed";
         push @perl5lib, $copy;
     }
-    system( 'chown', '-R', $uid, $stage ) == 0 or die "stage chown failed";
+    my $placed = File::Spec->catdir( $state_dir, 'stage' );
+    rename $stage, $placed or die "stage move: $!";
+    system( 'chown', '-R', $uid, $placed ) == 0 or die "stage chown failed";
     $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER}
-      = File::Spec->catfile( $stage, '_dashboard-core' );
-    $ENV{PERL5LIB} = join ':', @perl5lib;
+      = File::Spec->catfile( $placed, '_dashboard-core' );
+    $ENV{PERL5LIB} = join ':', map { my $p = $_; $p =~ s/\A\Q$stage\E/$placed/; $p } @perl5lib;
 }
 else {
     delete $ENV{PERL5LIB};
@@ -270,7 +309,7 @@ close $rfh or die "result close: $!";
 rename $result_tmp, $result_path or die "result publish: $!";
 if ($pid) {
     for ( 1 .. 600 ) {
-        if ( -f File::Spec->catfile( $state_dir, 'stop' ) ) {
+        if ( -f File::Spec->catfile( $ctl_dir, 'stop' ) ) {
             $runner->stop;
             open my $sfh, '>', File::Spec->catfile( $state_dir, 'stopped' )
               or die "stopped: $!";
@@ -315,6 +354,16 @@ sub _start_account {
     my $tmpdir = tempdir( "dd459-tmp-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
     chown $uid, -1, $tmpdir or die "Unable to give the account temp dir to its account: $!";
     push @account_tmpdirs, $tmpdir;
+
+    # The stop signal lives apart, in a root-owned
+    # directory the account can traverse but never
+    # write: the account polls a known path inside
+    # it, and root's write opens that path in a
+    # directory only root can write - nothing the
+    # account or a workload under it plants can
+    # redirect the write.
+    my $ctl = tempdir( "dd459-ctl-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
+    chmod 0711, $ctl or die "Unable to open the control dir: $!";
     my $result_path = File::Spec->catfile( $dir, 'result' );
     open my $rfh, '>', $result_path or die "Unable to create result '$result_path': $!";
     close $rfh or die "Unable to close result '$result_path': $!";
@@ -322,7 +371,7 @@ sub _start_account {
     unlink $result_path;
     my $child_pid = spawn(
         [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
-          $child_script, $uid, $dir, $result_path, $tmpdir, $repo, $mode ],
+          $child_script, $uid, $dir, $result_path, $tmpdir, $repo, $mode, $ctl ],
         {},
     );
     push @children, $child_pid;
@@ -337,13 +386,14 @@ sub _start_account {
         close $in;
     }
     $result{dir} = $dir;
+    $result{ctl} = $ctl;
     $result{child_pid} = $child_pid;
     return \%result;
 }
 
 sub _stop_account {
     my ($account) = @_;
-    open my $fh, '>', File::Spec->catfile( $account->{dir}, 'stop' ) or return;
+    open my $fh, '>', File::Spec->catfile( $account->{ctl}, 'stop' ) or return;
     print {$fh} "stop\n";
     close $fh;
     _wait_for_file( File::Spec->catfile( $account->{dir}, 'stopped' ), 15 );
@@ -354,6 +404,7 @@ sub _stop_account {
 SKIP: {
     skip 'the dropped-account staging is POSIX only', 4 if $^O eq 'MSWin32';
     skip 'the dropped-account staging needs a root suite', 4 if $> != 0;
+    _pick_uids();
     skip 'no two unreserved accounts could be picked on this machine', 4 if @uids < 2;
 
     my $script_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
