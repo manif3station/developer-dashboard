@@ -195,17 +195,25 @@
     if (identity.indexOf('ws:attach:') === 0) {
       // A frame answering an attach (its refusal) names the
       // attach spelling, which no entry is held under: it
-      // answers to the held entry of the id it names - the
-      // one entry sharing the id's bare form, or, where
-      // several spellings of the id stand, the group's
-      // latest declaration, which is the entry the replay
-      // attached for.
+      // answers to the entries the attach covered - the
+      // held entries of the id it names that stood at the
+      // drop, whose rejoin the attach was. Where exactly
+      // one stood, it is that entry. The group's latest
+      // declaration is never the answer on its own: a
+      // declaration made inside the window is the group's
+      // latest and the attach did not cover it - it
+      // travelled as its own explicit subscribe and stands
+      // or falls by its own answer.
       var target = 'ws:cmd:' + identity.slice('ws:attach:'.length);
       var cands = Object.keys(subscriptions).filter(function (key) {
         return bareForm(key) === target;
       });
       if (cands.length === 1) return cands[0];
       if (cands.length > 1) {
+        var stood = cands.filter(function (key) {
+          return subscriptions[key].stoodAtClose;
+        });
+        if (stood.length) return stood[0];
         var latest = latestByGroup[target.split(':')[2] + '\n'
           + identityBaseCommand(target)];
         if (latest && cands.indexOf(latest) >= 0) return latest;
@@ -1054,7 +1062,14 @@
         if (!sub.live || !sub.stoodAtClose) return;
         if (isColonCmd(identity)) {
           var bare = bareForm(identity);
-          if (rejoinedIds[bare]) return;
+          if (rejoinedIds[bare]) {
+            // The id's attach went out on this entry's
+            // behalf too: it stands on this socket, and
+            // the drop snapshot reads this mark beside
+            // the transmitted one.
+            sub.rejoined = true;
+            return;
+          }
           rejoinedIds[bare] = true;
           sub.transmitted = true;
           ws.send(attachForm(identity));
@@ -1092,6 +1107,25 @@
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        // Issue 437: which entries stood on the socket that
+        // just dropped, judged on transmitted evidence: an
+        // entry stood when its verb went out on this
+        // socket, or when this socket's attach rejoined
+        // its id on its behalf (the deduplicated sibling).
+        // An entry declared while the socket was still
+        // connecting - live, but its verb never went out -
+        // never stood: the next connection starts its
+        // command with its own spelling, as a fresh
+        // declaration. The next socket's replay rejoins
+        // exactly the entries this snapshot names; an entry
+        // declared while no socket stands is no rejoin -
+        // it travels as its own explicit subscribe, after
+        // any rejoin for its id. The snapshot is taken
+        // before the per-connection marks below clear.
+        subscriptions[identity].stoodAtClose
+          = !!subscriptions[identity].live
+            && !!(subscriptions[identity].transmitted
+              || subscriptions[identity].rejoined);
         // The transmitted mark is scoped to the connection
         // that earned it, like the two marks above: it
         // records that the entry's verb went out on a
@@ -1102,14 +1136,10 @@
         // (issue 437) only the entry whose attach went out
         // earns it, so a deduplicated sibling stands
         // untransmitted on the new socket however its
-        // earlier declarations went out.
+        // earlier declarations went out. The rejoined mark
+        // dies with the socket on the same terms.
         subscriptions[identity].transmitted = false;
-        // Issue 437: which entries stood on the socket that
-        // just dropped. The next socket's replay rejoins
-        // exactly those; an entry declared while no socket
-        // stands is no rejoin - it travels as its own
-        // explicit subscribe, after any rejoin for its id.
-        subscriptions[identity].stoodAtClose = !!subscriptions[identity].live;
+        subscriptions[identity].rejoined = false;
       });
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
@@ -1153,8 +1183,13 @@
         // below or at the socket-open replay, and a stale
         // mark would let a later withdrawal retire
         // displaced entries this declaration never
-        // displaced.
+        // displaced. The standing stamp clears on the same
+        // terms (issue 437): a declaration made again is a
+        // new declaration, and the next connection starts
+        // it with its own spelling, never an attach for a
+        // run this declaration has not started.
         sub.transmitted = false;
+        sub.stoodAtClose = false;
         if (socket && socket.readyState === 1) {
           socket.send(identity);
           sub.transmitted = true;
@@ -1207,6 +1242,28 @@
         if (wasLatest && wasTransmitted) {
           retireDisplacedEntries(identity);
         }
+        // The ruled dual (issue 437): withdrawing an entry
+        // whose verb never went out on this socket - the
+        // deduplicated sibling of the attach rejoin is the
+        // staged case - still sends its leave, and the
+        // leave resolves to the run this connection holds
+        // under the id, detaching the connection from it.
+        // The hold is single for the whole id, so it is
+        // gone for every entry of the id: the other held
+        // entries end their liveness here, plainly,
+        // without the displaced mark - nothing displaced
+        // them, no leave is owed for them, and their
+        // resubscribe is a clean revival. The transmitted
+        // withdrawals above keep their own ground, the
+        // 317 displacement, untouched by this.
+        if (!wasTransmitted && socket && socket.readyState === 1) {
+          var bare = bareForm(identity);
+          Object.keys(subscriptions).forEach(function (other) {
+            if (other !== identity && bareForm(other) === bare) {
+              subscriptions[other].live = false;
+            }
+          });
+        }
       }
     },
     resubscribe: function (identity) {
@@ -1235,8 +1292,12 @@
       var displaced = !!sub.displaced;
       // A revival is a new declaration: it starts
       // untransmitted, like a fresh subscribe, until its
-      // own send below or the replay earns the mark.
-      if (!wasLive) sub.transmitted = false;
+      // own send below or the replay earns the mark. The
+      // standing stamp clears on the same terms (issue
+      // 437): the revived entry is a new declaration, and
+      // the next connection starts it with its own
+      // spelling, never an attach.
+      if (!wasLive) { sub.transmitted = false; sub.stoodAtClose = false; }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
       // The stale-refusal exception is armed only for the
