@@ -1033,7 +1033,14 @@
       return;
     }
     socket = ws;
+    // Whether this socket ever opened. A connection
+    // attempt that never opens carries no standing
+    // evidence of its own, and its close must not rewrite
+    // the standing snapshot the last opened socket left
+    // (issue 437, phase X).
+    var opened = false;
     ws.onopen = function () {
+      opened = true;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
@@ -1122,10 +1129,17 @@
         // it travels as its own explicit subscribe, after
         // any rejoin for its id. The snapshot is taken
         // before the per-connection marks below clear.
-        subscriptions[identity].stoodAtClose
-          = !!subscriptions[identity].live
-            && !!(subscriptions[identity].transmitted
-              || subscriptions[identity].rejoined);
+        // The snapshot is rewritten only by a socket that
+        // opened: an attempt that never opens leaves the
+        // standing snapshot of the last opened socket as
+        // it stands, since nothing on the attempt could
+        // have earned or lost any entry's standing.
+        if (opened) {
+          subscriptions[identity].stoodAtClose
+            = !!subscriptions[identity].live
+              && !!(subscriptions[identity].transmitted
+                || subscriptions[identity].rejoined);
+        }
         // The transmitted mark is scoped to the connection
         // that earned it, like the two marks above: it
         // records that the entry's verb went out on a
