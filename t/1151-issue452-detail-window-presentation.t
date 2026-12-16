@@ -347,8 +347,21 @@ subtest 'repeated updates to one name in a burst land in order' => sub {
 # protocol's symmetric answer to detail-presented).
 subtest 'a batched close reports its own closing before the next presentation' => sub {
     _next_detail_events( 1, 10 );
-    _send( { op => 'payloads', name => 'gamma',
-             hint => 'gamma hint', detail => 'gamma detail text' } );
+
+    # This cell installs its own three items: a run
+    # replaces the whole registry, and the cells
+    # before this one have sent runs of their own
+    # since the file's opening run, so alpha and beta
+    # cannot be assumed to stand (PR 461, review
+    # 6363078354).
+    _send( { op => 'run', items => [
+        { name => 'alpha', hint => 'alpha hint',
+          detail => $long_detail },
+        { name => 'beta', hint => 'beta hint',
+          detail => $short_detail },
+        { name => 'gamma', hint => 'gamma hint',
+          detail => 'gamma detail text' },
+    ] } );
     _send( { op => 'detail', name => 'alpha' } );
     my $alpha = _next_event( 15, 'detail-presented' );
     ok( $alpha, 'close premise: the standing presentation is reported' );
