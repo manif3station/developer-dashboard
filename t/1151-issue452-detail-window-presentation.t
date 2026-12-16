@@ -200,6 +200,12 @@ subtest 'a burst of commands is handled in full and in order' => sub {
     is( $last->{rendered_length}, length 'detail for burst40',
         'the burst tail payload stands in full' );
     _send( { op => 'detail-close' } );
+    _send( { op => 'detail', name => 'burst20' } );
+    my $middle = _next_event( 15, 'detail-presented' );
+    ok( $middle, 'the burst middle presentation is reported' );
+    is( $middle->{rendered_length}, length 'detail for burst20',
+        'the burst middle payload stands in full - the span between the ends is judged, not assumed' );
+    _send( { op => 'detail-close' } );
     _send( { op => 'detail', name => 'burst1' } );
     my $first = _next_event( 15, 'detail-presented' );
     ok( $first, 'the burst head presentation is reported' );
