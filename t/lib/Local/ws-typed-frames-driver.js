@@ -14,7 +14,7 @@ class FakeWebSocket {
     FakeWebSocket.last = this;
     this.readyState = 0;
     this.sent = [];
-    setTimeout(() => { this.readyState = 1; if (this.onopen) this.onopen(); }, 5);
+    setTimeout(() => { if (this.readyState === 3) return; this.readyState = 1; if (this.onopen) this.onopen(); }, 5);
   }
   send(data) { this.sent.push(String(data)); }
   close() { this.readyState = 3; }
@@ -648,6 +648,85 @@ function recorder(bucket) {
   const wsT2 = FakeWebSocket.last;
   const tResent = wsT2.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
   obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resubFrames: tResub, staleLeaveSent: tResub.indexOf('unsubscribe ' + tAlpha) >= 0, resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
+  // Phase U: the attach refusal settles the entries the
+  // attach covered (CodeRabbit 4942171816 on PR 466,
+  // staged and upheld). Alpha stood at the drop and its
+  // run expires in the window; beta, declared in the
+  // window, is the group's latest and its explicit
+  // subscribe creates a run on the reconnect. The attach
+  // refusal that follows answers alpha's rejoin - it
+  // must settle alpha, never beta: beta stays live and
+  // its run's output is delivered.
+  const uA = [], uB = [];
+  const uAlpha = 'ws:cmd:rtg:wsfixture.lines?alpha';
+  const uBeta = 'ws:cmd:rtg:wsfixture.lines?beta';
+  const uAttach = 'ws:attach:rtg:wsfixture.lines';
+  const wsU0 = FakeWebSocket.last;
+  D2WS.subscribe(uAlpha, recorder(uA));
+  await sleep(20);
+  wsU0.receive(env(uAlpha, 'alpha run line', { kind: 'output' }));
+  wsU0.readyState = 3;
+  if (wsU0.onclose) wsU0.onclose();
+  await sleep(100);
+  D2WS.subscribe(uBeta, recorder(uB));
+  await sleep(300);
+  const wsU = FakeWebSocket.last;
+  const uReplay = wsU.sent.filter((f) => f.indexOf('rtg') >= 0 || f.indexOf('ws:attach:rtg') === 0);
+  wsU.receive(env(uAttach, "Subscription refused: the attach for 'rtg' found no standing run", { kind: 'refusal', refusal_kind: 'subscription' }));
+  await sleep(20);
+  wsU.receive(env(uBeta, 'beta run line', { kind: 'output' }));
+  await sleep(20);
+  obs('phaseU', { replay: uReplay, replayAttachThenBeta: uReplay.length === 2 && uReplay[0] === uAttach && uReplay[1] === uBeta, alphaGotRefusal: uA.some((x) => x.raw.indexOf('found no standing run') >= 0), betaGotRefusal: uB.some((x) => x.raw.indexOf('found no standing run') >= 0), betaOutputDelivered: uB.some((x) => x.payload === 'beta run line') });
+  // Phase V: standing is judged on transmitted evidence
+  // (CodeRabbit 4942171827). A declaration made while
+  // the socket is still connecting, the socket closing
+  // before it opens, was never sent: the next connection
+  // must start its command with its own spelling, never
+  // attach for a run that was never started.
+  const vAlpha = 'ws:cmd:unsent:wsfixture.lines?alpha';
+  const wsV0 = FakeWebSocket.last;
+  wsV0.readyState = 3;
+  if (wsV0.onclose) wsV0.onclose();
+  await sleep(100);
+  D2WS.subscribe(vAlpha, function () {});
+  const wsVConnecting = FakeWebSocket.last;
+  wsVConnecting.readyState = 3;
+  if (wsVConnecting.onclose) wsVConnecting.onclose();
+  let vFrames = [];
+  for (let i = 0; i < 40 && vFrames.length === 0; i++) {
+    await sleep(50);
+    const cand = FakeWebSocket.last;
+    if (cand !== wsVConnecting) vFrames = cand.sent.filter((f) => f.indexOf('unsent') >= 0 || f.indexOf('ws:attach:unsent') === 0);
+  }
+  obs('phaseV', { frames: vFrames, spellingSent: vFrames.indexOf(vAlpha) >= 0, attachSent: vFrames.indexOf('ws:attach:unsent:wsfixture.lines') >= 0 });
+  // Phase W: the stamp is cleared when an entry is
+  // declared again (CodeRabbit 4942171822, the same
+  // family as phase V). Two arms: an unsubscribe and
+  // subscribe while down (arm one), and an unsubscribe
+  // and resubscribe while down (arm two). Each revived
+  // entry is a new declaration: on the next connection
+  // its own spelling goes out and no attach is sent.
+  async function reviveArm(idName, revive) {
+    const alpha = 'ws:cmd:' + idName + ':wsfixture.lines?alpha';
+    const store = [];
+    const wsA = FakeWebSocket.last;
+    D2WS.subscribe(alpha, recorder(store));
+    await sleep(20);
+    wsA.receive(env(alpha, 'run line', { kind: 'output' }));
+    const stoodWitness = wsA.sent.indexOf(alpha) >= 0;
+    wsA.readyState = 3;
+    if (wsA.onclose) wsA.onclose();
+    await sleep(100);
+    D2WS.unsubscribe(alpha);
+    if (revive === 'subscribe') D2WS.subscribe(alpha, recorder(store));
+    else D2WS.resubscribe(alpha);
+    await sleep(400);
+    const wsB = FakeWebSocket.last;
+    const frames = wsB.sent.filter((f) => f.indexOf(idName) >= 0 || f.indexOf('ws:attach:' + idName) === 0);
+    return { frames: frames, stoodWitness: stoodWitness, spellingSent: frames.indexOf(alpha) >= 0, attachSent: frames.indexOf('ws:attach:' + idName + ':wsfixture.lines') >= 0 };
+  }
+  obs('phaseW1', await reviveArm('revsub', 'subscribe'));
+  obs('phaseW2', await reviveArm('revres', 'resubscribe'));
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

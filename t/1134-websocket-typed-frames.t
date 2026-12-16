@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 52 if !$served;
-    skip 'node is not available on this machine', 52 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 52 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 52 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 61 if !$served;
+    skip 'node is not available on this machine', 61 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 61 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 61 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -473,6 +473,28 @@ SKIP: {
         'client dedup leave: the deduplicated entry was never transmitted on this socket, so its withdrawal retires nothing - the sibling resubscribe sends no stale leave' );
     ok( !$pt->{resentAfterRefusal},
         'client dedup leave: no refusal count arms on the withdrawal - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
+    my $pu = $obs{phaseU} || {};
+    ok( $pu->{replayAttachThenBeta},
+        'client attach refusal, premise: alpha stood at the drop, beta was declared in the window, and the reconnect sent the attach then beta explicit subscribe' );
+    ok( $pu->{alphaGotRefusal} && !$pu->{betaGotRefusal},
+        'client attach refusal: the refusal settles the entry the attach covered - alpha - and is never delivered to beta, the group latest declaration the attach did not cover' );
+    ok( $pu->{betaOutputDelivered},
+        'client attach refusal: beta stays live after the refusal and its run output is delivered' );
+    my $pv = $obs{phaseV} || {};
+    ok( $pv->{spellingSent},
+        'client unsent declaration: a declaration made while connecting, the socket closing before it opened, starts its command on the next connection - standing is judged on transmitted evidence' );
+    ok( !$pv->{attachSent},
+        'client unsent declaration: no attach is sent for a declaration that was never transmitted' );
+    my $pw1 = $obs{phaseW1} || {};
+    ok( $pw1->{stoodWitness},
+        'client revived declaration, premise: the entry stood and was transmitted before the drop' );
+    ok( $pw1->{spellingSent} && !$pw1->{attachSent},
+        'client revived declaration: an unsubscribe and subscribe while down clears the standing stamp - the new declaration sends its own spelling and no attach' );
+    my $pw2 = $obs{phaseW2} || {};
+    ok( $pw2->{stoodWitness},
+        'client revived declaration by resubscribe, premise: the entry stood and was transmitted before the drop' );
+    ok( $pw2->{spellingSent} && !$pw2->{attachSent},
+        'client revived declaration by resubscribe: the resubscribe revival clears the standing stamp on the same terms' );
 }
 
 $server->stop;
