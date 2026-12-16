@@ -87,7 +87,7 @@ sub _tick_command {
     # interpolation is closed structurally, not by the luck of
     # what File::Temp happens to generate (PR 496, CodeRabbit).
     my $escaped = $tickfile;
-    $escaped =~ s/([\\"\$`])/\$1/g;
+    $escaped =~ s/([\\"\$`])/\\$1/g;
     return qq{perl -e "use Time::HiRes (); open TICKF, '>>', '$escaped' or die; print TICKF sprintf(qq(%.3f\\n), Time::HiRes::time()); close TICKF"};
 }
 
