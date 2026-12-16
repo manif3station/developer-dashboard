@@ -1037,8 +1037,21 @@
     // close settles this socket's once-guard itself, so a
     // terminal event arriving for the retired socket
     // after the page has reconnected runs no close path
-    // against its successor.
-    ws._d2Retire = function () { closePathRan = true; };
+    // against its successor. The retirement also leaves
+    // the shared state as the close path would have left
+    // it: the connecting flag clears - a close during the
+    // handshake otherwise wedges every later connect on
+    // the standing flag - and the connection-scoped
+    // subscription flags clear, since the marks armed on
+    // this connection are not the successor's to answer.
+    ws._d2Retire = function () {
+      closePathRan = true;
+      connecting = false;
+      Object.keys(subscriptions).forEach(function (identity) {
+        subscriptions[identity].staleUnsubRefusal = false;
+        subscriptions[identity].serverEnded = false;
+      });
+    };
     ws.onclose = function () {
       runClosePath();
       if (closedByUser) return;
