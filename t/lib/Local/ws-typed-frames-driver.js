@@ -887,6 +887,48 @@ function recorder(bucket) {
   await sleep(20);
   const abAfter = wsAA.sent.slice();
   obs('phaseAA', { beforeNamesGamma: aaBefore.indexOf('send ' + aaGamma + ' before') >= 0, resubPair: aaResub.length === 2 && aaResub[0] === 'unsubscribe ' + aaAlpha && aaResub[1] === aaAlpha, afterNamesAlpha: aaAfter.indexOf('send ' + aaAlpha + ' after') >= 0, revEmitted: abRev.indexOf(abAlpha) >= 0, revAfterNamesAlpha: abAfter.indexOf('send ' + abAlpha + ' revived') >= 0 });
+  // Phase AB: a revival while disconnected must replay
+  // the entry's own spelling (issue 480). The entry
+  // lapses while the replacement's spelling stands
+  // recorded against it (phase AA's revival shape),
+  // the socket drops, and the resubscribe lands while
+  // no socket is open: the offline branch opens the
+  // socket and the replay carries the entry. The
+  // recorded spelling must be spent by that revival,
+  // exactly as the emission path spends it, or the
+  // replay's second pass sends the replacement's
+  // spelling and the revived run carries the other
+  // actor's arguments. A control entry with no foreign
+  // spelling recorded rides the same drop and revival
+  // and must replay its own spelling on either code.
+  const ab2Alpha = 'ws:cmd:off:wsfixture.lines?alpha';
+  const ab2Gamma = 'ws:cmd:off:wsfixture.lines?gamma';
+  const ctlAlpha = 'ws:cmd:ctl:wsfixture.lines?alpha';
+  const wsAB0 = FakeWebSocket.last;
+  D2WS.subscribe(ab2Alpha, function () {});
+  D2WS.subscribe(ctlAlpha, function () {});
+  await sleep(20);
+  wsAB0.receive(env(ab2Alpha, 'alpha run line', { kind: 'output' }));
+  wsAB0.receive(env(ab2Gamma, 'gamma run line', { kind: 'output' }));
+  wsAB0.receive(env(ctlAlpha, 'control run line', { kind: 'output' }));
+  await sleep(20);
+  wsAB0.sent.length = 0;
+  D2WS.send(ab2Alpha, 'before');
+  await sleep(20);
+  const ab2Before = wsAB0.sent.slice();
+  D2WS.unsubscribe(ab2Alpha);
+  D2WS.unsubscribe(ctlAlpha);
+  await sleep(20);
+  wsAB0.readyState = 3;
+  if (wsAB0.onclose) wsAB0.onclose();
+  await sleep(20);
+  D2WS.resubscribe(ab2Alpha);
+  D2WS.resubscribe(ctlAlpha);
+  await sleep(400);
+  const wsAB1 = FakeWebSocket.last;
+  const ab2Replay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('off') >= 0);
+  const ctlReplay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('ctl') >= 0);
+  obs('phaseAB', { beforeNamesGamma: ab2Before.indexOf('send ' + ab2Gamma + ' before') >= 0, replayFrames: ab2Replay, replayNamesAlpha: ab2Replay.indexOf(ab2Alpha) >= 0, replayNamesGamma: ab2Replay.indexOf(ab2Gamma) >= 0, controlReplay: ctlReplay, controlNamesOwn: ctlReplay.indexOf(ctlAlpha) >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

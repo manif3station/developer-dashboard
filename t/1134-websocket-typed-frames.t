@@ -525,6 +525,13 @@ SKIP: {
         'client resubscribe spelling, revival premise: the resubscribe of the withdrawn entry emits its own spelling' );
     ok( $paa->{revAfterNamesAlpha},
         'client resubscribe spelling: after the revival resubscribe, a send names the entry own spelling on the same terms' );
+    my $pab = $obs{phaseAB} || {};
+    ok( $pab->{beforeNamesGamma},
+        'client offline revival spelling, premise: while the observed replacement stands a send addresses its spelling, so the recording the revival must spend is live' );
+    ok( $pab->{replayNamesAlpha} && !$pab->{replayNamesGamma},
+        'client offline revival spelling: a resubscribe while disconnected revives the entry under its own spelling - the replay sends the entry own spelling, never the replacement spelling recorded against it' );
+    ok( $pab->{controlNamesOwn},
+        'client offline revival spelling, control: an entry with no foreign spelling recorded rides the same drop and revival and replays its own spelling' );
 }
 
 $server->stop;
