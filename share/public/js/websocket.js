@@ -1452,14 +1452,21 @@
       }
       else {
         // The offline branch mirrors the emission path
-        // (issue 480): a revival while disconnected
-        // re-declares the entry in intent, and the replay
-        // on the socket opened here is its emission - so
-        // the recorded spelling is spent here too, or the
-        // replay's second pass sends the recorded
-        // replacement spelling and the revived run
-        // carries the other actor's arguments.
-        sub.wireSpelling = null;
+        // (issue 480), conditioned on the revival
+        // declaring: where the entry does not stand at
+        // the close - its stoodAtClose stamp clear as
+        // this resubscribe leaves it, lapsed revivals
+        // and live entries that never stood alike - its
+        // replay declares in the second pass, so the
+        // recorded spelling is spent here, or that pass
+        // sends the recorded replacement spelling and
+        // the revived run carries the other actor's
+        // arguments. Where the entry stands at the
+        // close, its replay only attaches and declares
+        // nothing: the recorded spelling is still the
+        // standing one the connection holds the run
+        // under, and it is kept.
+        if (!sub.stoodAtClose) sub.wireSpelling = null;
         openSocket();
       }
       // Reviving a lapsed subscription is a declaration;
