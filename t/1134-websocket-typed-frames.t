@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 61 if !$served;
-    skip 'node is not available on this machine', 61 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 61 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 61 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 62 if !$served;
+    skip 'node is not available on this machine', 62 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 62 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 62 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -469,10 +469,12 @@ SKIP: {
     my $pt = $obs{phaseT} || {};
     ok( $pt->{rejoinAttachOnly} && $pt->{leaveWentOut},
         'client dedup leave, premise: two spellings of one id stood at the drop, the rejoin sent the one attach, and the deduplicated entry leave goes out' );
-    ok( $pt->{resentAfterWithdrawal},
-        'client dedup leave: the deduplicated entry was never transmitted on this socket, so its withdrawal retires nothing - the sibling stands undisplaced, and a reconnect after the withdrawal re-attaches for the id on its standing (restaged: the resubscribe frame judgement conflated the stale leave with the live re-send leave every live resubscribe sends, so the retirement is judged where it differs, the sibling liveness across a reconnect)' );
+    ok( !$pt->{resentAfterWithdrawal},
+        'client dedup leave, ruled shape: the deduplicated entry was never transmitted on this socket, and its leave detaches the connection single hold on the id - the withdrawal ends the liveness of the id other held entries without the displaced mark, so a reconnect after it sends nothing for the id' );
+    ok( $pt->{resubSpellingOnly} && $pt->{alphaOutputDelivered},
+        'client dedup leave, ruled shape: the sibling resubscribe afterwards is a clean revival - its spelling only, no leave owed for a hold the connection no longer has, and its run output is delivered' );
     ok( !$pt->{resentAfterRefusal},
-        'client dedup leave: no refusal count arms on the withdrawal - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
+        'client dedup leave: no refusal count arms on the withdrawal or the revival - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
     my $pu = $obs{phaseU} || {};
     ok( $pu->{replayAttachThenBeta},
         'client attach refusal, premise: alpha stood at the drop, beta was declared in the window, and the reconnect sent the attach then beta explicit subscribe' );
