@@ -1593,7 +1593,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             if ( !rename $tmp_path, $lock_path ) {
                 my $publish_error = $!;
                 unlink $tmp_path;
-                die "system-menu-foreground cannot publish its instance record: $publish_error";
+                die "system-menu-foreground cannot publish its instance record: $publish_error\n";
             }
         }
         close $arbiter_fh;
