@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 62 if !$served;
-    skip 'node is not available on this machine', 62 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 62 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 62 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 65 if !$served;
+    skip 'node is not available on this machine', 65 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 65 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 65 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -497,6 +497,13 @@ SKIP: {
         'client revived declaration by resubscribe, premise: the entry stood and was transmitted before the drop' );
     ok( $pw2->{spellingSent} && !$pw2->{attachSent},
         'client revived declaration by resubscribe: the resubscribe revival clears the standing stamp on the same terms' );
+    my $px = $obs{phaseX} || {};
+    ok( $px->{stoodWitness},
+        'client failed attempt, premise: the entry stood and was transmitted on the socket that dropped' );
+    ok( $px->{attachSent},
+        'client failed attempt: a connection attempt that never opens does not rewrite the standing snapshot - the next connection rejoins the entry by the attach' );
+    ok( !$px->{spellingSent},
+        'client failed attempt: the entry own spelling is not sent on the next connection - an explicit subscribe there could replace a run another client started under the id during the disconnect' );
 }
 
 $server->stop;

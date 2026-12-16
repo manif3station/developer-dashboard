@@ -734,6 +734,42 @@ function recorder(bucket) {
   }
   obs('phaseW1', await reviveArm('revsub', 'subscribe'));
   obs('phaseW2', await reviveArm('revres', 'resubscribe'));
+  // Phase X: a connection attempt that never opens does
+  // not rewrite the standing snapshot (CodeRabbit Major
+  // on PR 466 at ed2f4747f, staged and upheld). Alpha
+  // stands on socket A; A drops and the snapshot records
+  // it, the per-connection marks clearing. Attempt B
+  // closes before it opens - nothing was earned on it,
+  // and its close must leave A's snapshot untouched, so
+  // socket C rejoins alpha by the attach. If B's close
+  // recomputes the stamp from the cleared marks, C
+  // sends alpha's own spelling instead - an explicit
+  // subscribe that can replace a run another client
+  // started under the id during the disconnect.
+  const xAlpha = 'ws:cmd:snap:wsfixture.lines?alpha';
+  const wsXA = FakeWebSocket.last;
+  D2WS.subscribe(xAlpha, function () {});
+  await sleep(20);
+  wsXA.receive(env(xAlpha, 'alpha run line', { kind: 'output' }));
+  const xStood = wsXA.sent.indexOf(xAlpha) >= 0;
+  wsXA.readyState = 3;
+  if (wsXA.onclose) wsXA.onclose();
+  await sleep(100);
+  D2WS.subscribe('ws:cmd:other:wsfixture.lines?x', function () {});
+  const wsXB = FakeWebSocket.last;
+  wsXB.readyState = 3;
+  if (wsXB.onclose) wsXB.onclose();
+  let xFrames = [];
+  for (let i = 0; i < 40; i++) {
+    await sleep(50);
+    const cand = FakeWebSocket.last;
+    if (cand !== wsXB && cand !== wsXA) {
+      const f = cand.sent.filter((x) => x.indexOf('snap') >= 0 || x.indexOf('ws:attach:snap') === 0);
+      if (f.length) { xFrames = f; break; }
+      if (cand.readyState === 1 && i > 10) { xFrames = f; break; }
+    }
+  }
+  obs('phaseX', { stoodWitness: xStood, frames: xFrames, attachSent: xFrames.indexOf('ws:attach:snap:wsfixture.lines') >= 0, spellingSent: xFrames.indexOf(xAlpha) >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
