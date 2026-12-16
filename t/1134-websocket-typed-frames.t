@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 35 if !$served;
-    skip 'node is not available on this machine', 35 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 35 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 35 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 43 if !$served;
+    skip 'node is not available on this machine', 43 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 43 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 43 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -433,6 +433,25 @@ SKIP: {
         'client shield holders: two calls sharing one inherited shield both process a buffered refusal - the first call settlement does not skip the second call notification, and both reject as refused' );
     ok( ( $pn->{preserveFirst} // '' ) =~ /shared genuine line/ && ( $pn->{preserveSecond} // '' ) =~ /shared genuine line/,
         'client shield holders, preservation: two calls sharing the shield are both flushed - a genuine line buffered by both resolves both calls with it' );
+    my $po = $obs{phaseO} || {};
+    ok( $po->{attachSent},
+        'client attach replay: the reconnect replay sends the attach form for the id, claiming no arguments' );
+    ok( !$po->{cmdSpellingSent},
+        'client attach replay: the replay sends no command spelling for the id - no held or observed spelling is reasserted' );
+    ok( $po->{standingRunSurvives},
+        'client attach replay: the run replaced inside the window by another actor survives the replay undisplaced (read against the driver model of the server replacement rule, under which the attach form joins and only a command spelling with differing arguments displaces)' );
+    ok( $po->{betaDelivered},
+        'client attach replay: output of the run that stands reaches the handler after the attach - the subscription is carried onto the standing run' );
+    my $pp = $obs{phaseP} || {};
+    ok( $pp->{refusalDelivered},
+        'client refused attach: the typed refusal of the attach reaches the handler' );
+    ok( !$pp->{resentAfterRefusal},
+        'client refused attach: the refusal marks the subscription not live - the next reconnect sends nothing for the id' );
+    my $pq = $obs{phaseQ} || {};
+    ok( $pq->{attachSent} && $pq->{attachBeforeBeta},
+        'client in-window replacement: on reconnect the attach for the id goes first and the replacement follows as its own explicit subscribe - the replay never carries the replacement' );
+    ok( !$pq->{alphaSpellingSent},
+        'client in-window replacement: the superseded spelling is not reasserted on the reconnect' );
 }
 
 $server->stop;

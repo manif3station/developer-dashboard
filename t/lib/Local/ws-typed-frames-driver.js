@@ -452,6 +452,93 @@ function recorder(bucket) {
   wsK.receive(env(nA, nEnd, { kind: 'closing' }));
   await sleep(60);
   obs('phaseN', { firstRejected: nFirst && nFirst.rejected, secondRejected: nSecond && nSecond.rejected, secondResolved: nSecond && nSecond.resolved, preserveFirst: nPFirst && nPFirst.resolved, preserveSecond: nPSecond && nPSecond.resolved });
+  // Phase O: the issue 437 attach replay. A named
+  // subscription stands under alpha; inside the
+  // disconnect window another actor replaces the run
+  // with beta, a spelling no frame on this page ever
+  // observed - the shape phase I's own comment names as
+  // uncoverable by a spelling replay. The replay must
+  // send the attach form for the id, claiming no
+  // arguments, so it joins the run that stands and can
+  // never displace it. The server replacement rule is
+  // modelled as in phase I, extended with the attach
+  // form, which the model reads as a join.
+  const o = [];
+  const oId = 'ws:cmd:win:wsfixture.lines?alpha';
+  const oAttach = 'ws:attach:win:wsfixture.lines';
+  const oRecorder = recorder(o);
+  const wsO0 = FakeWebSocket.last;
+  D2WS.subscribe(oId, oRecorder);
+  await sleep(20);
+  wsO0.receive(env(oId, 'alpha run line', { kind: 'output' }));
+  wsO0.readyState = 3;
+  if (wsO0.onclose) wsO0.onclose();
+  const oModel = { standingArgs: 'beta', displacedBy: null };
+  function oApply(frame) {
+    if (frame === oAttach) return;
+    const m = /^ws:cmd:win:wsfixture\.lines(?:\?(.*))?$/.exec(frame);
+    if (!m) return;
+    const args = m[1] || '';
+    if (args !== oModel.standingArgs) { oModel.standingArgs = args; oModel.displacedBy = frame; }
+  }
+  await sleep(1400);
+  const wsO = FakeWebSocket.last;
+  const oReplay = wsO.sent.slice();
+  oReplay.forEach(oApply);
+  wsO.receive(env('ws:cmd:win:wsfixture.lines?beta', 'beta run line', { kind: 'output' }));
+  await sleep(20);
+  obs('phaseO', { replayFrames: oReplay, attachSent: oReplay.indexOf(oAttach) >= 0, cmdSpellingSent: oReplay.some((f) => f.indexOf('ws:cmd:win:') === 0), standingRunSurvives: oModel.displacedBy === null && oModel.standingArgs === 'beta', betaDelivered: o.some((x) => x.raw === 'beta run line') });
+  // Phase P: the refused attach marks the subscription
+  // not live (issue 437, decided behaviour one). The
+  // replay attaches for an id under which nothing
+  // stands on the new connection; the server refuses
+  // the attach by name through the typed channel; the
+  // refusal must reach the handler and clear liveness,
+  // so the next reconnect sends nothing for the id.
+  const p = [];
+  const pId = 'ws:cmd:gone:wsfixture.lines?alpha';
+  const pAttach = 'ws:attach:gone:wsfixture.lines';
+  const pRecorder = recorder(p);
+  const wsP0 = FakeWebSocket.last;
+  D2WS.subscribe(pId, pRecorder);
+  await sleep(20);
+  wsP0.readyState = 3;
+  if (wsP0.onclose) wsP0.onclose();
+  await sleep(1400);
+  const wsP = FakeWebSocket.last;
+  const pRefusalText = "Subscription refused: the attach for 'gone' found no standing run";
+  wsP.receive(env(pAttach, pRefusalText, { kind: 'refusal', refusal_kind: 'subscription' }));
+  await sleep(20);
+  wsP.readyState = 3;
+  if (wsP.onclose) wsP.onclose();
+  await sleep(1400);
+  const wsP2 = FakeWebSocket.last;
+  const pResent = wsP2.sent.filter((f) => f.indexOf('gone') >= 0);
+  obs('phaseP', { refusalDelivered: p.some((x) => x.raw === pRefusalText), resentAfterRefusal: pResent.length > 0, resentFrames: pResent });
+  // Phase Q: a replacement issued inside the window
+  // travels as its own explicit subscribe (issue 437,
+  // decided behaviour two). The page declares beta for
+  // the id while the socket is down. On reconnect the
+  // replay must attach for the id first - the replay
+  // never carries the replacement - and the beta
+  // declaration follows as its own subscribe, replacing
+  // in the open.
+  const q = [];
+  const qAlpha = 'ws:cmd:swap:wsfixture.lines?alpha';
+  const qBeta = 'ws:cmd:swap:wsfixture.lines?beta';
+  const qAttach = 'ws:attach:swap:wsfixture.lines';
+  const qRecorder = recorder(q);
+  const wsQ0 = FakeWebSocket.last;
+  D2WS.subscribe(qAlpha, qRecorder);
+  await sleep(20);
+  wsQ0.receive(env(qAlpha, 'alpha run line', { kind: 'output' }));
+  wsQ0.readyState = 3;
+  if (wsQ0.onclose) wsQ0.onclose();
+  D2WS.subscribe(qBeta, qRecorder);
+  await sleep(1700);
+  const wsQ = FakeWebSocket.last;
+  const qFrames = wsQ.sent.filter((f) => f.indexOf('swap') >= 0);
+  obs('phaseQ', { frames: qFrames, attachSent: qFrames.indexOf(qAttach) >= 0, attachBeforeBeta: qFrames.indexOf(qAttach) >= 0 && qFrames.indexOf(qBeta) > qFrames.indexOf(qAttach), alphaSpellingSent: qFrames.indexOf(qAlpha) >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
