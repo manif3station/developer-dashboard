@@ -57,7 +57,36 @@ use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process proc
 # no record completes at the runner's path.
 
 my $repo = File::Spec->catdir( $RealBin, '..' );
-my @uids = ( 31771, 31772 );
+
+# The staging accounts are picked at run time: a
+# uid qualifies only with no passwd entry, no
+# process standing under it, and no fallback
+# artefacts of its own already in the shared root -
+# so a live workload under a candidate uid, or
+# another run of this file already standing, is
+# visible to the picker and passed over, and no
+# run's cleanup can take another's arbiter.
+my @uids;
+sub _pick_uids {
+    my %busy;
+    for my $stat ( glob('/proc/[0-9]*/status') ) {
+        open my $fh, '<', $stat or next;
+        while (<$fh>) {
+            if (/\AUid:\s+([0-9]+)/) { $busy{$1} = 1; last; }
+        }
+        close $fh;
+    }
+    for my $uid ( 31000 .. 31999 ) {
+        next if $busy{$uid};
+        next if getpwuid($uid);
+        next if -e "/tmp/.developer-dashboard-system-menu-$uid.lock"
+          || -e "/tmp/.developer-dashboard-system-menu-$uid.lock-arbiter";
+        push @uids, $uid;
+        return if @uids == 2;
+    }
+    return;
+}
+_pick_uids();
 
 sub _wait_for_file {
     my ( $path, $seconds ) = @_;
@@ -132,7 +161,7 @@ if ( $mode eq 'real' ) {
         system( 'cp', '-r', $dir, $copy ) == 0 or die "stage perl5 failed";
         push @perl5lib, $copy;
     }
-    system( 'chmod', '-R', 'a+rX', $stage ) == 0 or die "stage chmod failed";
+    system( 'chown', '-R', $uid, $stage ) == 0 or die "stage chown failed";
     $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER}
       = File::Spec->catfile( $stage, '_dashboard-core' );
     $ENV{PERL5LIB} = join ':', @perl5lib;
@@ -249,14 +278,23 @@ CHILD
 }
 
 my @children;
+my @account_tmpdirs;
 sub _start_account {
     my ( $uid, $tag, $mode ) = @_;
     $mode ||= 'fake';
+
+    # The account's directories are this run's alone:
+    # created exclusively by tempdir, kept at their
+    # created 0700, and chowned to the account - so
+    # no other local user can enter them, plant a
+    # link in them, or swap what the privileged
+    # staging put there, and no permission is ever
+    # changed at a predictable path.
     my $dir = tempdir( "dd459-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
-    chmod 0777, $dir or die "Unable to open account dir: $!";
-    my $tmpdir = "/tmp/dd459-tmp-$tag";
-    mkdir $tmpdir;
-    chmod 0777, $tmpdir or die "Unable to open account temp dir: $!";
+    chown $uid, -1, $dir or die "Unable to give the account dir to its account: $!";
+    my $tmpdir = tempdir( "dd459-tmp-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
+    chown $uid, -1, $tmpdir or die "Unable to give the account temp dir to its account: $!";
+    push @account_tmpdirs, $tmpdir;
     my $result_path = File::Spec->catfile( $dir, 'result' );
     open my $rfh, '>', $result_path or die "Unable to create result '$result_path': $!";
     close $rfh or die "Unable to close result '$result_path': $!";
@@ -296,8 +334,7 @@ sub _stop_account {
 SKIP: {
     skip 'the dropped-account staging is POSIX only', 4 if $^O eq 'MSWin32';
     skip 'the dropped-account staging needs a root suite', 4 if $> != 0;
-    my @with_entry = grep { getpwuid($_) } @uids;
-    skip 'a staging account has a passwd entry on this machine', 4 if @with_entry;
+    skip 'no two unreserved accounts could be picked on this machine', 4 if @uids < 2;
 
     my $script_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     chmod 0755, $script_dir or die "Unable to open script dir: $!";
