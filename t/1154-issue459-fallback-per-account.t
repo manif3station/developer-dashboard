@@ -151,6 +151,26 @@ if ( $mode eq 'real' ) {
     system( 'cp', File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' ),
             File::Spec->catfile( $stage, '_dashboard-core' ) ) == 0
       or die "stage core failed";
+
+    # The bundle looks for its native helper beside
+    # itself, and on a leg whose build carries none
+    # the worker dies at its menu stage the moment
+    # it has published - racing the start's own
+    # validation of the completed claim, which then
+    # yields on a genuinely dead worker. Where no
+    # helper stands, stage a mute executable stub
+    # there instead: it takes the helper's place for
+    # liveness only, so the worker survives its menu
+    # stage and the start's outcome judges the
+    # claim, not the race.
+    my $stub = File::Spec->catfile(
+        $stage, 'arch', 'auto', 'Developer', 'Dashboard', 'system_menu_helper' );
+    if ( !-e $stub ) {
+        open my $sfh, '>', $stub or die "stub: $!";
+        print {$sfh} "#!/bin/sh\nexec cat > /dev/null\n";
+        close $sfh or die "stub close: $!";
+        chmod 0755, $stub or die "stub chmod: $!";
+    }
     my @perl5lib = ( File::Spec->catdir( $stage, 'lib' ),
                      File::Spec->catdir( $stage, 'arch' ) );
     my $extra = 0;
