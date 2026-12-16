@@ -26,9 +26,36 @@ use warnings;
 # native_shell_name; "present" means resolvable through the
 # run's PATH - the PATH in force when run_command is called -
 # or at the well-known Git-for-Windows locations (the
-# standard install paths, C:\Git\usr\bin among them); the
-# branch builds on master as it stands, and the t/1075
-# stand-down retirement is judged at the proof.
+# standard install paths, C:\Git\usr\bin among them), the
+# PATH shape consulted first; the branch builds on master
+# as it stands, and the t/1075 stand-down retirement is
+# judged at the proof.
+#
+# THE DELIVERY, restaged after proof 928 (16 Dec 2026). The
+# first implementation handed the spawn (shell, '-c',
+# command) - a true exec form on POSIX, but on Windows there
+# is no argv exec: spawn_windows_command's system 1, @argv
+# joins the list into one command line, and
+# _windows_powershell_argv's own header documents that
+# Perl's list-form system() does not escape embedded quotes
+# in that join, so the child's parser strips them - the
+# layer the base64 -EncodedCommand exists to defeat, its
+# argv carrying no quotes or spaces. The -c argument is
+# nothing but quotes and spaces, and on the Windows leg of
+# proof 928 the collector run took the POSIX route and the
+# shell exited 2 on the damaged text it received. Henrik's
+# approved design therefore carries the command text out of
+# band: run_command writes it byte for byte to a temp
+# script file (dashboard-posix-command-*.sh, on the
+# perl-inline temp file's lifecycle - written before the
+# spawn, unlinked once the run returns) and the spawn argv
+# becomes (shell, temp_path), so the only thing crossing
+# the argv boundary is a path of our own making. These pins
+# stage that form: the argv's shape, the script file's
+# content as the command exactly as written, the boundary
+# (no quote and no fragment of the command anywhere in the
+# argv), and the file's unlinking on the run's lifecycle,
+# on a failing run as well as a passing one.
 #
 # THE SEAM CONTRACT these pins stage against. The
 # implementation provides, in CommandRunner:
@@ -43,9 +70,8 @@ use warnings;
 #     the running platform as the rest of the codebase's
 #     path code does.
 # The pins double that one sub to point the locations shape
-# at a staged directory; if the implementation consults a
-# differently shaped seam, the locations cells stay red and
-# the seam is renamed at Ryan's check, before Henrik builds.
+# at a staged directory; the seam's name and shape were
+# confirmed at Ryan's check of the first pin build.
 #
 # The staging follows the family's standing shape for
 # Windows behaviour (t/1011, t/122, t/1155): is_windows is
@@ -54,10 +80,18 @@ use warnings;
 # pid file and exit plumbing all run. The resolved programs
 # are staged scripts: a fake powershell reproducing build
 # 912's recorded not-found behaviour, and a fake POSIX shell
-# that execs this leg's real /bin/sh, so a builtin command
-# genuinely runs and its exit code is genuinely its own.
-# SKIP on real Windows: the fakes are Perl scripts, which
-# cmd cannot run; on that leg t/1075 itself is the judge.
+# that execs this leg's real /bin/sh with the argv it was
+# handed - a script path argument included - so the command
+# in the staged script file genuinely runs and its exit
+# code is genuinely its own. One layer this staging cannot
+# reproduce is named honestly: on a POSIX leg the doubled
+# spawn launches a true list exec, so the Windows
+# command-line join that proof 928 failed on does not exist
+# here; the pins pin the construction that avoids it (the
+# out-of-band file and the quoteless argv), and the Windows
+# leg of the proof is that construction's judge. SKIP on
+# real Windows: the fakes are Perl scripts, which cmd
+# cannot run; on that leg t/1075 itself is the judge.
 
 use Test::More;
 use File::Temp qw(tempdir);
@@ -83,6 +117,15 @@ sub _write_file {
     return;
 }
 
+sub _read_file {
+    my ($path) = @_;
+    open my $fh, '<', $path or return undef;
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return $content;
+}
+
 SKIP: {
     skip 'the staged shells are perl scripts, which cmd cannot run', 1
       if $^O eq 'MSWin32';
@@ -90,10 +133,9 @@ SKIP: {
     my $home = tempdir( CLEANUP => 1 );
     local $ENV{HOME} = $home;
 
-    # The fake POSIX shell: record nothing itself (the spawn
-    # double records argv centrally); it execs the leg's real
-    # shell with the argv it was handed, so the command runs
-    # exactly as a real sh would run it.
+    # The fake POSIX shell: it execs the leg's real shell
+    # with the argv it was handed, so a script file it is
+    # given runs exactly as a real sh would run it.
     my $fake_sh_body =
         "#!/usr/bin/env perl\n"
       . "use strict;\nuse warnings;\n"
@@ -143,14 +185,21 @@ SKIP: {
 
     # Run one command through the staged Windows path: the
     # platform, spawn and locations seams doubled, everything
-    # else the real code. Returns the run's outputs and the
-    # argv the spawn was handed.
+    # else the real code. The spawn double also reads the
+    # out-of-band script file while it exists - at spawn
+    # time, before the run's lifecycle unlinks it. Returns
+    # the run's outputs and a record of the spawn: its argv,
+    # the script path and the script's content.
     my $run_windows = sub {
         my (%opts) = @_;
-        my @recorded;
+        my %record;
         my $spawn_double = sub {
             my (@argv) = @_;
-            @recorded = @argv;
+            $record{argv} = [@argv];
+            if ( @argv == 2 && $argv[0] ne 'powershell' ) {
+                $record{script_path}    = $argv[1];
+                $record{script_content} = _read_file( $argv[1] );
+            }
             if ( $argv[0] eq 'powershell' ) {
                 return Developer::Dashboard::GoRoutine::spawn(
                     [ $fake_ps, @argv[ 1 .. $#argv ] ], {} );
@@ -177,11 +226,32 @@ SKIP: {
                 timeout_ms => 15000,
               );
         }
-        return ( $stdout, $stderr, $exit, \@recorded );
+        return ( $stdout, $stderr, $exit, \%record );
     };
 
     my $path_with_sh = join( ':', $fakebin, '/usr/bin', '/bin' );
     my $path_bare    = $emptybin;
+
+    # The boundary assertions for one POSIX-route record:
+    # the argv is the shell and one script path of our own
+    # making, no element of it carries a quote or any
+    # fragment of the command, and the file is gone once
+    # the run has returned.
+    my $assert_boundary = sub {
+        my ( $record, $label ) = @_;
+        my $argv = $record->{argv};
+        is( scalar @$argv, 2,
+            "$label: the spawn argv is the shell and the script path, nothing else" );
+        my ($base) = $argv->[1] =~ m{([^/\\]+)\z};
+        like( $base // '', qr/\Adashboard-posix-command-.*\.sh\z/,
+            "$label: the script path is the run's own temp script file" );
+        ok( !scalar( grep { /"/ } @$argv ),
+            "$label: no element of the argv carries a quote" );
+        ok( !scalar( grep { /printf|cpu|Write-Output/ } @$argv ),
+            "$label: no fragment of the command crosses the argv boundary" );
+        ok( !-e $record->{script_path},
+            "$label: the script file is unlinked once the run returns" );
+    };
 
     # --- Premises: the staged shells behave as their reals --
     {
@@ -202,7 +272,7 @@ SKIP: {
 
     # --- The PATH shape: a shell on the run's PATH ----------
     {
-        my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
+        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
             path      => $path_with_sh,
             locations => [],
             command   => $PRINTF_CMD,
@@ -210,17 +280,16 @@ SKIP: {
         is( $exit, 0, 'PATH shape: the run records exit 0' );
         is( $stdout, $JSON,
             'PATH shape: a printf command runs as written and its output is the run output' );
-        like( $argv->[0], qr{/fakebin/(?:sh|bash)\z},
+        like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
             'PATH shape: the run resolves through the shell the PATH offers' );
-        is_deeply(
-            [ $argv->[1], $argv->[2] ],
-            [ '-c', $PRINTF_CMD ],
-            'PATH shape: the shell is handed -c and the command exactly as written' );
+        is( $record->{script_content}, $PRINTF_CMD,
+            'PATH shape: the script file carries the command exactly as written' );
+        $assert_boundary->( $record, 'PATH shape' );
     }
 
     # --- The well-known shape: a shell at a ruled location --
     {
-        my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
+        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
             path      => $path_bare,
             locations => [$gitloc],
             command   => $PRINTF_CMD,
@@ -228,8 +297,11 @@ SKIP: {
         is( $exit, 0, 'well-known shape: the run records exit 0' );
         is( $stdout, $JSON,
             'well-known shape: with no shell on the PATH, a shell at a ruled location runs the command as written' );
-        like( $argv->[0], qr{gitloc[/\\](?:sh|bash)\.exe\z},
+        like( $record->{argv}[0], qr{gitloc[/\\](?:sh|bash)\.exe\z},
             'well-known shape: the run resolves through the shell at the ruled location' );
+        is( $record->{script_content}, $PRINTF_CMD,
+            'well-known shape: the script file carries the command exactly as written' );
+        $assert_boundary->( $record, 'well-known shape' );
 
         my @defaults = eval {
             no warnings 'redefine';
@@ -248,13 +320,13 @@ SKIP: {
 
     # --- No shell anywhere: the PowerShell route stands -----
     {
-        my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
+        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
             path      => $path_bare,
             locations => [],
             command   => $PRINTF_CMD,
         );
         is_deeply(
-            $argv,
+            $record->{argv},
             [ Developer::Dashboard::CommandRunner::_windows_powershell_argv(
                     $PRINTF_CMD) ],
             'no shell: the argv is today\'s PowerShell construction, byte for byte' );
@@ -269,22 +341,24 @@ SKIP: {
     # Two spellings, two fates, corrected in the pair loop
     # (16 Dec 2026): the double-quoted spelling is the
     # PowerShell route's form, the one the temp-file rewrite
-    # exists for; through a shell -c route its inner double
+    # exists for; through a shell route its inner double
     # quotes are the shell's own syntax (dash and bash alike
     # consume them, and the printed text loses its quotes),
     # so no POSIX run of that spelling can return the quoted
     # output. The arrival assertion therefore uses that
-    # spelling - what run_command hands the shell is the
-    # question - and the runs-as-written assertion uses the
-    # POSIX spelling of the same command, single-quoted,
-    # which is how the POSIX route's commands are written.
+    # spelling - what the run hands the shell is the
+    # question, and on the POSIX route that is now the
+    # script file's content - and the runs-as-written
+    # assertion uses the POSIX spelling of the same command,
+    # single-quoted, which is how the POSIX route's commands
+    # are written.
     {
-        my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
+        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
             path      => $path_with_sh,
             locations => [],
             command   => $PERL_CMD,
         );
-        is( $argv->[2], $PERL_CMD,
+        is( $record->{script_content}, $PERL_CMD,
             'perl-inline: under a POSIX resolution the command reaches the shell exactly as written, unrewritten' );
 
         my ( $out_posix, $err_posix, $exit_posix ) = $run_windows->(
@@ -297,7 +371,7 @@ SKIP: {
         is( $out_posix, $JSON,
             'perl-inline: the perl command runs as written under the POSIX shell' );
 
-        my ( undef, undef, undef, $argv_ps ) = $run_windows->(
+        my ( undef, undef, undef, $record_ps ) = $run_windows->(
             path      => $path_bare,
             locations => [],
             command   => $PERL_CMD,
@@ -305,30 +379,36 @@ SKIP: {
         require MIME::Base64;
         require Encode;
         my $script = Encode::decode( 'UTF-16LE',
-            MIME::Base64::decode_base64( $argv_ps->[-1] ) );
+            MIME::Base64::decode_base64( $record_ps->{argv}[-1] ) );
         like( $script, qr/dashboard-perl-inline-.*\.pl/,
             'perl-inline: on the PowerShell route the temp-file rewrite still applies, as today' );
     }
 
     # --- The total rerouting, and exit honesty --------------
     {
-        my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
+        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
             path      => $path_with_sh,
             locations => [],
             command   => q{Write-Output 'x'},
         );
-        like( $argv->[0], qr{/fakebin/(?:sh|bash)\z},
+        like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
             'total rerouting: on a present machine even a PowerShell-grammar command takes the POSIX shell' );
+        is( $record->{script_content}, q{Write-Output 'x'},
+            'total rerouting: its text travels in the script file, as every command\'s does' );
         is( $exit, 127,
             'total rerouting: it fails there as a POSIX failure, exit 127' );
+        ok( !-e $record->{script_path},
+            'total rerouting: the script file is unlinked even on a failing run' );
 
-        my ( undef, undef, $exit3 ) = $run_windows->(
+        my ( undef, undef, $exit3, $record3 ) = $run_windows->(
             path      => $path_with_sh,
             locations => [],
             command   => q{printf 'x'; exit 3},
         );
         is( $exit3, 3,
             'exit honesty: a command\'s own exit code comes back exactly through the POSIX route' );
+        is( $record3->{script_content}, q{printf 'x'; exit 3},
+            'exit honesty: the script file carries the command exactly as written' );
     }
 
     # --- Guard: off Windows nothing moves -------------------
@@ -358,8 +438,10 @@ t/1158-issue494-windows-posix-shell.t - pins for the Windows run path resolving 
 
 Pin that on Windows a command-mode run resolves through a
 POSIX-capable shell where one is present - through the run's
-PATH or at the well-known Git-for-Windows locations - so a
-command written for a POSIX shell runs as written; that
+PATH or at the well-known Git-for-Windows locations - and
+delivers the command to that shell out of band, written byte
+for byte to a temp script file whose path alone crosses the
+argv boundary, the file unlinked on the run's lifecycle; that
 where none is present the PowerShell construction and its
 honest failure stand byte for byte; that the rerouting is
 total, a PowerShell-grammar command failing as a POSIX
