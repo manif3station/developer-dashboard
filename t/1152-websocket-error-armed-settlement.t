@@ -56,7 +56,6 @@ use warnings;
 # implemented head every assertion passes. On a machine
 # with no node binary the block skips, naming node.
 
-use Config ();
 use Cwd qw( abs_path );
 use File::Basename qw( dirname );
 use File::Spec;
@@ -103,7 +102,6 @@ SKIP: {
     skip 'the library was not found, so the driver cannot run', 32 if !$served;
     skip 'node is not available on this machine', 32 if !command_in_path('node');
     skip 'timeout is not available on this machine', 32 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 32 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
