@@ -929,6 +929,42 @@ function recorder(bucket) {
   const ab2Replay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('off') >= 0);
   const ctlReplay = wsAB1 === wsAB0 ? [] : wsAB1.sent.filter((f) => f.indexOf('ctl') >= 0);
   obs('phaseAB', { beforeNamesGamma: ab2Before.indexOf('send ' + ab2Gamma + ' before') >= 0, replayFrames: ab2Replay, replayNamesAlpha: ab2Replay.indexOf(ab2Alpha) >= 0, replayNamesGamma: ab2Replay.indexOf(ab2Gamma) >= 0, controlReplay: ctlReplay, controlNamesOwn: ctlReplay.indexOf(ctlAlpha) >= 0 });
+  // Phase AB, attach arm: a LIVE entry, stood at the
+  // drop with the replacement's spelling recorded, is
+  // resubscribed while the socket is down (CodeRabbit
+  // comment 4947037898 on PR 482, staged and upheld).
+  // Its stamps survive the resubscribe, so the replay
+  // only attaches - it declares nothing - and the
+  // recorded spelling is still the standing one the
+  // connection holds the run under: the revival must
+  // keep it, or a send after the rejoin addresses the
+  // entry's own superseded spelling, which the server
+  // refuses. The spend belongs only to revivals whose
+  // replay declares, as the lapsed arm above.
+  const atAlpha = 'ws:cmd:att:wsfixture.lines?alpha';
+  const atGamma = 'ws:cmd:att:wsfixture.lines?gamma';
+  const wsAT0 = FakeWebSocket.last;
+  D2WS.subscribe(atAlpha, function () {});
+  await sleep(20);
+  wsAT0.receive(env(atAlpha, 'alpha run line', { kind: 'output' }));
+  wsAT0.receive(env(atGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsAT0.sent.length = 0;
+  D2WS.send(atAlpha, 'before');
+  await sleep(20);
+  const atBefore = wsAT0.sent.slice();
+  wsAT0.readyState = 3;
+  if (wsAT0.onclose) wsAT0.onclose();
+  await sleep(20);
+  D2WS.resubscribe(atAlpha);
+  await sleep(400);
+  const wsAT1 = FakeWebSocket.last;
+  const atReplay = wsAT1 === wsAT0 ? [] : wsAT1.sent.filter((f) => f === 'ws:attach:att:wsfixture.lines' || f.indexOf('ws:cmd:att:') === 0);
+  wsAT1.sent.length = 0;
+  D2WS.send(atAlpha, 'after');
+  await sleep(20);
+  const atAfter = wsAT1.sent.slice();
+  obs('phaseABattach', { beforeNamesGamma: atBefore.indexOf('send ' + atGamma + ' before') >= 0, replayFrames: atReplay, attachOnly: atReplay.length === 1 && atReplay[0] === 'ws:attach:att:wsfixture.lines', afterNamesGamma: atAfter.indexOf('send ' + atGamma + ' after') >= 0, afterNamesAlpha: atAfter.indexOf('send ' + atAlpha + ' after') >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

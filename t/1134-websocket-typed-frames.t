@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 74 if !$served;
-    skip 'node is not available on this machine', 74 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 74 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 74 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 80 if !$served;
+    skip 'node is not available on this machine', 80 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 80 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 80 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -532,6 +532,13 @@ SKIP: {
         'client offline revival spelling: a resubscribe while disconnected revives the entry under its own spelling - the replay sends the entry own spelling, never the replacement spelling recorded against it' );
     ok( $pab->{controlNamesOwn},
         'client offline revival spelling, control: an entry with no foreign spelling recorded rides the same drop and revival and replays its own spelling' );
+    my $pat = $obs{phaseABattach} || {};
+    ok( $pat->{beforeNamesGamma},
+        'client offline revival attach, premise: while the observed replacement stands a send addresses its spelling, so the recording is live when the revival comes' );
+    ok( $pat->{attachOnly},
+        'client offline revival attach, staging: the entry stood at the drop and the resubscribe lands offline, so the replay only attaches and declares nothing' );
+    ok( $pat->{afterNamesGamma} && !$pat->{afterNamesAlpha},
+        'client offline revival attach: the revival keeps the recorded spelling - a send after the attach-only rejoin names the standing spelling the connection holds the run under, never the entry own superseded spelling the server refuses' );
 }
 
 $server->stop;
