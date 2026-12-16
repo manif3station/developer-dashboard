@@ -753,6 +753,95 @@ for my $job_a (@mid_jobs) {
           . 'the B capture never settling unjudged' );
 }
 
+# --- Membership is revalidated at the tie --------------
+#
+# Receipt (4) on PR 483 (review 6375581961), staged as
+# holding and ruled for revalidation by name. The indexed
+# tie takes membership from the snapshot but timestamps
+# live: a sibling whose record is rewritten naming a
+# successor collector inside the build-to-check window
+# still stands in the snapshot under the filing name, its
+# new live stamp follows the capture, and when the
+# entry's own record is re-persisted after it, the
+# departed sibling supplies the first following write and
+# the entry's own capture is withheld - where the live
+# call, filtering membership by the current record,
+# excludes the sibling and settles. Membership must be
+# revalidated by name at the tie: a snapshot sibling
+# whose current record no longer names the filing
+# collector is dropped, exactly as the live call drops
+# it.
+
+{
+    my $job_s = {
+        name    => 'w3',
+        command => 'echo W3S_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w3s.status', macmenu => 1, icon => 'W', label => 'W3' },
+    };
+    my $job_a = {
+        name    => 'w3',
+        command => 'echo W3A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w3a.status', macmenu => 1, icon => 'W', label => 'W3' },
+    };
+    $store->sync_collectors( [$job_s] );
+    $runner->run_once($job_s);
+    $collectors->write_job( 'w3', $job_a );
+    $runner->run_once($job_a);
+    $collectors->write_job( 'w3', $job_a );
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+
+    my $control_wire =
+      Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %control_entry =
+      map { $_->{name} => $_ } @{ $control_wire->[0]{menu} };
+    is( $control_entry{'w3a.status'}{detail} || '',
+        "W3A_RUN\n",
+        'revalidation control: with no change inside the '
+          . 'window, the wire entry settles its own '
+          . 'capture - the standing judgement in the '
+          . 'undisturbed shape' );
+
+    $inject = sub {
+        my ($rec_s) = grep { $_->{name} eq 'w3s.status' }
+          $store->list_indicators;
+        $store->set_indicator( 'w3s.status',
+            %{ $rec_s || {} }, collector_name => 'wg' );
+        my ($rec_a) = grep { $_->{name} eq 'w3a.status' }
+          $store->list_indicators;
+        $store->set_indicator( 'w3a.status', %{ $rec_a || {} } );
+    };
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    my ($rec_s_now) = grep { $_->{name} eq 'w3s.status' }
+      $store->list_indicators;
+    is( $rec_s_now->{collector_name} || '', 'wg',
+        'revalidation premise held: the sibling now names '
+          . 'the successor - its change of collector '
+          . 'really landed inside the window' );
+    my ( $live_hint, $live_detail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        $entry{'w3a.status'}, $collectors );
+    is( $live_detail, "W3A_RUN\n",
+        'revalidation control: the live per-entry call '
+          . 'settles the capture on the same state - it '
+          . 'excludes the departed sibling by its current '
+          . 'collector' );
+    is( $entry{'w3a.status'}{detail} || '', $live_detail,
+        'revalidation: the wire entry resolves exactly '
+          . 'as the live call does - membership '
+          . 'revalidated by name at the tie, the '
+          . 'departed sibling dropped, the entry\'s own '
+          . 'capture settled' );
+}
+
 done_testing();
 
 __END__
