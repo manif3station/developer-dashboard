@@ -434,9 +434,21 @@ sub _entry_payloads {
                 # build done, so a record landing inside the
                 # rebuild, while the index was being built,
                 # stands for the tie as it does for a live call.
+                # The filing name is then recomputed from the
+                # reloaded record, before the re-test below: a
+                # successor collector's record write landing
+                # during the build leaves the pre-build filing
+                # stale, and the tie - which runs only when the
+                # standing record names the filing collector -
+                # would be skipped on the mismatch, the filed
+                # capture settling unjudged on its default. The
+                # recompute keeps the threaded path resolving
+                # exactly as the live per-entry call resolves.
                 _index_build( $collector, $index )
                   if !$index->{built};
                 $record = _record_for( $collector, $entry->{name} );
+                $filing =
+                  _filing_name_for( $collector, $entry->{name}, $record );
             }
             # The bridged capture settles only while the filing
             # job still records under the entry's name - the
