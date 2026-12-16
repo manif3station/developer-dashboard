@@ -277,3 +277,73 @@ SKIP: {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1152-websocket-error-armed-settlement.t - pins the WebSocket bridge settlement when an error event arms the close path (issue 458)
+
+=head1 PURPOSE
+
+Pins the rule that a refused or failed connection settles
+its pending calls even when the transport delivers an
+error event and then withholds the close event: the
+error arms the same close path the close event would
+have delivered, under a once-guard, so every pending
+call settles exactly once with the connection kind and
+whatever output was collected before the failure.
+
+=head1 WHY IT EXISTS
+
+The bridge originally settled pending calls only from
+its close handler, so a transport that reported an
+error and never closed left every caller hanging for
+the life of the page. The phases also pin the shapes
+the reviewers found around that core: a retired
+socket's late events must not publish, arm or settle
+against a successor; an explicit close during the
+connecting phase must not wedge the next connect; and
+a reconnect timer must never outlive the session that
+armed it.
+
+=head1 WHEN TO USE
+
+Run it when changing the WebSocket bridge client, its
+connect, close or reconnect handling, or the
+subscription replay and retirement paths.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1152-websocket-error-armed-settlement.t
+
+The file drives the shipped bridge source in node
+through a scripted fake transport, so each phase
+arranges its socket events explicitly - a connect that
+errors with no close behind it, a stale socket closing
+after its successor opened, a close requested while
+connecting - and reads the settlements, publications
+and socket constructions the bridge produces.
+
+=head1 WHAT USES IT
+
+The issue 458 TDD cycle and its review rounds: the
+core settlement pins first, then the stale-socket,
+generation, connecting-flag, subscription-mark, timer
+orphan and arming-order phases as each was staged,
+judged and corrected, and the branch proof that
+carried the composed head.
+
+=head1 EXAMPLES
+
+A socket whose connect is refused with an error event
+and no close event settles its two pending calls once
+each, kind connection, and arms no reconnect off the
+error itself.
+
+A socket retired by an explicit close while still
+connecting leaves the shared connecting flag clear, so
+the next connect attempt builds a fresh socket instead
+of wedging against the retired attempt's state.
+
+=cut
