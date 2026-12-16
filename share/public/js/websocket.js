@@ -88,10 +88,23 @@
 // library canonicalises that pair the same way wherever an
 // identity enters or leaves it, so a page may subscribe with
 // either spelling and hear the stream. A refusal travels in an envelope naming the
-// identity it answers: it is delivered to that subscription's
-// handlers (with the envelope itself as the frame's json, so the
-// caller can see which identity was refused) and marks the
-// subscription not-live, so a reconnect does not re-send it.
+// identity it answers and carrying kind "refusal" with a
+// refusal_kind of "subscription" or "send" (issue 389): it is
+// delivered to that subscription's handlers (with the envelope
+// itself as the frame's json, so the caller can see which
+// identity was refused); a subscription refusal marks the
+// subscription not-live, so a reconnect does not re-send it,
+// while a send refusal leaves the subscription live. One
+// exception: a resubscribe first unsubscribes the previous
+// subscription, and when the server no longer holds it (the
+// ended case) the refusal that answers that unsubscribe is
+// stale for the subscription the resubscribe has just opened,
+// so it is delivered without clearing the new liveness. The frame
+// that ends a run carries kind "closing" and is delivered the
+// same way, so consumers settle on the field, never on the
+// closing text. Classification is on the kind field only:
+// output whose text begins with a refusal prefix, or carries
+// the closing line, is delivered as the output it is.
 // The one frame that is not an envelope is the connection-level
 // protocol error, which answers to no identity and is delivered
 // nowhere. The server also sends a liveness envelope under the
@@ -122,6 +135,41 @@
     var m = /^ws:cmd:([^:]+):([^?]+)(?:\?([\s\S]*))?$/.exec(identity);
     if (!m || m[1] !== m[2]) return identity;
     return 'ws:cmd@' + m[2] + (m[3] ? '?' + m[3] : '');
+  }
+
+  // The identity without its argument part. Two spellings
+  // that agree here address the same standing run: the
+  // server carries a connected subscriber over when a run
+  // is replaced under different arguments, so later frames
+  // for one subscription can arrive under a spelling whose
+  // arguments differ from the spelling subscribed with.
+  function bareForm(identity) {
+    var q = identity.indexOf('?');
+    return q < 0 ? identity : identity.slice(0, q);
+  }
+
+  // The held key a frame's identity answers to: the exact
+  // key when held, otherwise the one held key sharing the
+  // frame's bare identity, otherwise the identity itself
+  // (held nowhere, and the frame is delivered nowhere).
+  // The bare fallback is for named identities only
+  // (ws:cmd:<name>:<command>), whose runs the server
+  // replaces under one name, carrying the subscribers
+  // over. The short form (ws:cmd@<command>) names its run
+  // by the command and its arguments together, and
+  // different arguments run side by side: a frame under
+  // different arguments is a different run's frame and
+  // resolves nowhere here.
+  function resolveKey(identity) {
+    if (subscriptions[identity]) return identity;
+    var bare = bareForm(identity);
+    if (bare.indexOf('ws:cmd@') === 0) {
+      return identity;
+    }
+    var matches = Object.keys(subscriptions).filter(function (key) {
+      return bareForm(key) === bare;
+    });
+    return matches.length === 1 ? matches[0] : identity;
   }
   var socket = null;
   var connecting = false;
@@ -186,15 +234,28 @@
     // The closing line therefore retires the counts:
     // nothing a leave could answer can still arrive,
     // and a later refusal on this identity is genuine.
+    // Classification here is on the frame's kind, stamped by
+    // route() from the envelope: the retirement below is
+    // judged on the retiring frame's kind, and the
+    // confirmation guard asks only that the frame is not a
+    // refusal (route() diverts subscription refusals to
+    // deliverRefusal, so what reaches deliver() as a refusal
+    // is a send refusal or a refusal deliverRefusal itself
+    // passes on). The text tests stand only for a frame
+    // whose envelope carried no kind, the pre-kind shape.
     if (sub.staleLeaveRefusals) {
       var closing = closingTexts(identity);
-      if (frame.raw === closing.end || frame.raw === closing.error) {
+      if (frame.kind === 'closing'
+        || (frame.kind === undefined
+          && (frame.raw === closing.end || frame.raw === closing.error))) {
         delete sub.staleLeaveRefusals;
         notifyShieldHolders(identity, 'silent', false);
       }
     }
     if (identity.indexOf('ws:cmd:') === 0
-      && !/^(Subscription|Send) refused:/.test(frame.raw)) {
+      && frame.kind !== 'refusal'
+      && (frame.kind !== undefined
+        || !/^(Subscription|Send) refused:/.test(frame.raw))) {
       confirmedDeclarations[identity] = true;
     }
     sub.handlers.slice().forEach(function (fn) {
@@ -231,8 +292,14 @@
   // flushes each holder's buffer into its own lines
   // ahead of the closing frame.
   function notifyShieldHolders(identity, kind, countsRemain) {
-    for (var i = 0; i < pendingRunCalls.length; i++) {
-      var rec = pendingRunCalls[i];
+    // Iterate a snapshot: a holder's resolution can
+    // settle the call, and settlement's cleanup splices
+    // its record out of pendingRunCalls - stepping an
+    // index over the live array would pass over the
+    // next holder and leave its buffer unprocessed.
+    var holders = pendingRunCalls.slice();
+    for (var i = 0; i < holders.length; i++) {
+      var rec = holders[i];
       if (rec.inheritedShield && rec.identity === identity
         && typeof rec.resolveShield === 'function') {
         rec.resolveShield(kind, countsRemain);
@@ -274,6 +341,22 @@
       delete shielded.staleLeaveRefusals;
       notifyShieldHolders(identity, 'refusal', false);
     }
+    var sub = subscriptions[identity];
+    if (sub && sub.staleUnsubRefusal) {
+      // This refusal answers the leading unsubscribe a
+      // resubscribe sent for the previous subscription, not
+      // the subscription the resubscribe has just opened:
+      // the server refused the unsubscribe because it no
+      // longer held that subscription (the ended case), and
+      // the new subscription stands. It is consumed here,
+      // ahead of the declaration rollback below: the refusal
+      // is not the new declaration's own, so the declaration
+      // stands and the new subscription stays live. Deliver
+      // the refusal and leave the new subscription live.
+      sub.staleUnsubRefusal = false;
+      deliver(identity, frame);
+      return;
+    }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
     // declared it: the declaring call's own refusal reaches
@@ -283,8 +366,7 @@
     // standing as the group's latest.
     noteDeclarationRefused(identity);
     deliver(identity, frame);
-    var sub = subscriptions[identity];
-    if (sub) sub.live = false;
+    if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
   function route(data) {
@@ -306,20 +388,87 @@
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
     frameSeq += 1;
-    var identity = canonicalIdentity(env.identity);
+    var identity = resolveKey(canonicalIdentity(env.identity));
     var payload = env.payload;
+    // The last spelling seen on the wire for this subscription:
+    // it names the run actually standing under the identity,
+    // with that run's arguments, and it is the spelling the
+    // reconnect replay joins on. Only a frame that evidences
+    // a standing run may record it - the run's own output and
+    // closing frames. A refusal names an attempt that did not
+    // stand and can arrive under a superseded spelling (a send
+    // raced a replacement); it is delivered as before but
+    // never moves the recorded spelling.
+    var routedSub = subscriptions[identity];
+    var isRefusal = env.kind === 'refusal'
+      || (typeof payload === 'string' && env.kind === undefined
+          && /^(Subscription|Send) refused:/.test(payload));
+    if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
     if (typeof payload === 'string') {
-      if (/^(Subscription|Send) refused:/.test(payload)) {
-        deliverRefusal(identity, { raw: payload, json: env });
+      // Issue 389: classification is on the envelope kind field
+      // only, never on the payload text. A refusal is delivered
+      // with the envelope as the frame's json; only a
+      // subscription refusal marks the subscription not live -
+      // a send refusal leaves it live. A closing frame is
+      // delivered the same way, so a consumer settles on the
+      // field. Output is delivered untouched, whatever its text.
+      if (env.kind === 'refusal') {
+        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind });
+        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+        return;
+      }
+      if (env.kind === 'closing') {
+        // A closing frame carries two different meanings,
+        // told apart by the identity it answers. A command's
+        // closing is its finalise: the server detaches every
+        // subscriber and frees the identity, so the
+        // subscription has ended and is no longer held
+        // server-side. A collector's closing is only a stop:
+        // the producer stands, its subscribers stay attached
+        // and the subscription is still held, ready to
+        // reattach when the collector restarts. The ended
+        // state is therefore remembered for a command closing
+        // only: it is what makes a later resubscribe's
+        // leading unsubscribe draw a refusal that belongs to
+        // the old subscription, not the new one. After a
+        // collector stop no such refusal is coming - the
+        // unsubscribe is accepted silently - so no stale
+        // exception may be armed against the next refusal.
+        var closingSub = subscriptions[identity];
+        if (closingSub && identity !== 'ws:collectors'
+            && identity.indexOf('ws:collector:') !== 0) {
+          closingSub.serverEnded = true;
+        }
+        deliver(identity, { raw: payload, json: env, kind: env.kind });
+        // A command's closing line completes its declaration,
+        // the same completion the untyped path below records
+        // on the closing texts: the typed frame is identified
+        // by its kind here, so the completion is recorded on
+        // the kind, not on a text comparison.
+        if (identity.indexOf('ws:cmd:') === 0) {
+          noteDeclarationCompleted(identity);
+        }
+        return;
+      }
+      if (env.kind === undefined && /^(Subscription|Send) refused:/.test(payload)) {
+        // An envelope from before the kind field existed: the
+        // text test is kept for that shape only.
+        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' });
         return;
       }
       var json = null;
       try { json = JSON.parse(payload); } catch (err) { json = null; }
       deliver(identity, {
         raw: payload,
-        json: json && typeof json === 'object' ? json : null
+        json: json && typeof json === 'object' ? json : null,
+        kind: env.kind
       });
-      if (identity.indexOf('ws:cmd:') === 0) {
+      // The declaration completion on the closing texts is
+      // the pre-kind shape's trigger only: a typed frame's
+      // completion is recorded in the closing branch above
+      // on its kind, and an output frame that happens to
+      // carry the closing text completes nothing.
+      if (env.kind === undefined && identity.indexOf('ws:cmd:') === 0) {
         var texts = closingTexts(identity);
         if (payload === texts.end || payload === texts.error) {
           noteDeclarationCompleted(identity);
@@ -327,7 +476,7 @@
       }
       return;
     }
-    deliver(identity, { raw: JSON.stringify(payload), json: payload });
+    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
   }
 
   function sendRaw(text) {
@@ -560,15 +709,20 @@
     if (!sub) return;
     var texts = closingTexts(identity);
     var watcher = function (frame) {
-      // The refusal predicate is the router's own: the
-      // server answers a refused subscription with a
-      // 'Subscription refused:' or 'Send refused:' line,
-      // and a predicate testing anything else never fires,
-      // leaving this watcher standing on a run that never
-      // stood.
-      var refused = typeof frame.raw === 'string'
-        && /^(Subscription|Send) refused:/.test(frame.raw);
-      if (!refused && frame.raw !== texts.end && frame.raw !== texts.error) return;
+      // The classification is the router's own, on the
+      // frame's kind: a refusal is a frame of kind
+      // 'refusal' and the run's end is a frame of kind
+      // 'closing', and a predicate testing anything else
+      // never fires, leaving this watcher standing on a
+      // run that never stood. The text tests stand only
+      // for a frame whose envelope carried no kind.
+      var refused = frame.kind === 'refusal'
+        || (frame.kind === undefined && typeof frame.raw === 'string'
+          && /^(Subscription|Send) refused:/.test(frame.raw));
+      var closing = frame.kind === 'closing'
+        || (frame.kind === undefined
+          && (frame.raw === texts.end || frame.raw === texts.error));
+      if (!refused && !closing) return;
       var at = sub.handlers.indexOf(watcher);
       if (at >= 0) sub.handlers.splice(at, 1);
       if (!sub.handlers.length && pendingCallsOn(identity, null) === 0) {
@@ -716,7 +870,9 @@
     if (entry.tracks[declared]) return;
     var handler = function (frame) {
       if (!frame || typeof frame.raw !== 'string') return;
-      if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+      if (frame.kind === 'refusal'
+        || (frame.kind === undefined
+          && /^(Subscription|Send) refused:/.test(frame.raw))) {
         removeDeferredTrack(entry, declared);
         noteDeclarationRefused(declared);
         if (!Object.keys(entry.tracks).length) {
@@ -823,10 +979,17 @@
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
       Object.keys(subscriptions).forEach(function (identity) {
-        if (subscriptions[identity].live) {
-          ws.send(identity);
-          subscriptions[identity].transmitted = true;
-        }
+        var sub = subscriptions[identity];
+        if (!sub.live) return;
+        // The replay joins on the last spelling seen on the
+        // wire: under the server's replacement rule a frame
+        // whose argument part differs from the standing
+        // run's - the original arguments, or none - displaces
+        // that run and terminates it, while the observed
+        // spelling names the standing run's own arguments
+        // and joins it undisplaced.
+        ws.send(sub.wireSpelling || identity);
+        sub.transmitted = true;
       });
     };
     ws.onmessage = function (event) { route(event.data); };
@@ -834,6 +997,16 @@
       if (socket === ws) socket = null;
       connecting = false;
       stale = false;
+      // The stale-refusal marker and the ended state are
+      // scoped to the connection that armed them: the
+      // refusal they wait for can only arrive on that
+      // connection, and on any later connection every
+      // refusal is genuine until a closing frame there arms
+      // a new expectation. Neither outlives its socket.
+      Object.keys(subscriptions).forEach(function (identity) {
+        subscriptions[identity].staleUnsubRefusal = false;
+        subscriptions[identity].serverEnded = false;
+      });
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
@@ -853,10 +1026,12 @@
     },
     subscribe: function (identity, handler) {
       identity = canonicalIdentity(identity);
-      var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false });
+      var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false, wireSpelling: identity });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
       if (!sub.live) {
         sub.live = true;
+        sub.serverEnded = false;
+        sub.wireSpelling = identity;
         sub.unsubscribed = false;
         sub.displaced = false;
         // Stale-leave counts staged on this socket stand
@@ -892,6 +1067,8 @@
       var sub = subscriptions[identity];
       if (!sub || !sub.live) return;
       sub.live = false;
+      sub.serverEnded = false;
+      sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
       // no second leave of its own (its cleanup reads
@@ -958,7 +1135,27 @@
       if (!wasLive) sub.transmitted = false;
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
+      // The stale-refusal exception is armed only for the
+      // one case it exists for: the subscription has ended
+      // server-side (its closing frame arrived), so the
+      // server no longer holds it, and the unsubscribe
+      // below is actually sent on an open socket, so the
+      // server will answer it with a subscription refusal.
+      // That refusal belongs to the old subscription, not
+      // the one opened below, so deliverRefusal must not
+      // let it clear the new liveness. In every other case
+      // - the server still holds the subscription and
+      // accepts the unsubscribe silently, or the socket is
+      // down and the unsubscribe is never sent - no such
+      // refusal is coming, and the next subscription
+      // refusal is a genuine answer to the new subscribe:
+      // it must clear liveness as usual.
+      if (sub.live && sub.serverEnded
+          && socket && socket.readyState === 1) {
+        sub.staleUnsubRefusal = true;
+      }
       if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
+      sub.serverEnded = false;
       if (displaced) {
         sub.displaced = false;
         // Each transmitted stale leave counts one
@@ -1056,8 +1253,22 @@
               record.shieldBuffer = [];
             }
             else {
+              // A buffered frame keeps the classification
+              // it arrived with: an ordinary line joins the
+              // collection, and a refusal held in the buffer
+              // takes the refusal road here, failing the
+              // call as refused rather than flushing into
+              // its lines as successful output.
               for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
-                lines.push(record.shieldBuffer[bi]);
+                var entry = record.shieldBuffer[bi];
+                if (entry.kind === 'refusal'
+                  || (entry.kind === undefined
+                    && /^(Subscription|Send) refused:/.test(entry.raw))) {
+                  record.shieldBuffer = [];
+                  fail('refused', 'D2WS.runCommand: ' + entry.raw, true);
+                  break;
+                }
+                lines.push(entry.raw);
               }
               record.shieldBuffer = [];
             }
@@ -1161,7 +1372,9 @@
             // even when a handler snapshot taken before its
             // removal still reaches it.
             if (record.watches.indexOf(watch) < 0) return;
-            if (/^(Subscription|Send) refused:/.test(frame.raw)) {
+            if (frame.kind === 'refusal'
+              || (frame.kind === undefined
+                && /^(Subscription|Send) refused:/.test(frame.raw))) {
               dropWatch(watch);
               noteDeclarationRefused(newIdentity);
               return;
@@ -1191,8 +1404,10 @@
                 && declarationFrame[superseder] === frameSeq;
               if (!movedDuringThisFrame) {
                 var ownTexts = closingTexts(newIdentity);
-                var ownClosing = frame.raw === ownTexts.end
-                  || frame.raw === ownTexts.error;
+                var ownClosing = frame.kind === 'closing'
+                  || (frame.kind === undefined
+                    && (frame.raw === ownTexts.end
+                      || frame.raw === ownTexts.error));
                 if (superseder && confirmedDeclarations[superseder]) {
                   // The superseding declaration stood: the
                   // watch is spent, and the call follows the
@@ -1479,23 +1694,41 @@
               // the lines that followed it. Ownership is
               // decided on this call alone when the
               // count resolves, by the resolver's push
-              // to resolveShield.
-              record.shieldBuffer.push(frame.raw);
+              // to resolveShield. The frame is held with
+              // its kind, so a refusal buffered here keeps
+              // its classification for the flush.
+              record.shieldBuffer.push({ raw: frame.raw, kind: frame.kind });
               return;
             }
             record.inheritedShield = false;
           }
           var line = frame.raw;
-          if (/^(Subscription|Send) refused:/.test(line)) {
+          // Classification is on the frame's kind, as
+          // everywhere in this bridge: a refusal is a frame
+          // of kind 'refusal' and the run's end is a frame
+          // of kind 'closing', never a reading of the output
+          // text. The text tests stand only for a frame
+          // whose envelope carried no kind.
+          if (frame.kind === 'refusal'
+            || (frame.kind === undefined
+              && /^(Subscription|Send) refused:/.test(line))) {
             fail('refused', 'D2WS.runCommand: ' + line, true);
             return;
           }
-          if (line === expected.end) {
-            settle(resolve, collected(), true);
-            return;
-          }
-          if (line === expected.error) {
-            fail('error', 'D2WS.runCommand: ' + line, true);
+          if (frame.kind === 'closing'
+            || (frame.kind === undefined
+              && (line === expected.end || line === expected.error))) {
+            // The frame stands identified as the run's
+            // closing by its kind; which of the two
+            // closings it is - the resolve or the fail -
+            // is read from the closing line itself, the
+            // one text read that classifies no output.
+            if (line === expected.error) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
+            else {
+              settle(resolve, collected(), true);
+            }
             return;
           }
           lines.push(line);
