@@ -3874,7 +3874,42 @@ subtest 'review pins: the flex message anchoring and the unresolved border colou
     # staging carried, caught on the debug run's own output.
 };
 
+
+subtest 'review pins round 2: wrapping and out-of-flow regions in the phone stack' => sub {
+    # CodeRabbit Minor, review 6362759874: a flex column
+    # that wraps is not a single column. The staged shape is
+    # the review's own: wrap on, a fixed height and children
+    # sized so the regions require separate flex lines.
+    my $wr = $html;
+    $wr =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wr_diffs) = _conformance_differences($wr);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wr_diffs ),
+        'wrap pin: a wrapping flex column names a layout difference for the wrap' );
+    # The same through the flex-flow shorthand.
+    my $wf = $html;
+    $wf =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-flow: column wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wf_diffs) = _conformance_differences($wf);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wf_diffs ),
+        'wrap pin: flex-flow column wrap names the wrap too' );
+
+    # CodeRabbit Minor, outside the diff in the same review:
+    # a required region taken out of flow (position fixed or
+    # absolute) leaves the stack, but the region guard read
+    # only display: none.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { position: fixed; inset: 0; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^centre_column: responsive.*out of flow/ } @$fx_diffs ),
+        'flow pin: a fixed centre column is named out of flow' );
+    my $ab = $html;
+    $ab =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > nav { position: absolute; } }\n$1/;
+    my ($ab_diffs) = _conformance_differences($ab);
+    ok( ( grep { /^left_rail: responsive.*out of flow/ } @$ab_diffs ),
+        'flow pin: an absolute left rail is named out of flow' );
+};
+
 done_testing();
+
 
 
 __END__
