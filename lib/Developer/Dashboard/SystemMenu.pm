@@ -944,13 +944,17 @@ sub _source_is_stopped {
 
 # _job_paused_by_window($job, $source)
 # Reports whether a collector is timer-paused at this moment: it is
-# cron-scheduled and either outside its window now, by the schedule's
-# window question, or inside its window with no run yet on its source
-# record - the store's own paused rule (item 57), computed at refresh
-# time rather than trusted from any record. The window question is
-# membership, not due-ness: inside the window the entry's status is
-# its run state at every minute, not only at firing minutes. No
-# other schedule mode pauses.
+# cron-scheduled and outside its window now, by the schedule's
+# window question, computed at refresh time rather than trusted
+# from any record. The window question is membership, not due-ness:
+# inside the window the entry's status is its run state at every
+# minute, not only at firing minutes - and for every record,
+# including one that carries no run stamps yet: a collector that
+# has not had its first run shows its own not-started state inside
+# the window, the derived status, never the pause (issue 446
+# clause 2, Michael's ruling of 16 Dec 2026). The pause treatment
+# stands for a collector outside its window, unchanged. No other
+# schedule mode pauses.
 # Input: collector configuration hash reference and its source record.
 # Output: 1 when the collector is timer-paused, otherwise 0.
 sub _job_paused_by_window {
@@ -961,9 +965,6 @@ sub _job_paused_by_window {
     return 0 if $mode ne 'cron' || !$job->{cron};
     return 1
       if !Developer::Dashboard::CronSchedule::cron_expression_within_window_now( $job->{cron} );
-    return 1
-      if ref($source) ne 'HASH'
-      || ( !defined $source->{last_started_at} && !defined $source->{last_completed_at} );
     return 0;
 }
 
