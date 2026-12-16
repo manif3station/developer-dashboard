@@ -28,9 +28,12 @@ use utf8;
 # must never surface in a projection, and the indicator records
 # belong to collectors.
 #
-# The pins come in six parts, A to F, plus premises (Part F,
+# The pins come in eight parts, A to H, plus premises (Part F,
 # pinning the heartbeat writer itself, was added at the hostile
-# read on the implementation head). Because
+# read on the implementation head; Parts G and H were added in
+# the PR 491 correction round, pinning the two reviewer
+# findings that held: the cycle counted once per poll, and the
+# heartbeat path resolved inside the writer's eval). Because
 # the poll is a closure inside the _dashboard-core script whose
 # menu needs the native helper - the foreground process cannot
 # run in a test on this platform, as t/1085 states - parts A to
@@ -74,6 +77,14 @@ sub _poll_block {
     close $fh;
     my ($poll) = $source =~ /(\$poll = sub \{.*?\n        \};)/s;
     return ( $source, $poll );
+}
+
+# The heartbeat writer stands beside the poll, outside the poll
+# block's own extraction; Parts A, F, G and H read it directly.
+sub _writer_block {
+    my ($source) = _poll_block();
+    my ($writer) = $source =~ /(my \$write_poll_heartbeat = sub \{.*?\n        \};)/s;
+    return $writer;
 }
 
 # --- the t/1085 fixture, for the premise and Part E -------------------
@@ -264,8 +275,8 @@ subtest 'A: a healthy cycle records advanced, in a per-worker record under the s
         skip 'poll block not found', 4 if !$poll;
         like( $poll, qr/heartbeat/i,
             'A: the poll names a heartbeat record' );
-        like( $poll, qr/(?:state_root[^;]{0,240}heartbeat|heartbeat[^;]{0,240}state_root)/is,
-            'A: the heartbeat record resolves under the same state root the worker uses for its status records' );
+        like( _writer_block() // '', qr/(?:state_root[^;]{0,240}heartbeat|heartbeat[^;]{0,240}state_root)/is,
+            'A: the heartbeat record resolves under the same state root the worker uses for its status records, resolved by the writer (Part H)' );
         like( $poll, qr/['"]advanced['"]/,
             'A: a successful cycle records the outcome advanced' );
         like( $poll, qr/(?:heartbeat[^;]{0,300}(?:cycle|stamp|time\(\)|epoch)|(?:cycle|stamp)[^;]{0,300}heartbeat)/is,
@@ -390,6 +401,65 @@ subtest 'F: the heartbeat writer is best effort, overwrites, and keeps error tex
     }
 };
 
+# --- Part G: the cycle count counts polls, not writes ------------------
+#
+# PR 491 correction round, from CodeRabbit's review 6376055122:
+# the counter stepped inside the writer, so a membership-
+# changing poll - which writes twice, advanced then
+# membership-changed - left its record reporting cycle 2 after
+# a single poll, and a watcher could not tell that double step
+# from a lost write. The count must step once per poll, before
+# any write of that poll, and both writes of the poll carry
+# the same number.
+
+subtest 'G: the cycle count steps once per poll, and both writes of a poll carry the same number' => sub {
+    my ( undef, $poll ) = _poll_block();
+    my $writer = _writer_block();
+    ok( $poll && $writer, 'G premise: the poll block and the writer are found' );
+    SKIP: {
+        skip 'poll block or writer not found', 3 if !( $poll && $writer );
+        unlike( $writer, qr/\+\+\s*\$poll_cycle|\$poll_cycle\s*\+\+/,
+            'G: the writer does not step the cycle counter - a count of writes is not a count of polls' );
+        like( $writer, qr/cycle\s*=>\s*\$poll_cycle\s*,/,
+            'G: the record takes its cycle from the shared counter, as the poll stepped it' );
+        my @steps = $poll =~ /\+\+\s*\$poll_cycle|\$poll_cycle\s*\+\+/g;
+        my $step_at = $poll =~ /\+\+\s*\$poll_cycle|\$poll_cycle\s*\+\+/ ? $-[0] : -1;
+        my $call_at = index( $poll, '$write_poll_heartbeat->' );
+        ok( scalar(@steps) == 1 && $step_at >= 0 && $call_at > $step_at,
+            'G: the poll steps the counter exactly once, before its first heartbeat write of the cycle' );
+    }
+};
+
+# --- Part H: the heartbeat path resolves inside the writer's eval ------
+#
+# The second finding of the same review: the poll resolved
+# $paths->state_root as its first statement, outside any eval.
+# state_root is not a pure accessor - it rewrites its runtime
+# metadata before returning and dies when that write fails -
+# so a state root gone unwritable would kill every poll at
+# its first statement and stop the menu, against the
+# heartbeat's own best-effort design; and the poll performed
+# that metadata write every two seconds just to resolve a
+# path. The resolution belongs inside the writer's eval,
+# where a failure skips the heartbeat as a write failure does.
+
+subtest 'H: the heartbeat path resolves inside the writer eval, never in the poll' => sub {
+    my ( undef, $poll ) = _poll_block();
+    my $writer = _writer_block();
+    ok( $poll && $writer, 'H premise: the poll block and the writer are found' );
+    SKIP: {
+        skip 'poll block or writer not found', 3 if !( $poll && $writer );
+        unlike( $poll, qr/state_root|system-menu-poll-heartbeat/,
+            'H: the poll resolves no heartbeat path - no state_root call and no heartbeat filename stand in the poll' );
+        like( $writer, qr/system-menu-poll-heartbeat/,
+            'H: the writer names the heartbeat record it writes' );
+        my $eval_at = index( $writer, 'eval {' );
+        my $root_at = index( $writer, 'state_root' );
+        ok( $eval_at >= 0 && $root_at > $eval_at,
+            'H: the writer resolves the state root inside its eval, so a resolution failure skips the heartbeat instead of stopping the menu' );
+    }
+};
+
 done_testing();
 
 __END__
@@ -445,10 +515,10 @@ Nothing in the product uses this file; it is a test.
 =head1 EXPECTED STATE
 
 At master 60528bed the premise and Part E tests pass and the
-Part A to D and Part F source pins fail: the poll block names
-no heartbeat, no outcome and no state-root record, the failed
-cycle is still a bare return, and no heartbeat writer stands
-beside the poll. When the heartbeat is implemented to the
-ruled shape, every test passes.
+Part A to D, Part F, Part G and Part H source pins fail: the
+poll block names no heartbeat, no outcome and no state-root
+record, the failed cycle is still a bare return, and no
+heartbeat writer stands beside the poll. When the heartbeat
+is implemented to the ruled shape, every test passes.
 
 =cut
