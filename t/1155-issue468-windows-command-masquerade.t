@@ -40,6 +40,13 @@ use warnings;
 #              error text on stderr, exit 3.
 #   silent   - the command resolves and succeeds producing no
 #              output at all: nothing anywhere, exit 0.
+#   clixmlinfo - a CLIXML stream carrying no error record:
+#              informational entries only, no output, exit 0.
+#   badjson  - the command resolves and produces output that
+#              is not JSON: the output on stdout, exit 0.
+#   okwarn   - the command resolves, produces the cpu JSON,
+#              and leaves a CLIXML error record on stderr,
+#              exit 0.
 #
 # SKIP on real Windows: the fake is a Perl script, which cmd
 # cannot run; on that leg t/1075 itself is the judge.
@@ -103,6 +110,22 @@ SKIP: {
           . "    exit 0;\n"
           . "}\n"
           . "if ( \$mode eq 'ok' ) { print '{\"cpu\":{\"load\":7}}'; exit 0; }\n"
+          . "if ( \$mode eq 'badjson' ) { print 'this is not json'; exit 0; }\n"
+          . "if ( \$mode eq 'okwarn' ) {\n"
+          . "    print '{\"cpu\":{\"load\":7}}';\n"
+          . "    print STDERR \"#< CLIXML\\n\";\n"
+          . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+          . "      . '<S S=\"Error\">printf : a warning record from a command that ran. _x000D__x000A_</S>'\n"
+          . "      . '<S S=\"Error\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
+          . "    exit 0;\n"
+          . "}\n"
+          . "if ( \$mode eq 'clixmlinfo' ) {\n"
+          . "    print STDERR \"#< CLIXML\\n\";\n"
+          . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+          . "      . '<S S=\"Information\">d2-info-tool : completed with notes. _x000D__x000A_</S>'\n"
+          . "      . '<S S=\"Information\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
+          . "    exit 0;\n"
+          . "}\n"
           . "if ( \$mode eq 'fail' ) { print STDERR \"d2fake-native: the command failed on its own terms\\n\"; exit 3; }\n"
           . "exit 0;\n"
     );
@@ -141,6 +164,24 @@ SKIP: {
         silent => {
             name      => 'silent.status',
             command   => q{d2-quiet-tool},
+            cwd       => $home,
+            indicator => { macmenu => 1, icon => $TEMPLATE },
+        },
+        clixmlinfo => {
+            name      => 'info.status',
+            command   => q{d2-info-tool},
+            cwd       => $home,
+            indicator => { macmenu => 1, icon => $TEMPLATE },
+        },
+        badjson => {
+            name      => 'badjson.status',
+            command   => q{d2-badjson-tool},
+            cwd       => $home,
+            indicator => { macmenu => 1, icon => $TEMPLATE },
+        },
+        okwarn => {
+            name      => 'warn.status',
+            command   => $PRINTF_CMD,
             cwd       => $home,
             indicator => { macmenu => 1, icon => $TEMPLATE },
         },
@@ -229,6 +270,43 @@ SKIP: {
             'silent success: the indicator record stands ok' );
         is( $store->get_indicator('silent.status')->{icon}, q{},
             'silent success: the icon is left unmaterialized' );
+    }
+
+    # --- A CLIXML stream with no error record is not the masquerade -
+    {
+        my $run = $run_windows->( 'clixmlinfo', $jobs{clixmlinfo} );
+        is( $run->{exit_code}, 0,
+            'clixml without error: an informational CLIXML stream does not convert the run' );
+        unlike( $run->{stderr}, qr/requires collector stdout JSON/,
+            'clixml without error: no template failure is recorded against it' );
+        is( $store->get_indicator('info.status')->{status}, 'ok',
+            'clixml without error: the indicator record stands ok' );
+        is( $store->get_indicator('info.status')->{icon}, q{},
+            'clixml without error: the icon is left unmaterialized' );
+    }
+
+    # --- A run with output is judged on it, exactly as before -----
+    {
+        my $run = $run_windows->( 'badjson', $jobs{badjson} );
+        is( $run->{exit_code}, 255,
+            'bad json: a run that produced unusable output keeps the standing template judgement' );
+        like( $run->{stderr}, qr/requires collector stdout JSON/,
+            'bad json: the template failure is the recorded failure for a run with output' );
+        is( $store->get_indicator('badjson.status')->{status}, 'error',
+            'bad json: the indicator record stands at error' );
+        is( $store->get_indicator('badjson.status')->{icon}, q{},
+            'bad json: no icon is materialized from unusable output' );
+    }
+
+    # --- Output standing is untouched by an error stream ---------
+    {
+        my $run = $run_windows->( 'okwarn', $jobs{okwarn} );
+        is( $run->{exit_code}, 0,
+            'output with an error stream: the run records exit 0' );
+        is( $store->get_indicator('warn.status')->{icon}, '7 CPU',
+            'output with an error stream: the rendered icon materializes from the output' );
+        is( $store->get_indicator('warn.status')->{status}, 'ok',
+            'output with an error stream: the indicator record stands ok' );
     }
 }
 
