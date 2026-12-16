@@ -106,6 +106,25 @@ sub run_command {
     unlink $pidfile;
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
     chdir $old or die "Unable to restore cwd to $old: $!";
+
+    # Issue 468: the Windows exit plumbing masquerade. A command
+    # PowerShell cannot resolve fails there as a statement error, not a
+    # terminating one, so the script runs on to the appended
+    # '; exit $LASTEXITCODE' with that variable never set and the
+    # process exits 0 - nothing on stdout, the command-not-found error
+    # stream (serialised as CLIXML) on stderr. That shape - exit 0, no
+    # output, a CLIXML error record on stderr - is a command that did
+    # not run, so the run records as a failure carrying the command's
+    # own stderr, never as a success for a later step to convert.
+    if ( is_windows() && !$exit_code
+        && ( !defined $stdout || $stdout eq '' )
+        && defined $stderr
+        && $stderr =~ /#< CLIXML/
+        && $stderr =~ /<S S="Error">/ )
+    {
+        $exit_code = 255;
+    }
+
     return ( $stdout, $stderr, $exit_code, $timed_out );
 }
 

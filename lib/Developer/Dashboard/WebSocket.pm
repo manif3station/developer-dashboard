@@ -363,7 +363,8 @@ sub _envelope_form {
 # Output: nothing.
 sub _send_refusal {
     my ( $state, $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message );
+    _queue_envelope( $client, $identity, $message,
+        kind => 'refusal', refusal_kind => 'send' );
     _flush_client( $state, $client );
     return;
 }
@@ -571,6 +572,33 @@ sub _parse_subscription {
         return ( undef, 'Subscription refused: malformed subscription (a collector subscription needs a collector name)' )
           if $rest eq '';
         return ( { kind => 'collector', name => $rest, identity => "ws:collector:$rest" }, undef );
+    }
+    if ( $raw =~ /\Aws:attach:(.*)\z/s ) {
+        # Issue 437: the attach form names a colon-form command
+        # id - a name and a command, and no arguments: the form
+        # claims nothing about the run it joins, so it can join
+        # the standing run and can never replace it. An attach
+        # carrying an arguments part is refused, as is one with
+        # no command.
+        my ( $name, $rest ) = split /:/, $1, 2;
+        return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
+          if !defined $rest;
+        my ( $command, $args ) = split /\?/, $rest, 2;
+        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+          if defined $args;
+        return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
+          if $command eq '';
+        return (
+            {
+                kind     => 'attach',
+                form     => 'attach',
+                name     => $name,
+                command  => $command,
+                args     => undef,
+                identity => _cmd_identity( $name, $command, undef ),
+            },
+            undef
+        );
     }
     if ( $raw =~ /\Aws:cmd\@(.*)\z/s ) {
         my ( $command, $args ) = split /\?/, $1, 2;
@@ -792,6 +820,19 @@ sub _dying_holding {
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
+    # This routine's interpreter is cloned before the web server
+    # installs its own child handler, so it holds no SIGCHLD
+    # handler of its own. Perl's signal despatch treats a signal
+    # despatched in an interpreter with no handler set for it as
+    # fatal to the whole process: it reports that no signal
+    # handler is set and exits with the signal number. The
+    # producers are this process's children, so the first
+    # producer death despatched in this interpreter would kill
+    # the serve in the middle of whatever it was doing, the
+    # shutdown teardown included. A no-op handler keeps the
+    # despatch harmless; the producers' exit states are still
+    # collected explicitly by the reaper, never through here.
+    local $SIG{CHLD} = sub { };
     my $first          = 1;
     my $setup_failures = 0;
     while (1) {
@@ -1442,26 +1483,49 @@ sub _queue_text {
     return;
 }
 
-# _envelope($identity, $payload)
+# _envelope($identity, $payload, %extra)
 # The one wire shape (item 87): a JSON object carrying the
 # subscription identity a frame belongs to and its payload, the
 # payload keeping its nature - a text line stays a string, a JSON
 # snapshot stays a JSON value, never double-encoded as text. A
-# client routes on the identity alone.
-# Input: subscription string form and the payload value.
+# client routes on the identity alone. Issue 389: the envelope
+# also carries a structural kind, set at every emission site -
+# "output" for a producer's own output, "refusal" (with a
+# refusal_kind of "subscription" or "send") for a refusal, and
+# "closing" for the frame that ends a run - so a client tells
+# protocol signals from output by the field, never by the
+# payload text. Extra fields arrive as key/value pairs and are
+# merged into the envelope.
+# Input: subscription string form, the payload value, and any
+#        extra envelope fields.
 # Output: the envelope as JSON text.
 sub _envelope {
-    my ( $identity, $payload ) = @_;
-    return json_encode( { identity => $identity, payload => $payload } );
+    my ( $identity, $payload, %extra ) = @_;
+    return json_encode( { identity => $identity, payload => $payload, %extra } );
 }
 
-# _queue_envelope($client, $identity, $payload)
+# _queue_envelope($client, $identity, $payload, %extra)
 # Queues one enveloped frame to one client.
-# Input: client record, subscription string form, payload value.
+# Input: client record, subscription string form, payload value,
+#        and any extra envelope fields.
 # Output: nothing.
 sub _queue_envelope {
-    my ( $client, $identity, $payload ) = @_;
-    _queue_text( $client, _envelope( $identity, $payload ) );
+    my ( $client, $identity, $payload, %extra ) = @_;
+    _queue_text( $client, _envelope( $identity, $payload, %extra ) );
+    return;
+}
+
+# _queue_subscription_refusal($client, $identity, $message)
+# Queues one subscription refusal, typed as one (issue 389): the
+# envelope carries kind "refusal" and refusal_kind
+# "subscription", so the client marks that subscription not
+# live on the field, never on the refusal text.
+# Input: client record, subscription string form, refusal text.
+# Output: nothing.
+sub _queue_subscription_refusal {
+    my ( $client, $identity, $message ) = @_;
+    _queue_envelope( $client, $identity, $message,
+        kind => 'refusal', refusal_kind => 'subscription' );
     return;
 }
 
@@ -1673,7 +1737,7 @@ sub _route_subscription {
             delete $client->{subs}{$identity};
         }
         else {
-            _queue_envelope( $client, $target,
+            _queue_subscription_refusal( $client, $target,
                 "Subscription refused: this connection is not subscribed to '$target'" );
             _flush_client( $state, $client );
         }
@@ -1698,14 +1762,14 @@ sub _route_subscription {
         else {
             my $attempted = $raw;
             $attempted =~ s/\?.*\z//s;
-            _queue_envelope( $client, $attempted, $refusal );
+            _queue_subscription_refusal( $client, $attempted, $refusal );
         }
         _flush_client( $state, $client );
         return;
     }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' ) {
+    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
         # The loopback exemption (item 92, completed by item 109):
         # a subscription of any kind from a loopback peer needs no
         # helper-login session, on either bind - the exemption
@@ -1721,7 +1785,7 @@ sub _route_subscription {
                 remote_addr => $client->{peer},
             );
             if ( !$session ) {
-                _queue_envelope( $client, $raw,
+                _queue_subscription_refusal( $client, $raw,
                     'Subscription refused: the helper login is required before this subscription is accepted' );
                 _flush_client( $state, $client );
                 return;
@@ -1729,6 +1793,28 @@ sub _route_subscription {
         }
     }
     my $identity = $parsed->{identity};
+    if ( $parsed->{kind} eq 'attach' ) {
+        # Issue 437: the attach joins the id's standing run
+        # under the run's own identity - the common path below
+        # registers this client on that producer, which is also
+        # what revives the run inside its idle grace - and it
+        # never creates or replaces a run. With nothing
+        # standing it is refused by name: never run, swept
+        # after its grace, or already terminating (the id
+        # lookup excludes terminating records) all read the
+        # same, and the built-in status run is @-keyed, so no
+        # id addresses it.
+        my $standing = $parsed->{command} eq 'd2.ws.status'
+          ? undef
+          : _id_run_for( $state, $parsed );
+        if ( !$standing ) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+            _flush_client( $state, $client );
+            return;
+        }
+        $identity = $standing->{identity};
+    }
     my $producer = $state->{producers}{$identity};
     if ( $producer && $producer->{terminating_at} ) {
         # Issue 342: a subscribe landing in the record's
@@ -1767,7 +1853,7 @@ sub _route_subscription {
         if ( $parsed->{kind} eq 'collector' ) {
             my $job = eval { $collectors->read_job( $parsed->{name} ) };
             if ( !$job ) {
-                _queue_envelope( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
+                _queue_subscription_refusal( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
                 _flush_client( $state, $client );
                 return;
             }
@@ -1782,7 +1868,7 @@ sub _route_subscription {
         else {
             my ( $created, $error ) = _new_command_producer( $cfg, $parsed, $dispatcher );
             if ( !$created ) {
-                _queue_envelope( $client, $raw, $error );
+                _queue_subscription_refusal( $client, $raw, $error );
                 _flush_client( $state, $client );
                 return;
             }
@@ -1811,7 +1897,7 @@ sub _route_subscription {
     delete $client->{ended_subs}{$identity};
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _envelope_form($producer), $_ )
+        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
@@ -1820,7 +1906,7 @@ sub _route_subscription {
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
             _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload );
+            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
             _flush_client( $state, $client );
         }
     }
@@ -1828,7 +1914,7 @@ sub _route_subscription {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _envelope_form($producer), $_ )
+        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
           for @$values;
         _flush_client( $state, $client );
     }
@@ -2633,21 +2719,26 @@ sub _note_output_read_failure {
     return;
 }
 
-# _broadcast($state, $producer, $payload)
+# _broadcast($state, $producer, $payload, $own_output, $kind)
 # Sends one payload to every subscriber of a producer, flushing
 # each, inside the item 87 envelope naming the producer's
 # subscription form. The payload keeps its nature (a text line
 # stays a string, a JSON snapshot stays a value). The output stamp
 # is taken from the payload's own text form BEFORE the wrap, so
 # the status rows keep carrying the raw line. A subscriber whose
-# out-buffer has overflowed is dropped.
-# Input: serving state, producer record, payload value.
+# out-buffer has overflowed is dropped. The envelope kind (issue
+# 389) defaults to "output"; the frame that ends a stream is
+# broadcast with kind "closing", so a client settles a run on
+# that field and never on the closing text.
+# Input: serving state, producer record, payload value, the
+#        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
-    my $wire = _envelope( _envelope_form($producer), $payload );
+    my $wire = _envelope( _envelope_form($producer), $payload,
+        kind => ( $kind // 'output' ) );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -2743,7 +2834,8 @@ sub _tick_collector {
             if ( !$running && !$producer->{ended} ) {
                 $producer->{ended} = 1;
                 _broadcast( $state, $producer,
-                    "Collector '$producer->{name}' stopped - stream ended" );
+                    "Collector '$producer->{name}' stopped - stream ended",
+                    undef, 'closing' );
             }
             elsif ( $running && $producer->{ended} ) {
                 $producer->{ended} = 0;
@@ -2894,7 +2986,8 @@ sub _tick_command {
     _broadcast( $state, $producer,
         $producer->{read_failed}
           ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended" );
+          : "Command '$producer->{command}' finished - stream ended",
+        undef, 'closing' );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an

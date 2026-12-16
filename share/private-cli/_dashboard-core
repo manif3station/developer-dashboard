@@ -1467,6 +1467,147 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     my $items = JSON::XS->new->utf8->decode($items_json);
     die "system-menu-foreground requires a menu items array\n"
       if ref($items) ne 'ARRAY';
+
+    # Issue 436: the two-phase instance record's second phase.
+    # The runner's claim wrote a spawning marker before this
+    # worker was spawned; the worker completes the record with
+    # its own identity as its first act, so no contender ever
+    # judges a standing worker that no record names. The
+    # publish judges the standing claim before it renames:
+    # under the claim arbiter it reads the record it would
+    # replace, and publishes only over its own claim's marker
+    # (or an empty record, where no service pid was handed
+    # over) - a record naming another claim or
+    # another worker is a successor's, and a worker whose
+    # publish is refused is superseded: it ends here, quietly,
+    # rather than run on into a menu that is not the standing
+    # instance's. The publish is atomic - a temp file renamed
+    # over the lock path - and checked: the token requirement
+    # keys on the platform's capability, not on any one table
+    # read - where a token source exists, a worker that
+    # cannot read its own token ends here rather than stand
+    # unrecorded, because an unrecorded worker defeats every
+    # later contender's record judgement for its whole life;
+    # where the platform has no token source the record
+    # carries the pid alone, as judgements there have always
+    # read it.
+    {
+        require Developer::Dashboard::Platform;
+        require File::Spec;
+        require Fcntl;
+        # The lock resolves through the platform's one
+        # resolver, the same function the runner resolves
+        # through - seam, passwd home, then the uid-keyed
+        # fallback where no passwd home stands - so this
+        # end of the claim can never resolve a different
+        # lock from the runner's for one account.
+        my $lock_path
+          = Developer::Dashboard::Platform::system_menu_instance_lock_path($>);
+        my $arbiter_path = "$lock_path-arbiter";
+        open my $arbiter_fh, '>>', $arbiter_path
+          or die "system-menu-foreground cannot open the instance arbiter: $!";
+        flock $arbiter_fh, Fcntl::LOCK_EX()
+          or die "system-menu-foreground cannot take the instance arbiter: $!";
+        my $standing = '';
+        if ( open my $sfh, '<', $lock_path ) {
+            my $buffer = '';
+            my $read   = read( $sfh, $buffer, 256 );
+            $standing = $buffer if $read;
+            close $sfh;
+        }
+        my $publish    = 0;
+        my $superseded = 0;
+        if ( $standing eq '' ) {
+            # An empty record under a handed-over service pid
+            # is a claim that is gone: the service this worker
+            # was spawned for has ended, a successor's cycle
+            # has cleared the record, and a delayed worker
+            # arriving now is superseded - it publishes
+            # nothing over the empty record. The no-service
+            # invocation has no claim to lose and keeps the
+            # empty-record acceptance.
+            if ( defined $service_pid ) { $superseded = 1; }
+            else                         { $publish    = 1; }
+        }
+        elsif ( $standing =~ /\Aspawning ([0-9]+)(?: (\S+))?/ ) {
+            # The marker is this worker's claim only when the
+            # service it names is the service that spawned it,
+            # pid and token together: a pid alone is reused,
+            # and a worker of a dead service whose pid a new
+            # service inherited must not replace the new
+            # service's marker. The token compared is the one
+            # the spawner handed over at the spawn, where one
+            # was handed: a handed token that differs from
+            # the marker's refuses the publish, and a marker
+            # carrying no token - or an invocation handed no
+            # token - is judged on the pid, as the publish has
+            # always read it.
+            my ( $marker_pid, $marker_token ) = ( $1, $2 );
+            my $handed_token = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN};
+            if ( defined $service_pid && $marker_pid == $service_pid
+              && ( !defined $marker_token || !defined $handed_token || $handed_token eq $marker_token ) ) { $publish = 1; }
+            else { $superseded = 1; }
+        }
+        elsif ( $standing =~ /\A([0-9]+)/ ) {
+            $superseded = 1 if $1 != $$;
+        }
+        else {
+            $publish = 1;
+        }
+        if ($publish) {
+            require Developer::Dashboard::GoRoutine;
+            my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
+            my $token_required = !defined $caps->{token_source} || $caps->{token_source} ne 'none';
+            my $token;
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+            if ( $table && !$table->{table_absent} ) {
+                for my $row ( @{ $table->{rows} || [] } ) {
+                    next if !$row->{pid} || $row->{pid} != $$;
+                    $token = $row->{start_token};
+                    last;
+                }
+            }
+            if ( !defined $token && $token_required && open my $pfh, '<', '/proc/self/stat' ) {
+                my $stat = <$pfh>;
+                close $pfh;
+                if ( defined $stat && ( my $rp = rindex( $stat, ')' ) ) >= 0 ) {
+                    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                    $token = $fields[19] if defined $fields[19] && $fields[19] =~ /\A[0-9]+\z/;
+                }
+            }
+            if ( $token_required && !defined $token ) {
+                die "system-menu-foreground cannot read its own start token\n";
+            }
+            my $record = defined $token ? "$$ $token\n" : "$$\n";
+            my $tmp_path = "$lock_path.completing-$$";
+            open my $rfh, '>', $tmp_path
+              or die "system-menu-foreground cannot write its instance record: $!";
+            if ( !print {$rfh} $record ) {
+                my $write_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot write its instance record: $write_error\n";
+            }
+            if ( !close $rfh ) {
+                my $write_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot write its instance record: $write_error\n";
+            }
+            if ( !rename $tmp_path, $lock_path ) {
+                my $publish_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot publish its instance record: $publish_error\n";
+            }
+        }
+        close $arbiter_fh;
+        if ($superseded) {
+            # A superseded worker's service will not stop it:
+            # it removes its own items file on the way out, as
+            # the service-ended exit does.
+            unlink $items_path if defined $items_path && $items_path ne '';
+            exit 0;
+        }
+    }
+
     my $menu = Developer::Dashboard::System::Menu::menu();
     my $stopping = 0;
     my $respawn;
@@ -1486,13 +1627,81 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # helper's item set is fixed at spawn - so the poll stops the
     # menu and the branch below respawns the helper with the fresh
     # set, in both directions, with no service restart. The same poll
-    # watches the service pid it was handed at spawn: when that
-    # process dies, the worker stops its menu, removes the items file
-    # as the runner's clean stop does, and ends, so the item never
-    # outlives the service. A failed poll skips a beat; it never
+    # watches the service it was handed at spawn: the watch reads the
+    # service's identity (its process-table start token, captured at
+    # spawn), so the worker ends when the service ends - a recycled
+    # pid cannot sustain it - stopping its menu and removing the
+    # items file as the runner's clean stop does, so the item never
+    # outlives the service. Every other item shape carries the same
+    # watch without the membership work (issue 436). A failed poll skips a beat; it never
     # takes the menu down.
     require Developer::Dashboard::SystemMenu;
     my $wire_items = Developer::Dashboard::SystemMenu->wire_items($items);
+
+    # Issue 436: the service watch reads the service's identity, not
+    # its existence alone. The service's start_token is captured from
+    # the process table here, while the pid is known to name the
+    # service that spawned this worker; a watch cycle then ends the
+    # worker when the pid has gone, when the service stands in the
+    # table as a zombie its parent never reaped, or when the
+    # process standing at the pid carries a different token - the
+    # pid was recycled to an unrelated process, which a bare kill 0
+    # would sustain forever.
+    # Where the platform has no table (or the token cannot be read),
+    # the watch falls back to the existence check alone.
+    require Developer::Dashboard::GoRoutine;
+    require Errno;
+    my $service_start_token = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN};
+    if ( !defined $service_start_token && defined $service_pid && $service_pid != $$ ) {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        if ( $table && !$table->{table_absent} ) {
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if !$row->{pid} || $row->{pid} != $service_pid;
+                $service_start_token = $row->{start_token};
+                last;
+            }
+        }
+    }
+    my $service_ended = sub {
+        return 0 if !defined $service_pid || $service_pid == $$;
+        # The identity judgement speaks first, wherever the
+        # platform has a process table: the service has ended
+        # when its row stands as a zombie its parent never
+        # reaped, or when the process standing at the pid
+        # carries a different start token - the pid was
+        # recycled, under this user or another. A row omitted
+        # from one read concludes nothing by itself: the
+        # table can skip a live process, and only a process
+        # gone from the process space has ended. A kill 0
+        # result cannot conclude any of that where a row
+        # stands: its failure conflates a process that is
+        # gone (ESRCH) with one standing under another user
+        # that this process may not signal (EPERM), so
+        # existence is consulted only where no row judges
+        # identity - no table, or the row omitted.
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+        if ( $table && !$table->{table_absent} ) {
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if !$row->{pid} || $row->{pid} != $service_pid;
+                return 1 if $row->{state} && $row->{state} eq 'Z';
+                return 0 if !defined $service_start_token;
+                return 1 if !defined $row->{start_token}
+                  || $row->{start_token} ne $service_start_token;
+                return 0;
+            }
+            # The service's row is omitted from this read: the
+            # table can skip a live process whose per-process
+            # read failed, so the omission alone is not an
+            # ending - existence decides this poll, below.
+        }
+        return 0 if kill 0, $service_pid;
+        return $!{EPERM} ? 0 : 1;
+    };
+    my $end_with_service = sub {
+        $stopping = 1;
+        $menu->stop;
+        unlink $items_path if defined $items_path && $items_path ne '';
+    };
     my $poll;
     if (   @{$items} == 1
         && ref( $items->[0] ) eq 'HASH'
@@ -1503,13 +1712,52 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $summary = $items->[0];
         my $current      = $summary;
         my $current_wire = $wire_items->[0];
+        # Issue 445: the poll records a heartbeat for every cycle, so
+        # a refresh that fails silently forever names itself. One
+        # small record per worker, overwritten each cycle, carrying
+        # the outcome and, on a failed cycle, the error text. The
+        # write is best effort: a heartbeat that cannot be written
+        # must never take the menu down, so its own failure is
+        # swallowed here, inside the writer, and nowhere else.
+        my $poll_cycle         = 0;
+        my $write_poll_heartbeat = sub {
+            my ( $outcome, $error, %extra ) = @_;
+            my %record = (
+                outcome => $outcome,
+                cycle   => $poll_cycle,
+                stamp   => $extra{stamp} // time(),
+                pid     => $$,
+            );
+            $record{error} = $error if defined $error && $error ne '';
+            eval {
+                # The record's path resolves here, inside the eval:
+                # resolving the state root rewrites its runtime
+                # metadata and can die when that write fails, and a
+                # resolution failure must skip the heartbeat as a
+                # write failure does, never stop the menu.
+                my $path = File::Spec->catfile( $paths->state_root, 'system-menu-poll-heartbeat-' . $$ . '.json' );
+                my ( $volume, $directory ) = File::Spec->splitpath($path);
+                if ( $directory ne '' && !-d $directory ) {
+                    require File::Path;
+                    File::Path::make_path($directory);
+                }
+                open my $fh, '>', $path or die "open $path: $!";
+                print {$fh} json_encode( \%record ) or die "print $path: $!";
+                close $fh or die "close $path: $!";
+            };
+            return;
+        };
         $poll = sub {
-            if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
-                $stopping = 1;
-                $menu->stop;
-                unlink $items_path if defined $items_path && $items_path ne '';
+            if ( $service_ended->() ) {
+                $end_with_service->();
                 return;
             }
+            # A service-ended cycle returns above, before any
+            # refresh: it is not a poll cycle, so the heartbeat
+            # counter steps only here, once the cycle is a
+            # refresh cycle (Ryan's placement ruling on the
+            # PR 491 composition, 16 Dec 2026).
+            ++$poll_cycle;
             my $next = eval {
                 # The four feeds, read fresh on the cycle: the current
                 # configuration (merged re-reads its files on every
@@ -1536,7 +1784,15 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                       };
                 }
                 Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources, \@records, $merged );
-            } or return;
+            };
+            if ( !$next ) {
+                # A failed cycle records itself before it returns, so
+                # consecutive failed cycles each leave their record
+                # and the freeze stops being silent.
+                $write_poll_heartbeat->( 'skipped-failed', $@ );
+                return;
+            }
+            $write_poll_heartbeat->( 'advanced', undef, stamp => time() );
             my $next_wire =
               Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];
             my $spawned_names = join "\0", map { $_->{name} } @{ $current_wire->{menu} // [] };
@@ -1550,6 +1806,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 $current      = $next;
                 $current_wire = $next_wire;
                 $respawn      = [$next_wire];
+                $write_poll_heartbeat->( 'membership-changed', undef );
                 $menu->stop;
                 return;
             }
@@ -1587,20 +1844,33 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
     # at once and leave the helper running.
     local $SIG{TERM} = sub { $stopping = 1; $menu->stop; };
     local $SIG{INT}  = sub { $stopping = 1; $menu->stop; };
-    if ($poll) {
-        local $SIG{ALRM} = sub { $poll->(); };
-        while (1) {
-            $wire_items = $respawn if $respawn;
-            $respawn = undef;
-            Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
-            $menu->run($wire_items);
-            last if $stopping || !$respawn;
-        }
-        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
+    # Issue 436: every shape handed a service pid runs under the
+    # service watch - the summary shape through its poll, every
+    # other shape through the watch alone - so no branch shape runs
+    # the menu unwatched. Only a hand-run worker handed no service
+    # pid has no service to watch, and it runs once, first below.
+    my $cycle = $poll;
+    if ( !$cycle && defined $service_pid ) {
+        $cycle = sub {
+            if ( $service_ended->() ) {
+                $end_with_service->();
+            }
+        };
     }
-    else {
+    if ( !$cycle ) {
         $menu->run($wire_items);
+        exit 0;
     }
+    require Time::HiRes;
+    local $SIG{ALRM} = sub { $cycle->(); };
+    while (1) {
+        $wire_items = $respawn if $respawn;
+        $respawn = undef;
+        Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 2, 2 );
+        $menu->run($wire_items);
+        last if $stopping || !$respawn;
+    }
+    Time::HiRes::setitimer( Time::HiRes::ITIMER_REAL(), 0 );
     exit 0;
 }
 elsif ( $cmd eq 'web-ssl-backend-foreground' ) {

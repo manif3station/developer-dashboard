@@ -31,9 +31,16 @@
 @property(nonatomic, strong) NSMutableSet<NSString *> *topLevelNames;
 @property(nonatomic, strong) NSWindow *detailWindow;
 @property(nonatomic, strong) NSTextView *detailTextView;
-@property(nonatomic, assign) BOOL detailModalActive;
+@property(nonatomic, assign) BOOL detailPresented;
+@property(nonatomic, strong) NSString *presentedDetailName;
+@property(nonatomic, strong) NSDictionary *pendingDeferredDetail;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
+@property(nonatomic, assign) BOOL drainDeferred;
+- (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
+- (void)presentDeferredDetail:(NSDictionary *)held;
 - (void)hintItemClicked:(NSMenuItem *)sender;
 @end
 
@@ -154,20 +161,26 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _inputBuffer = [NSMutableData data];
     _objectsByName = [NSMutableDictionary dictionary];
     _topLevelNames = [NSMutableSet set];
+    _detailsByName = [NSMutableDictionary dictionary];
+    _commandQueue = [NSMutableArray array];
     return self;
 }
 
-- (void)emitClick:(NSString *)name
+- (void)emitEvent:(NSDictionary *)event
 {
-    if (!name.length) return;
-
-    NSDictionary *event = @{ @"event": @"click", @"name": name };
     NSError *error = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:&error];
     if (error || !data) return;
 
     (void)write(STDOUT_FILENO, data.bytes, data.length);
     (void)write(STDOUT_FILENO, "\n", 1);
+}
+
+- (void)emitClick:(NSString *)name
+{
+    if (!name.length) return;
+
+    [self emitEvent:@{ @"event": @"click", @"name": name }];
 }
 
 // Why the hint lives in a submenu, as a plain item with no
@@ -189,11 +202,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // time. Third (test shape at 4351a600): the hint item with no
 // view at all - hint as title, detail on the item - fired the
 // handler on a human-speed click, and the window was created,
-// centred, stood in the window list and held its modal run.
+// centred and stood in the window list.
 // So the hint item is a standard item: title, representedObject,
 // target, action. Choosing it closes the menu chain as any
-// selection does; the modal session runs as the chain closes,
-// and its Close button ends the session.
+// selection does; the presentation stands modeless as the chain
+// closes, and its Close button ends it.
 - (void)hintItemClicked:(NSMenuItem *)sender
 {
     NSDictionary *held = [sender.representedObject isKindOfClass:[NSDictionary class]]
@@ -205,14 +218,72 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
-    if (!detail.length) return;
-    [self presentDetailForName:(name ?: @"") text:detail];
+    // A new selection supersedes a deferred one that
+    // has not landed: the pending request is cancelled
+    // with the exact selection it carries, so at most
+    // one deferred selection is ever outstanding, and
+    // it is always the latest - an earlier selection
+    // can never land after a later one and displace it.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
+    if (self.detailPresented) {
+        // A presentation is standing: the new selection
+        // displaces it. The presentation is modeless, so
+        // nothing needs unwinding - and the displacement
+        // itself ends the standing it replaces, here:
+        // the modeless shape has no presentation tail to
+        // clear the record, and the deferred successor
+        // re-enters this consult at its landing, where a
+        // standing still set would defer it against its
+        // own predecessor at zero delay for ever. No
+        // closing is reported for the displaced
+        // presentation: its window never closed. The
+        // successor is presented deferred, scheduled in
+        // the default run-loop mode, so it lands after
+        // this arrival's own turn and the order the
+        // selections arrived in is the order they are
+        // presented in. The selection presented is the
+        // one the user clicked, with the detail its
+        // hint carried.
+        self.detailPresented = NO;
+        self.presentedDetailName = nil;
+        NSDictionary *deferred = @{
+            @"name" : (name ?: @""),
+            @"detail" : (detail ?: @""),
+        };
+        self.pendingDeferredDetail = deferred;
+        [self performSelector:@selector(presentDeferredDetail:)
+                   withObject:deferred
+                   afterDelay:0.0
+                      inModes:@[ NSDefaultRunLoopMode ]];
+        return;
+    }
+    [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
+}
+
+- (void)presentDeferredDetail:(NSDictionary *)held
+{
+    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
+    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
+    // The deferred selection has landed: it is no
+    // longer the pending one, and it re-enters the
+    // road it was deferred from, so the consult
+    // applies again at its landing instant - if a
+    // later selection is standing by then, this one
+    // displaces it in the same discipline and defers
+    // again behind it.
+    self.pendingDeferredDetail = nil;
+    [self openDetailForName:name detail:detail];
 }
 
 // The detail window: the entry's full captured text in a
-// scrollable, read-only text view, with a Close button. It runs
-// as an application-modal session; closing it stops the session
-// - the helper's items are never rebuilt or removed for it.
+// scrollable, read-only text view, with a Close button. It
+// stands modeless; closing it reports the closing - the
+// helper's items are never rebuilt or removed for it.
 - (NSWindow *)detailWindowOrCreate
 {
     if (self.detailWindow) return self.detailWindow;
@@ -272,29 +343,147 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     return window;
 }
 
-- (void)presentDetailForName:(NSString *)name text:(NSString *)text
+// The presentation itself, made honest (issue 452): the
+// reused window's view state is re-established on every
+// opening - the string is set, the selection and scroll
+// position are reset to the content's start, and a layout
+// pass is forced to completion before the window stands - so a
+// populated payload is visibly rendered at first
+// presentation rather than left to whatever state the
+// previous opening, or no opening, left behind. The render
+// is then verified against the payload on every path: a
+// layout that does not cover the payload is reported as
+// detail-failed and nothing stands presented, whichever path opened
+// the window, so a rendering failure surfaces instead of
+// opening as a silent blank. With report set (the detail
+// command's path), a verified render is also reported:
+// detail-presented with the payload length, the laid-out
+// length, the origin and the layout state, once the window
+// stands presented and laid out and never before. A
+// genuinely empty payload
+// presents the explicit empty-output message in place of
+// the text, so an empty capture is told apart from a
+// failed render on sight.
+- (void)presentDetailForName:(NSString *)name text:(NSString *)text report:(BOOL)report
 {
+    // A presentation is the newest selection made:
+    // any deferred successor still pending from an
+    // earlier one is superseded by it, cancelled
+    // against its held dictionary, so no presentation
+    // ever stands over a live pending deferral and
+    // the older selection cannot land after this one
+    // and displace it. On the roads that already
+    // cancelled at their own head this finds nothing
+    // pending; the command road's presentation is
+    // the one it exists for.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
     NSWindow *window = [self detailWindowOrCreate];
     window.title = name ?: @"";
-    self.detailTextView.string = text ?: @"";
+    NSUInteger payloadLength = text.length;
+    NSString *shown = payloadLength
+        ? text
+        : @"No output was captured for this item.";
+    NSTextView *textView = self.detailTextView;
+    textView.string = shown;
+    [textView setSelectedRange:NSMakeRange(0, 0)];
     [window center];
-    self.detailModalActive = YES;
-    [NSApp runModalForWindow:window];
-    self.detailModalActive = NO;
+    [window layoutIfNeeded];
+    NSLayoutManager *layoutManager = textView.layoutManager;
+    [layoutManager ensureLayoutForTextContainer:textView.textContainer];
+    [textView scrollRangeToVisible:NSMakeRange(0, 0)];
+    NSRange glyphRange = [layoutManager glyphRangeForTextContainer:textView.textContainer];
+    NSRange charRange = [layoutManager characterRangeForGlyphRange:glyphRange
+                                                actualGlyphRange:NULL];
+    NSUInteger renderedLength = charRange.length;
+    BOOL layoutComplete = renderedLength == shown.length;
+    BOOL originAtStart = textView.visibleRect.origin.y == 0.0;
+    if (!layoutComplete) {
+        // The failure report belongs to the presentation
+        // itself, not to the detail command's path alone:
+        // a layout that does not cover the payload is
+        // reported whichever path opened the window - the
+        // hint click the user takes included - and nothing
+        // is presented on an unverified render, so a rendering
+        // failure is never swallowed into a silent blank.
+        // The report flag governs only the success report.
+        [self emitEvent:@{
+            @"event" : @"detail-failed",
+            @"name" : (name ?: @""),
+            @"reason" : @"the layout did not cover the payload in full",
+        }];
+        return;
+    }
+    [window makeKeyAndOrderFront:nil];
+    if (report) {
+        [self emitEvent:@{
+            @"event" : @"detail-presented",
+            @"name" : (name ?: @""),
+            @"payload_length" : @(payloadLength),
+            @"rendered_length" : @(renderedLength),
+            @"origin_at_start" : @(originAtStart),
+            @"layout_complete" : @(layoutComplete),
+        }];
+    }
+    // The presentation stands modeless: its standing
+    // and its entry's name are recorded on the
+    // controller, so a successor selection can displace
+    // it and a closing can be reported under its name
+    // (windowWillClose:). No session runs, so nothing
+    // filters the menu's actions while it stands - a
+    // further selection is delivered, and displaces
+    // this presentation on the reused window.
+    self.detailPresented = YES;
+    self.presentedDetailName = name;
 }
 
 - (void)closeDetail:(id)sender
 {
     (void)sender;
-    // Closing the window ends the modal session in
+    // Closing the window reports the closing in
     // windowWillClose:, whichever control closed it.
     [self.detailWindow close];
 }
 
 - (void)windowWillClose:(NSNotification *)notification
 {
-    if (notification.object == self.detailWindow && self.detailModalActive) {
-        [NSApp stopModal];
+    if (notification.object == self.detailWindow) {
+        // A close is the user's last word on the
+        // window: a deferred successor still pending
+        // is superseded by it - cancelled against its
+        // held dictionary, exactly as a superseding
+        // selection cancels it - so the window cannot
+        // reopen behind the user. Every close crosses
+        // this funnel: the Close button, the
+        // detail-close command and a system close
+        // alike.
+        if (self.pendingDeferredDetail) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                     selector:@selector(presentDeferredDetail:)
+                                                       object:self.pendingDeferredDetail];
+            self.pendingDeferredDetail = nil;
+        }
+        if (self.detailPresented) {
+            // The presentation ended with its window
+            // closed - by a close command or by the
+            // window's own Close button - and the
+            // closing is reported on the same protocol
+            // as the presentation was: detail-closed,
+            // under the presented entry's name, and the
+            // standing is cleared. A presentation
+            // displaced by a successor reports no
+            // closing: its window never closed.
+            [self emitEvent:@{
+                @"event" : @"detail-closed",
+                @"name" : (self.presentedDetailName ?: @""),
+            }];
+            self.detailPresented = NO;
+            self.presentedDetailName = nil;
+        }
     }
 }
 
@@ -328,6 +517,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
     [self.objectsByName removeAllObjects];
     [self.topLevelNames removeAllObjects];
+    [self.detailsByName removeAllObjects];
 }
 
 - (NSMenu *)buildMenu:(NSArray *)specs
@@ -345,6 +535,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         BOOL clickStay = [spec[@"click_stay"] boolValue];
         if (!name.length) continue;
+        // Every named item's detail is recorded as the
+        // run states it, whatever surface the item
+        // carries - an item with a real submenu included,
+        // whose detail no hint item holds.
+        if (detail) self.detailsByName[name] = detail;
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
@@ -356,22 +551,46 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         else if ([spec[@"click"] isKindOfClass:[NSString class]] || hint.length || detail.length) {
             item.enabled = YES;
-            if (clickStay || hint.length || detail.length) {
-                // The entry carries a view when it must stay open
-                // on a click, or when it carries hover payloads:
-                // the view forwards the entry's own click, and the
-                // payloads ride the submenu built below. Entries
-                // with neither keep the standard item, unchanged.
+            if ([spec[@"click"] isKindOfClass:[NSString class]] && !clickStay) {
+                // The entry's activation rides the item's standard
+                // target and action, with the entry name held on
+                // the item itself - the path proven to fire for
+                // payload-carrying items (the hint item below is
+                // built exactly this way, and the plain entry item
+                // performs its action on the rig every time). A
+                // click-stay entry is gated out of this path on
+                // purpose: its view's forwarding is its single
+                // emission path, and wiring the standard action
+                // as well would emit the click twice - once from
+                // the view and once from the action (issue 443,
+                // Q's shape). The
+                // custom view no longer owns an entry's press: the
+                // 287 rig record stands that a custom view inside
+                // a menu item is hit-tested on hover but never sent
+                // the press, and its frame is sized from its own
+                // title text, so a click on the row beyond the text
+                // reached nothing and the menu simply closed
+                // (issue 443). Payloads do not change this: the
+                // hint and detail ride the submenu built below,
+                // not the view.
+                item.target = self;
+                item.action = @selector(menuItemClicked:);
+                item.representedObject = name;
+            }
+            if (clickStay) {
+                // The view is carried only where the entry must
+                // stay open on a click: a standard selection
+                // closes the menu chain, so the stay shape keeps
+                // its view, whose mouseDown forwards the click
+                // without cancelling tracking, exactly as before.
+                // Display for a non-stay entry rides the item's
+                // own title, which setIcon:forName: already
+                // updates on items carrying no view.
                 DDStayMenuItemView *view = [[DDStayMenuItemView alloc]
                     initWithName:name title:icon controller:self];
                 view.clickStay = clickStay;
                 view.hasClick = [spec[@"click"] isKindOfClass:[NSString class]];
                 item.view = view;
-            }
-            else {
-                item.target = self;
-                item.action = @selector(menuItemClicked:);
-                item.representedObject = name;
             }
             if (hint.length || detail.length) {
                 // The hint surface: a one-item submenu whose
@@ -399,6 +618,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // the shape the update path accepts.
                 hintItem.representedObject =
                     @{ @"name" : (name ?: @""), @"detail" : (detail ?: @"") };
+                self.detailsByName[name] = detail ?: @"";
                 hintItem.target = self;
                 hintItem.action = @selector(hintItemClicked:);
                 hintItem.enabled = YES;
@@ -427,7 +647,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
         NSString *name = [spec[@"name"] isKindOfClass:[NSString class]] ? spec[@"name"] : nil;
         NSString *icon = [spec[@"icon"] isKindOfClass:[NSString class]] ? spec[@"icon"] : @"";
+        NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         if (!name.length) continue;
+        // The top-level items are installed here, not by
+        // the menu build: record the item's detail as the
+        // run states it, matching buildMenu's recording,
+        // so a top-level item carrying a submenu presents
+        // its own payload rather than the empty message.
+        if (detail) self.detailsByName[name] = detail;
 
         NSStatusItem *statusItem = [[NSStatusBar systemStatusBar]
             statusItemWithLength:NSVariableStatusItemLength];
@@ -470,6 +697,13 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)setPayloadsHint:(NSString *)hint detail:(NSString *)detail forName:(NSString *)name
 {
+    // The payloads command is the authority on the item's
+    // current detail: record it by name first, so the detail
+    // presentation path (the detail command, and the rig
+    // session behind it) resolves the same payload the hint
+    // item carries, whether or not the item has a hint
+    // surface to update.
+    self.detailsByName[name] = detail ?: @"";
     id object = self.objectsByName[name];
     if (![object isKindOfClass:[NSMenuItem class]]) return;
     NSMenuItem *item = (NSMenuItem *)object;
@@ -504,6 +738,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (item.menu) [item.menu removeItem:item];
     }
     [self.objectsByName removeObjectForKey:name];
+    [self.detailsByName removeObjectForKey:name];
 }
 
 - (void)handleCommand:(NSDictionary *)command
@@ -526,6 +761,38 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *hint = [command[@"hint"] isKindOfClass:[NSString class]] ? command[@"hint"] : @"";
         NSString *detail = [command[@"detail"] isKindOfClass:[NSString class]] ? command[@"detail"] : @"";
         if (name.length) [self setPayloadsHint:hint detail:detail forName:name];
+        return;
+    }
+    if ([op isEqualToString:@"detail"]) {
+        NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
+        // The detail command opens the named item's detail
+        // window through the same presentation path as the
+        // hint click, on the payload the payloads command
+        // last recorded for the item, and reports the
+        // presentation's verified outcome. An item the
+        // helper does not hold cannot be presented: the
+        // failure is reported, never a silent blank. The
+        // presentation is modeless, so a successor is
+        // presented at once on the reused window: a
+        // standing presentation is displaced by the
+        // presentation itself, and the drain's own order
+        // is already the order the commands arrived in.
+        if (!name.length || (!self.objectsByName[name] && !self.detailsByName[name])) {
+            [self emitEvent:@{
+                @"event" : @"detail-failed",
+                @"name" : (name ?: @""),
+                @"reason" : @"no item is held under that name",
+            }];
+            return;
+        }
+        [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
+        return;
+    }
+    if ([op isEqualToString:@"detail-close"]) {
+        // Ends the presentation as the window's Close
+        // button does: closing the window reports the
+        // closing in windowWillClose:.
+        if (self.detailWindow) [self.detailWindow close];
         return;
     }
     if ([op isEqualToString:@"remove"]) {
@@ -564,9 +831,64 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         id json = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:&error];
         if (error || ![json isKindOfClass:[NSDictionary class]]) continue;
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self handleCommand:(NSDictionary *)json];
-        });
+        // Commands are handled from the main run loop in
+        // the default mode, not from the main dispatch
+        // queue: the run loop does not drain the dispatch
+        // queue on its own turn, so a command handed over
+        // through the queue - a detail-close above all -
+        // can wait behind work that only that command can
+        // end (issue 452, proof 827, under the modal
+        // session this helper no longer runs: the queued
+        // close never ran, and the next detail command
+        // was never dispatched).
+        // The queue is fed from this handler's context
+        // while the drain runs on the main run loop: the
+        // add and the drain's pop are each locked, never
+        // across a command's handling, so the two never
+        // race and no command of a burst is lost.
+        @synchronized(self.commandQueue) {
+            [self.commandQueue addObject:(NSDictionary *)json];
+        }
+        [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
+    }
+}
+
+- (void)scheduleCommandDrainInModes:(NSArray<NSString *> *)modes
+{
+    [self performSelectorOnMainThread:@selector(processCommandQueue)
+                           withObject:nil
+                        waitUntilDone:NO
+                                modes:modes];
+}
+
+- (void)processCommandQueue
+{
+    // One at a time, off the front: a command appended
+    // while an earlier one is being handled - a startup
+    // burst above all - is never caught between a copy of
+    // the queue and a clear of it and dropped unhandled.
+    // A dropped command is a silent failure, the family
+    // this ticket exists to kill. The pop is locked, the
+    // handling is not: the lock never spans handleCommand.
+    for (;;) {
+        NSDictionary *command = nil;
+        @synchronized(self.commandQueue) {
+            if (self.commandQueue.count) {
+                command = self.commandQueue.firstObject;
+                [self.commandQueue removeObjectAtIndex:0];
+            }
+        }
+        if (!command) return;
+        [self handleCommand:command];
+        if (self.drainDeferred) {
+            // A handling deferred the rest of the queue
+            // behind itself: the rest of the queue keeps
+            // its order behind it, and the drain resumes
+            // in the default mode only.
+            self.drainDeferred = NO;
+            [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
+            return;
+        }
     }
 }
 

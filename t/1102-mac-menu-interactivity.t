@@ -122,18 +122,29 @@ sub _write_file {
 sub _count_lines {
     my ($path) = @_;
     return 0 if !-e $path;
-    open my $fh, '<', $path or die "Unable to read $path: $!";
-    my $n = 0;
-    $n++ while <$fh>;
+    # Count records by their newline bytes, not by Perl lines.
+    # On Windows the collector command runs under PowerShell
+    # 5.1, whose >> append writes UTF-16LE: one appended record
+    # is 'run' plus CRLF in two-byte units, and the NUL byte
+    # after the final LF reads back as a phantom second line -
+    # proof 817's Windows leg counted 2 for a single premise
+    # run on t/1146's identical helper, while the other legs
+    # counted 1. Each run appends exactly one newline-
+    # terminated record in either encoding, so the newline-
+    # byte count is the run count on every platform.
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $bytes = <$fh>;
     close $fh or die "Unable to close $path: $!";
-    return $n;
+    return 0 if !defined $bytes;
+    return scalar( () = $bytes =~ /\n/g );
 }
 
 # Fixture collectors. cpu.status renders its value from a JSON
 # capture through an icon template and counts its own runs;
 # lines.status captures three plain lines so the full detail is
 # distinguishable from any summary; fail.status fails with a
-# marker on stderr; fresh.status never runs; off.status opts
+# marker on stdout; fresh.status never runs; off.status opts
 # out with macmenu false and must not appear at all.
 my $value_file   = File::Spec->catfile( $home, 'value.json' );
 my $cpu_counter  = File::Spec->catfile( $home, 'cpu.runs' );
@@ -153,9 +164,30 @@ my $lines_job = {
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'L', label => 'Lines' },
 };
+# The fail fixture is spelled in the dual grammar, Elif's
+# t/1146 correction shape: the marker prints on stdout,
+# not stderr, because the POSIX '>&2' merge is a
+# PowerShell ParserError (MissingFileSpecification,
+# proof 853's premise pair) which killed the old shell
+# form's whole script before its first statement -
+# proof 834's counter pin read 0 on the Windows leg,
+# and proof 826's exit 1 there was that parse failure,
+# not a code collapse. The premise is unchanged: the
+# append, the marker printed, and exit 3 as the
+# script's own exit, in a string that parses in both
+# shell grammars the legs run - build 870 returned
+# Elif's identically spelled premise's staged 3 on the
+# Windows leg through this same runner. No assertion
+# in this file reads the marker off stderr
+# specifically: the failure pins read it off the
+# payload, which carries the captured output whole.
+# The append now really executes on Windows, as
+# PowerShell's UTF-16LE '>>' - the live case the
+# newline-byte _count_lines above exists for.
 my $fail_job = {
     name    => 'fail.status',
-    command => "echo run >> $fail_counter; echo FAILURE_MARKER_287 >&2; exit 3",
+    command => "echo run >> $fail_counter; "
+      . "echo FAILURE_MARKER_287; exit 3",
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'F', label => 'Failing' },
 };
@@ -175,14 +207,44 @@ my $off_job = {
 # toggle.status runs clean until a flag file exists, then
 # fails: it gives the live-item pin below a success-to-failure
 # transition on one entry, which a static failure cannot show.
-my $toggle_value = File::Spec->catfile( $home, 'toggle.json' );
-my $toggle_flag  = File::Spec->catfile( $home, 'toggle.fail' );
+# The toggle runs through a small Perl helper rather than a
+# shell conditional: the POSIX if shape does not parse as a
+# PowerShell script at all, so on the Windows leg the run
+# never happened and the host exited 1 (proof 829, test 5) -
+# not the exit-code collapse of the fail premise beside it,
+# but a fixture that cannot execute on that platform. The
+# two grammars share no conditional spelling, so where the
+# fail fixture above could be respelled into the dual
+# grammar itself, the toggle's branch is carried by the
+# helper instead (the $^X fixture shape t/121 established):
+# the staged semantics execute identically on every
+# platform - flag present, the marker goes to stderr with
+# exit 3; flag absent, the value file's content goes to
+# stdout with exit 0.
+my $toggle_value  = File::Spec->catfile( $home, 'toggle.json' );
+my $toggle_flag   = File::Spec->catfile( $home, 'toggle.fail' );
+my $toggle_script = File::Spec->catfile( $home, 'toggle.pl' );
 _write_file( $toggle_value, '{"tog":{"value":5}}' );
+_write_file( $toggle_script, <<'PERL' );
+use strict;
+use warnings;
+my ( $flag, $value ) = @ARGV;
+if ( -f $flag ) {
+    print STDERR "TOGGLE_FAILURE_MARKER\n";
+    exit 3;
+}
+open my $fh, '<', $value or die "Unable to read $value: $!";
+local $/;
+my $content = <$fh>;
+close $fh or die "Unable to close $value: $!";
+print $content;
+exit 0;
+PERL
 my $toggle_job = {
     name    => 'toggle.status',
-    command => "if [ -f $toggle_flag ]; then "
-      . "echo TOGGLE_FAILURE_MARKER >&2; exit 3; "
-      . "else cat $toggle_value; fi",
+    command => $^O eq 'MSWin32'
+      ? qq{& "$^X" "$toggle_script" "$toggle_flag" "$toggle_value"}
+      : qq{"$^X" "$toggle_script" "$toggle_flag" "$toggle_value"},
     cwd       => $home,
     indicator =>
       { macmenu => 1, icon => '[% tog.value %] TOG', label => 'Toggle' },
@@ -202,12 +264,32 @@ is( $cpu_run->{exit_code}, 0, 'premise: the cpu collector run succeeds' );
 my $lines_run = $runner->run_once($lines_job);
 is( $lines_run->{exit_code}, 0, 'premise: the lines collector run succeeds' );
 my $fail_run = $runner->run_once($fail_job);
+# The premise is that the failing collector fails, with its
+# own exit 3 as the run's code on every leg: the dual-
+# grammar spelling parses whole in both shells, and exit
+# 3 is the script's own exit on POSIX and on PowerShell
+# alike - build 870 returned the identically spelled
+# premise's staged 3 on the Windows leg through this same
+# runner, where the old form's Windows 1 in proof 826 was
+# the host's parse-failure code for a script that never
+# ran.
 is( $fail_run->{exit_code}, 3, 'premise: the failing collector run fails' );
 my $off_run = $runner->run_once($off_job);
 is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
 my $toggle_run = $runner->run_once($toggle_job);
 is( $toggle_run->{exit_code}, 0, 'premise: the toggle collector run succeeds' );
 is( _count_lines($cpu_counter), 1, 'premise: cpu has run exactly once' );
+# An exit code alone cannot prove the failing collector
+# ran: powershell.exe returns 1 both for a script that does
+# not parse and for one whose code collapses, and proof
+# 834's Windows leg showed this fixture's counter at 0 -
+# the old shell form had never run there. The counter is
+# the run-proof: the append is the staged command's first
+# act, and a script that never executes never reaches it.
+# This pin makes the premise self-proving on every
+# platform (staged with the real runner: a syntax-broken
+# fixture exits 2 on POSIX and leaves the counter unmoved).
+is( _count_lines($fail_counter), 1, 'premise: fail has run exactly once' );
 
 sub _wire {
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(

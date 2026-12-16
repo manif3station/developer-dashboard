@@ -1998,9 +1998,9 @@ sub _edit_html {
       min-height: 48px;
       box-sizing: border-box;
       margin: 0;
-      padding: 12px;
+      padding: 12px 14px;
       font-family: Menlo, Consolas, "Courier New", monospace;
-      font-size: 14px;
+      font-size: 13px;
       line-height: 21px;
       white-space: pre;
       word-break: normal;
@@ -2046,6 +2046,11 @@ sub _edit_html {
     .instruction-block-editor::selection {
       background: rgba(121, 192, 255, 0.35);
       -webkit-text-fill-color: transparent;
+    }
+    .editor-overlay-placeholder {
+      display: block;
+      white-space: pre-wrap;
+      opacity: 0.7;
     }
     .instruction-source {
       display: none;
@@ -2177,7 +2182,6 @@ sub _edit_html {
     }
     .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
     .editor-workspace {
-      order: 1;
       display: grid;
       grid-template-columns: 240px minmax(0, 1fr) 270px;
       align-items: start;
@@ -2283,7 +2287,7 @@ sub _edit_html {
     .editor-guide p {
       margin: 0 0 10px;
     }
-    .editor-guide-check {
+    .editor-guide p.editor-guide-check {
       background: #eef6ee;
       border: 1px solid #bcd8bc;
       padding: 10px 12px;
@@ -2299,19 +2303,23 @@ sub _edit_html {
     }
     .editor-guide ol {
       padding-left: 18px;
-      margin: 6px 0 10px;
+      margin: 6px 0;
     }
     .editor-guide li {
       margin: 0;
     }
     @media (max-width: 900px) {
       .editor-workspace { grid-template-columns: minmax(0, 1fr); }
+      .editor-workspace { display: flex; flex-direction: column; }
+      .editor-workspace form { order: -1; }
+      .editor-workspace .editor-guide { order: 1; }
     }
   </style>
 </head>
 <body>
 <main>
   __BAR_HTML__
+  __CHROME_HTML__
   <div class="editor-workspace">
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
@@ -2500,6 +2508,10 @@ function ddOverlayHtml(text) {
   const source = String(text);
   let html = ddHighlightInstruction(source);
   if (source.endsWith('\n')) html += ' ';
+  if (ddBlockBody(source) === ''
+    && ddDirectiveName(source.split('\n')[0] || '') === 'STASH') {
+    html += '<span class="editor-overlay-placeholder"> This block is already here and empty.</span>';
+  }
   return html;
 }
 function ddTrimSectionText(text) {
@@ -2533,7 +2545,7 @@ function ddBlockBody(text) {
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty' : 'Present - first line labels the block';
+  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
@@ -2553,6 +2565,18 @@ function ddRemovePlaceholder(name) {
   const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
   if (holder) holder.remove();
 }
+// A block is built and first synced while detached, when
+// every height reads zero, so the overlay's growth check
+// cannot run there; syncing again once the block stands in
+// the page lets the editor grow to its overlay before the
+// user sees it.
+function ddSyncBlock(block) {
+  const editor = block.querySelector('.instruction-block-editor');
+  const highlight = block.querySelector('.editor-overlay');
+  if (!editor || !highlight) return;
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
 function ddInsertBlockInOrder(newBlock, name) {
   const rank = ddSectionRank(name);
   const children = Array.prototype.slice.call(ddBlocks.children);
@@ -2562,10 +2586,12 @@ function ddInsertBlockInOrder(newBlock, name) {
     if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
     if (ddSectionRank(childName) > rank) {
       ddBlocks.insertBefore(newBlock, child);
+      ddSyncBlock(newBlock);
       return;
     }
   }
   ddBlocks.appendChild(newBlock);
+  ddSyncBlock(newBlock);
 }
 function ddComposeInstruction() {
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
@@ -2647,6 +2673,10 @@ function ddSyncEditorOverlay(editor, highlight) {
   if (!editor || !highlight) return;
   highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
   highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
+  if (highlight.scrollHeight > editor.offsetHeight) {
+    editor.style.height = highlight.scrollHeight + 'px';
+    highlight.style.minHeight = editor.style.height;
+  }
   highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
 }
 function ddAutoResizeEditor(editor) {
@@ -2803,6 +2833,7 @@ function ddInsertBlockAfter(currentBlock) {
   } else {
     ddBlocks.appendChild(newBlock);
   }
+  ddSyncBlock(newBlock);
   ddRefreshBlockLabels();
   ddComposeInstruction();
   ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
@@ -2886,6 +2917,7 @@ HTML
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
     my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
     $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
+    $html =~ s/__CHROME_HTML__/$self->_editor_root_chrome_html($page, $urls)/ge;
     $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
     $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
     $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
@@ -2894,6 +2926,44 @@ HTML
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
     $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
     return $html;
+}
+
+# _editor_root_chrome_html($page, $urls)
+# Builds the shared top chrome for an editor page served at
+# the root path. The dashboard home page and the root save
+# response are dashboard pages, so they carry the shared
+# chrome exactly as rendered pages do (issue 401): the
+# indicator strip, the WebSocket wiring and the share link.
+# The named Editor Workspace route (/app/<id>/edit) is a
+# separate workspace surface and keeps its own topbar only.
+# Two adjudicated shapes differ from the rendered path
+# (CodeRabbit Minors on PR 411): the chrome is built with
+# no render URL, so it emits no Play button - the editor
+# topbar's Play is the one the editor script wires by id,
+# and a second button with that id would never be wired;
+# and a transient page's share link is the token URL, so it
+# is advertised only when transient token URLs are allowed,
+# the same guard the rendered path applies first in
+# _render_page_html.
+# Input: page document object and the page route URLs hash
+# reference from _page_route_urls.
+# Output: chrome HTML string, or an empty string when the
+# page is not root-served.
+sub _editor_root_chrome_html {
+    my ( $self, $page, $urls ) = @_;
+    my $ctx = $page->{meta}{request_context} || {};
+    return q{} if ( $ctx->{path} || '' ) ne '/';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $share = $urls->{edit} || '';
+    $share = q{} if $source_kind eq 'transient' && !_transient_url_tokens_allowed();
+    return $self->_top_chrome_html(
+        $page,
+        {
+            edit   => $share,
+            render => '',
+            source => $urls->{source} || '',
+        },
+    );
 }
 
 # The Editor Workspace section model (issue 303, brought in line
@@ -2909,7 +2979,7 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
 );
@@ -2995,6 +3065,10 @@ sub _editor_rail_state_line {
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
+    return 'The title of the page.'
+      if $name eq 'TITLE';
+    return 'Data the page keeps for its code to read.'
+      if $name eq 'STASH';
     return 'Not on this page yet';
 }
 
@@ -3041,7 +3115,7 @@ sub _editor_rail_html {
     }
     return
         '<nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2>'
-      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward. The ones a new user needs are marked.</p>'
+      . '<p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p>'
       . join( '', @entries )
       . '</nav>';
 }
@@ -3068,9 +3142,11 @@ sub _editor_user_html {
 # _editor_topbar_html($title, $play_url, $show_logout, $user_html)
 # Renders the editor page's header bar in the design's dark
 # ground, carrying the product name and the page's title, with
-# the mock's Preview and Save page actions at the right. Preview
-# submits the form in render mode; Save page submits it in edit
-# mode; the page script wires both buttons. The Play control and
+# the Play and Save page actions at the right. Play submits the
+# form in render mode; Save page submits it in edit mode; the
+# page script wires both buttons. (Issue 373 removed the Preview
+# button, which duplicated Play's render action; the script's
+# lookup of it stands null-guarded and harmless.) The Play control and
 # the logout link are function, not furniture (Ryan's ruling on
 # issue 350, 13 Dec 2026): Play stands in the bar whenever the
 # page has a render URL, in the chrome button's standing shape,
@@ -3092,7 +3168,7 @@ sub _editor_topbar_html {
     return
         '<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- '
       . $label
-      . '</span></div><div class="editor-topbar-actions"><button type="button" class="editor-topbar-preview" id="editor-preview-button">Preview</button>'
+      . '</span></div><div class="editor-topbar-actions">'
       . $play
       . '<button type="button" id="editor-save-button">Save page</button>'
       . ( defined $user_html ? $user_html : '' )
@@ -3117,7 +3193,7 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HTML, HEAD or CODE block yet. This view shows that starting point honestly, then shows the missing sections in place so you can add them in order.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order.</p>';
     }
     else {
         $text =
@@ -3129,8 +3205,11 @@ sub _editor_intro_html {
 
 # _editor_guide_html($states)
 # Renders the Editor Workspace guidance panel as the mock
-# stands: the Getting started heading, the starting point box in
-# the mock's words, the HEAD alert before How Tab works, and the
+# stands: the heading and the summary box in the form the page
+# takes - the Getting started heading and the starting point box
+# on the blank starting point, the This page heading and the
+# on-this-page summary on a page that already holds its own
+# blocks - then the HEAD alert before How Tab works, and the
 # Tab sequence as an ordered list with its closing paragraph.
 # The HEAD alert stands only while HEAD is missing.
 # Input: section states hash reference.
@@ -3148,35 +3227,53 @@ sub _editor_guide_html {
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
     my $count   = scalar @present;
-    my $list    = '';
-    if ( @present == 1 ) {
-        $list = $present[0];
+    my $list_for = sub {
+        my (@items) = @_;
+        return '' if !@items;
+        return $items[0] if @items == 1;
+        return $items[0] . ' and ' . $items[1] if @items == 2;
+        return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
+    };
+    my $list = $list_for->(@present);
+    my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
+    my $blank =
+         ( $states->{TITLE} || '' ) eq 'present'
+      && ( $states->{STASH} || '' ) eq 'present and empty'
+      && !grep { ( $states->{$_} || 'missing' ) ne 'missing' } @others;
+    my ( $heading, $starting );
+    if ($blank) {
+        $heading  = 'Getting started';
+        $starting =
+            '<strong>Your starting point:</strong> '
+          . $count
+          . ( $count == 1 ? ' block present' : ' blocks present' )
+          . ( $count ? " ($list)" : '' )
+          . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
     }
-    elsif ( @present == 2 ) {
-        $list = $present[0] . ' and ' . $present[1];
+    else {
+        $heading  = 'This page';
+        $starting =
+            '<strong>On this page:</strong> '
+          . $count
+          . ( $count == 1 ? ' block present' : ' blocks present' )
+          . ( $count ? " ($list)" : '' )
+          . ( @missing
+              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              : ' - every section is on this page.' );
     }
-    elsif ( @present > 2 ) {
-        $list = join( ', ', @present[ 0 .. $#present - 1 ] ) . ' and ' . $present[-1];
-    }
-    my $starting =
-        '<strong>Your starting point:</strong> '
-      . $count
-      . ( $count == 1 ? ' block present' : ' blocks present' )
-      . ( $count ? " ($list)" : '' )
-      . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
             '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p>';
     }
     return
-        '<aside class="editor-guide"><h2>Getting started</h2>'
+        '<aside class="editor-guide"><h2>' . $heading . '</h2>'
       . '<p class="editor-guide-check">' . $starting . '</p>'
       . $alert
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Every section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it.</p>'
+      . '<p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p>'
       . '</aside>';
 }
 

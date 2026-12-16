@@ -68,3 +68,57 @@ of the working branch as built, never the design mock:
 The body was rendered in a headless Chromium at a 1280-wide
 window and the picture is cropped to the workspace itself at
 1280 x 837.
+
+Replaced again at the issue 371 build 3b47ced59
+(test/issue371-rail-intro-marked-sentence, "Issue 371: the
+rail intro claims no mark the page lacks"):
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 35,589 bytes - the page as it now
+  stands: the rail intro reads as the one order sentence,
+  "Sections are emitted in this order: TITLE, ICON, HEAD,
+  BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.", and the
+  sentence claiming the needed sections are marked is gone;
+  every chip, purpose line, colour and layout as the issue
+  370 capture before it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 837.
+
+Replaced again from master at fabffc210, after issue 375
+merged (PR 412, "375: State the missing sections in place on
+the welcome card"), under the after-merge documentation step:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 37,674 bytes - the page as it now
+  stands on master: the welcome card's closing sentence
+  reads "The missing sections are shown below in place, so
+  you can add them in order."; the rail intro stands as the
+  one order sentence from issue 371, the three purpose lines
+  from issue 370 stand, and the page header now carries the
+  status strip master has gained since the 371 capture.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 885.
+
+Replaced again at master d6bd6d95d (issue 433 merged as PR
+434, "433: The HEAD card field text speaks only to the user
+page"), under the after-merge rule: the HEAD card's field
+text was shortened in the product, and the standing picture
+still showed the old sentence whole.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 40,150 bytes - the HEAD card now
+  reads "Add a HEAD block here for the browser title and
+  meta information. Most first pages can leave it empty.",
+  the dropped clause "but it should never be invisible"
+  appearing nowhere in the body.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 884.

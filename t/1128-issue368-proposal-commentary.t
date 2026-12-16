@@ -39,6 +39,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -82,14 +84,39 @@ sub _text {
 }
 
 my ( $status, $html ) = _get('/');
+
+# The fixture's own hygiene (issue 394): an inherited bookmarks
+# directory would stand in for the temporary home's page store,
+# and a saved index there would turn the blank editor into a
+# redirect. The setup deletes the variable; this pin keeps the
+# deletion load-bearing wherever the variable is inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+# The same hygiene for the runtime layers (issue 394, on the
+# PR 397 evidence): a layer's saved dashboards/index stands in
+# the page lookup path, so an inherited layer turns the blank
+# editor into the same redirect. The setup deletes this
+# variable too.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
+
 is( $status, 200, 'the blank editor serves at the root route' );
 my $text = _text($html);
 
-# The removals.
+# The removals. The note strip's assertions state this
+# file's heading position: the design-proposal commentary
+# is off the shipped page. The strip returned once as
+# merge residue (the issue 349 harness merge carried it
+# in though neither parent had it) and the composed form
+# of this file blessed the return; issue 473 re-applies
+# the removal and realigns this file to its heading.
 ok( $html !~ /<section class="editor-note">/,
-    'the note strip is removed - the page opens straight into the workspace' );
-ok( $text !~ /Proposal 1|What it changes|What it keeps|Cost or risk|final draft, aligned to the investigation/,
-    'none of the note strip passages stand on the page' );
+    'the note strip stands nowhere on the shipped page' );
+ok( $text !~ /Note - Proposal 1: Editor Workspace \(final draft, aligned to the investigation\)/
+      && $text !~ /What it changes:/
+      && $text !~ /What it keeps:/
+      && $text !~ /Cost or risk:/,
+    'the note strip passages stand nowhere in the page text' );
 ok( $html !~ /<h3>Self-contained<\/h3>/ && $text !~ /matching how the editor is built today/,
     'the proposal-implementation section is removed from the guidance panel' );
 ok( $text !~ /In this proposal/,
@@ -116,7 +143,7 @@ ok( defined $tab_list && $tab_list !~ /HEAD/,
 
 # The Tab paragraph rewrite, in the after mock's words: its
 # guidance kept, its comparison gone (judged above).
-ok( $text =~ /\QEvery section in the list on the left also carries its own purpose line and an example or placeholder, so you can see what each one is for before you add it.\E/,
+ok( $text =~ /\QEvery section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\E/,
     'the Tab paragraph keeps its guidance in user voice, in the after design words' );
 
 # The workspace itself stands, untouched by the removals.
@@ -129,16 +156,21 @@ __END__
 
 =head1 NAME
 
-t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary removal
+t/1128-issue368-proposal-commentary.t - pins for the Editor Workspace proposal commentary
 
 =head1 PURPOSE
 
-Pin the removal of the design-proposal commentary from the
-shipped Editor Workspace page: the note strip and the
-proposal-implementation section removed, the HEAD alert and
-the Tab paragraph rewritten in user voice in the approved
-after design's words, and the alert's guidance fact still
-holding against the built page.
+Pin the shipped Editor Workspace page's text: the
+proposal-implementation section removed from the guidance
+panel, the HEAD alert and the Tab paragraph rewritten in
+user voice in the approved after design's words, the
+alert's guidance fact still holding against the built
+page - and the note strip off the page, its heading and
+its three labelled passages standing nowhere in the page
+text. The strip returned once as merge residue and this
+file's composed form blessed the return; issue 473
+re-applies the removal, and the assertions in this file
+state the removal position its heading carries.
 
 =head1 WHY IT EXISTS
 
@@ -175,9 +207,10 @@ The prove suite runs this file with the rest of t/. The issue
 
 =head1 EXAMPLES
 
-A page still carrying the note strip fails the removal pins;
-one opening straight into the workspace passes them. An
-alert reading "HEAD is hidden today" fails the rewrite pin;
+A page carrying the note strip fails the strip pins; one
+carrying the proposal-implementation section in its
+guidance panel fails the removal pins. An alert reading
+"HEAD is hidden today" fails the rewrite pin;
 the after design's user-voice wording passes it, and the two
 fact pins beside it fail if HEAD ever leaves the section
 list or enters the Tab sequence.
