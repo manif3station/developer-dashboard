@@ -199,17 +199,17 @@ sub _record_file_mtime {
     return undef;
 }
 
-# _sibling_records($collector, $filing_name)
-# Every indicator record naming a filing collector - the
-# records one collector's captures could belong to, across its
-# renames. Read on the bridged capture path only, where the
-# capture's ownership is the question.
-# Input: the collector store and a filing name string.
-# Output: list of record hash references.
-sub _sibling_records {
-    my ( $collector, $filing_name ) = @_;
-    return ()
-      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+# _indicator_records($collector)
+# The indicator store's records, read once through the store
+# construction the sibling path uses. A wire rebuild builds
+# this list once and threads it through every entry's payload
+# read (issue 472), so the store is scanned once per rebuild
+# however many entries reach the ownership tie.
+# Input: the collector store.
+# Output: list of record hash references; empty when the
+# store cannot be read.
+sub _indicator_records {
+    my ($collector) = @_;
     my $paths = eval { $collector->{paths} };
     return () if !$paths;
     my @records = eval {
@@ -224,6 +224,27 @@ sub _sibling_records {
         $indicators->list_indicators;
     };
     return () if $@;
+    return @records;
+}
+
+# _sibling_records($collector, $filing_name, $records?)
+# Every indicator record naming a filing collector - the
+# records one collector's captures could belong to, across its
+# renames. Read on the bridged capture path only, where the
+# capture's ownership is the question. The optional third
+# argument is a record list built once by _indicator_records;
+# without it the store is scanned here, as before.
+# Input: the collector store, a filing name string and an
+# optional array reference of indicator records.
+# Output: list of record hash references.
+sub _sibling_records {
+    my ( $collector, $filing_name, $records ) = @_;
+    return ()
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my @records =
+      ref($records) eq 'ARRAY'
+      ? @{$records}
+      : _indicator_records($collector);
     return grep {
         ref($_) eq 'HASH'
           && defined $_->{name}
@@ -331,10 +352,15 @@ sub _filing_name_for {
 # capture stands verbatim, because the judgement is on the
 # composed detail, never on stdout alone; the hint's composition
 # does not change.
-# Input: one summary menu entry and the collector store.
+# Input: one summary menu entry and the collector store, an
+# optional held record (the live-entry path's third argument)
+# and an optional record list built once per wire rebuild
+# (issue 472), threaded through to the ownership tie so the
+# rebuild scans the store once; without it the tie scans per
+# entry, as before.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
-    my ( $entry, $collector, $record ) = @_;
+    my ( $entry, $collector, $record, $records ) = @_;
     # A direct read under the entry's name settles only when
     # the job filed under that name records under that same
     # name - the test _filing_name_for applies to its own
@@ -410,7 +436,7 @@ sub _entry_payloads {
                               map {
                                 [ _record_file_mtime( $collector, $_->{name} ),
                                   $_->{name} ]
-                              } _sibling_records( $collector, $filing );
+                              } _sibling_records( $collector, $filing, $records );
                             if (@timed) {
                                 my @after = sort { $a->[0] <=> $b->[0] }
                                   grep { $_->[0] >= $capture_mtime } @timed;
@@ -588,19 +614,22 @@ sub wire_items {
     die "items must be an array reference\n" if ref($items) ne 'ARRAY';
     my @wire;
     my $collector;
+    my $records;
     for my $item ( @{$items} ) {
         if ( ref($item) eq 'HASH'
             && ref( $item->{counts} ) eq 'HASH'
             && ref( $item->{menu} ) eq 'ARRAY' )
         {
             $collector ||= _capture_collector();
+            $records   ||= [ _indicator_records($collector) ];
             push @wire,
               {
                 name => $item->{name},
                 icon => $item->{title},
                 menu => [
                     map {
-                        my ( $hint, $detail ) = _entry_payloads( $_, $collector );
+                        my ( $hint, $detail ) =
+                          _entry_payloads( $_, $collector, undef, $records );
                         +{
                             name   => $_->{name},
                             icon   => _wire_entry_text($_),
