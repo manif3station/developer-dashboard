@@ -39,6 +39,7 @@
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
+- (void)presentDeferredDetail:(NSDictionary *)held;
 - (void)hintItemClicked:(NSMenuItem *)sender;
 @end
 
@@ -216,7 +217,38 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
 {
+    if (self.detailModalActive) {
+        // A presentation is standing modal: this road
+        // takes the command road's displacement
+        // discipline (see handleCommand:). The standing
+        // presentation ends - the modal stops, with the
+        // window left standing for the successor to
+        // reuse - and the new selection is presented
+        // deferred, scheduled in the default run-loop
+        // mode, which the modal session does not run:
+        // no presentation begins inside another
+        // presentation's modal session, and none is
+        // swallowed by it. The selection presented is
+        // the one the user clicked, with the detail its
+        // hint carried.
+        [NSApp stopModal];
+        [self performSelector:@selector(presentDeferredDetail:)
+                   withObject:@{
+                       @"name" : (name ?: @""),
+                       @"detail" : (detail ?: @""),
+                   }
+                   afterDelay:0.0
+                      inModes:@[ NSDefaultRunLoopMode ]];
+        return;
+    }
     [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
+}
+
+- (void)presentDeferredDetail:(NSDictionary *)held
+{
+    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
+    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
+    [self presentDetailForName:name text:detail report:NO];
 }
 
 // The detail window: the entry's full captured text in a
