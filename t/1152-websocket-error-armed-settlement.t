@@ -272,7 +272,7 @@ SKIP: {
 
     my $pn = $obs{phaseN} || {};
     ok( $pn->{premiseClosedDuringPublication} && $pn->{premiseTwoSockets}, 'arming order, premise: the listener closed the library synchronously during the reconnecting publication, and the page then connected a second socket' );
-    is( $pn->{replayedOnB}, 1, 'arming order, premise: the second socket replayed the standing subscription before it errored' );
+    is( $pn->{replayedOnB}, 1, 'arming order, premise: the second socket rejoined the standing subscription before it errored, in either spelling (issue 486)' );
     is( $pn->{constructions}, 2, 'arming order: the explicit close inside the publication cancels the closing socket recovery - no timer installed after it constructs a socket in the later session' );
 }
 
