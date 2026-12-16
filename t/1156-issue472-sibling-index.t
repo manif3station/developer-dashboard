@@ -40,7 +40,7 @@ use warnings;
 # layer rides on, and the three-argument call carrying the
 # held record, are pinned as composing unchanged.
 
-use File::Path qw(make_path);
+use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -1151,10 +1151,21 @@ for my $job_a (@mid_jobs) {
 # and the bridged judgement is the gate under test.
 # Numbers must carry their counter domain and compare
 # only inside it; a cross-domain pair falls back to the
-# timestamp ordering.
+# timestamp ordering. The inherited capture stands with
+# both carriers and an explicit domain - a matching
+# status and a domain-and-number sidecar - and the
+# premises below read both domains back through the
+# tie's own readers and assert them defined and
+# different, so the cross-domain comparison is the one
+# the section claims to exercise (recheck comment
+# 4953178219: the bare-number sidecar this section first
+# staged left the capture's domain undefined, and the
+# section passed even with every pair of defined
+# domains treated as the same).
 
 {
-    my ( $cross_detail, $cap_seq, $rec_seq, $stamp_accepts );
+    my ( $cross_detail, $cap_seq, $rec_seq, $stamp_accepts,
+        $cap_domain, $rec_domain );
     {
         my $layer_root = File::Spec->catdir( $home, 'xroot-layer' );
         make_path( File::Spec->catdir( $layer_root, '.developer-dashboard' ) );
@@ -1188,12 +1199,22 @@ for my $job_a (@mid_jobs) {
                 }
             )
         );
+        my $layer_key = $lpaths->_state_root_key($layer_root);
         my $cap_dir = File::Spec->catdir( $layer_col, 'a1' );
         make_path($cap_dir);
         $write->( File::Spec->catfile( $cap_dir, 'last_run' ),
             "2026-12-16T10:00:00\n" );
         $write->( File::Spec->catfile( $cap_dir, 'last_run.seq' ),
-            "100000\n" );
+            "$layer_key:100000\n" );
+        $write->(
+            File::Spec->catfile( $cap_dir, 'status.json' ),
+            JSON::XS->new->canonical->encode(
+                {   last_run       => '2026-12-16T10:00:00',
+                    capture_seq    => 100000,
+                    capture_domain => $layer_key,
+                }
+            )
+        );
         $write->( File::Spec->catfile( $cap_dir, 'combined' ),
             "A1_LAYER_RUN\n" );
         $write->( File::Spec->catfile( $cap_dir, 'stdout' ),
@@ -1219,9 +1240,13 @@ for my $job_a (@mid_jobs) {
             %{ $pre || {} }, status => 'ok' );
         my ($lrec) = grep { $_->{name} eq 'a1.status' }
           $lstore->list_indicators;
-        $rec_seq = $lrec->{write_seq};
+        $rec_seq    = $lrec->{write_seq};
+        $rec_domain = $lrec->{write_domain};
         $cap_seq =
           Developer::Dashboard::SystemMenu::_capture_file_sequence(
+            $lcollectors, 'a1' );
+        ( undef, undef, $cap_domain ) =
+          Developer::Dashboard::SystemMenu::_capture_generation(
             $lcollectors, 'a1' );
         my $cap_mtime =
           Developer::Dashboard::SystemMenu::_capture_file_mtime(
@@ -1253,6 +1278,13 @@ for my $job_a (@mid_jobs) {
           . ') stands below the layer capture\'s in raw '
           . 'number alone - the comparison the cross-domain '
           . 'reading makes, and the only one it can make' );
+    ok( defined $cap_domain && defined $rec_domain
+          && $cap_domain ne $rec_domain,
+        'domain premise held: the capture\'s domain and '
+          . 'the local record\'s domain are both defined '
+          . 'and different - the comparison this section '
+          . 'exercises is between two defined domains, '
+          . 'not between a domain and no domain' );
     is( $cross_detail, "A1_LAYER_RUN\n",
         'domain: the wire entry settles the inherited '
           . 'capture - numbers from different counter '
@@ -1341,6 +1373,518 @@ HAMMER
         'crash-safety: the number issued after the '
           . 'interrupted updater exceeds every number '
           . 'issued before it - no reissue' );
+}
+
+# --- A standing counter is never reset ---------------
+#
+# Recheck Major on PR 483 (comment 4953178191), staged
+# as holding. The counter load treats every open
+# failure as an absent counter and every unreadable
+# content as zero, so a counter standing at 41 that
+# the process cannot read is replaced by 1, and a
+# garbled counter is replaced by 1 the same way -
+# numbers already carried by records and captures are
+# issued again. Only a counter that does not exist
+# may start at 1; a standing counter that cannot be
+# read, or whose contents are not a number, fails the
+# call and is preserved.
+
+{
+    my $home2 = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $home2;
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $paths2 =
+      Developer::Dashboard::PathRegistry->new;
+    my $counter2 =
+      File::Spec->catfile( $paths2->state_root, 'write-sequence' );
+    my $write_counter = sub {
+        my ($text) = @_;
+        open my $fh, '>:raw', $counter2 or die $!;
+        print {$fh} $text;
+        close $fh or die $!;
+    };
+    my $read_counter = sub {
+        open my $fh, '<:raw', $counter2 or die $!;
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        return $text;
+    };
+    is( Developer::Dashboard::WriteSequence::next_write_number($paths2),
+        1, 'counter premise held: an absent counter '
+          . 'legitimately issues 1' );
+    $write_counter->("41\n");
+    is( Developer::Dashboard::WriteSequence::next_write_number($paths2),
+        42, 'counter premise held: a readable counter '
+          . 'at 41 issues 42' );
+    $write_counter->("41\n");
+    my $blocker = File::Spec->catfile( $home2, 'blocker' );
+    {
+        open my $fh, '>:raw', $blocker or die $!;
+        print {$fh} 'x';
+        close $fh or die $!;
+    }
+    rename $counter2, "$counter2.saved" or die $!;
+    symlink File::Spec->catfile( $blocker, 'sub', 'write-sequence' ),
+      $counter2 or die $!;
+    my $open_failed =
+      eval { Developer::Dashboard::WriteSequence::next_write_number($paths2); 1 }
+      ? 0 : 1;
+    my $preserved = -l $counter2
+      && do {
+        open my $fh, '<:raw', "$counter2.saved" or die $!;
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        defined $text && $text eq "41\n";
+      };
+    unlink $counter2;
+    rename "$counter2.saved", $counter2 or die $!;
+    ok( $open_failed,
+        'counter: a standing counter whose open fails '
+          . 'fails the call - it is not treated as an '
+          . 'absent counter' );
+    ok( $preserved,
+        'counter: the standing counter\'s value is '
+          . 'preserved across the failed call - no 1 '
+          . 'is issued or stored over it' );
+    $write_counter->("garbled\n");
+    my $garbled_failed =
+      eval { Developer::Dashboard::WriteSequence::next_write_number($paths2); 1 }
+      ? 0 : 1;
+    ok( $garbled_failed && $read_counter->() eq "garbled\n",
+        'counter: a counter whose contents are not a '
+          . 'number fails the call and is preserved, '
+          . 'not reset to 1' );
+}
+
+# --- The sequence is allocated before the outputs ----
+#
+# Recheck Major on PR 483 (comment 4953178116), staged
+# as holding, with the Minor folded into the same
+# comment. write_result replaces stdout, stderr and
+# combined before it takes the capture's number, so a
+# failed allocation leaves new output bytes standing
+# beside the previous generation's marker, sidecar and
+# status, and read_output pairs the new bytes with the
+# old capture time; and because the status write never
+# runs, the run the completion belonged to is never
+# released - the collector stays marked running. The
+# allocation comes first: when it fails, the previous
+# result stands entire, and the failed path releases
+# the run mark exactly once without recording a
+# completion.
+
+{
+    my $job_c1 = {
+        name    => 'c1',
+        command => 'echo FIRST_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'c1.status', macmenu => 1, icon => 'C', label => 'C1' },
+    };
+    $store->sync_collectors( [$job_c1] );
+    $collectors->write_job( 'c1', $job_c1 );
+    $runner->run_once($job_c1);
+    my $before = $collectors->read_status('c1');
+    $collectors->update_status( 'c1',
+        sub { my ($p) = @_; return { %{$p}, running => 1, active_runs => 1 } } );
+    my $lock_path =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    unlink $lock_path;
+    make_path($lock_path);
+    my $died = eval {
+        $collectors->write_result( 'c1',
+            exit_code => 0, stdout => "SECOND_RUN\n", stderr => '',
+            status_callback => sub { return { running => 0, active_runs => 0 } } );
+        1;
+    } ? 0 : 1;
+    my $out_after = $collectors->read_output('c1');
+    my $st_after  = $collectors->read_status('c1');
+    ok( $died,
+        'allocation premise held: with the counter\'s '
+          . 'lock unopenable, the completion call fails '
+          . 'at the allocation' );
+    is( $out_after->{combined}, "FIRST_RUN\n",
+        'allocation: the previous output stands '
+          . 'entire - the failed allocation replaced '
+          . 'no output file' );
+    ok( $st_after->{running} == 0 && $st_after->{active_runs} == 0,
+        'allocation: the failed path releases the '
+          . 'run mark exactly once - the collector does '
+          . 'not stay marked running' );
+    ok( $st_after->{last_run} eq $before->{last_run}
+          && $st_after->{capture_seq} == $before->{capture_seq},
+        'allocation: the failed path records no '
+          . 'completion - the standing generation is '
+          . 'still the previous run\'s' );
+    remove_tree($lock_path);
+}
+
+# --- The terminal indicator write recovers -----------
+#
+# Recheck Minor on PR 483 (comment 4953178133), staged
+# as holding. The runner's last act is the terminal
+# indicator write, which takes a write number inside
+# set_indicator; if the counter is unavailable at that
+# moment - after the capture has committed and the
+# collector status has recorded the completion -
+# run_once raises and the indicator stands at running
+# over a completed run. The terminal write recovers:
+# the completed result is returned, and the indicator
+# reaches its terminal state.
+
+{
+    my $job_c2 = {
+        name    => 'c2',
+        command => 'echo C2_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'c2.status', macmenu => 1, icon => 'C', label => 'C2' },
+    };
+    $store->sync_collectors( [$job_c2] );
+    $collectors->write_job( 'c2', $job_c2 );
+    $runner->run_once($job_c2);
+    my ($rec_before) =
+      grep { $_->{name} eq 'c2.status' } $store->list_indicators;
+    is( $rec_before->{status}, 'ok',
+        'terminal premise held: a clean run leaves '
+          . 'the indicator at its terminal state' );
+    my $lock_path =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    my $orig_wr = \&Developer::Dashboard::Collector::write_result;
+    my $raised;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::write_result = sub {
+            my $result = $orig_wr->(@_);
+            unlink $lock_path;
+            make_path($lock_path);
+            return $result;
+        };
+        $raised = eval { $runner->run_once($job_c2); 1 } ? 0 : 1;
+    }
+    my $st_c2 = $collectors->read_status('c2');
+    my ($rec_after) =
+      grep { $_->{name} eq 'c2.status' } $store->list_indicators;
+    ok( $st_c2->{last_exit_code} == 0 && $st_c2->{running} == 0,
+        'terminal premise held: the second run\'s '
+          . 'capture committed and its status recorded '
+          . 'the completion' );
+    ok( !$raised,
+        'terminal: the completed run is returned, '
+          . 'not raised away, when the counter fails '
+          . 'at the terminal write' );
+    is( $rec_after->{status}, 'ok',
+        'terminal: the indicator reaches its '
+          . 'terminal state - it does not stand at '
+          . 'running over a completed run' );
+    remove_tree($lock_path);
+}
+
+# --- Sibling ordering takes a winner per domain ------
+#
+# Recheck Minor on PR 483 (comment 4953178159), staged
+# as holding. The ordering comparator compares a
+# same-domain pair by sequence and a cross-domain pair
+# by stamps and position, and the two rules compose
+# into a cycle: with equal stamps and listing order
+# A, B, C - A and C in one domain at sequences 12 and
+# 11, B in another - the comparator reads A before B,
+# B before C, and C before A, and the sort hands back
+# an order the comparator itself contradicts, so the
+# capture can settle under the wrong sibling. The
+# ordering takes the first eligible write within each
+# domain first, then orders those winners by their
+# stamps with a stable break.
+
+{
+    my $v_dir = File::Spec->catdir( ( $paths->collectors_roots )[0], 'v1' );
+    make_path($v_dir);
+    my $v_write = sub {
+        my ( $file, $text ) = @_;
+        open my $fh, '>:raw', $file or die $!;
+        print {$fh} $text;
+        close $fh or die $!;
+    };
+    $v_write->( File::Spec->catfile( $v_dir, 'last_run' ),
+        "2026-12-16T09:00:00\n" );
+    $v_write->( File::Spec->catfile( $v_dir, 'last_run.seq' ),
+        "domX:10\n" );
+    $v_write->(
+        File::Spec->catfile( $v_dir, 'status.json' ),
+        JSON::XS->new->canonical->encode(
+            {   last_run       => '2026-12-16T09:00:00',
+                capture_seq    => 10,
+                capture_domain => 'domX',
+            }
+        )
+    );
+    $v_write->( File::Spec->catfile( $v_dir, 'combined' ), "V1_RUN\n" );
+    $v_write->( File::Spec->catfile( $v_dir, 'stdout' ),   "V1_RUN\n" );
+    $v_write->( File::Spec->catfile( $v_dir, 'stderr' ),   '' );
+    my %v_rec = (
+        'v1a.status' => { seq => 12, domain => 'domX' },
+        'v1b.status' => { seq => 5,  domain => 'domY' },
+        'v1c.status' => { seq => 11, domain => 'domX' },
+    );
+    my $ind_root = ( $paths->indicators_roots )[0];
+    my %v_file;
+    for my $name ( sort keys %v_rec ) {
+        my $dir = File::Spec->catdir( $ind_root, $name );
+        make_path($dir);
+        $v_file{$name} = File::Spec->catfile( $dir, 'status.json' );
+        $v_write->(
+            $v_file{$name},
+            JSON::XS->new->canonical->encode(
+                {   name                 => $name,
+                    collector_name       => 'v1',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                    label                => 'V1',
+                    write_seq            => $v_rec{$name}{seq},
+                    write_domain         => $v_rec{$name}{domain},
+                }
+            )
+        );
+    }
+    my @v_jobs = map {
+        {   name    => 'v1',
+            command => 'echo V1_RUN',
+            cwd     => $home,
+            indicator =>
+              { name => $_, macmenu => 1, icon => 'V', label => 'V1' },
+        }
+    } sort keys %v_rec;
+    $collectors->write_job( 'v1', $v_jobs[1] );
+    my $v_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => \@v_jobs },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $v_detail = sub {
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$v_summary] );
+        my %e = map { $_->{name} => $_->{detail} } @{ $wire->[0]{menu} };
+        return \%e;
+    };
+    my $t_base = int( time() ) - 3600;
+    my $marker_file = File::Spec->catfile( $v_dir, 'last_run' );
+    utime $t_base, $t_base, $marker_file or die $!;
+    for my $name ( keys %v_file ) {
+        utime $t_base + 60, $t_base + 60, $v_file{$name} or die $!;
+    }
+    my %staged = map {
+        my $want = $_;
+        my ($r) = grep { $_->{name} eq $want } $store->list_indicators;
+        $want => $r;
+    } keys %v_rec;
+    my @pairs = map {
+        "$_:$staged{$_}{write_seq}:$staged{$_}{write_domain}"
+    } sort keys %v_rec;
+    is( join( ',', @pairs ),
+        'v1a.status:12:domX,v1b.status:5:domY,v1c.status:11:domX',
+        'ordering premise held: the three sibling '
+          . 'writes stand as staged - A and C in one '
+          . 'domain at sequences 12 and 11, B in '
+          . 'another, all following the capture' );
+    my @mtimes = map {
+        Developer::Dashboard::SystemMenu::_record_file_mtime(
+            $collectors, $_ )
+    } sort keys %v_rec;
+    ok( $mtimes[0] == $mtimes[1] && $mtimes[1] == $mtimes[2],
+        'ordering premise held: the three writes '
+          . 'share one stamp, so no stamp order '
+          . 'separates them' );
+    utime $t_base + 30, $t_base + 30, $v_file{'v1b.status'} or die $!;
+    my $control = $v_detail->();
+    is( $control->{'v1b.status'}, "V1_RUN\n",
+        'ordering control: with B\'s stamp earliest, '
+          . 'the capture settles under B on any '
+          . 'consistent ordering' );
+    utime $t_base + 60, $t_base + 60, $v_file{'v1b.status'} or die $!;
+    my $pinned = $v_detail->();
+    is( $pinned->{'v1b.status'}, "V1_RUN\n",
+        'ordering: at equal stamps the capture '
+          . 'settles under B - the winner of its '
+          . 'domain, ordered against the other '
+          . 'domain\'s winner by the stable break - '
+          . 'not under the cyclic sort\'s first name' );
+    is( $pinned->{'v1c.status'}, 'No captured result yet.',
+        'ordering: the capture settles under exactly '
+          . 'one sibling - C, whose write the cyclic '
+          . 'sort would have put first, does not take '
+          . 'it' );
+}
+
+# --- The displayed capture is the validated one ------
+#
+# Recheck Minor on PR 483 (comment 4953178169), staged
+# as holding. The payload's output is read before the
+# generation check, and the two are never bound: a run
+# completing between the read and the check leaves the
+# check validating the new generation while the menu
+# displays the previous capture's bytes under it. The
+# displayed bytes bind to the validated generation:
+# what the entry shows is the capture the check
+# judged, or the entry withholds.
+
+{
+    my $job_d1a = {
+        name    => 'd1',
+        command => 'echo D1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'd1a.status', macmenu => 1, icon => 'D', label => 'D1' },
+    };
+    my $job_d1b = {
+        name    => 'd1',
+        command => 'echo D1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'd1b.status', macmenu => 1, icon => 'D', label => 'D1' },
+    };
+    $store->sync_collectors( [ $job_d1a, $job_d1b ] );
+    $collectors->write_job( 'd1', $job_d1a );
+    $runner->run_once($job_d1a);
+    $collectors->write_job( 'd1', $job_d1b );
+    $runner->run_once($job_d1b);
+    $collectors->write_job( 'd1', $job_d1a );
+    my $d_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_d1a, $job_d1b ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $d_fired = 0;
+    my $orig_cg = \&Developer::Dashboard::SystemMenu::_capture_generation;
+    my $d_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_capture_generation = sub {
+            my ( $collector, $filing ) = @_;
+            if ( !$d_fired && $filing eq 'd1' ) {
+                $d_fired = 1;
+                $runner->run_once($job_d1a);
+            }
+            return $orig_cg->(@_);
+        };
+        $d_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$d_summary] );
+    }
+    my ($d_entry) =
+      grep { $_->{name} eq 'd1a.status' } @{ $d_wire->[0]{menu} };
+    my $d_standing = $collectors->read_output('d1');
+    ok( $d_fired && $d_standing->{combined} eq "D1A_RUN\n",
+        'display premise held: a new run under A '
+          . 'completed between the filed read and the '
+          . 'generation check, and its capture stands' );
+    is( $d_entry->{detail}, "D1A_RUN\n",
+        'display: the entry shows the capture the '
+          . 'check validated - A\'s new run - not the '
+          . 'previous capture\'s bytes read before it' );
+}
+
+# --- Index freshness is judged in one stamp space ----
+#
+# Recheck Minor on PR 483 (comment 4953178180), staged
+# as holding on the narrowed construction. The build
+# stamp is a high-resolution float while the capture's
+# stamp is read as a whole second, so a capture
+# landing after the refresh, inside the build's
+# second, fails the newer-than-index check and is
+# judged on the stale list. A candidate already in
+# the list is rescued by the revalidation's live
+# re-read; the exposure is a sibling record written
+# new inside the rebuild, absent from the refreshed
+# list. The freshness comparison judges in one space,
+# so a capture from the build's own second is not
+# read as older than the index. The staging holds
+# the whole rebuild inside one second; a rebuild
+# straddling a second boundary can only weaken this
+# pin's red, never manufacture it.
+
+{
+    my $job_r7a = {
+        name    => 'r7',
+        command => 'echo R7B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r7a.status', macmenu => 1, icon => 'R', label => 'R7' },
+    };
+    my $job_r7b = {
+        name    => 'r7',
+        command => 'echo R7B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r7b.status', macmenu => 1, icon => 'R', label => 'R7' },
+    };
+    $store->sync_collectors( [ $job_r7a, $job_r7b ] );
+    for my $rec ( 'r7a.status', 'r7b.status' ) {
+        my ($r) = grep { $_->{name} eq $rec } $store->list_indicators;
+        $store->set_indicator( $rec, %{$r}, status => 'ok' );
+    }
+    my @r_inds = $store->list_indicators;
+    my %r_by = map { $_->{name} => $_ } @r_inds;
+    my $r_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_r7a, $job_r7b ] },
+        indicators => [ $r_by{'r7a.status'}, $r_by{'r7b.status'} ],
+        platform   => 'macos',
+    )->[0];
+    for my $root ( $paths->indicators_roots ) {
+        my $f = File::Spec->catfile( $root, 'r7b.status', 'status.json' );
+        unlink $f if -e $f;
+    }
+    $collectors->write_job( 'r7', $job_r7a );
+    $collectors->write_result( 'r7',
+        exit_code => 0, stdout => "R7A_RUN\n", stderr => '' );
+    my ($r_marker);
+    for my $root ( $paths->collectors_roots ) {
+        my $m = File::Spec->catfile( $root, 'r7', 'last_run' );
+        $r_marker = $m if -e $m;
+    }
+    my $r_builds = 0;
+    my $orig_ib = \&Developer::Dashboard::SystemMenu::_index_build;
+    my $r_wire;
+    my $r_t0 = time();
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_index_build = sub {
+            my ( $collector, $index ) = @_;
+            my $result = $orig_ib->(@_);
+            $r_builds++;
+            if ( $r_builds == 2 ) {
+                $collectors->write_job( 'r7', $job_r7b );
+                $collectors->write_result( 'r7',
+                    exit_code => 0, stdout => "R7B_RUN\n", stderr => '' );
+                $store->set_indicator( 'r7b.status',
+                    name                 => 'r7b.status',
+                    collector_name       => 'r7',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                    label                => 'R7' );
+                my $whole = int( time() );
+                utime $whole, $whole, $r_marker or die $!;
+            }
+            return $result;
+        };
+        $r_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
+    }
+    my $r_t1 = time();
+    my %r_entry = map { $_->{name} => $_ } @{ $r_wire->[0]{menu} };
+    ok( $r_builds == 2 && $r_t0 == $r_t1,
+        'freshness premise held: the refresh was '
+          . 'spent by the first entry, and the whole '
+          . 'rebuild stood inside one second' );
+    is( $r_entry{'r7b.status'}{detail}, "R7B_RUN\n",
+        'freshness: the entry settles the capture '
+          . 'that landed inside the rebuild - a '
+          . 'capture from the build\'s own second is '
+          . 'not judged on the stale list' );
+    my $r_wire2 =
+      Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
+    my %r_entry2 = map { $_->{name} => $_ } @{ $r_wire2->[0]{menu} };
+    is( $r_entry2{'r7b.status'}{detail}, "R7B_RUN\n",
+        'freshness control: a fresh rebuild settles '
+          . 'the same capture' );
 }
 
 done_testing();
