@@ -2774,25 +2774,37 @@ H10CHILD
     my $l2_exit_confirmed = 0;
     {
         no warnings 'redefine';
-        # The real exit check, captured before the mocks
-        # are installed: the mocks govern what the code
-        # under test believes, and the fixture confirms
-        # the publisher's actual exit through the real
-        # check at the shutdown boundary, so the staged
-        # unconfirmable exit belongs to a worker that
-        # truly stands exited (review 6362168788).
+        # The real checks, captured before the mocks are
+        # installed: the mocks govern what the code under
+        # test believes, and the fixture confirms the
+        # publisher's actual exit through the real table
+        # at the boundary validation cannot skip - the
+        # table itself. A barrier inside process_running
+        # is skipped wherever a matching non-zombie row
+        # answers first, and on a platform whose teardown
+        # releases the arbiter before the row turns Z
+        # that window leaves the pin at the mercy of the
+        # teardown ordering (reviews 6362168788 and
+        # 6362749834): the wrapper settles the
+        # publisher's row to Z or gone before any read
+        # validation makes can observe the window.
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
         my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
-        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub {
-            if ( !$l2_exit_confirmed ) {
-                my $pub_pid = -e $l2_pid_file ? _slurp($l2_pid_file) : undef;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            my $table = $real_table->(@_);
+            if ( !$l2_exit_confirmed && -e $l2_pid_file ) {
+                my $pub_pid = _slurp($l2_pid_file);
                 for ( 1 .. 40 ) {
-                    if ( $pub_pid && $real_exited->($pub_pid) ) { $l2_exit_confirmed = 1; last; }
+                    my ($row) = grep { $_->{pid} && $pub_pid && $_->{pid} == $pub_pid } @{ $table->{rows} || [] };
+                    if ( !$row || ( defined $row->{state} && $row->{state} eq 'Z' ) || $real_exited->($pub_pid) ) { $l2_exit_confirmed = 1; last; }
                     select undef, undef, undef, 0.25;
+                    $table = $real_table->(@_);
                 }
             }
-            return 1;
+            return $table;
         };
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
         $l2_pid = eval { $l2->start };
         $l2_error = $@ || '';
     }
@@ -2935,6 +2947,154 @@ H10CHILD
     ok( $m1_stopped && _read_lock() eq '',
         'stop clears the record it left on a none-token platform (AC2)' );
     _write_lock('');
+}
+
+# Part N - Q review 6362620792 and CodeRabbit review
+# 6362749834 at aa9d8ebc, staged inside the hostile
+# read of Felix's Part M head.
+
+# N1 (Q critical 1, and 4938898002): _take_instance_lock
+# calls _await_completed_record while holding the
+# arbiter flock, and the worker whose completion is
+# awaited must take the same arbiter to publish - so
+# the await can never observe the completion it waits
+# for: it holds the lock for its full five-second
+# bound (measured on the staged run: the arbiter stood
+# held from 0.5s to 5.0s while the publisher waited),
+# and the takeover is avoided only by the post-await
+# re-read racing the publisher once the bound expires.
+# Staged with a marker naming a dead spawner and a
+# publisher that completes the record under the
+# arbiter a moment later: the contender must yield to
+# the completion, inside the bound.
+{
+    require Time::HiRes;
+    my $n1_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $n1_sleeper = spawn( [ $^X, '-e', 'sleep 1 while 1' ], {} );
+    my $n1_table = Developer::Dashboard::GoRoutine::process_table();
+    my ($n1_srow) = grep { $_->{pid} && $_->{pid} == $n1_sleeper } @{ $n1_table->{rows} || [] };
+    my $n1_stoken = $n1_srow ? $n1_srow->{start_token} : undef;
+    terminate_process( $n1_sleeper, 'KILL' );
+    wait_process($n1_sleeper);
+    _write_lock("spawning $n1_sleeper $n1_stoken\n");
+    my $n1_pub = File::Spec->catfile( $n1_dir, 'late-publisher.pl' );
+    open my $npf, '>', $n1_pub or die "Unable to write N1 publisher '$n1_pub': $!";
+    print {$npf} "use Fcntl qw(:flock);\n"
+      . "require Developer::Dashboard::GoRoutine;\n"
+      . "select undef, undef, undef, 1.2;\n"
+      . "my \$t = Developer::Dashboard::GoRoutine::process_table();\n"
+      . "my ( \$r ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$t->{rows} || [] };\n"
+      . "my \$tok = \$r ? \$r->{start_token} : undef;\n"
+      . "my \$lock = \$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};\n"
+      . "open my \$af, '>>', \"\$lock-arbiter\" or die \$!; flock( \$af, LOCK_EX ) or die \$!;\n"
+      . "my \$tmp = \"\$lock.completing-\$\$\";\n"
+      . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$tok\\n\"; close \$tf or die \$!;\n"
+      . "rename \$tmp, \$lock or die \$!;\n"
+      . "close \$af;\n"
+      . "sleep 1 while 1;\n"
+      or die "Unable to write N1 publisher '$n1_pub': $!";
+    close $npf or die "Unable to close N1 publisher '$n1_pub': $!";
+    my $n1_pub_pid = spawn( [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $n1_pub ], {} );
+    my $n1 = _new_runner( $n1_dir, [ $^X, '-e', 'sleep 1 while 1' ] );
+    my $n1_started = Time::HiRes::time();
+    my $n1_pid = eval { $n1->start };
+    my $n1_error = $@ || '';
+    my $n1_elapsed = Time::HiRes::time() - $n1_started;
+    ok( !$n1_pid && !$n1_error,
+        'a contender yields to a completion that lands inside the await bound (AC1)' );
+    ok( _read_lock() =~ /\A$n1_pub_pid \S+/,
+        'the completed record stands as the late publisher left it (AC1)' );
+    ok( $n1_elapsed < 4,
+        'the completion is observed inside the bound, not after it expires (AC1)' );
+    eval { $n1->stop } if $n1_pid;
+    if ( process_running($n1_pub_pid) ) { terminate_process( $n1_pub_pid, 'KILL' ); wait_process($n1_pub_pid); }
+    _write_lock('');
+}
+
+# N2 (Q critical 3, and 4938897993): the fallback's
+# table mode returns 'error' for a worker whose table
+# row is already gone - reaped before the read - where
+# the source and none modes judge the same shape
+# 'dead' on the existence check the table mode lacks.
+# A worker that exited fast and was reaped before the
+# fallback reads is no standing instance: the start
+# must take the dead route (a clean yield, the claim
+# cleared), not die on an unreadable token.
+{
+    _write_lock('');
+    my $n2_dir = tempdir( CLEANUP => 1 );
+    my $n2_pid_file = File::Spec->catfile( $n2_dir, 'worker-pid' );
+    my $n2_worker = File::Spec->catfile( $n2_dir, 'exits-at-once.pl' );
+    open my $nwf, '>', $n2_worker or die "Unable to write N2 worker '$n2_worker': $!";
+    print {$nwf} "open my \$pf, '>', '$n2_pid_file' or die \$!; print {\$pf} \$\$; close \$pf or die \$!;\nexit 0;\n"
+      or die "Unable to write N2 worker '$n2_worker': $!";
+    close $nwf or die "Unable to close N2 worker '$n2_worker': $!";
+    my $n2 = _new_runner( $n2_dir, [ $^X, $n2_worker ] );
+    my $n2_pid;
+    my $n2_error = '';
+    {
+        no warnings 'redefine';
+        # The table enumerates - the claim's mode consult
+        # must resolve 'table', the mode the defect lives
+        # in - and the worker's own row is filtered out
+        # once it stands exited and written its pid out:
+        # the reaped-before-the-read shape, staged at the
+        # fallback's own read rather than by emptying the
+        # table, which would resolve the 'source' mode
+        # whose existence check already judges it dead.
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            my $table = $real_table->(@_);
+            if ( -e $n2_pid_file ) {
+                my $wpid = _slurp($n2_pid_file);
+                $table = { %{$table}, rows => [ grep { !( $_->{pid} && $wpid && $_->{pid} == $wpid ) } @{ $table->{rows} || [] } ] };
+            }
+            return $table;
+        };
+        $n2_pid = eval { $n2->start };
+        $n2_error = $@ || '';
+    }
+    ok( !$n2_pid && !$n2_error,
+        'a start whose worker exited and was reaped before the fallback read reports none standing, without an exception (AC1)' );
+    ok( _read_lock() eq '',
+        'the reaped worker claim is cleared on the dead route (AC1)' );
+    _write_lock('');
+}
+
+# N3 (Q critical 2, and 4938897978): the branch's
+# publish dies at its rename without unlinking its
+# temp file, where the Runner's own publish path
+# unlinks first. Staged deterministically: the lock
+# path stands as a directory, so the no-service
+# publish's rename must fail after its temp is
+# written.
+{
+    my $n3_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $n3_lock = File::Spec->catfile( $n3_dir, 'menu.lock' );
+    mkdir $n3_lock or die "Unable to stand the N3 lock directory: $!";
+    my $n3_items = File::Spec->catfile( $n3_dir, 'items.json' );
+    open my $ii, '>', $n3_items or die "Unable to write N3 items '$n3_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close N3 items '$n3_items': $!";
+    my $n3_err = File::Spec->catfile( $n3_dir, 'err.txt' );
+    my $n3_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $n3_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $n3_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $n3_dir;
+        $n3_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $n3_core, 'system-menu-foreground' ],
+            { stdin => $n3_items, stderr => $n3_err } );
+    }
+    my $n3_ended = 0;
+    for ( 1 .. 40 ) { if ( process_exited($n3_worker) ) { $n3_ended = 1; last; } select undef, undef, undef, 0.25; }
+    if ($n3_ended) { wait_process($n3_worker); }
+    ok( $n3_ended && _slurp($n3_err) =~ /cannot publish its instance record/,
+        'the staged publish rename fails and the branch dies at it (N3 fixture)' );
+    my @n3_left = glob( File::Spec->catfile( $n3_dir, '*.completing-*' ) );
+    ok( !@n3_left,
+        'a publish that dies at its rename leaves no temp file behind (AC2)' );
+    if ( !$n3_ended ) { terminate_process( $n3_worker, 'KILL' ); wait_process($n3_worker); }
 }
 
 done_testing;
