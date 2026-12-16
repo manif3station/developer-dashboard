@@ -118,6 +118,200 @@ sub _capture_collector {
     );
 }
 
+# _filing_name_for($collector, $record_name)
+# The bridge for the record-name / filing-name split (issue 443):
+# a collector whose indicator carries its own name stands in the
+# menu under that record name, while its job and its captures are
+# filed under the collector's own name. Records are read under the
+# record name; jobs and captures are read under the filing name,
+# resolved at each read point - never by renaming the entry. The
+# resolution reads the persisted job store the read point already
+# works through: a job filed under the record name itself settles
+# the ordinary shape at once; otherwise the collector the
+# configuration actually carries for that record - named by the
+# record's own collector_name - settles the resolution, so a
+# renamed collector's stale predecessor file never takes its
+# place, and when the named collector's job was never persisted
+# the read points find nothing rather than a substitute; and
+# only for a record that names no configured owner are the
+# filed jobs scanned in order for the one whose own record name
+# (see _record_name_for) is the name handed in. A name nothing
+# filed resolves to itself, so an unknown entry keeps its
+# standing no-job, no-capture shape.
+# Input: the collector store and a record name string.
+# Output: the filing name string.
+# _record_for($collector, $record_name)
+# The indicator record standing under a record name, read by
+# name: the store's by-name load reads the one candidate file
+# per root, and the record counts only when its own name field
+# matches the name handed in - the load alone trusts the
+# directory name, so the match is kept on the field. This is
+# the cheap lookup the bridge and the payload read share, in
+# place of a full store listing on the menu rebuild path; a
+# caller that already holds the record threads it in instead.
+# Input: the collector store and a record name string.
+# Output: the record hash reference, or undef when none stands.
+sub _record_for {
+    my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths;
+    my $record = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->get_indicator($record_name);
+    };
+    return undef if ref($record) ne 'HASH';
+    return undef
+      if !defined $record->{name} || ref( $record->{name} )
+      || $record->{name} ne $record_name;
+    return $record;
+}
+
+# _record_file_mtime($collector, $record_name)
+# The last-write time of the indicator record file standing
+# under a record name, across the indicator roots in lookup
+# order, at sub-second precision. A run under a record name
+# rewrites that record after writing its capture, so the file
+# time is the standing evidence of when the record last stood
+# for a run.
+# Input: the collector store and a record name string.
+# Output: epoch seconds, or undef when no record file stands.
+sub _record_file_mtime {
+    my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('indicators_roots');
+    require Time::HiRes;
+    for my $root ( $paths->indicators_roots ) {
+        my $file = File::Spec->catfile( $root, $record_name, 'status.json' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
+# _sibling_records($collector, $filing_name)
+# Every indicator record naming a filing collector - the
+# records one collector's captures could belong to, across its
+# renames. Read on the bridged capture path only, where the
+# capture's ownership is the question.
+# Input: the collector store and a filing name string.
+# Output: list of record hash references.
+sub _sibling_records {
+    my ( $collector, $filing_name ) = @_;
+    return ()
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return () if !$paths;
+    my @records = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->list_indicators;
+    };
+    return () if $@;
+    return grep {
+        ref($_) eq 'HASH'
+          && defined $_->{name}
+          && !ref( $_->{name} )
+          && $_->{name} ne ''
+          && defined $_->{collector_name}
+          && !ref( $_->{collector_name} )
+          && $_->{collector_name} eq $filing_name
+    } @records;
+}
+
+# _capture_file_mtime($collector, $filing_name)
+# The last-write time of a filing collector's capture stamp,
+# across the collector roots in lookup order, at sub-second
+# precision - the moment the standing capture was taken.
+# Input: the collector store and a filing name string.
+# Output: epoch seconds, or undef when no capture stamp stands.
+sub _capture_file_mtime {
+    my ( $collector, $filing_name ) = @_;
+    return undef
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('collectors_roots');
+    require Time::HiRes;
+    for my $root ( $paths->collectors_roots ) {
+        my $file = File::Spec->catfile( $root, $filing_name, 'last_run' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
+sub _filing_name_for {
+    my ( $collector, $record_name, $record ) = @_;
+    return $record_name if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $direct = eval { $collector->read_job($record_name) };
+    return $record_name
+      if ref($direct) eq 'HASH' && _record_name_for($direct) eq $record_name;
+    my $paths = eval { $collector->{paths} };
+    return $record_name if !$paths || !$paths->can('collectors_roots');
+    # The configured collector comes before the scan: the
+    # indicator record standing under the record name carries
+    # the name of the collector the configuration actually
+    # holds for that record, and a renamed collector leaves
+    # its predecessor's job file standing beside the current
+    # one, both recording under the same record name. The
+    # record's own collector settles the resolution (see
+    # below); the scan order stands only for a record that
+    # names no configured owner.
+    $record = _record_for( $collector, $record_name )
+      if ref($record) ne 'HASH'
+      || !defined $record->{name}
+      || $record->{name} ne $record_name;
+    my $configured =
+      ( ref($record) eq 'HASH'
+          && defined $record->{collector_name}
+          && !ref( $record->{collector_name} )
+          && $record->{collector_name} ne '' )
+      ? $record->{collector_name}
+      : undef;
+    if ( defined $configured ) {
+        # The record names its configured owner, and that
+        # naming settles the resolution on its own: while the
+        # owner's job stands and records under the record name
+        # it is the filing name, and when it does not - never
+        # persisted, or renamed again - the resolution still
+        # returns the owner's name, so the read points find
+        # that collector's job and capture or nothing at all.
+        # The scan may not substitute a different collector
+        # for a record that names an owner; it stands only
+        # for records that name none.
+        return $configured;
+    }
+    for my $root ( $paths->collectors_roots ) {
+        next if !defined $root || !-d $root;
+        opendir my $dh, $root or next;
+        my @candidates = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $candidate (@candidates) {
+            next if $candidate eq $record_name;
+            my $job = eval { $collector->read_job($candidate) };
+            next if ref($job) ne 'HASH';
+            return $candidate if _record_name_for($job) eq $record_name;
+        }
+    }
+    return $record_name;
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
@@ -125,12 +319,114 @@ sub _capture_collector {
 # stderr appended, the collector store's own combined shape); the
 # hint is a summary naming the entry's status and capture time
 # with the first captured line. A collector with no capture yet
-# gets one plain statement for both payloads.
+# gets one plain statement for both payloads. The capture is read
+# under the collector's filing name (see _filing_name_for): the
+# entry stands under its record name, and a separately-named
+# indicator's capture does not stand under that name at all.
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
-    my ( $entry, $collector ) = @_;
-    my $output = eval { $collector->read_output( $entry->{name} ) } // {};
+    my ( $entry, $collector, $record ) = @_;
+    # A direct read under the entry's name settles only when
+    # the job filed under that name records under that same
+    # name - the test _filing_name_for applies to its own
+    # direct hit. A job standing under the record name whose
+    # indicator renames it elsewhere is truthy but wrong: its
+    # capture is not this entry's, and the read bridges to
+    # the filing name instead.
+    my $standing = eval { $collector->read_job( $entry->{name} ) };
+    my $direct_settles =
+      ref($standing) ne 'HASH' || _record_name_for($standing) eq $entry->{name};
+    my $output =
+      $direct_settles
+      ? ( eval { $collector->read_output( $entry->{name} ) } // {} )
+      : {};
+    if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
+        $record = _record_for( $collector, $entry->{name} )
+          if ref($record) ne 'HASH'
+          || !defined $record->{name}
+          || $record->{name} ne $entry->{name};
+        my $filing = _filing_name_for( $collector, $entry->{name}, $record );
+        if ( $filing ne $entry->{name} ) {
+            # The bridged capture settles only while the filing
+            # job still records under the entry's name - the
+            # same re-test the click path applies to the bridged
+            # job. An owner renamed again leaves its latest
+            # capture under the filing name belonging to the
+            # moved record; that capture is not this entry's,
+            # and the payload reads as no capture instead.
+            my $fjob = eval { $collector->read_job($filing) };
+            if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
+                # And the capture itself must be the output of
+                # the run the entry's own record stands for,
+                # judged by the run stamps themselves. When the
+                # record standing under the entry's name names
+                # this filing collector, two shapes fail that
+                # tie: the record still shows no run (a renamed
+                # collector whose standing capture predates the
+                # rename - the capture is the old name's), and
+                # the capture's run wrote a different record:
+                # one run writes both its capture and, right
+                # after it, the record it records under, so the
+                # record a capture belongs to is the one among
+                # the records naming this collector whose write
+                # first follows the capture's stamp - a later
+                # content-preserving rewrite of the entry's own
+                # record also follows the stamp, but it is not
+                # the first write after it, and it does not
+                # move the capture's ownership. Either failing
+                # shape reads as no capture until a run under
+                # the entry's name completes. The click side
+                # needs no such test: it runs the current job,
+                # which is already correct.
+                my $filed = eval { $collector->read_output($filing) } // {};
+                my $capture_is_own = 1;
+                if ( ref($record) eq 'HASH'
+                    && defined $record->{collector_name}
+                    && $record->{collector_name} eq $filing )
+                {
+                    $capture_is_own = 0
+                      if !defined $record->{status}
+                      || ref( $record->{status} )
+                      || $record->{status} eq ''
+                      || $record->{status} eq 'missing';
+                    if ( $capture_is_own
+                        && defined $filed->{last_run}
+                        && $filed->{last_run} ne '' )
+                    {
+                        my $capture_mtime =
+                          _capture_file_mtime( $collector, $filing );
+                        if ( defined $capture_mtime ) {
+                            my @timed =
+                              grep { defined $_->[0] }
+                              map {
+                                [ _record_file_mtime( $collector, $_->{name} ),
+                                  $_->{name} ]
+                              } _sibling_records( $collector, $filing );
+                            if (@timed) {
+                                my @after = sort { $a->[0] <=> $b->[0] }
+                                  grep { $_->[0] >= $capture_mtime } @timed;
+                                # The tie requires the following
+                                # write it names as its evidence:
+                                # where no sibling write follows
+                                # the capture's stamp - the owner
+                                # record removed, say - ownership
+                                # is unproven, no sibling may be
+                                # guessed into the owner's place,
+                                # and the capture settles nowhere.
+                                $capture_is_own = 0
+                                  if !@after
+                                  || $after[0][1] ne $entry->{name};
+                            }
+                        }
+                    }
+                }
+                if ($capture_is_own) {
+                    $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+                }
+            }
+        }
+    }
     my $last_run = $output->{last_run};
     if ( !defined $last_run || $last_run eq '' ) {
         my $statement = 'No captured result yet.';
@@ -174,6 +470,10 @@ sub _entry_payloads {
 # same pass, recomposed from the fresh capture by the same
 # _entry_payloads the wire build uses, so the live entry's
 # hover and detail are as fresh as its text.
+# The job is read under the collector's filing name, resolved
+# from the entry's record name at this read point (see
+# _filing_name_for); the indicator state the handler recomposes
+# from is a record, and stays read under the record name.
 # The run changes nothing about the collector's schedule or
 # configuration, and a collector with no persisted job has
 # nothing to run. System::Menu's dispatch already guards the
@@ -192,7 +492,27 @@ sub _entry_click {
             paths => $paths,
         );
         my $job = $collectors->read_job($name);
+        if ( !$job
+            || ( ref($job) eq 'HASH' && _record_name_for($job) ne $name ) )
+        {
+            # The entry stands under its record name; the job is
+            # filed under the collector's filing name (see
+            # _filing_name_for). A separately-named indicator's
+            # entry resolves across that bridge, or its click
+            # would read an empty store and return silently. A
+            # job standing under the record name whose indicator
+            # renames it elsewhere is truthy but wrong - it is
+            # another collector's job, and the bridge is
+            # consulted just the same, so the click runs this
+            # entry's collector and never the wrong one.
+            my $filing = _filing_name_for( $collectors, $name );
+            my $filed =
+              $filing ne $name ? $collectors->read_job($filing) : undef;
+            $job = $filed if $filed;
+        }
         return if !$job;
+        return
+          if ref($job) eq 'HASH' && _record_name_for($job) ne $name;
         my $indicators = Developer::Dashboard::IndicatorStore->new(
             files => $files,
             paths => $paths,
@@ -221,7 +541,7 @@ sub _entry_click {
               && $state->{status} ne '' ? $state->{status} : 'missing',
         };
         $item->icon( _wire_entry_text($entry) );
-        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors );
+        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors, $state );
         $item->payloads( $hint, $detail );
         return;
     };
