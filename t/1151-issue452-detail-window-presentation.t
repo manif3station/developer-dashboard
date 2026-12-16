@@ -58,12 +58,32 @@ my $src  = File::Spec->catfile( $repo, 'system_menu_helper_mac.m' );
 plan skip_all => 'the macOS helper source is not present'
   unless -f $src;
 
-my $dir    = tempdir( CLEANUP => 1 );
+my $dir = tempdir( CLEANUP => 1 );
+
+# The toolchain is probed on its own, apart from the
+# helper's compilation: a machine with no working
+# compiler skips this file, but a machine whose
+# compiler works while the helper source fails to
+# build must FAIL here, never skip - a skip would let
+# a broken helper pass its own contract unexamined
+# (PR 461, CodeRabbit 4938758463).
+my $probe_src = File::Spec->catfile( $dir, 'probe.m' );
+my $probe_bin = File::Spec->catfile( $dir, 'probe' );
+{
+    open my $fh, '>', $probe_src or die "probe source: $!";
+    print {$fh} "int main(void) { return 0; }\n";
+    close $fh;
+}
+my $probe = system( 'cc', '-o', $probe_bin, $probe_src,
+    '-framework', 'Foundation' );
+plan skip_all => 'no working Objective-C toolchain in this environment'
+  unless $probe == 0 && -x $probe_bin;
+
 my $helper = File::Spec->catfile( $dir, 'system_menu_helper' );
 my $build  = system( 'cc', '-fobjc-arc',
     '-Werror=deprecated-declarations', '-o', $helper, $src,
     '-framework', 'AppKit', '-framework', 'Foundation' );
-plan skip_all => 'the macOS helper does not build in this environment'
+BAIL_OUT('the macOS helper source does not compile')
   unless $build == 0 && -x $helper;
 
 my ( $in, $out );
@@ -75,6 +95,15 @@ my $buffer = q{};
 sub _send {
     my ($command) = @_;
     print {$in} encode_json($command) . "\n";
+    $in->flush;
+    return;
+}
+
+# Several commands in a single write, so they stand in
+# the helper's input together, in this order.
+sub _send_lines {
+    my (@commands) = @_;
+    print {$in} join( "\n", map { encode_json($_) } @commands ) . "\n";
     $in->flush;
     return;
 }
@@ -147,6 +176,91 @@ subtest 'a presentation that cannot be verified surfaces as a failure' => sub {
     ok( $event, 'the unverifiable presentation is reported as failed' );
     is( $event->{name}, 'no-such-item',
         'the failure report names the item' );
+};
+
+# A burst of commands arriving together is the input
+# the command queue was built for: the queue is fed
+# from the input handler's own context while the
+# drain runs on the main run loop, so the two must
+# not race - every command of the burst is handled,
+# in order, and none is lost (PR 461, Q 4938691021
+# and CodeRabbit 4938758453).
+subtest 'a burst of commands is handled in full and in order' => sub {
+    my @names = map { "burst$_" } 1 .. 40;
+    _send_lines(
+        map {
+            +{ op => 'payloads', name => $_,
+               hint => "$_ hint", detail => "detail for $_" }
+        } @names
+    );
+    _send( { op => 'detail', name => 'burst40' } );
+    my $last = _next_event( 15, 'detail-presented' );
+    ok( $last, 'the burst tail presentation is reported' );
+    is( $last->{name}, 'burst40', 'the burst tail is named' );
+    is( $last->{rendered_length}, length 'detail for burst40',
+        'the burst tail payload stands in full' );
+    _send( { op => 'detail-close' } );
+    _send( { op => 'detail', name => 'burst1' } );
+    my $first = _next_event( 15, 'detail-presented' );
+    ok( $first, 'the burst head presentation is reported' );
+    is( $first->{rendered_length}, length 'detail for burst1',
+        'the burst head payload stands in full - no command of the burst was lost' );
+    _send( { op => 'detail-close' } );
+};
+
+# Commands batched behind a standing modal keep their
+# order: a close queued behind a deferred detail
+# belongs to that detail's presentation, and a
+# further detail queued behind the close presents
+# after it - the close is never spent on the
+# presentation it was not sent for (PR 461,
+# CodeRabbit 4938758430).
+subtest 'commands batched during a modal keep their order' => sub {
+    _send( { op => 'payloads', name => 'gamma',
+             hint => 'gamma hint', detail => 'gamma detail text' } );
+    _send( { op => 'detail', name => 'alpha' } );
+    my $alpha = _next_event( 15, 'detail-presented' );
+    ok( $alpha, 'order premise: the standing presentation is reported' );
+    _send_lines(
+        { op => 'detail',       name => 'beta' },
+        { op => 'detail-close' },
+        { op => 'detail',       name => 'gamma' },
+    );
+    my $beta = _next_event( 15, 'detail-presented' );
+    ok( $beta, 'the deferred presentation is reported' );
+    is( $beta->{name}, 'beta', 'the deferred presentation is the second item' );
+    my $gamma = _next_event( 15, 'detail-presented' );
+    ok( $gamma,
+        'the presentation behind the batched close is reported - the close was spent on its own presentation' );
+    is( $gamma->{name}, 'gamma', 'the third presentation is the third item' );
+    _send( { op => 'detail-close' } );
+
+    # Clear any late presentation the batched commands
+    # left standing, so no event of this cell leaks
+    # into the next one.
+    my $late = _next_event( 3, 'detail-presented' );
+    _send( { op => 'detail-close' } ) if $late;
+};
+
+# An item carrying a real submenu still has its own
+# detail: the run records the detail the producer
+# sent for it, and its detail command presents that
+# payload, not the empty message (PR 461, CodeRabbit
+# 4938758439).
+subtest 'an item with a real submenu presents its own detail' => sub {
+    my $parent_detail = 'the parent item captured output';
+    _send( { op => 'run', items => [
+        { name => 'parent', detail => $parent_detail,
+          menu => [ { name => 'child', click => 'callback' } ] },
+    ] } );
+    _send( { op => 'detail', name => 'parent' } );
+    my $event = _next_event( 15, 'detail-presented' );
+    ok( $event, 'the submenu item presentation is reported' );
+    is( $event->{payload_length}, length $parent_detail,
+        'the payload is the detail the producer sent for the item' );
+    is( $event->{rendered_length}, length $parent_detail,
+        'the submenu item payload renders in full' );
+    _send( { op => 'detail-close' } );
 };
 
 _send( { op => 'stop' } );
