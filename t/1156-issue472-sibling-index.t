@@ -96,27 +96,30 @@ sub _count_lines {
 # while the menu rebuilds.
 my $listings = 0;
 my $inject;
+my %on_listing;
 my $real_list_indicators =
   \&Developer::Dashboard::IndicatorStore::list_indicators;
-no warnings 'redefine';
-*Developer::Dashboard::IndicatorStore::list_indicators = sub {
-    if ( !wantarray ) {
-        my $result = $real_list_indicators->(@_);
-        $listings++;
-        if ($inject) {
-            my $cb = $inject;
-            $inject = undef;
-            $cb->();
-        }
-        return $result;
-    }
-    my @results = $real_list_indicators->(@_);
-    $listings++;
+my $_fire_injections = sub {
     if ($inject) {
         my $cb = $inject;
         $inject = undef;
         $cb->();
     }
+    if ( my $cb = delete $on_listing{$listings} ) {
+        $cb->();
+    }
+};
+no warnings 'redefine';
+*Developer::Dashboard::IndicatorStore::list_indicators = sub {
+    if ( !wantarray ) {
+        my $result = $real_list_indicators->(@_);
+        $listings++;
+        $_fire_injections->();
+        return $result;
+    }
+    my @results = $real_list_indicators->(@_);
+    $listings++;
+    $_fire_injections->();
     return @results;
 };
 use warnings;
@@ -473,6 +476,166 @@ for my $job_a (@mid_jobs) {
             $store->list_indicators ),
         'mid-rebuild premise held: both a records stand after '
           . 'the rebuild - the runs really landed inside it' );
+}
+
+# --- The recheck round: build-time evidence, lazy index --
+#
+# Three sections from CodeRabbit's recheck on PR 483
+# (review 6373885786), all staged as holding and ruled in
+# whole. The root fix for the first two: the index records
+# its build time, and an entry whose filed capture is newer
+# than the index it would be judged against falls back to
+# the live per-entry scan - evidence must not predate the
+# capture it judges. The third: the index is built lazily,
+# at the first entry that reaches the ownership tie.
+
+# (3) A direct-only rebuild lists zero times: no entry
+# reaches the tie, so no index is built at all. At the
+# eager head this rebuild listed once.
+{
+    my @direct_jobs;
+    for my $pair ( [ 'p1', 'P1_MARKER' ], [ 'p2', 'P2_MARKER' ] ) {
+        my ( $name, $marker ) = @{$pair};
+        my $job = {
+            name    => $name,
+            command => "echo $marker",
+            cwd     => $home,
+            indicator => {
+                name    => "$name.status",
+                macmenu => 1,
+                icon    => 'P',
+                label   => uc $name,
+            },
+        };
+        push @direct_jobs, $job;
+    }
+    $store->sync_collectors( \@direct_jobs );
+    $runner->run_once($_) for @direct_jobs;
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => \@direct_jobs },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $before = $listings;
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    like( $entry{'p1.status'}{detail} || '', qr/P1_MARKER/,
+        'lazy premise: the direct entry carries its capture' );
+    is( $listings - $before, 0,
+        'lazy: a direct-only rebuild lists the store zero '
+          . 'times - no entry reaches the tie, no index is '
+          . 'built' );
+}
+
+# (1) The straddling ordering: the first run lands after
+# the snapshot and spends the refresh; the second lands
+# after the refresh, before its entry is judged. Its
+# capture is newer than the refreshed index, so the entry
+# falls back to the live scan and settles; the rebuild
+# lists three times - snapshot, refresh, one fallback.
+{
+    my @v_b;
+    my @v_a;
+    for my $pair (
+        [ 'v1', 'v1b.status', 'v1a.status', 'V1_A_MARKER' ],
+        [ 'v2', 'v2b.status', 'v2a.status', 'V2_A_MARKER' ],
+      )
+    {
+        my ( $name, $b_name, $a_name, $marker ) = @{$pair};
+        push @v_b,
+          { name    => $name,
+            command => "echo ${name}_B",
+            cwd     => $home,
+            indicator =>
+              { name => $b_name, macmenu => 1, icon => 'V', label => uc $name },
+          };
+        push @v_a,
+          { name    => $name,
+            command => "echo $marker",
+            cwd     => $home,
+            indicator =>
+              { name => $a_name, macmenu => 1, icon => 'V', label => uc $name },
+          };
+    }
+    $store->sync_collectors( \@v_b );
+    $runner->run_once($_) for @v_b;
+    $collectors->write_job( $_->{name}, $_ ) for @v_a;
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => \@v_a },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $base = $listings;
+    $on_listing{ $base + 1 } = sub { $runner->run_once( $v_a[0] ) };
+    $on_listing{ $base + 2 } = sub { $runner->run_once( $v_a[1] ) };
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    like( $entry{'v1a.status'}{detail} || '', qr/V1_A_MARKER/,
+        'straddle: the first capture settles on the '
+          . 'refreshed index' );
+    like( $entry{'v2a.status'}{detail} || '', qr/V2_A_MARKER/,
+        'straddle: the second capture, newer than the '
+          . 'refreshed index, settles on the live fallback' );
+    is( $listings - $base, 3,
+        'straddle: the rebuild lists three times - the '
+          . 'snapshot, the one refresh, and the one fallback '
+          . 'scan for the entry the refresh came too early '
+          . 'to cover' );
+}
+
+# (2) The B-less membership staging, at the wire level:
+# B's run and a content-preserving rewrite of A's record
+# both land inside the rebuild, after the snapshot. The
+# snapshot's membership lacks B while A's record, timed
+# live, follows B's capture - at the eager head A's entry
+# displays B's capture. The capture is newer than the
+# snapshot, so the entry falls back to the live scan and
+# withholds, as the live call does.
+{
+    my $job_a = {
+        name    => 'w1',
+        command => 'echo W1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w1a.status', macmenu => 1, icon => 'W', label => 'W1' },
+    };
+    my $job_b = {
+        name    => 'w1',
+        command => 'echo W1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w1b.status', macmenu => 1, icon => 'W', label => 'W1' },
+    };
+    $store->sync_collectors( [$job_a] );
+    $runner->run_once($job_a);
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    $inject = sub {
+        $collectors->write_job( 'w1', $job_b );
+        $runner->run_once($job_b);
+        $collectors->write_job( 'w1', $job_a );
+        my ($rec_a) = grep { $_->{name} eq 'w1a.status' }
+          $store->list_indicators;
+        $store->set_indicator( 'w1a.status', %{$rec_a} );
+    };
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    ok( ( grep { $_->{name} eq 'w1b.status' } $store->list_indicators ),
+        'membership premise held: the B record stands after '
+          . 'the rebuild - its run really landed inside it' );
+    my ( $live_hint, $live_detail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        $entry{'w1a.status'}, $collectors );
+    is( $live_detail, 'No captured result yet.',
+        'membership control: the live per-entry call '
+          . 'withholds the B capture from the A entry' );
+    is( $entry{'w1a.status'}{detail} || '', $live_detail,
+        'membership: the wire entry withholds the B capture '
+          . 'exactly as the live call does - no false settle '
+          . 'from the snapshot\'s frozen membership' );
 }
 
 done_testing();
