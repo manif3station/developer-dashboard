@@ -283,10 +283,14 @@ sub start {
     # back for stop: stop clears the record only when it
     # still stands exactly as this start left it, pid and
     # token together - a successor's record at the same pid
-    # is not this stop's to clear.
+    # is not this stop's to clear. On a none-token platform
+    # the record carries no token, so the snapshot also
+    # carries the record's generation: a successor at a
+    # reused pid writes an identical text, and only the
+    # generation tells its record from this start's.
     my ( $record_pid, $record_token, $record_spawning ) = $self->_read_instance_record($lock_path);
     if ( $record_pid && $record_pid == $pid && !$record_spawning ) {
-        $self->{_instance_record} = [ $record_pid, $record_token ];
+        $self->{_instance_record} = [ $record_pid, $record_token, $self->_record_generation($lock_path) ];
     }
     return $pid;
 }
@@ -358,7 +362,18 @@ sub _complete_instance_record {
     if ( $mode eq 'table' ) {
         my $row = $self->_table_row($pid);
         return ('dead') if $row && defined $row->{state} && $row->{state} eq 'Z';
-        $token = $row ? $row->{start_token} : undef;
+        if ( !$row ) {
+            # The row is already gone - the worker exited
+            # and was reaped before this read, the shape the
+            # source and none modes judge dead on their
+            # existence evidence. The child's own exit state
+            # and bare existence judge it here: exited is
+            # dead, and only a worker still standing with
+            # its row unreadable keeps the error below.
+            return ('dead') if $self->_spawned_child_exited($pid) || !process_running($pid);
+            return ( 'error', 'the worker start token could not be read' );
+        }
+        $token = $row->{start_token};
         return ( 'error', 'the worker start token could not be read' ) if !defined $token;
     }
     elsif ( $mode eq 'source' ) {
@@ -473,37 +488,52 @@ sub _take_instance_lock {
     my $lock_path    = $self->_instance_lock_path;
     my $arbiter_path = $self->_instance_arbiter_path;
 
-    open my $arbiter_fh, '>>', $arbiter_path
-      or die "Unable to open system menu instance arbiter '$arbiter_path': $!";
-    $arbiter_fh->autoflush(1);
-    flock( $arbiter_fh, LOCK_EX )
-      or die "Unable to take system menu instance arbiter '$arbiter_path': $!";
+    # The awaited worker completes the record under this
+    # same arbiter, so a wait for its completion cannot hold
+    # the arbiter - it would hold the lock for its whole
+    # bound and the completion it waits for could never
+    # land inside it. The wait therefore runs at most once
+    # per claim, with the arbiter released, and the record
+    # is judged afresh on the re-take.
+    my $awaited = 0;
+    while (1) {
+        open my $arbiter_fh, '>>', $arbiter_path
+          or die "Unable to open system menu instance arbiter '$arbiter_path': $!";
+        $arbiter_fh->autoflush(1);
+        flock( $arbiter_fh, LOCK_EX )
+          or die "Unable to take system menu instance arbiter '$arbiter_path': $!";
 
-    my ( $standing_pid, $standing_token, $spawning ) = $self->_read_instance_record($lock_path);
-    if ( $spawning && $standing_pid && $standing_pid != $$ ) {
-        my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
-        if ( !defined $alive || $alive ) {
-            close $arbiter_fh;
-            return;
+        my ( $standing_pid, $standing_token, $spawning ) = $self->_read_instance_record($lock_path);
+        if ( $spawning && $standing_pid && $standing_pid != $$ ) {
+            my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
+            if ( !defined $alive || $alive ) {
+                close $arbiter_fh;
+                return;
+            }
+            if ( !$awaited ) {
+                $awaited = 1;
+                close $arbiter_fh;
+                $self->_await_completed_record($lock_path);
+                next;
+            }
         }
-        ( $standing_pid, $standing_token, $spawning ) = $self->_await_completed_record($lock_path);
-    }
-    if ( !$spawning && $standing_pid ) {
-        my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
-        if ( !defined $alive || $alive ) {
-            close $arbiter_fh;
-            return;
+        if ( !$spawning && $standing_pid ) {
+            my $alive = $self->_standing_instance_alive( $standing_pid, $standing_token );
+            if ( !defined $alive || $alive ) {
+                close $arbiter_fh;
+                return;
+            }
         }
-    }
 
-    if ( $standing_pid || $spawning ) {
-        unlink $lock_path or do {
-            my $error = $!;
-            close $arbiter_fh;
-            die "Unable to replace system menu instance lock '$lock_path': $error\n";
-        };
+        if ( $standing_pid || $spawning ) {
+            unlink $lock_path or do {
+                my $error = $!;
+                close $arbiter_fh;
+                die "Unable to replace system menu instance lock '$lock_path': $error\n";
+            };
+        }
+        return $arbiter_fh;
     }
-    return $arbiter_fh;
 }
 
 # _await_completed_record($lock_path)
@@ -526,6 +556,30 @@ sub _await_completed_record {
         last if !$spawning;
     }
     return ( $pid, $token, $spawning );
+}
+
+# _record_generation($lock_path)
+# The standing record's generation: the filesystem
+# identity of the record as it was written - device,
+# inode and the modification and change times at
+# sub-second resolution. A successor's record replaces
+# the write, by rename or in place, and reads as a
+# different generation even where its text is identical
+# to the record it replaced, which on a none-token
+# platform it can be: the pid alone cannot tell a
+# successor at a reused pid from the worker this start
+# left. Read at the moment a start leaves its record
+# standing and checked by its stop, the generation is
+# the identity the token is where tokens exist.
+# Input: the lock file's path.
+# Output: the generation string, or undef when the file
+#         cannot be stated.
+sub _record_generation {
+    my ( $self, $lock_path ) = @_;
+    my @stat = eval { require Time::HiRes; Time::HiRes::stat($lock_path) };
+    @stat = stat $lock_path if !@stat;
+    return undef if !@stat;
+    return join( ':', $stat[0], $stat[1], $stat[9], $stat[10] );
 }
 
 # _read_instance_record($lock_path)
@@ -943,10 +997,12 @@ sub stop {
     # new holder's, whose record is not this stop's to clear,
     # and a successor's record can stand at the same pid with
     # a token of its own. Where the platform carries no
-    # tokens the record is pid-only and the pid match against
-    # the record this start left is the whole check. Best
-    # effort throughout: stop is called on unwind paths and
-    # must not fail on the record's account.
+    # tokens the record is pid-only, and the check is the
+    # pid match against the record this start left together
+    # with that record's generation, which a successor's
+    # identical text cannot reproduce. Best effort
+    # throughout: stop is called on unwind paths and must
+    # not fail on the record's account.
     eval {
         my $lock_path    = $self->_instance_lock_path;
         my $arbiter_path = $self->_instance_arbiter_path;
@@ -954,6 +1010,7 @@ sub stop {
         flock( $arbiter_fh, LOCK_EX ) or die "arbiter flock: $!";
         my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
         my $snapshot = $self->{_instance_record};
+        my $generation = $self->_record_generation($lock_path);
         # The match is the pid against the record this start
         # left, with the token compared where tokens exist:
         # where a token stands on either side both must carry
@@ -961,11 +1018,18 @@ sub stop {
         # the none-token platform's pid-only record - the pid
         # match alone is the whole identity the platform has,
         # and demanding a defined token there would leave
-        # every such record standing past its stop.
+        # every such record standing past its stop. The
+        # pid-only match is checked against the record's
+        # generation, though: a successor whose worker
+        # received this worker's reaped pid leaves a record
+        # of identical text, and only the generation tells
+        # its record from the one this start left.
         my $mine = $record_pid
           && ( ( !$spawning && $record_pid == $pid
                  && $snapshot
-                 && ( ( !defined $snapshot->[1] && !defined $record_token )
+                 && ( ( !defined $snapshot->[1] && !defined $record_token
+                        && ( !defined $snapshot->[2]
+                             || ( defined $generation && $generation eq $snapshot->[2] ) ) )
                       || ( defined $snapshot->[1] && defined $record_token
                            && $record_token eq $snapshot->[1] ) ) )
                || ( $spawning && $record_pid == $$ ) );

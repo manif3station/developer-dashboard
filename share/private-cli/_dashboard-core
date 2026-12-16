@@ -1584,8 +1584,11 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
               or die "system-menu-foreground cannot write its instance record: $!";
             close $rfh
               or die "system-menu-foreground cannot write its instance record: $!";
-            rename $tmp_path, $lock_path
-              or die "system-menu-foreground cannot publish its instance record: $!";
+            if ( !rename $tmp_path, $lock_path ) {
+                my $publish_error = $!;
+                unlink $tmp_path;
+                die "system-menu-foreground cannot publish its instance record: $publish_error";
+            }
         }
         close $arbiter_fh;
         if ($superseded) {
