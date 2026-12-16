@@ -103,25 +103,73 @@ sub _slurp {
 # cell 6: it prints a readable line until its flag file stands,
 # then prints nothing, so one collector carries both the held
 # readable detail and the no-output click-run.
+#
+# Every fixture command runs through the small Perl helper
+# below rather than a shell spelling. The first spellings were
+# POSIX ('true', 'printf ... >&2', a shell conditional): on
+# the Windows leg a collector command is executed as a
+# PowerShell script, where a merely missing command still
+# exits 0 but the '>&2' spelling fails at parse time, so the
+# err.status run exited 1 and the run stopped at that premise
+# (proof 866, staged 16 Dec 2026) - and behind the passing
+# exit codes the missing commands left the shell's error
+# records on stderr instead of the staged captures. The
+# helper makes each fixture's bytes identical on every
+# platform (the $^X fixture shape t/1102's corrected fixtures
+# use): binmode streams, the staged text on the staged
+# stream, exit 0.
 my $readable_file = File::Spec->catfile( $home, 'readable.txt' );
 _write_file( $readable_file, "READABLE_HELD_DETAIL\n" );
 my $toggle_flag = File::Spec->catfile( $home, 'toggle.quiet' );
 
+my $fixture_script = File::Spec->catfile( $home, 'fixture-run.pl' );
+_write_file( $fixture_script, <<'PERL' );
+use strict;
+use warnings;
+binmode STDOUT;
+binmode STDERR;
+my ( $mode, @args ) = @ARGV;
+if ( $mode eq 'empty' ) { exit 0; }
+if ( $mode eq 'blank' ) { print "  \n\n \t \n"; exit 0; }
+if ( $mode eq 'real' )  { print "REAL_LINE_ONE\nREAL_LINE_TWO\n"; exit 0; }
+if ( $mode eq 'err' )   { print STDERR "ERR_ONLY_LINE\n"; exit 0; }
+if ( $mode eq 'split' ) { print "SPLIT_CAPTURE_MARKER\n"; exit 0; }
+if ( $mode eq 'toggle' ) {
+    my ( $flag, $readable ) = @args;
+    exit 0 if -f $flag;
+    open my $fh, '<:raw', $readable
+      or die "Unable to read $readable: $!";
+    local $/;
+    my $content = <$fh>;
+    close $fh or die "Unable to close $readable: $!";
+    print $content if defined $content;
+    exit 0;
+}
+die "unknown fixture mode $mode\n";
+PERL
+
+sub _fixture_command {
+    my (@call_args) = @_;
+    my $call = join ' ',
+      map { qq{"$_"} } ( $^X, $fixture_script, @call_args );
+    return $^O eq 'MSWin32' ? "& $call" : $call;
+}
+
 my $empty_job = {
     name      => 'empty.status',
-    command   => 'true',
+    command   => _fixture_command('empty'),
     cwd       => $home,
     indicator => { macmenu => 1, icon => 'E', label => 'Empty' },
 };
 my $blank_job = {
     name      => 'blank.status',
-    command   => q{printf '  \n\n \t \n'},
+    command   => _fixture_command('blank'),
     cwd       => $home,
     indicator => { macmenu => 1, icon => 'B', label => 'Blank' },
 };
 my $real_job = {
     name      => 'real.status',
-    command   => 'echo REAL_LINE_ONE; echo REAL_LINE_TWO',
+    command   => _fixture_command('real'),
     cwd       => $home,
     indicator => { macmenu => 1, icon => 'R', label => 'Real' },
 };
@@ -133,20 +181,19 @@ my $fresh_job = {
 };
 my $err_job = {
     name      => 'err.status',
-    command   => q{printf 'ERR_ONLY_LINE\n' >&2},
+    command   => _fixture_command('err'),
     cwd       => $home,
     indicator => { macmenu => 1, icon => 'X', label => 'Err only' },
 };
 my $toggle_job = {
     name    => 'toggle.status',
-    command => "if [ -f $toggle_flag ]; then true; "
-      . "else cat $readable_file; fi",
+    command => _fixture_command( 'toggle', $toggle_flag, $readable_file ),
     cwd       => $home,
     indicator => { macmenu => 1, icon => 'T', label => 'Toggle' },
 };
 my $split_job = {
     name    => 'builds',
-    command => 'echo SPLIT_CAPTURE_MARKER',
+    command => _fixture_command('split'),
     cwd     => $home,
     indicator => {
         macmenu => 1,
