@@ -712,22 +712,23 @@ sub _table_row {
 
 # _start_ticks($pid)
 # One process's start token from the platform's token
-# source read per process: the collector's portable read -
-# the procfs start ticks, whose values are the table's own
-# start tokens on POSIX. The fallback to the collector's
-# creation-epoch read - the platform-true start value the
-# collector's own identity validation already trusts -
-# engages on the platform condition alone: where the
-# platform has no procfs, the seam's root itself absent.
-# It never engages on a single read's failure: a token
-# unreadable on a platform that has one is an undecided
-# lookup, and its undef stands as the source's verdict,
-# so a token is only ever judged within one source's
-# values - never decided by a value from another space.
-# On the no-procfs platform ps reports no ticks, so the
-# epoch is the only per-process start value on offer, and
-# a token read in this mode is written and judged by the
-# same read, so the value is consistent within the mode.
+# source read per process. On a platform with procfs the
+# read is the collector's portable one - the procfs start
+# ticks, whose values are the table's own start tokens
+# there - and its undef stands as the source's verdict:
+# a token unreadable on a platform that has one is an
+# undecided lookup, never decided by a value from
+# another space. Where the platform has no procfs - the
+# seam's root itself absent, the macOS shape - the read
+# routes through the native layer's per-pid read, which
+# answers in the table's own token space on that
+# platform (the sysctl start time at microsecond
+# granularity), so a record the table wrote and a record
+# this mode writes are judged in the one space. A
+# coarser substitute is no substitute: a whole-second
+# start string can never match the table's token for the
+# same process, and judging by it would decide a standing
+# worker another process and take its record over.
 # Input: runner object and a process id.
 # Output: the start token, or undef.
 sub _start_ticks {
@@ -736,7 +737,9 @@ sub _start_ticks {
     my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
     return $ticks if defined $ticks;
     return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
-    return Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
+    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row ? $row->{start_token} : undef;
 }
 
 # _start_state($pid)

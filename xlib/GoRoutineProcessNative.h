@@ -1070,6 +1070,34 @@ static SV *dd_proc_table_sv(pTHX) {
     return newRV_noinc((SV *)table);
 }
 
+/* process_row($pid): one process's row - {pid, ppid, state,
+   start_token} - from the per-pid native read, or undef when
+   the process is not there to read or the platform offers no
+   table reader. The token is the table's own token for the
+   process: on macOS the sysctl start time at microsecond
+   granularity, on Linux the procfs start ticks, so a caller
+   the whole table cannot serve still judges identity in the
+   one token space the platform has. */
+static SV *dd_proc_row_sv(pTHX_ UV pid) {
+#if defined(__linux__) || defined(__APPLE__)
+    dd_proc_row row;
+    HV *hash;
+    char state[2];
+    if (!dd_proc_read_row(pid, &row)) return newSV(0);
+    hash = newHV();
+    state[0] = row.state;
+    state[1] = '\0';
+    hv_store(hash, "pid", 3, newSVuv(row.pid), 0);
+    hv_store(hash, "ppid", 4, newSVuv(row.ppid), 0);
+    hv_store(hash, "state", 5, newSVpv(state, 1), 0);
+    hv_store(hash, "start_token", 11, newSVpv(row.token, 0), 0);
+    return newRV_noinc((SV *)hash);
+#else
+    (void)pid;
+    return newSV(0);
+#endif
+}
+
 /* descendants_of($rows, $root): the descendant pids of the
    root in a supplied table, as an array reference. The root
    itself is never in the set, a root with no row of its own

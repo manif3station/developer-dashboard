@@ -451,6 +451,18 @@ process_table()
     RETVAL
 
 SV *
+process_row(pid)
+    UV pid
+  CODE:
+    /* The per-pid companion to the table read: one process's
+       row from the native per-pid read, reached by its
+       fully-qualified name at the point of use, as the table
+       read is, so a test can stand it down the same way. */
+    RETVAL = dd_proc_row_sv(aTHX_ pid);
+  OUTPUT:
+    RETVAL
+
+SV *
 descendants_of(rows, root)
     AV *rows
     UV root
