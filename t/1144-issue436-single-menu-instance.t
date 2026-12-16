@@ -3331,6 +3331,113 @@ SKIP: {
     if ( !$p2_ended ) { terminate_process( $p2_worker, 'KILL' ); wait_process($p2_worker); }
 }
 
+# Part Q - Q review 6364991054 at 2d5b9f2b.
+
+# Q1 (4940912276, Critical): _shutdown_worker unlinks
+# the items file unconditionally, where the pid beside
+# it is cleared only on a confirmed shutdown - so an
+# unconfirmed shutdown, whose worker may still run and
+# still reads its items file on its poll, removes the
+# file from under it, and the retry the function's own
+# comment promises completes a cleanup whose subject
+# is already gone. The removal must take the
+# confirmation, as the pid does. Staged on the H5 stub
+# pair: an unconfirmable shutdown leaves the items
+# file standing; a later confirmed stop removes it.
+{
+    _write_lock('');
+    my $q1_dir = tempdir( CLEANUP => 1 );
+    my $q1 = _new_runner($q1_dir);
+    my $q1_pid = eval { $q1->start };
+    my $q1_items = $q1->{items_file};
+    ok( $q1_pid && $q1_items && -e $q1_items,
+        'the started runner holds its items file (Q1 fixture)' );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        eval { $q1->stop };
+    }
+    ok( $q1_items && -e $q1_items,
+        'an unconfirmed shutdown leaves the items file standing for the retry (AC2)' );
+    if ($q1_pid) { terminate_process( $q1_pid, 'KILL' ); wait_process($q1_pid); }
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 0 };
+        eval { $q1->stop };
+    }
+    ok( $q1_items && !-e $q1_items,
+        'the confirmed stop on the retry removes the items file (AC2)' );
+    _write_lock('');
+}
+
+# Q2 (4940912297, Minor): the two die calls in the
+# branch's publish paths (Felix's Part P shapes) lack
+# the trailing newline, so Perl appends the source
+# path and line - the staged helper's internal
+# location leaks into the error text, against the
+# block's own convention. Staged on the P2 death with
+# the error carried on a fifo, which the file-size
+# limit cannot swallow: the text must be exactly the
+# message and its newline, with no location suffix.
+SKIP: {
+    skip 'prlimit64 is not available on this leg, so the file-size limit cannot be staged', 2
+      if !defined $p2_syscall;
+    require POSIX;
+    my $q2_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $q2_lock = File::Spec->catfile( $q2_dir, 'menu.lock' );
+    open my $lf, '>', $q2_lock or die "Unable to write Q2 lock '$q2_lock': $!";
+    print {$lf} "spawning $$ 424242\n";
+    close $lf or die "Unable to close Q2 lock '$q2_lock': $!";
+    my $q2_items = File::Spec->catfile( $q2_dir, 'items.json' );
+    open my $ii, '>', $q2_items or die "Unable to write Q2 items '$q2_items': $!";
+    print {$ii} JSON::XS->new->utf8->canonical->encode( [ { counts => { ok => 1, error => 0, running => 0, collecting => 0, total => 1 }, menu => [ { name => 'build', icon => 'B', status => 'ok', hint => 'builds ok' } ] } ] );
+    close $ii or die "Unable to close Q2 items '$q2_items': $!";
+    my $q2_fifo = File::Spec->catfile( $q2_dir, 'err.fifo' );
+    POSIX::mkfifo( $q2_fifo, 0600 ) or die "Unable to make Q2 fifo '$q2_fifo': $!";
+    require Fcntl;
+    open my $q2_arb, '>>', "$q2_lock-arbiter"
+      or die "Unable to precreate Q2 arbiter '$q2_lock-arbiter': $!";
+    flock( $q2_arb, Fcntl::LOCK_EX() )
+      or die "Unable to hold Q2 arbiter '$q2_lock-arbiter': $!";
+    sysopen( my $q2_rd, $q2_fifo, Fcntl::O_RDONLY() | Fcntl::O_NONBLOCK() )
+      or die "Unable to open Q2 fifo '$q2_fifo': $!";
+    my $q2_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
+    my $q2_worker;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $q2_lock;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $q2_dir;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN} = '424242';
+        local $SIG{XFSZ} = 'IGNORE';
+        $q2_worker = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $q2_core, 'system-menu-foreground', $q2_items, $$ ],
+            { stdin => $q2_items, stderr => $q2_fifo } );
+        my $q2_lim = pack( 'q< q<', 0, 0 );
+        my $q2_rc = syscall( $p2_syscall, $q2_worker, 1, $q2_lim, 0 );
+        die "Unable to limit the Q2 branch child\n" if !defined $q2_rc || $q2_rc != 0;
+    }
+    close $q2_arb;
+    my $q2_text = '';
+    my $q2_ended = 0;
+    for ( 1 .. 80 ) {
+        my $buf = '';
+        my $n = sysread( $q2_rd, $buf, 4096 );
+        $q2_text .= $buf if $n;
+        if ( process_exited($q2_worker) ) { $q2_ended = 1; last; }
+        select undef, undef, undef, 0.25;
+    }
+    if ($q2_ended) {
+        waitpid( $q2_worker, 0 );
+        for ( 1 .. 8 ) { my $buf = ''; my $n = sysread( $q2_rd, $buf, 4096 ); $q2_text .= $buf if $n; select undef, undef, undef, 0.1; }
+    }
+    ok( $q2_ended && $q2_text =~ /cannot write its instance record/,
+        'the staged publish death reaches the error carrier (Q2 fixture)' );
+    is( $q2_text, "system-menu-foreground cannot write its instance record: File too large\n",
+        'the publish death error carries no source location suffix (AC2)' );
+    if ( !$q2_ended ) { terminate_process( $q2_worker, 'KILL' ); wait_process($q2_worker); }
+}
+
 done_testing;
 
 package Local::SystemMenuTestStore;
