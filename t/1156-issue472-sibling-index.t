@@ -18,9 +18,11 @@ use warnings;
 # IndicatorStore::list_indicators, proven live on a direct
 # call before it judges anything; one wire rebuild over three
 # staged rename-back collectors, each of whose entries
-# reaches the ownership tie (premises assert the tie decided
-# in each entry's payload, so the three listings the old
-# shape performs are tie consultations, not accidents); the
+# reaches the ownership tie, plus one plain split entry whose
+# capture the same consultation settles as its own (premises
+# assert the tie's decision in each entry's payload, so the
+# four listings the old shape performs in one rebuild are
+# sibling consultations, not accidents); the
 # scan-once pin, which stands red against the per-entry shape
 # and green only when the rebuild lists the store once; and
 # identity pins holding the threaded rebuild's payloads
@@ -99,8 +101,9 @@ is( $listings - $before_direct, 1,
 # runs under its b name, and its job is then restored to the
 # a name, so the a entry's standing capture is the b run's
 # and the payload read must judge its ownership through the
-# sibling records. One plain split collector whose capture
-# settles directly, as the non-tie control.
+# sibling records. One plain split collector, whose capture
+# the same consultation judges and settles as its own, as
+# the control.
 my @tie_jobs;
 my %counter_of;
 for my $i ( 1 .. 3 ) {
@@ -182,7 +185,8 @@ for my $i ( 1 .. 3 ) {
 }
 like( $entries->{'plain.status'}{detail}, qr/\APLAIN_MARKER\b/,
     'control premise: the plain entry carries its own '
-      . 'capture, settled without the tie' );
+      . 'capture, judged by the same sibling consultation '
+      . 'and settled as its own' );
 
 # The scan-once pin: one wire rebuild lists the store
 # exactly once for the sibling path, however many entries
@@ -193,8 +197,8 @@ my $before_rebuild  = $listings;
 my $rebuilt         = _wire_entries($rebuild_summary);
 is( $listings - $before_rebuild, 1,
     'scan-once: one wire rebuild lists the indicator store '
-      . 'exactly once, with three entries reaching the '
-      . 'ownership tie' );
+      . 'exactly once, with four bridged entries consulting '
+      . 'the sibling records' );
 
 # Identity: the threaded rebuild's payloads equal the
 # per-entry two-argument calls', string for string, on every
