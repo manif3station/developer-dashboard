@@ -162,6 +162,27 @@ ok( $command && $command =~ /detailModalActive/ && $command =~ /stopModal/
       && $command =~ /insertObject:command atIndex:0/,
     'the command road still displaces a standing presentation (AC1 guard)' );
 
+# The interleave seam (Maya's hostile read at
+# 29af6546, Ryan's adjudication: closed on the code
+# fact): A stands, B is selected and deferred, and C is
+# selected inside the unwind interval, before B's
+# deferred presentation can land. C takes the direct
+# path, no modal standing at its instant; when C's
+# presentation ends, B's deferred lands and presents B
+# - the earlier selection standing last, against the
+# latest-selection rule. The deferred entry point must
+# not bypass the consult its own road established:
+# either it re-enters the consult when it lands, so a
+# standing later selection displaces it again, or a new
+# selection cancels a pending deferred outright. The
+# pin judges that outcome's guarantee, not which of
+# the two shapes carries it.
+my $deferred = _method_body('- (void)presentDeferredDetail:');
+my $reenters = $deferred && $deferred =~ /openDetailForName/ ? 1 : 0;
+my $cancels = $hint_road =~ /cancelPreviousPerformRequests/ ? 1 : 0;
+ok( $reenters || $cancels,
+    'a deferred selection cannot displace a later one: it re-enters the consult, or a new selection cancels it (AC3)' );
+
 done_testing;
 
 __END__
