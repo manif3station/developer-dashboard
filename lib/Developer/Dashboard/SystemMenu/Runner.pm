@@ -714,22 +714,20 @@ sub _table_row {
 # One process's start token from the platform's token
 # source read per process: the collector's portable read -
 # the procfs start ticks, whose values are the table's own
-# start tokens on POSIX. The ticks read's undef stands as
-# the source's verdict wherever procfs itself answers for
-# the process - its stat stands readable through the seam -
-# because an unreadable token on a platform that has one
-# is an undecided lookup, never a licence to judge the
-# record by a value from another space. Only where procfs
-# cannot answer at all - no stat for the process through
-# the seam, the macOS shape - does the token fall back to
-# the collector's creation-epoch read, the platform-true
-# start value the collector's own identity validation
-# already trusts: ps reports no ticks, so there the epoch
-# is the only per-process start value on offer, and a
-# token read in this mode is written and judged by the
+# start tokens on POSIX. The fallback to the collector's
+# creation-epoch read - the platform-true start value the
+# collector's own identity validation already trusts -
+# engages on the platform condition alone: where the
+# platform has no procfs, the seam's root itself absent.
+# It never engages on a single read's failure: a token
+# unreadable on a platform that has one is an undecided
+# lookup, and its undef stands as the source's verdict,
+# so a token is only ever judged within one source's
+# values - never decided by a value from another space.
+# On the no-procfs platform ps reports no ticks, so the
+# epoch is the only per-process start value on offer, and
+# a token read in this mode is written and judged by the
 # same read, so the value is consistent within the mode.
-# Undef where neither read can answer, and wherever the
-# ticks read's own undef stands.
 # Input: runner object and a process id.
 # Output: the start token, or undef.
 sub _start_ticks {
@@ -737,10 +735,7 @@ sub _start_ticks {
     require Developer::Dashboard::CollectorRunner;
     my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
     return $ticks if defined $ticks;
-    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
-    my $stat = Developer::Dashboard::CollectorRunner->_read_proc_file(
-        "$Developer::Dashboard::CollectorRunner::PROCFS_ROOT/$pid/stat" );
-    return undef if defined $stat;
+    return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
     return Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
 }
 
