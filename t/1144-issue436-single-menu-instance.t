@@ -3259,7 +3259,6 @@ SKIP: {
     # head and red beside the fixed assertion's green
     # (Faye's pin check on Part P).
     require Time::HiRes;
-    my @p2_dir_before = Time::HiRes::stat($p2_dir);
     my $p2_worker;
     {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $p2_lock;
@@ -3275,6 +3274,16 @@ SKIP: {
         my $p2_rc = syscall( $p2_syscall, $p2_worker, 1, $p2_lim, 0 );
         die "Unable to limit the P2 branch child\n" if !defined $p2_rc || $p2_rc != 0;
     }
+    # The before-sample stands here, after the spawn:
+    # the spawn itself creates the child's error file
+    # in this directory and advances its change time,
+    # which would satisfy the carrier whether or not
+    # the publish block is ever entered (Faye's probe
+    # on the re-check). From this point the child is
+    # still in its bootstrap and cannot have reached
+    # the publish; the only creations left in the
+    # window are the publish block's own.
+    my @p2_dir_before = Time::HiRes::stat($p2_dir);
     my $p2_ended = 0;
     for ( 1 .. 80 ) { if ( process_exited($p2_worker) ) { $p2_ended = 1; last; } select undef, undef, undef, 0.25; }
     my $p2_status = 0;
