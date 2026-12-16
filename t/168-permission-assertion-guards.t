@@ -58,33 +58,63 @@ sub dropped_uid_child_guard {
     # the spawn, not in this process.
     return 0 if $span !~ /\b(?:spawn|system|exec)\s*\(/;
 
-    # Find the heredocs - the child scripts this file writes -
-    # and look for the asserted drop inside one of them. The
-    # drop must be the child's own code: a setuid in the
-    # parent's body would change what the parent itself is,
-    # which is a different staging entirely.
+    # Find the child scripts this file writes - a heredoc
+    # printed through a handle - and bind each to the child it
+    # becomes: the handle's open names the script variable,
+    # and the span's launch must name that same variable as
+    # its program. An asserted drop in a heredoc the span
+    # never launches guards nothing that runs.
     for my $i ( 0 .. $#$lines ) {
-        next if $lines->[$i] !~ /<<\s*'(\w+)'/;
-        my $tag = $1;
-        my @body;
+        next if $lines->[$i] !~ /print\s*\{\s*\$(\w+)\s*\}\s*<<\s*'(\w+)'/;
+        my ( $handle, $tag ) = ( $1, $2 );
+        my ($script) = join( "\n", @$lines ) =~
+          /\bopen\s+my\s+\$\Q$handle\E\s*,\s*['"]>['"],\s*\$(\w+)/;
+        next if !defined $script;
+        next if $span !~ /\$\Q$script\E\b/;
+
+        # Walk the child's own lines, skipping any nested
+        # heredoc's text - a script the child itself writes is
+        # data, not the child's execution.
+        my ( $drop_at, $assert_at, $call_at );
+        my $skip_tag;
         for my $j ( $i + 1 .. $#$lines ) {
-            last if $lines->[$j] =~ /\A\Q$tag\E\s*\z/;
-            push @body, $lines->[$j];
+            my $line = $lines->[$j];
+            if ( defined $skip_tag ) {
+                $skip_tag = undef if $line =~ /\A\Q$skip_tag\E\s*\z/;
+                next;
+            }
+            last if $line =~ /\A\Q$tag\E\s*\z/;
+            if ( $line =~ /<<\s*'(\w+)'/ ) { $skip_tag = $1; next; }
+            if ( !defined $drop_at
+                && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
+                $drop_at = $j;
+                my $uid = $1;
+                # The drop asserted after the fact: the
+                # effective uid compared against the same
+                # target, with a death on mismatch. A drop
+                # nobody verifies is a hope, not a guard - if
+                # it silently failed, the child would run
+                # privileged and the denial would vanish
+                # exactly as in the unguarded shape.
+                for my $k ( $j + 1 .. $#$lines ) {
+                    my $later = $lines->[$k];
+                    last if $later =~ /\A\Q$tag\E\s*\z/;
+                    if ( $later =~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
+                        $assert_at = $k;
+                        last;
+                    }
+                }
+            }
+            $call_at //= $j if $line =~ /->\s*\w+\s*\(/;
         }
-        my $body = join "\n", @body;
+        next if !defined $drop_at || !defined $assert_at;
 
-        # The drop: a setuid to a literal non-zero uid, itself
-        # checked on the same statement.
-        next if $body !~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/;
-        my $uid = $1;
-
-        # And the drop asserted after the fact: the effective
-        # uid compared against the same target, with a death
-        # on mismatch. A drop nobody verifies is a hope, not
-        # a guard - if it silently failed, the child would run
-        # privileged and the denial would vanish exactly as
-        # in the unguarded shape.
-        next if $body !~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/;
+        # The verified drop must precede the guarded
+        # operation: the child's first method invocation. A
+        # child that operates first and drops afterwards
+        # stages its denial behind the operation it was
+        # meant to bite, and the denial never lands.
+        next if defined $call_at && $assert_at > $call_at;
         return 1;
     }
     return 0;
@@ -200,9 +230,13 @@ sub unguarded_denial_sites {
         # privileges, which is the guard's whole intent; the
         # probe shapes above cannot see it because the drop
         # stands outside the span, in the child's text. The
-        # helper requires the drop AND its assertion: a denial
-        # staged under a drop nobody verified still fails
-        # this scan, as does one whose span launches nothing.
+        # helper requires the whole chain: the heredoc bound
+        # to the launched child through its write target, the
+        # drop AND its assertion, and the verified drop
+        # standing before the child's first method call - a
+        # denial staged under a drop nobody verified, in a
+        # script nothing launches, or behind the operation
+        # it was meant to bite, still fails this scan.
         next if dropped_uid_child_guard( \@lines, $span );
 
         push @findings, { line => $i + 1, mode => $mode, target => $target, lost => $lost };
@@ -302,11 +336,14 @@ Guarded, and therefore accepted:
 Also guarded: a denial staged under a dropped-uid child. Where the operation
 under test runs in a spawned child script, the child may drop from uid 0 to a
 non-zero uid before it runs, so the denial bites whatever the parent's
-privileges. The scan accepts that shape only with the drop itself asserted -
-the setuid checked on its own statement, and the effective uid compared
-against the target afterwards - and only where the chmod's own span launches
-the child. A drop nobody verified, or a heredoc drop in a file whose denial
-window launches nothing, is still reported.
+privileges. The scan accepts that shape only with the whole chain standing:
+the heredoc is bound to the launched child through its write target (the
+variable the heredoc is written to is the program the chmod's span launches),
+the drop itself is asserted (the setuid checked on its own statement, and the
+effective uid compared against the target afterwards), and the verified drop
+stands before the child's first method call, so the denial is in force before
+the operation it guards. A drop nobody verified, a drop in a script nothing
+launches, or a drop that lands after the operation, is still reported.
 
 Unguarded, and reported:
 
