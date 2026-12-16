@@ -195,8 +195,17 @@ $store->sync_collectors( [ values %jobs ] );
 my $run_windows = sub {
     my ( $mode, $job ) = @_;
     local $ENV{DD_FAKE_PS_MODE} = $mode;
+    # Issue 494 composition: these cases stage a Windows
+    # machine on the PowerShell route, which under the run
+    # path's POSIX-shell resolution means a machine with no
+    # POSIX shell present - the well-known locations doubled
+    # empty and the PATH carrying only the staged bin, never
+    # the host's shells.
+    local $ENV{PATH} = $fakebin;
     no warnings 'redefine';
     local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+      sub { return () };
     local *Developer::Dashboard::CommandRunner::spawn_windows_command = sub {
         my (@argv) = @_;
         return Developer::Dashboard::GoRoutine::spawn(
