@@ -323,6 +323,14 @@ sub _filing_name_for {
 # under the collector's filing name (see _filing_name_for): the
 # entry stands under its record name, and a separately-named
 # indicator's capture does not stand under that name at all.
+# A run that captured nothing says so in words (issue 444): the
+# composed detail, stdout with stderr appended, is judged after
+# composition, and a detail that is empty or whitespace-only is
+# handed to the window as the statement "The last run captured
+# no output.", so the window always opens on text. A stderr-only
+# capture stands verbatim, because the judgement is on the
+# composed detail, never on stdout alone; the hint's composition
+# does not change.
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
@@ -435,6 +443,7 @@ sub _entry_payloads {
     my $stdout = defined $output->{stdout} ? $output->{stdout} : '';
     my $stderr = defined $output->{stderr} ? $output->{stderr} : '';
     my $detail = $stdout . $stderr;
+    $detail = 'The last run captured no output.' if $detail !~ /\S/;
     my $first = '';
     for my $line ( split /\n/, $stdout ne '' ? $stdout : $stderr ) {
         next if $line !~ /\S/;
