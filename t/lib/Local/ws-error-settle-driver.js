@@ -536,6 +536,55 @@ function watch(lib, command, options) {
     });
   }
 
+  // Phase M (the surviving reconnect callback): socket
+  // A closes and arms a retry; the page connects B
+  // manually; B closes and arms a second retry, and the
+  // newer handle replaces the older in the shared timer
+  // variable, orphaning the first timer without
+  // cancelling it. An explicit close then cancels only
+  // the newer timer. The page connects C in a new
+  // session; C errors only, freeing the slot. The first
+  // socket's timer must not fire into the later session:
+  // an explicit close is a session boundary, and a
+  // callback whose authorization predates it constructs
+  // nothing after it.
+  {
+    const IDENTITY = 'ws:cmd:standing:runfix.live';
+    const { ScriptedWS, stats } = makeTransport([
+      [['open', 20]],
+      [['open', 20]],
+      [['open', 20]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    lib.subscribe(IDENTITY, () => {});
+    const socketA = ScriptedWS.last;
+    await sleep(150);
+    socketA._step('close'); // Arms the first retry.
+    await sleep(100);
+    lib.connect({});
+    const socketB = ScriptedWS.last;
+    await sleep(120);
+    socketB._step('close'); // Arms the second; the handle is replaced.
+    await sleep(100);
+    lib.close(); // Cancels only the newer timer.
+    await sleep(80);
+    lib.connect({});
+    const socketC = ScriptedWS.last;
+    await sleep(150);
+    const replayedOnC = socketC.sent.filter((s) => s === IDENTITY).length;
+    socketC._step('error'); // Frees the slot, arms nothing.
+    await sleep(550); // Past the first timer's interval.
+    const constructionsAfterFirstTimer = stats.constructions;
+    await sleep(450); // Past the second timer's interval too.
+    obs('phaseM', {
+      premiseThreeSockets: constructionsAfterFirstTimer >= 3 && socketA !== socketB && socketB !== socketC,
+      replayedOnC,
+      constructionsAfterFirstTimer,
+      constructionsFinal: stats.constructions,
+    });
+  }
+
   obs('done', { ok: true });
   process.exit(0);
 })().catch((err) => {

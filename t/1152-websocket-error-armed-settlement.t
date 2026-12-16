@@ -59,6 +59,18 @@ use warnings;
 # by elapsed time, so a stalled event loop cannot fail
 # it on correct behaviour.
 #
+# Phase M (added on CodeRabbit review 6368801688,
+# staged and upheld): a first socket's reconnect timer,
+# orphaned when a second socket's close replaces the
+# shared timer handle, survives an explicit close -
+# which cancels only the handle it can see - and
+# constructs a fourth socket in a later connection
+# session after that session's socket errors. Distinct
+# from the armed-retry Trivial judged not a defect in
+# the previous round: there no explicit close
+# intervened, and the timer executed inside the session
+# that armed it.
+#
 # Phases K and L (added on CodeRabbit review 6368437528,
 # staged and upheld): phase K closes the library while
 # the handshake is still pending - at 2a2aa544 the
@@ -144,9 +156,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 56 if !$served;
-    skip 'node is not available on this machine', 56 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 56 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 59 if !$served;
+    skip 'node is not available on this machine', 59 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 59 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -240,6 +252,11 @@ SKIP: {
     ok( $pl->{premiseRedeclaredOnA}, 'retirement flags, premise: the resubscribe armed the stale-unsubscribe exception, unsubscribed and redeclared on the first socket' );
     is( $pl->{replayedOnB}, 1, 'retirement flags, premise: the successor replayed the standing subscription once' );
     ok( $pl->{retransmittedAfterRefusal}, 'retirement flags: the successor genuine refusal clears liveness - a fresh subscribe transmits the identity again, not consumed as the stale unsubscribe answer' );
+
+    my $pm = $obs{phaseM} || {};
+    ok( $pm->{premiseThreeSockets}, 'surviving callback, premise: three sockets stood across the two sessions and the third replayed the standing subscription' );
+    is( $pm->{constructionsAfterFirstTimer}, 3, 'surviving callback: the first socket timer, orphaned by the second arming and surviving the explicit close, constructs nothing in the later session' );
+    is( $pm->{constructionsFinal}, 3, 'surviving callback: no further construction follows - the newer timer was the explicit close own to cancel, and the older one is spent with its session' );
 }
 
 done_testing();
