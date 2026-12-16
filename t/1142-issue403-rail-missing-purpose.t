@@ -95,9 +95,14 @@ sub rail_purposes {
         'spec: the JSON entry table carries the TITLE missing-state line' );
     like( $rail_json, qr/\QData the page keeps for its code to read.\E/,
         'spec: the JSON entry table carries the STASH missing-state line' );
-    like( $md, qr/\QThe title of the page.\E/,
+    # The markdown assertions read the entry table's own
+    # rows, not the whole document: the spec's dated update
+    # note carries both wordings in prose, so a document-wide
+    # presence check would pass on the note alone with the
+    # rows gone (the hostile read's finding, 16 Dec 2026).
+    like( $md, qr/^\| 1 \| TITLE \| missing \| \QThe title of the page.\E \|$/m,
         'spec: the markdown entry table carries the TITLE missing-state line' );
-    like( $md, qr/\QData the page keeps for its code to read.\E/,
+    like( $md, qr/^\| 6 \| STASH \| missing \| \QData the page keeps for its code to read.\E \|$/m,
         'spec: the markdown entry table carries the STASH missing-state line' );
 }
 
