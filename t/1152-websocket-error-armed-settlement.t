@@ -129,9 +129,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 45 if !$served;
-    skip 'node is not available on this machine', 45 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 45 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 48 if !$served;
+    skip 'node is not available on this machine', 48 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 48 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -209,6 +209,11 @@ SKIP: {
     is( $pi->{reconnectingBefore}, 1, 'obsolete close, premise: the successor own close published reconnecting once and armed the reconnect' );
     is( $pi->{reconnectingAfter}, 1, 'obsolete close: the first socket late close publishes no second reconnecting - the recovery decision belongs to the successor' );
     is( $pi->{constructions}, 3, 'obsolete close: exactly one reconnect construction follows the successor close' );
+
+    my $pj = $obs{phaseJ} || {};
+    ok( $pj->{premiseTwoSockets} && $pj->{premiseSettledByErrorArm}, 'stale close arming, premise: the error arm freed the slot and the successor stood open when the stale close arrived' );
+    is( $pj->{constructions}, 2, 'stale close arming: no reconnect timer was armed by the stale close - after the successor itself detached, no third socket is constructed into the empty slot' );
+    is( $pj->{reconnectingStates}, 0, 'stale close arming: no reconnecting state is published by the stale close or by the successor error' );
 }
 
 done_testing();

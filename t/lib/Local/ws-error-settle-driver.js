@@ -418,6 +418,43 @@ function watch(lib, command, options) {
     });
   }
 
+  // Phase J (the stale close arms nothing): as phase G,
+  // the first socket's close arrives while its successor
+  // stands open - then the successor itself errors and
+  // detaches, arming nothing, leaving the slot empty well
+  // before any timer the stale close armed would fire.
+  // If the stale close armed a reconnect timer, a third
+  // construction appears when it fires; if it armed
+  // nothing, the count stands at two. The timer state is
+  // judged by its only possible effect, not inferred
+  // from the publication assertions.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30]],
+      [['open', 20], ['error', 650]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    const socketA = ScriptedWS.last;
+    await sleep(150);
+    lib.connect({});
+    await sleep(150); // The successor stands open.
+    socketA._step('close');
+    await sleep(1700); // The successor errors at 650 and
+    // detaches; a timer armed by the stale close at the
+    // 1,000 ms interval would have fired into the empty
+    // slot by now.
+    obs('phaseJ', {
+      premiseTwoSockets: stats.constructions >= 2,
+      premiseSettledByErrorArm: rec.settleCount === 1 && rec.kind === 'connection',
+      reconnectingStates: states.filter((s) => s === 'reconnecting').length,
+      constructions: stats.constructions,
+    });
+  }
+
   obs('done', { ok: true });
   process.exit(0);
 })().catch((err) => {
