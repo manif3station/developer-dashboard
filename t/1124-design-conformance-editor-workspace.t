@@ -1411,7 +1411,17 @@ sub _check_layout {
           _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
         my $flex_direction =
           _norm_value( $media_style->{'flex-direction'} // 'row' );
-        my $flex_wrap = _norm_value( $media_style->{'flex-wrap'} // 'nowrap' );
+        # The wrap is judged at its effective value: flex-wrap
+        # is not inherited, so a CSS-wide keyword on it (initial,
+        # or unset acting as initial) stands at nowrap, which
+        # _effective reports as no value.
+        my $flex_wrap = do {
+            my @saved = @RULES;
+            @RULES = @media;
+            my $w = _effective( $layout, 'flex-wrap' );
+            @RULES = @saved;
+            _norm_value( $w // 'nowrap' );
+        };
         my $is_flex_display = $display =~ /^(?:flex|inline-flex)$/;
         my $is_flex_column =
           $is_flex_display
