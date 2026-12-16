@@ -168,7 +168,7 @@ SKIP: {
     $runner->stop_loop('anchor.one') if $pid1;
     is( scalar @ticks1, 4, 'count truth: four ticks land inside the window the anchored schedule promises' );
     my @gaps1 = map { $ticks1[ $_ + 1 ] - $ticks1[$_] } 0 .. $#ticks1 - 1;
-    ok( ( grep { $_ <= 2.9 } @gaps1 ) == scalar @gaps1,
+    ok( @gaps1 == 3 && ( grep { $_ <= 2.9 } @gaps1 ) == scalar @gaps1,
         'anchoring: no gap between ticks stretches past 2.9 s under a per-slice overshoot' )
       or diag( 'gaps: ' . join( ', ', map { sprintf '%.2f', $_ } @gaps1 ) );
     ok( @ticks1 >= 2 && ( $ticks1[-1] - $ticks1[0] ) <= 6.9,
@@ -230,7 +230,7 @@ SKIP: {
     my @ticks3 = _collect_ticks( $tickfile3, 3, 16 );
     is( scalar @ticks3, 3, 'the plain loop ticks on its interval' );
     my @gaps3 = map { $ticks3[ $_ + 1 ] - $ticks3[$_] } 0 .. $#ticks3 - 1;
-    ok( ( grep { $_ >= 1.2 && $_ <= 7.0 } @gaps3 ) == scalar @gaps3,
+    ok( @gaps3 == 2 && ( grep { $_ >= 1.2 && $_ <= 7.0 } @gaps3 ) == scalar @gaps3,
         'the plain loop keeps ticking at roughly its interval, neither bursting nor dying' )
       or diag( 'gaps: ' . join( ', ', map { sprintf '%.2f', $_ } @gaps3 ) );
 
