@@ -46,6 +46,18 @@ use warnings;
 # orders of both events. Phase F stages a mid-call error
 # with output already collected. Phase E runs a dead
 # call and then a live call on one library instance.
+# Phase G (added on the PR 469 CodeRabbit Minor, staged
+# and upheld) stages a close event that arrives for an
+# obsolete socket after the error arm freed its slot and
+# a replacement socket opened: at the implementation
+# head the stale close still publishes 'reconnecting'
+# and overwrites the standing current state, because
+# onclose's publication and reconnect arming stand
+# outside the once-guard that now covers the cleanup and
+# the close state. Phase C's settlement-order assertion
+# is judged in the close delivery callback itself, not
+# by elapsed time, so a stalled event loop cannot fail
+# it on correct behaviour.
 #
 # EXPECTED STATE: Red at master a16e3c8f on phases A, E
 # and F (the error-only and mid-call calls never settle)
@@ -99,9 +111,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 32 if !$served;
-    skip 'node is not available on this machine', 32 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 32 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 36 if !$served;
+    skip 'node is not available on this machine', 36 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 36 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -160,6 +172,12 @@ SKIP: {
     ok( $pf->{settled}, 'mid-call error: the pending call settles even though the close never arrives' );
     is( $pf->{kind}, 'connection', 'mid-call error: the settlement kind is connection' );
     is( $pf->{output}, 'alpha one', 'mid-call error: the rejection carries the output collected before the failure' );
+
+    my $pg = $obs{phaseG} || {};
+    ok( $pg->{premiseTwoSockets}, 'stale close, premise: the error arm freed the slot and a second, distinct socket was constructed and opened' );
+    ok( $pg->{settledByErrorArm}, 'stale close, premise: the dead call settled through the first socket error arm' );
+    ok( !$pg->{reconnectingFromStaleClose}, 'stale close: the obsolete socket close publishes no reconnecting state while its replacement stands open' );
+    is( $pg->{replayedAfterStaleClose}, 'open', 'stale close: a state handler registering afterwards is replayed the standing state, open - the stale close does not overwrite the current state' );
 }
 
 done_testing();

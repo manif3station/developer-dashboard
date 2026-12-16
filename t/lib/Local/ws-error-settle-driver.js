@@ -38,6 +38,7 @@ function makeTransport(behaviours) {
     constructor(url) {
       const idx = Math.min(stats.constructions, behaviours.length - 1);
       stats.constructions += 1;
+      ScriptedWS.last = this;
       this.readyState = 0;
       this.sent = [];
       const steps = behaviours[idx];
@@ -188,32 +189,36 @@ function watch(lib, command, options) {
   }
 
   // Phase C (pin 3, error then a late close): the error
-  // delivers first; the transport then delivers a close
-  // of its own at 400 ms. The delivery must not repeat;
-  // the close still arms the reconnect (a second,
-  // hanging construction).
+  // delivers first; the driver then delivers a close of
+  // its own at 400 ms, recording the settlement count in
+  // the same callback an instant before the close is
+  // delivered - the order of events is judged directly,
+  // never by elapsed time, so a stalled event loop
+  // cannot fail the assertion on correct behaviour. The
+  // delivery must not repeat; the close still arms the
+  // reconnect (a second, hanging construction).
   {
     const { ScriptedWS, stats } = makeTransport([
-      [['error', 30], ['close', 400]],
+      [['error', 30]],
       [],
     ]);
     const lib = loadLibrary(ScriptedWS);
     const states = [];
     lib.onstate((s) => states.push(String(s)));
     const rec = watch(lib, 'runfix.dead');
-    const t0 = Date.now();
-    let settledAt = null;
-    const iv = setInterval(() => {
-      if (settledAt == null && rec.settleCount >= 1) settledAt = Date.now() - t0;
-    }, 5);
+    const first = ScriptedWS.last;
+    let settleCountAtClose = 0;
+    setTimeout(() => {
+      settleCountAtClose = rec.settleCount;
+      first._step('close');
+    }, 400);
     await sleep(1600);
-    clearInterval(iv);
     obs('phaseC', {
       premiseError: stats.errorDelivered === 1,
       premiseClose: stats.closeDelivered === 1,
       settleCount: rec.settleCount,
       kind: rec.kind,
-      settledBeforeClose: settledAt != null && settledAt < 400,
+      settledBeforeClose: settleCountAtClose >= 1,
       closeStates: states.filter((s) => s === 'close').length,
       constructions: stats.constructions,
     });
@@ -260,6 +265,48 @@ function watch(lib, command, options) {
       settleCount: rec.settleCount,
       kind: rec.kind,
       output: rec.output,
+    });
+  }
+
+  // Phase G (the stale-socket close): socket A errors and
+  // its error arm detaches it; a fresh connect constructs
+  // socket B, which opens; only then does A's own close
+  // event arrive. The close belongs to an obsolete socket:
+  // it must publish nothing - in particular no
+  // 'reconnecting' while B stands open - and a state
+  // handler registering afterwards must be replayed the
+  // standing state, 'open', not the stale socket's.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30]],
+      [['open', 20]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    const socketA = ScriptedWS.last;
+    await sleep(150);
+    const settledByErrorArm = rec.settleCount === 1 && rec.kind === 'connection';
+    lib.connect({});
+    const socketB = ScriptedWS.last;
+    await sleep(150);
+    const statesBeforeStaleClose = states.slice();
+    socketA._step('close');
+    await sleep(80);
+    let replayed = null;
+    lib.onstate((s) => { if (replayed == null) replayed = String(s); });
+    await sleep(30);
+    obs('phaseG', {
+      premiseTwoSockets: stats.constructions === 2 && socketA !== socketB,
+      settledByErrorArm,
+      statesBeforeStaleClose,
+      statesAfterStaleClose: states.slice(),
+      reconnectingFromStaleClose:
+        states.filter((s) => s === 'reconnecting').length >
+        statesBeforeStaleClose.filter((s) => s === 'reconnecting').length,
+      replayedAfterStaleClose: replayed,
+      constructions: stats.constructions,
     });
   }
 
