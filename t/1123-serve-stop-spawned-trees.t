@@ -3963,9 +3963,15 @@ package main;
 # the reproduced casualty staged, after the same port
 # clearing every shared-port cell performs, judging only
 # that it staged.
-# The load is reaped before the cell ends, whatever the
-# verdict, and a serve left unstaged is stopped through
-# its own form, as the identification-failure path does.
+# The load's cover directories are made before the
+# spawns (Devel::Cover dies at BEGIN on a missing -dir),
+# every load pid is noted at spawn as this file notes
+# every spawn, and a liveness premise judges the load
+# standing before the staging is attempted, so the cell
+# can never pass on an unloaded staging. The load is
+# reaped before the cell ends, whatever the verdict, and
+# a serve left unstaged is stopped through its own form,
+# as the identification-failure path does.
 {
     my $pc_home = $home;
     my $pc_port = $port;
@@ -3988,30 +3994,43 @@ LOAD
         close $lfh or die "Unable to close load script: $!";
     }
     my $lib = File::Spec->catdir( $REPO, 'lib' );
+    my @cover_dirs;
+    for my $n ( 1 .. 4 ) {
+        push @cover_dirs,
+          File::Spec->catdir( $pc_home, 'wscratch', "cover$n" );
+    }
+    for my $n ( 1 .. 2 ) {
+        push @cover_dirs,
+          File::Spec->catdir( $pc_home, 'wscratch', "churn$n" );
+    }
+    make_path(@cover_dirs);
     my @load;
     for my $n ( 1 .. 4 ) {
         my $log =
           File::Spec->catfile( $pc_home, 'wscratch', "pool479-spin$n.log" );
-        push @load,
-          spawn(
-            [ $PERL, "-MDevel::Cover=-silent,1,-dir,"
-              . File::Spec->catdir( $pc_home, 'wscratch', "cover$n" ),
+        my $pid = spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ $n - 1 ],
               $load_script, 'spin', $lib ],
             { env => _child_env($pc_home), stdout => $log, stderr => $log,
               process_group => 1 } );
+        _note_pid($pid);
+        push @load, $pid;
     }
     for my $n ( 1 .. 2 ) {
         my $log =
           File::Spec->catfile( $pc_home, 'wscratch', "pool479-churn$n.log" );
-        push @load,
-          spawn(
-            [ $PERL, "-MDevel::Cover=-silent,1,-dir,"
-              . File::Spec->catdir( $pc_home, 'wscratch', "churn$n" ),
+        my $pid = spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ 4 + $n - 1 ],
               $load_script, 'churn', $lib ],
             { env => _child_env($pc_home), stdout => $log, stderr => $log,
               process_group => 1 } );
+        _note_pid($pid);
+        push @load, $pid;
     }
     Time::HiRes::sleep(2);
+    my $load_alive = grep { kill 0, $_ } @load;
+    ok( $load_alive == @load,
+        'issue 479: the manufactured load stands for the staging' );
     my ( $ready, $master, $cli ) =
       _start_serve( $pc_home, $pc_port, 2, 'pool479' );
     ok( $ready,
