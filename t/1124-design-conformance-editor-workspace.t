@@ -3950,7 +3950,36 @@ subtest 'review pins round 3: the CSS-wide flex-wrap values stand at nowrap' => 
     }
 };
 
+
+subtest 'review pins round 4: explicit inherit resolves from the parent' => sub {
+    # CodeRabbit Minor, round 4 on PR 460: _resolved cuts
+    # its walk at a non-inherited property even when the
+    # value there is an explicit inherit, so a wrap
+    # propagated by inherit from body through main never
+    # reaches the flex-wrap check, which then accepts the
+    # wrapping column at the substituted nowrap.
+    my $inh = $html;
+    $inh =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: wrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($inh_diffs) = _conformance_differences($inh);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$inh_diffs ),
+        'inherit pin: a wrap propagated by explicit inherit names the wrapping difference' );
+    # Controls: an inherit chain that resolves to nowrap,
+    # and one that resolves to no declaration at all, both
+    # keep the column accepted.
+    my $ctl = $html;
+    $ctl =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: nowrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl_diffs) = _conformance_differences($ctl);
+    ok( !( grep { /^layout: responsive/ } @$ctl_diffs ),
+        'inherit control: an inherit chain resolving to nowrap names no layout difference' );
+    my $ctl2 = $html;
+    $ctl2 =~ s/(<\/style>)/\@media (max-width: 900px) { main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl2_diffs) = _conformance_differences($ctl2);
+    ok( !( grep { /^layout: responsive/ } @$ctl2_diffs ),
+        'inherit control: an inherit chain reaching no declaration names no layout difference' );
+};
+
 done_testing();
+
 
 
 
