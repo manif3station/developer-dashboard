@@ -11,7 +11,8 @@ use File::Temp qw(tempfile);
 use MIME::Base64 qw(encode_base64);
 use Time::HiRes qw(sleep time);
 use Developer::Dashboard::PerlEnv ();
-use Developer::Dashboard::Platform qw(is_windows shell_command_argv);
+use File::Spec ();
+use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
 
 # DD-947: extracted from CollectorRunner.pm's command-execution cluster
 # (run_command through exit_code_from_status) - confirmed zero instance-
@@ -41,12 +42,24 @@ sub run_command {
     my $cmd              = $args{source};
     my $inline_perl_file;
 
+    # Issue 494: on Windows, a POSIX-capable shell present on the
+    # machine takes command-mode runs, so a command written for a
+    # POSIX shell runs as written. The resolution is consulted
+    # before the PowerShell construction, and the perl-inline
+    # rewrite below belongs to the PowerShell route only - under
+    # a POSIX shell the command reaches the shell exactly as
+    # written, unrewritten.
+    my $windows_posix_shell;
+    if ( is_windows() ) {
+        $windows_posix_shell = _windows_posix_shell();
+    }
+
     # On Windows, PowerShell -Command quoting does not survive a double-quoted
     # -e script: the Win32 command-line construction mangles the nested
     # quotes before PowerShell ever sees them, so the child perl receives an
     # empty program ("syntax error at -e line 1, at EOF"). Run the script from
     # a temp file instead; the file is removed below once the child has run.
-    if ( is_windows() ) {
+    if ( is_windows() && !defined $windows_posix_shell ) {
         my $rewritten = _windows_perl_inline_command($cmd);
         if ( defined $rewritten ) {
             $cmd              = $rewritten->{command};
@@ -68,9 +81,13 @@ sub run_command {
     my ( $stdout, $stderr, $exit_code ) = capture {
         # On Windows the command goes through _windows_powershell_argv, not
         # shell_command_argv: see that sub for why -Command loses quotes.
-        my @argv = is_windows()
-            ? _windows_powershell_argv($cmd)
-            : shell_command_argv( $cmd, login => 0 );
+        # Issue 494: where the presence resolution found a POSIX-capable
+        # shell, the run takes it instead, with the command as written.
+        my @argv = !is_windows()
+            ? shell_command_argv( $cmd, login => 0 )
+            : defined $windows_posix_shell
+            ? ( $windows_posix_shell, '-c', $cmd )
+            : _windows_powershell_argv($cmd);
 
         local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15 ) };
         local $SIG{INT}  = sub { forward_command_signal( $pidfile, 'INT',  2 ) };
@@ -146,6 +163,49 @@ sub _windows_perl_inline_command {
     close $fh or die "Unable to close $file: $!";
     my $rewritten = join ' ', grep { $_ ne '' } ( $perl, $flags, $file );
     return { command => $rewritten, file => $file };
+}
+
+# _windows_posix_shell_locations()
+# The well-known Git-for-Windows install locations a POSIX-capable
+# shell can be present at without standing on the run's PATH: the
+# box's own C:\Git first, then the standard 64-bit and 32-bit
+# Program Files installs. Each directory is probed joined with the
+# program name (sh.exe, bash.exe its twin) through File::Spec, so
+# the join follows the running platform as the rest of the
+# codebase's path code does.
+# Input: none.
+# Output: candidate directory list.
+sub _windows_posix_shell_locations {
+    return (
+        'C:\Git\usr\bin',
+        'C:\Program Files\Git\usr\bin',
+        'C:\Program Files (x86)\Git\usr\bin',
+    );
+}
+
+# _windows_posix_shell()
+# Issue 494's presence resolution, consulted by run_command's
+# Windows branch before the PowerShell construction. A
+# POSIX-capable shell is present when one resolves through the
+# run's PATH - the PATH in force when run_command is called - or
+# stands at one of the well-known locations. The rerouting is
+# total: a shell found here takes every command-mode run on that
+# machine. Where neither shape finds a shell, undef leaves
+# today's PowerShell route and its honest failure unchanged.
+# Input: none.
+# Output: the resolved shell path, or undef.
+sub _windows_posix_shell {
+    for my $name ( 'sh', 'bash' ) {
+        my $found = command_in_path($name);
+        return $found if defined $found && $found ne '';
+    }
+    for my $dir ( _windows_posix_shell_locations() ) {
+        for my $program ( 'sh.exe', 'bash.exe' ) {
+            my $candidate = File::Spec->catfile( $dir, $program );
+            return $candidate if -f $candidate;
+        }
+    }
+    return;
 }
 
 # _windows_powershell_argv($command)
