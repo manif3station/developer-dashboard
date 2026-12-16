@@ -859,6 +859,13 @@ sub _resolved {
               if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/
               && !( $prop eq 'color'
                 && _norm_value( $style->{$prop} ) eq 'currentcolor' );
+            # An explicit inherit takes the parent's value
+            # for any property, inherited or not: the walk
+            # continues past it instead of ending here.
+            if ( $style->{$prop} eq 'inherit' ) {
+                $cur = $cur->{parent};
+                next;
+            }
         }
         return undef if !$INHERITED{$prop};
         $cur = $cur->{parent};
