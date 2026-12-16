@@ -75,6 +75,7 @@ use JSON::XS                              ();
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths      = Developer::Dashboard::PathRegistry->new;
