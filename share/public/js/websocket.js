@@ -175,6 +175,10 @@
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // The count of close paths run, in order: a socket
+  // whose close path is no longer the latest has no
+  // recovery decision left to publish or arm.
+  var closePathGeneration = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -1006,9 +1010,11 @@
     // reconnect stays the close event's own - no
     // reconnect is armed off the error.
     var closePathRan = false;
+    var ownClosePathGeneration = 0;
     function runClosePath() {
-      if (closePathRan) return;
+      if (closePathRan) return false;
       closePathRan = true;
+      ownClosePathGeneration = ++closePathGeneration;
       if (socket === ws) socket = null;
       connecting = false;
       stale = false;
@@ -1025,7 +1031,14 @@
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
+      return true;
     }
+    // The retirement hook D2WS.close() calls: an explicit
+    // close settles this socket's once-guard itself, so a
+    // terminal event arriving for the retired socket
+    // after the page has reconnected runs no close path
+    // against its successor.
+    ws._d2Retire = function () { closePathRan = true; };
     ws.onclose = function () {
       runClosePath();
       if (closedByUser) return;
@@ -1036,6 +1049,14 @@
       // the standing state and the reconnect belong to
       // the successor, not to the socket that left.
       if (socket) return;
+      // The same staleness one step on: the successor has
+      // itself detached and its own close path has run
+      // since this socket's, so the recovery decision -
+      // the publication and the arming - belongs to the
+      // successor's close, not to this late one. Only the
+      // socket whose close path is the latest to run for
+      // the connection publishes and arms.
+      if (ownClosePathGeneration === 0 || ownClosePathGeneration !== closePathGeneration) return;
       fireState('reconnecting');
       reconnectTimer = global.setTimeout(openSocket, 1000);
     };
@@ -1862,6 +1883,12 @@
       closedByUser = true;
       var ws = socket;
       socket = null;
+      // The retirement settles the socket's once-guard:
+      // its terminal events, whenever they arrive, run
+      // no close path - the closedByUser shield drops on
+      // the next connect, and the guard is what stands
+      // after it.
+      if (ws && ws._d2Retire) ws._d2Retire();
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
