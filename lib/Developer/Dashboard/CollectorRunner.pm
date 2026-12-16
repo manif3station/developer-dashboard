@@ -307,6 +307,11 @@ sub _normalize_timeout_ms {
 
 # _materialize_indicator_state(%args)
 # Renders TT-backed collector indicator fields into their live persisted values.
+# The template judges only runs that produced output (issue 468): a run
+# with an empty stdout has nothing to render against, so its record stands
+# as the run left it - the command's own stream and exit, with no template
+# complaint appended and no exit upgrade. A run that produced output is
+# judged on it exactly as before, invalid JSON included.
 # Input: collector job hash, normalized indicator hash, and stdout text.
 # Output: normalized indicator hash reference with rendered live values.
 sub _materialize_indicator_state {
@@ -315,7 +320,8 @@ sub _materialize_indicator_state {
     my $indicator = $args{indicator} || die 'Missing indicator payload';
     my %materialized = %{$indicator};
 
-    if ( defined $materialized{icon_template} && $materialized{icon_template} ne '' ) {
+    if ( defined $materialized{icon_template} && $materialized{icon_template} ne ''
+        && defined $args{stdout} && $args{stdout} ne '' ) {
         $materialized{icon} = $self->_render_indicator_icon_template(
             collector_name => $job->{name},
             template       => $materialized{icon_template},
