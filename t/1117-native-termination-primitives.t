@@ -110,8 +110,27 @@ sub _row_for {
             'the live table read reports rows and no absence' )
           or diag( $error || 'no table' );
         my $own = _row_for( $table, $$ );
-        ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
-            'the table carries this process with its true parent and a start token' );
+        if ( $^O eq 'MSWin32' ) {
+
+            # Windows form of the same cell (issue 448, proof 898):
+            # getppid() is unimplemented in Perl on MSWin32 and dies,
+            # so the expected parent cannot be named that way here.
+            # The cell judges what the platform allows: this process
+            # stands in the table under a real parent - a pid that is
+            # not its own and whose own row the same table carries -
+            # and the exact-value parentage judgement is carried on
+            # this platform by the staged cells, whose parents are
+            # known: the spawned child below, under this process, and
+            # section D's staged tree.
+            my $parent_row = $own ? _row_for( $table, $own->{ppid} ) : undef;
+            ok( $own && $own->{ppid} && $own->{ppid} != $$ && $parent_row
+                  && defined $own->{start_token} && $own->{start_token} ne '',
+                'the table carries this process with its true parent and a start token' );
+        }
+        else {
+            ok( $own && $own->{ppid} == getppid() && defined $own->{start_token} && $own->{start_token} ne '',
+                'the table carries this process with its true parent and a start token' );
+        }
         my $all_shaped = $table && !grep {
             !defined $_->{pid} || !defined $_->{ppid} || !defined $_->{state}
               || !defined $_->{start_token}
