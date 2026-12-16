@@ -3967,8 +3967,11 @@ package main;
 # spawns (Devel::Cover dies at BEGIN on a missing -dir),
 # every load pid is noted at spawn as this file notes
 # every spawn, and a liveness premise judges the load
-# standing before the staging is attempted, so the cell
-# can never pass on an unloaded staging. The load is
+# standing before the staging is attempted - standing
+# judged by process_exited, not kill 0, since an
+# unreaped dead child answers kill 0 as a zombie - so
+# the cell can never pass on an unloaded staging. The
+# load is
 # reaped before the cell ends, whatever the verdict, and
 # a serve left unstaged is stopped through its own form,
 # as the identification-failure path does.
@@ -4028,7 +4031,7 @@ LOAD
         push @load, $pid;
     }
     Time::HiRes::sleep(2);
-    my $load_alive = grep { kill 0, $_ } @load;
+    my $load_alive = grep { !process_exited($_) } @load;
     ok( $load_alive == @load,
         'issue 479: the manufactured load stands for the staging' );
     my ( $ready, $master, $cli ) =
