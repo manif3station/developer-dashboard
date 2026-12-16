@@ -26,6 +26,7 @@ our @EXPORT_OK = qw(
   shell_quote_for
   passwd_user_name
   passwd_home_directory
+  system_menu_instance_lock_path
   is_real_windows
   effective_mode_octal
   windows_acl_is_owner_only
@@ -186,6 +187,38 @@ sub passwd_home_directory {
     my ($uid) = @_;
     my @entry = _passwd_entry($uid);
     return @entry ? $entry[7] : undef;
+}
+
+# system_menu_instance_lock_path($uid)
+# The one resolver for the system menu's single-instance lock
+# path, shared by both ends of the claim - the runner that
+# opens the claim and the foreground worker that completes
+# its record - so the two can never resolve different locks
+# for one account. The DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK
+# seam stands first: a test suite sets it per run so its
+# starts contend on its own lock file and never the
+# account's; production never sets it. Then the account's
+# passwd home, where one stands (an entry whose home field
+# is empty is no home: it would resolve the lock relative
+# to the caller's working directory). Where no passwd home
+# stands, the fallback is a fixed system path keyed by the
+# account's uid - per-account in fact as well as in intent,
+# so two passwd-less accounts on one machine resolve
+# different locks and different arbiters (the arbiter
+# derives from the lock path at both ends), while the same
+# account resolves the one lock under any environment. The
+# fallback never derives from the caller's temp directory,
+# which two starts may differ in.
+# Input: numeric user id.
+# Output: the lock file's path.
+sub system_menu_instance_lock_path {
+    my ($uid) = @_;
+    my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+    return $seam if defined $seam && $seam ne '';
+    my $home = passwd_home_directory($uid);
+    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' )
+      if defined $home && $home ne '';
+    return File::Spec->catfile( '/tmp', ".developer-dashboard-system-menu-$uid.lock" );
 }
 
 # _capture($code)
