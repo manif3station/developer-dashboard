@@ -149,6 +149,7 @@ sub _count_lines {
 my $value_file   = File::Spec->catfile( $home, 'value.json' );
 my $cpu_counter  = File::Spec->catfile( $home, 'cpu.runs' );
 my $fail_counter = File::Spec->catfile( $home, 'fail.runs' );
+my $fail_script  = File::Spec->catfile( $home, 'fail.pl' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
 
 my $cpu_job = {
@@ -164,9 +165,29 @@ my $lines_job = {
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'L', label => 'Lines' },
 };
+# The fail fixture also runs through a $^X helper: its old
+# shell form carried the POSIX '>&2', which PowerShell's
+# redirection cannot parse (its merge form names the source
+# stream, '1>&2'), so on the Windows leg the script never
+# ran at all - proof 834's counter pin read 0 there, and
+# proof 826's exit 1 was that parse failure, not a code
+# collapse. The helper appends one record to the counter,
+# prints the marker to stderr and exits 3.
+_write_file( $fail_script, <<'PERL' );
+use strict;
+use warnings;
+my ($counter) = @ARGV;
+open my $fh, '>>', $counter or die "Unable to append $counter: $!";
+print {$fh} "run\n";
+close $fh or die "Unable to close $counter: $!";
+print STDERR "FAILURE_MARKER_287\n";
+exit 3;
+PERL
 my $fail_job = {
     name    => 'fail.status',
-    command => "echo run >> $fail_counter; echo FAILURE_MARKER_287 >&2; exit 3",
+    command => $^O eq 'MSWin32'
+      ? qq{& "$^X" "$fail_script" "$fail_counter"}
+      : qq{"$^X" "$fail_script" "$fail_counter"},
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'F', label => 'Failing' },
 };
@@ -239,34 +260,31 @@ is( $cpu_run->{exit_code}, 0, 'premise: the cpu collector run succeeds' );
 my $lines_run = $runner->run_once($lines_job);
 is( $lines_run->{exit_code}, 0, 'premise: the lines collector run succeeds' );
 my $fail_run = $runner->run_once($fail_job);
-# The premise is that the failing collector fails; the exact
-# code is a platform contract. On the POSIX legs the script's
-# own exit 3 is the run's code. On Windows the command runs
-# as a PowerShell script, and powershell.exe does not
-# propagate a script's own exit code: CommandRunner's
-# _windows_powershell_argv records (probe526, on the Windows
-# node) that run_once reported 1 for a command exiting 2,
-# and that a script ending in its own 'exit N' never reaches
-# the wrapper's appended $LASTEXITCODE exit. Proof 826's
-# Windows leg read 1 for this fixture - exactly that
-# collapse - while the other three legs read 3.
-my $fail_exit = $^O eq 'MSWin32' ? 1 : 3;
-is( $fail_run->{exit_code}, $fail_exit,
-    'premise: the failing collector run fails' );
+# The premise is that the failing collector fails, with its
+# own exit 3 as the run's code on every leg. The helper is a
+# native command, so on Windows its code reaches
+# $LASTEXITCODE and the wrapper's appended exit propagates
+# it (probe526 case C, in CommandRunner's
+# _windows_powershell_argv comment) - unlike the fixture's
+# old shell form, whose '>&2' made the whole script
+# unparseable there and whose Windows 1 in proof 826 was
+# the host's parse-failure code.
+is( $fail_run->{exit_code}, 3, 'premise: the failing collector run fails' );
 my $off_run = $runner->run_once($off_job);
 is( $off_run->{exit_code}, 0, 'premise: the opted-out collector run succeeds' );
 my $toggle_run = $runner->run_once($toggle_job);
 is( $toggle_run->{exit_code}, 0, 'premise: the toggle collector run succeeds' );
 is( _count_lines($cpu_counter), 1, 'premise: cpu has run exactly once' );
-# The fail premise's Windows expectation is 1, which is also
-# the code powershell.exe returns when a script does not
-# parse at all - so the exit code alone cannot prove the
-# failing collector ran on that leg. The counter can: the
-# fixture's first statement appends to it, and an unparsed
-# script never reaches that statement. This pin makes the
-# premise self-proving on every platform (staged with the
-# real runner: a syntax-broken fixture exits 2 on POSIX and
-# leaves the counter unmoved).
+# An exit code alone cannot prove the failing collector
+# ran: powershell.exe returns 1 both for a script that does
+# not parse and for one whose code collapses, and proof
+# 834's Windows leg showed this fixture's counter at 0 -
+# the old shell form had never run there. The counter is
+# the run-proof: the helper's first act appends to it, and
+# a command that never executes never reaches the append.
+# This pin makes the premise self-proving on every
+# platform (staged with the real runner: a syntax-broken
+# fixture exits 2 on POSIX and leaves the counter unmoved).
 is( _count_lines($fail_counter), 1, 'premise: fail has run exactly once' );
 
 sub _wire {
