@@ -238,8 +238,15 @@ subtest 'premise: the poll block read here is the real poll, and the staged thro
         # the premise the fix retired.
         note('premise at master, recorded: a failed cycle was a bare return, with no record');
     }
-    like( $source, qr/\$SIG\{ALRM\} = sub \{ \$poll->\(\)/,
-        'premise: the timer calls this same poll closure every cycle, so a record written inside it is written every cycle' );
+    # Composition retarget (PR 491, master's 436 rework): the
+    # timer now drives a $cycle closure, which for the summary
+    # shape is the poll itself, aliased whole. The judgement is
+    # unchanged - the timer calls this same poll closure every
+    # cycle - and both links of it are pinned.
+    like( $source, qr/my \$cycle = \$poll;/,
+        'premise: the timer cycle for the summary shape is this same poll closure' );
+    like( $source, qr/\$SIG\{ALRM\} = sub \{ \$cycle->\(\); \}/,
+        'premise: the timer calls that closure every cycle, so a record written inside the poll is written every cycle' );
 
     # The staged instance of the failure class: a merged config
     # carrying macmenu as the string "true" reaches the poll
@@ -417,7 +424,7 @@ subtest 'G: the cycle count steps once per poll, and both writes of a poll carry
     my $writer = _writer_block();
     ok( $poll && $writer, 'G premise: the poll block and the writer are found' );
     SKIP: {
-        skip 'poll block or writer not found', 3 if !( $poll && $writer );
+        skip 'poll block or writer not found', 4 if !( $poll && $writer );
         unlike( $writer, qr/\+\+\s*\$poll_cycle|\$poll_cycle\s*\+\+/,
             'G: the writer does not step the cycle counter - a count of writes is not a count of polls' );
         like( $writer, qr/cycle\s*=>\s*\$poll_cycle\s*,/,
@@ -427,6 +434,9 @@ subtest 'G: the cycle count steps once per poll, and both writes of a poll carry
         my $call_at = index( $poll, '$write_poll_heartbeat->' );
         ok( scalar(@steps) == 1 && $step_at >= 0 && $call_at > $step_at,
             'G: the poll steps the counter exactly once, before its first heartbeat write of the cycle' );
+        my $ended_at = index( $poll, '$service_ended->()' );
+        ok( $ended_at >= 0 && $step_at > $ended_at,
+            'G: the step stands after the service-ended early return - a service-ended cycle, which returns before any refresh, counts as no poll cycle and writes no heartbeat (placement ruled on the PR 491 composition)' );
     }
 };
 
