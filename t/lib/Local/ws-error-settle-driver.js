@@ -1,0 +1,276 @@
+// ws-error-settle-driver.js - issue 458 pins driver.
+// Drives the served bridge library in Node over a scripted
+// fake transport whose event signature each phase chooses:
+// a refused connect that delivers its error event and never
+// its close event, the healthy error-then-close, a late
+// close after the error, a close followed by a late error,
+// a mid-call error with no close, and a live endpoint.
+// Each phase loads a fresh copy of the library, records the
+// transport's own event deliveries as the premise, and
+// reports how a pending runCommand call settles.
+// Usage: node ws-error-settle-driver.js <library-file>
+'use strict';
+const fs = require('fs');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+function obs(name, value) { process.stdout.write('OBS ' + name + ' ' + JSON.stringify(value) + '\n'); }
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:7890', href: 'http://127.0.0.1:7890/' };
+
+// A scripted transport. The script is a list of per-
+// construction behaviours; construction n runs behaviour
+// min(n, last). A behaviour is a list of steps:
+//   ['open', ms]        deliver onopen after ms
+//   ['error', ms]       deliver onerror after ms
+//   ['close', ms]       deliver onclose after ms
+//   ['answer', ms]      after ms, answer the first sent
+//                       frame with one output frame and
+//                       one closing frame on its identity
+//   ['answerError', ms] after ms, answer the first sent
+//                       frame with one output frame, then
+//                       deliver onerror 40 ms later
+// close() is the library's own call: it is recorded, and
+// delivers onclose only when the behaviour says
+// ['closeOnCall', ms].
+function makeTransport(behaviours) {
+  const stats = { constructions: 0, errorDelivered: 0, closeDelivered: 0, closeCalled: 0 };
+  class ScriptedWS {
+    constructor(url) {
+      const idx = Math.min(stats.constructions, behaviours.length - 1);
+      stats.constructions += 1;
+      this.readyState = 0;
+      this.sent = [];
+      const steps = behaviours[idx];
+      for (const [kind, ms] of steps) {
+        if (kind === 'closeOnCall') { this._closeOnCall = ms; continue; }
+        setTimeout(() => this._step(kind), ms);
+      }
+    }
+    _step(kind) {
+      if (kind === 'open') {
+        this.readyState = 1;
+        if (this.onopen) this.onopen();
+      } else if (kind === 'error') {
+        stats.errorDelivered += 1;
+        if (this.onerror) this.onerror(new Error('connect refused'));
+      } else if (kind === 'close') {
+        this.readyState = 3;
+        stats.closeDelivered += 1;
+        if (this.onclose) this.onclose();
+      } else if (kind === 'answer' || kind === 'answerError') {
+        const identity = this.sent[0];
+        if (identity == null) return;
+        const frame = (k, payload) => JSON.stringify({ identity, kind: k, payload });
+        if (this.onmessage) {
+          this.onmessage({ data: frame('output', 'alpha one') });
+          if (kind === 'answer') {
+            this.onmessage({ data: frame('closing', "Command 'runfix.live' finished - stream ended") });
+          }
+        }
+        if (kind === 'answerError') {
+          setTimeout(() => this._step('error'), 40);
+        }
+      }
+    }
+    send(data) { this.sent.push(String(data)); }
+    close() {
+      stats.closeCalled += 1;
+      if (this._closeOnCall != null) {
+        const ms = this._closeOnCall;
+        setTimeout(() => this._step('close'), ms);
+      }
+    }
+  }
+  return { ScriptedWS, stats };
+}
+
+function loadLibrary(transport) {
+  globalThis.window = globalThis;
+  globalThis.location = HTTP_PAGE;
+  globalThis.WebSocket = transport;
+  delete globalThis.D2WS;
+  (0, eval)(source);
+  return globalThis.D2WS;
+}
+
+function watch(lib, command, options) {
+  const rec = { settleCount: 0, kind: null, output: null, resolved: false };
+  const p = lib.runCommand(command, options || {});
+  p.then(
+    (value) => { rec.settleCount += 1; rec.resolved = true; rec.output = value; },
+    (err) => {
+      rec.settleCount += 1;
+      rec.kind = err && err.kind;
+      rec.output = err && err.output;
+    }
+  );
+  return rec;
+}
+
+(async () => {
+  // Phase A (pin 1): a refused connect delivers its error
+  // and never its close. Premise: the transport's own
+  // counters show the error delivered and no close inside
+  // the whole window.
+  {
+    const { ScriptedWS, stats } = makeTransport([[['error', 30]]]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    await sleep(1200);
+    obs('phaseA', {
+      premiseError: stats.errorDelivered === 1,
+      premiseNoClose: stats.closeDelivered === 0,
+      closeCalledByLibrary: stats.closeCalled >= 1,
+      settled: rec.settleCount >= 1,
+      settleCount: rec.settleCount,
+      kind: rec.kind,
+      output: rec.output,
+      closeStates: states.filter((s) => s === 'close').length,
+      reconnectingStates: states.filter((s) => s === 'reconnecting').length,
+    });
+    // Phase E (pin 5) continues on this same library
+    // instance below, so keep the pieces.
+    var phaseALib = lib;
+    var phaseAStats = stats;
+    var phaseAStates = states;
+  }
+
+  // Phase E (pin 5): on the SAME instance as phase A, a
+  // fresh call whose endpoint is live completes normally.
+  // The transport class is per-phase here, so this phase
+  // loads its own library on a two-construction script:
+  // the first construction is phase A's dead endpoint,
+  // the second is live. The no-wedge claim is that the
+  // instance is left in a state where a later call runs.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30]],
+      [['open', 20], ['answer', 60]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const first = watch(lib, 'runfix.dead');
+    await sleep(600);
+    const firstSettled = first.settleCount >= 1;
+    const second = watch(lib, 'runfix.live');
+    await sleep(900);
+    obs('phaseE', {
+      firstSettled,
+      firstKind: first.kind,
+      secondResolved: second.resolved === true,
+      secondOutput: second.output,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase B (pin 2): the healthy signature - error, then
+  // the close the library's own close() call delivers.
+  // The reconnect the close arms constructs a second
+  // socket, which this script leaves hanging, so the
+  // arming is observed as a construction and nothing else.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30], ['closeOnCall', 10]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    await sleep(1400);
+    obs('phaseB', {
+      premiseError: stats.errorDelivered === 1,
+      premiseClose: stats.closeDelivered === 1,
+      settled: rec.settleCount >= 1,
+      settleCount: rec.settleCount,
+      kind: rec.kind,
+      output: rec.output,
+      closeStates: states.filter((s) => s === 'close').length,
+      reconnectingStates: states.filter((s) => s === 'reconnecting').length,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase C (pin 3, error then a late close): the error
+  // delivers first; the transport then delivers a close
+  // of its own at 400 ms. The delivery must not repeat;
+  // the close still arms the reconnect (a second,
+  // hanging construction).
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30], ['close', 400]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    const t0 = Date.now();
+    let settledAt = null;
+    const iv = setInterval(() => {
+      if (settledAt == null && rec.settleCount >= 1) settledAt = Date.now() - t0;
+    }, 5);
+    await sleep(1600);
+    clearInterval(iv);
+    obs('phaseC', {
+      premiseError: stats.errorDelivered === 1,
+      premiseClose: stats.closeDelivered === 1,
+      settleCount: rec.settleCount,
+      kind: rec.kind,
+      settledBeforeClose: settledAt != null && settledAt < 400,
+      closeStates: states.filter((s) => s === 'close').length,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase D (pin 3, close then a late error): the close
+  // delivers first and settles the call; the error that
+  // follows on the same socket must deliver nothing.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['close', 30], ['error', 300]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    const rec = watch(lib, 'runfix.dead');
+    await sleep(1600);
+    obs('phaseD', {
+      premiseClose: stats.closeDelivered === 1,
+      premiseError: stats.errorDelivered === 1,
+      settleCount: rec.settleCount,
+      kind: rec.kind,
+      closeStates: states.filter((s) => s === 'close').length,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase F (pin 4): a call that collected output, then
+  // the socket errors mid-call and no close ever comes.
+  // The rejection carries the output collected before the
+  // failure.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['open', 20], ['answerError', 60]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const rec = watch(lib, 'runfix.live');
+    await sleep(1200);
+    obs('phaseF', {
+      premiseError: stats.errorDelivered === 1,
+      premiseNoClose: stats.closeDelivered === 0,
+      settled: rec.settleCount >= 1,
+      settleCount: rec.settleCount,
+      kind: rec.kind,
+      output: rec.output,
+    });
+  }
+
+  obs('done', { ok: true });
+  process.exit(0);
+})().catch((err) => {
+  obs('driverError', { message: String(err && err.message || err) });
+  process.exit(0);
+});
