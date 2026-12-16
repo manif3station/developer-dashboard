@@ -2163,6 +2163,16 @@ SKIP: {
                 'web runtime ready: the fake tree makes the dead pid foreign' );
         }
     }
+    # The stale state is staged as a real serve leaves it:
+    # the web_pid file beside the state, naming the live
+    # listener. A state standing alone is a stopped serve's
+    # leftover to running_web - its port's listener is a
+    # spawned child whose parent stands outside the listener
+    # set, which is issue 384's evidence of orphanhood - so
+    # the state is cleaned up before the readiness call can
+    # adopt it, and the adoption assertion below dereferences
+    # the missing state and kills the file.
+    $M7_FILES->write( 'web_pid', "$listener\n" );
     $M7_MANAGER->_write_web_state( { pid => 111111, port => $p1, host => '127.0.0.1', status => 'running' } );
     is( $M7_MANAGER->_web_runtime_ready( $$, $p2 ), 1,
         'web runtime ready: a live pid with a stale web state reads ready and adopts the listener' );
@@ -2170,6 +2180,8 @@ SKIP: {
         'web runtime ready: the web state pid becomes the listener pid' );
     my $web_state_file = $M7_FILES->web_state;
     unlink $web_state_file if -f $web_state_file;
+    my $web_pid_file = $M7_FILES->web_pid;
+    unlink $web_pid_file if -f $web_pid_file;
     _m7_kill_child($listener);
 }
 
