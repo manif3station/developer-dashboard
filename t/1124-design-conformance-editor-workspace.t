@@ -1140,6 +1140,21 @@ sub _check_border_edge {
     # currentcolor: the element's own effective colour. It is
     # compared, never skipped.
     $gc = _effective( $node, 'color' ) if !defined $gc;
+    if ( defined $want->{color} && !defined $gc ) {
+        # A border colour declared on the element whose
+        # resolution ends at no value - its currentcolor chain
+        # reaches a colour standing at initial, on the element
+        # or up the walk - is named unresolved, the same
+        # treatment as an unresolved width above, rather than
+        # passed over in silence.
+        my $own = _computed($node);
+        my $declared = $own->{ _border_edge_key( $label, 'color' ) };
+        if ( defined $declared ) {
+            _difference( $region, $label, _border_phrase($want),
+                "color $declared (unresolved)" );
+            return;
+        }
+    }
     if ( defined $want->{color} && defined $gc
         && _norm_value( $want->{color} ) ne _norm_value($gc) ) {
         _difference( $region, $label, _border_phrase($want), "color $gc" );
@@ -1401,7 +1416,7 @@ sub _check_layout {
         _difference( 'layout', "responsive rule at ${width}px",
             'the regions stack in a single column',
             $is_grid ? 'the grid keeps more than one track there'
-            : $display =~ /^flex|inline-flex$/
+            : $display =~ /^(?:flex|inline-flex)$/
             ? 'the flex workspace does not stack (flex-direction: '
               . ( $media_style->{'flex-direction'} // 'row' ) . ')'
             : 'the workspace is neither a one-track grid nor a flex column there (display: '
