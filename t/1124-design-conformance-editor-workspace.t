@@ -3447,12 +3447,20 @@ subtest 'the fresh STASH value and the visible region order are judged' => sub {
     ok( ( grep { /^centre_column: block STASH \(present\) field value/ } @$filled_diffs ),
         'a non-empty fresh STASH body is named even with the empty presentation standing' );
 
-    my $wrong = $html;
+    # The order pair judges the workspace crossing the
+    # strip: the strip is the order-0 sibling the workspace
+    # at order 1 passes, and levelling to 0 restores the
+    # design order against it. Since issue 473 the shipped
+    # page carries no strip, so both pages carry it by
+    # staging (the FF2 pattern); the judgement is the
+    # page's own order machinery, under the loaded
+    # specification.
+    my $wrong = _page_with_note_strip($html);
     $wrong =~ s/(<\/style>)/.editor-workspace { order: 1; }\n$1/;
     my ($wrong_diffs) = _conformance_differences($wrong);
     ok( ( grep { /^page: visible region order/ } @$wrong_diffs ),
         'a staged wrong visible order is named' );
-    my $levelled = $html;
+    my $levelled = _page_with_note_strip($html);
     $levelled =~ s/(<\/style>)/.editor-workspace { order: 0; }\n$1/;
     my ($levelled_diffs) = _conformance_differences($levelled);
     ok( !( grep { /^page: visible region order/ } @$levelled_diffs ),
@@ -3818,7 +3826,10 @@ subtest 'invalid fonts fall before duplicates, and grid containers order their i
         'an invalid font declaration does not discard the valid one before it' );
 
     # EE2: a grid container sequences by order-modified order.
-    my $ee2 = $html;
+    # (Fixture page, issue 473, as the order pair above: the
+    # workspace at order 1 crosses the strip at order 0, so
+    # the page carries the strip by staging.)
+    my $ee2 = _page_with_note_strip($html);
     $ee2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-workspace { order: 1; }\n$1/;
     my ($ee2_diffs) = _conformance_differences($ee2);
     ok( ( grep { /^page: visible region order/ } @$ee2_diffs ),
