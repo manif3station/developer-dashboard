@@ -233,9 +233,15 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     if (self.detailPresented) {
         // A presentation is standing: the new selection
         // displaces it. The presentation is modeless, so
-        // nothing needs unwinding - the standing
-        // presentation simply ends, its window left
-        // standing for the successor to reuse - and the
+        // nothing needs unwinding - and the displacement
+        // itself ends the standing it replaces, here:
+        // the modeless shape has no presentation tail to
+        // clear the record, and the deferred successor
+        // re-enters this consult at its landing, where a
+        // standing still set would defer it against its
+        // own predecessor at zero delay for ever. No
+        // closing is reported for the displaced
+        // presentation: its window never closed. The
         // successor is presented deferred, scheduled in
         // the default run-loop mode, so it lands after
         // this arrival's own turn and the order the
@@ -243,6 +249,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // presented in. The selection presented is the
         // one the user clicked, with the detail its
         // hint carried.
+        self.detailPresented = NO;
+        self.presentedDetailName = nil;
         NSDictionary *deferred = @{
             @"name" : (name ?: @""),
             @"detail" : (detail ?: @""),
