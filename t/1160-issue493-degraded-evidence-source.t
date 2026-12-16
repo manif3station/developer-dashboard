@@ -195,7 +195,7 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # start dies at its claim phase.
 {
     my $dir = tempdir( CLEANUP => 1 );
-    my ( $token_a, $token_b, $pid, $error );
+    my ( $token_a, $token_b, $pid, $error, $record_text );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_table
@@ -207,6 +207,11 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
         my $runner = _new_runner( $dir, _fake_worker_command($dir) );
         $pid = eval { $runner->start };
         $error = $@ || '';
+        # The record is read before the stop: stop clears a
+        # record that stands exactly as its start left it,
+        # under its standing rule, so a read after the stop
+        # would judge the cleanup, not the completion.
+        $record_text = _slurp( $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} ) if $pid;
         eval { $runner->stop } if $pid;
     }
     ok( defined $token_a && $token_a ne '',
@@ -214,7 +219,7 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
     ok( defined $token_b && defined $token_a && $token_b eq $token_a,
         'pin 2: the degraded own-token read is stable across two reads' );
     ok( $pid && !$error, 'pin 2: a start under the forced arrangement stands its worker' );
-    my ( $rec_pid, $rec_token ) = split /\s+/, _slurp( $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} );
+    my ( $rec_pid, $rec_token ) = split /\s+/, ( $record_text || '' );
     ok( $pid && $rec_pid && $rec_pid == $pid && defined $rec_token && $rec_token ne '',
         'pin 2: the completed record carries a defined token for the worker' );
 }
