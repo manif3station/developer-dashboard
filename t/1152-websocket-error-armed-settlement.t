@@ -59,6 +59,21 @@ use warnings;
 # by elapsed time, so a stalled event loop cannot fail
 # it on correct behaviour.
 #
+# Phases K and L (added on CodeRabbit review 6368437528,
+# staged and upheld): phase K closes the library while
+# the handshake is still pending - at 2a2aa544 the
+# retirement settles the socket's guard without
+# releasing the shared connecting flag, whose only reset
+# stood in the close path the retirement bypasses, so no
+# later connect ever constructs again. Phase L arms the
+# stale-unsubscribe exception on a standing command
+# subscription, closes before its refusal arrives, and
+# has the successor genuinely refuse the replay: at
+# 2a2aa544 the armed exception survives the retirement
+# (the close path that cleared it never runs), so the
+# genuine refusal is consumed as the stale answer and
+# the entry stands live and wedged.
+#
 # Phases H and I (added on CodeRabbit review 6367769545,
 # staged and upheld): phase H stages a socket retired by
 # an explicit library close whose first error arrives
@@ -129,9 +144,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 48 if !$served;
-    skip 'node is not available on this machine', 48 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 48 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 56 if !$served;
+    skip 'node is not available on this machine', 56 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 56 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -214,6 +229,17 @@ SKIP: {
     ok( $pj->{premiseTwoSockets} && $pj->{premiseSettledByErrorArm}, 'stale close arming, premise: the error arm freed the slot and the successor stood open when the stale close arrived' );
     is( $pj->{constructions}, 2, 'stale close arming: no reconnect timer was armed by the stale close - after the successor itself detached, no third socket is constructed into the empty slot' );
     is( $pj->{reconnectingStates}, 0, 'stale close arming: no reconnecting state is published by the stale close or by the successor error' );
+
+    my $pk = $obs{phaseK} || {};
+    ok( $pk->{premiseOneSocket}, 'close during connecting, premise: one socket stood with its handshake pending when the page closed' );
+    is( $pk->{constructions}, 2, 'close during connecting: a later connect constructs a fresh socket - the retirement released the in-progress connection state' );
+    ok( $pk->{resolved}, 'close during connecting: a call on the reconnected bridge resolves' );
+    is( $pk->{output}, 'alpha one', 'close during connecting: the call resolves with the output it collected' );
+
+    my $pl = $obs{phaseL} || {};
+    ok( $pl->{premiseRedeclaredOnA}, 'retirement flags, premise: the resubscribe armed the stale-unsubscribe exception, unsubscribed and redeclared on the first socket' );
+    is( $pl->{replayedOnB}, 1, 'retirement flags, premise: the successor replayed the standing subscription once' );
+    ok( $pl->{retransmittedAfterRefusal}, 'retirement flags: the successor genuine refusal clears liveness - a fresh subscribe transmits the identity again, not consumed as the stale unsubscribe answer' );
 }
 
 done_testing();

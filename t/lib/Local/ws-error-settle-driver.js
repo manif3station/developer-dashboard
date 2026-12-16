@@ -89,6 +89,9 @@ function makeTransport(behaviours) {
       }
     }
     send(data) { this.sent.push(String(data)); }
+    deliverFrame(obj) {
+      if (this.onmessage) this.onmessage({ data: JSON.stringify(obj) });
+    }
     deliverClosing() {
       const identity = this.sent[0];
       if (identity == null || !this.onmessage) return;
@@ -452,6 +455,84 @@ function watch(lib, command, options) {
       premiseSettledByErrorArm: rec.settleCount === 1 && rec.kind === 'connection',
       reconnectingStates: states.filter((s) => s === 'reconnecting').length,
       constructions: stats.constructions,
+    });
+  }
+
+  // Phase K (close during CONNECTING): the page closes
+  // the library while the first socket's handshake is
+  // still pending; the retired socket then terminates
+  // without opening. A later connect must construct a
+  // fresh socket and serve a call: the retirement must
+  // release the in-progress connection state, or the
+  // shared connecting flag stands forever and every
+  // later connect returns without constructing.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [], // The handshake never completes.
+      [['open', 20], ['answer', 60]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    lib.connect({});
+    const socketA = ScriptedWS.last;
+    await sleep(60);
+    lib.close();
+    socketA._step('error');
+    socketA._step('close');
+    await sleep(80);
+    const constructionsBeforeReconnect = stats.constructions;
+    lib.connect({});
+    const rec = watch(lib, 'runfix.live');
+    await waitFor(() => rec.settleCount >= 1, 2000);
+    obs('phaseK', {
+      premiseOneSocket: constructionsBeforeReconnect === 1,
+      constructions: stats.constructions,
+      resolved: rec.resolved === true,
+      output: rec.output,
+    });
+  }
+
+  // Phase L (the retirement and the subscription flags):
+  // a standing command subscription ends on socket A; a
+  // resubscribe arms the stale-unsubscribe exception and
+  // redeclares; the page closes before the unsubscribe
+  // refusal arrives, and socket B replays the entry. B
+  // then genuinely refuses the replay. That refusal is
+  // B's own: it must clear the entry's liveness, so a
+  // fresh subscribe transmits the identity again. If the
+  // armed exception survives the retirement, B's refusal
+  // is consumed as the stale unsubscribe's answer and
+  // the entry stands live and wedged.
+  {
+    const IDENTITY = 'ws:cmd:standing:runfix.live';
+    const { ScriptedWS, stats } = makeTransport([
+      [['open', 20]],
+      [['open', 20]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    lib.subscribe(IDENTITY, () => {});
+    const socketA = ScriptedWS.last;
+    await sleep(120);
+    socketA.deliverFrame({ identity: IDENTITY, kind: 'closing', payload: 'run ended' });
+    await sleep(60);
+    lib.resubscribe(IDENTITY);
+    await sleep(60);
+    const sendsOnA = socketA.sent.filter((s) => s === IDENTITY).length;
+    const unsubOnA = socketA.sent.filter((s) => s === 'unsubscribe ' + IDENTITY).length;
+    lib.close();
+    lib.connect({});
+    const socketB = ScriptedWS.last;
+    await sleep(150);
+    const replayedOnB = socketB.sent.filter((s) => s === IDENTITY).length;
+    socketB.deliverFrame({ identity: IDENTITY, kind: 'refusal', refusal_kind: 'subscription', payload: 'unknown command' });
+    await sleep(80);
+    lib.subscribe(IDENTITY, () => {});
+    await sleep(80);
+    const sendsOnB = socketB.sent.filter((s) => s === IDENTITY).length;
+    obs('phaseL', {
+      premiseRedeclaredOnA: sendsOnA === 2 && unsubOnA === 1,
+      replayedOnB,
+      sendsOnB,
+      retransmittedAfterRefusal: sendsOnB === replayedOnB + 1,
     });
   }
 
