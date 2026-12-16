@@ -54,6 +54,8 @@ use Developer::Dashboard::FileRegistry    ();
 use Developer::Dashboard::IndicatorStore  ();
 use Developer::Dashboard::PathRegistry    ();
 use Developer::Dashboard::SystemMenu      ();
+use Developer::Dashboard::WriteSequence   ();
+use POSIX                                 ();
 use JSON::XS                              ();
 
 my $home = tempdir( CLEANUP => 1 );
@@ -946,6 +948,264 @@ for my $job_a (@mid_jobs) {
           . 'the store\'s write sequence names the '
           . 'second run\'s record as the first following '
           . 'write, not the listing order of tied stamps' );
+}
+
+# --- The capture pair is one generation -----------------
+#
+# Recheck finding (1) on PR 483 (comment 4950332936),
+# staged as holding. The capture marker and its sequence
+# sidecar publish as two separate writes, so a reader can
+# be handed a new marker with the previous capture's
+# number - the state a failed sidecar write leaves on
+# disk permanently. Judged by the stale number, an
+# earlier owner's record becomes the first following
+# write and the newer capture settles under the wrong
+# entry. Marker and number must publish as one
+# generation, so the pair a reader is handed always
+# belongs together.
+
+{
+    my $job_a = {
+        name    => 'z1',
+        command => 'echo Z1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'z1a.status', macmenu => 1, icon => 'Z', label => 'Z1' },
+    };
+    my $job_b = {
+        name    => 'z1',
+        command => 'echo Z1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'z1b.status', macmenu => 1, icon => 'Z', label => 'Z1' },
+    };
+    $store->sync_collectors( [$job_a] );
+    $runner->run_once($job_a);
+    my $seq_a =
+      Developer::Dashboard::SystemMenu::_capture_file_sequence(
+        $collectors, 'z1' );
+    $collectors->write_job( 'z1', $job_b );
+    $runner->run_once($job_b);
+    $collectors->write_job( 'z1', $job_a );
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+
+    my $control_wire =
+      Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %control_entry =
+      map { $_->{name} => $_ } @{ $control_wire->[0]{menu} };
+    is( $control_entry{'z1a.status'}{detail} || '',
+        'No captured result yet.',
+        'generation control: with the pair as published, '
+          . 'the wire entry withholds the second run\'s '
+          . 'capture - the standing judgement in the '
+          . 'undisturbed shape' );
+
+    my $sidecar;
+    for my $root ( $paths->collectors_roots ) {
+        my $candidate =
+          File::Spec->catfile( $root, 'z1', 'last_run.seq' );
+        $sidecar = $candidate if -e $candidate;
+    }
+    if ($sidecar) {
+        open my $fh, '>', $sidecar or die $!;
+        print {$fh} "$seq_a\n";
+        close $fh or die $!;
+    }
+    my $pair_seq =
+      Developer::Dashboard::SystemMenu::_capture_file_sequence(
+        $collectors, 'z1' );
+    is( $sidecar ? $pair_seq : 'no sidecar published',
+        $seq_a,
+        'generation premise held: the standing capture '
+          . 'is the second run\'s, while the number the '
+          . 'tie reads for it is the first run\'s - the '
+          . 'torn pair a failed sidecar write leaves' );
+
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    is( $entry{'z1a.status'}{detail} || '',
+        'No captured result yet.',
+        'generation: the wire entry withholds - the '
+          . 'capture is never judged by a number that is '
+          . 'not its own, so the second run\'s capture '
+          . 'cannot settle under the first entry' );
+}
+
+# --- Sequence numbers compare only within their domain --
+#
+# Recheck finding (2) on PR 483 (comment 4950332957),
+# staged as holding. Each state root keeps its own
+# counter, but the capture and record reads search all
+# runtime layers: an inherited layer's capture at a high
+# sequence in the layer's domain is compared against a
+# local record at a far lower sequence in the local
+# domain, the record reads as preceding a capture it in
+# fact follows (its stamp follows the capture's), and
+# the entry withholds with no refresh able to move the
+# numbers. The collector's job is written locally, as a
+# configured collector stands, so the filing resolves
+# and the bridged judgement is the gate under test.
+# Numbers must carry their counter domain and compare
+# only inside it; a cross-domain pair falls back to the
+# timestamp ordering.
+
+{
+    my ( $cross_detail, $cap_seq, $rec_seq, $stamp_accepts );
+    {
+        my $layer_root = File::Spec->catdir( $home, 'xroot-layer' );
+        make_path( File::Spec->catdir( $layer_root, '.developer-dashboard' ) );
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $layer_root;
+        my $lpaths = Developer::Dashboard::PathRegistry->new;
+        my $lfiles =
+          Developer::Dashboard::FileRegistry->new( paths => $lpaths );
+        my $lstore = Developer::Dashboard::IndicatorStore->new(
+            files => $lfiles, paths => $lpaths );
+        my $lcollectors = Developer::Dashboard::Collector->new(
+            files => $lfiles, paths => $lpaths );
+        my ( undef, $layer_ind ) = $lpaths->indicators_roots;
+        my ( undef, $layer_col ) = $lpaths->collectors_roots;
+        my $write = sub {
+            my ( $file, $text ) = @_;
+            open my $fh, '>', $file or die $!;
+            print {$fh} $text;
+            close $fh or die $!;
+        };
+        my $rec_dir = File::Spec->catdir( $layer_ind, 'a1.status' );
+        make_path($rec_dir);
+        $write->(
+            File::Spec->catfile( $rec_dir, 'status.json' ),
+            JSON::XS->new->canonical->encode(
+                {   name                 => 'a1.status',
+                    collector_name       => 'a1',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                    label                => 'A1',
+                    write_seq            => 99999,
+                }
+            )
+        );
+        my $cap_dir = File::Spec->catdir( $layer_col, 'a1' );
+        make_path($cap_dir);
+        $write->( File::Spec->catfile( $cap_dir, 'last_run' ),
+            "2026-12-16T10:00:00\n" );
+        $write->( File::Spec->catfile( $cap_dir, 'last_run.seq' ),
+            "100000\n" );
+        $write->( File::Spec->catfile( $cap_dir, 'combined' ),
+            "A1_LAYER_RUN\n" );
+        $write->( File::Spec->catfile( $cap_dir, 'stdout' ),
+            "A1_LAYER_RUN\n" );
+        $write->( File::Spec->catfile( $cap_dir, 'stderr' ), '' );
+
+        my $job_local = {
+            name    => 'a1',
+            command => 'echo A1_LAYER_RUN',
+            cwd     => $home,
+            indicator => {
+                name    => 'a1.status',
+                macmenu => 1,
+                icon    => 'A',
+                label   => 'A1 local',
+            },
+        };
+        $lcollectors->write_job( 'a1', $job_local );
+        $lstore->sync_collectors( [$job_local] );
+        my ($pre) = grep { $_->{name} eq 'a1.status' }
+          $lstore->list_indicators;
+        $lstore->set_indicator( 'a1.status',
+            %{ $pre || {} }, status => 'ok' );
+        my ($lrec) = grep { $_->{name} eq 'a1.status' }
+          $lstore->list_indicators;
+        $rec_seq = $lrec->{write_seq};
+        $cap_seq =
+          Developer::Dashboard::SystemMenu::_capture_file_sequence(
+            $lcollectors, 'a1' );
+        my $cap_mtime =
+          Developer::Dashboard::SystemMenu::_capture_file_mtime(
+            $lcollectors, 'a1' );
+        my $rec_mtime =
+          Developer::Dashboard::SystemMenu::_record_file_mtime(
+            $lcollectors, 'a1.status' );
+        $stamp_accepts =
+          ( defined $cap_mtime && defined $rec_mtime
+              && $rec_mtime >= $cap_mtime ) ? 1 : 0;
+        my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+            config     => { collectors => [$job_local] },
+            indicators => [ $lstore->list_indicators ],
+            platform   => 'macos',
+        )->[0];
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        my ($e) = grep { $_->{name} eq 'a1.status' } @{ $wire->[0]{menu} };
+        $cross_detail = $e->{detail};
+    }
+    is( "$cap_seq/$stamp_accepts", '100000/1',
+        'domain premise held: the tie is handed a layer '
+          . 'capture at sequence 100000 in the layer\'s '
+          . 'counter domain, while the stamp order accepts '
+          . 'the local record as following the capture' );
+    ok( defined $rec_seq && $rec_seq < 100000,
+        'domain premise held: the local record\'s '
+          . 'sequence (' . ( defined $rec_seq ? $rec_seq : 'undef' )
+          . ') stands below the layer capture\'s in raw '
+          . 'number alone - the comparison the cross-domain '
+          . 'reading makes, and the only one it can make' );
+    is( $cross_detail, "A1_LAYER_RUN\n",
+        'domain: the wire entry settles the inherited '
+          . 'capture - numbers from different counter '
+          . 'domains are never compared, and the '
+          . 'cross-domain pair is ordered by its stamps '
+          . 'as it was before the sequence' );
+}
+
+# --- The counter update is crash-safe -------------------
+#
+# Recheck finding (3) on PR 483 (comment 4950332970),
+# staged as holding. The counter is updated in place -
+# truncate, then print - so every update passes through
+# an empty file, and a process stopped in that window
+# leaves the counter empty; the next call reads no
+# digits and reissues sequence 1 over records already
+# carrying higher numbers. The update must leave the
+# previous value intact when it cannot complete: the
+# counter is never observed empty once it has held a
+# value, and no number is ever reissued.
+
+{
+    my $counter_file =
+      File::Spec->catfile( $paths->state_root, 'write-sequence' );
+    my $highest =
+      Developer::Dashboard::WriteSequence::next_write_number($paths);
+    my $pid = fork();
+    die "fork failed" if !defined $pid;
+    if ( $pid == 0 ) {
+        Developer::Dashboard::WriteSequence::next_write_number($paths)
+          while 1;
+        POSIX::_exit(0);
+    }
+    my $saw_empty = 0;
+    my $deadline  = time() + 20;
+    while ( time() < $deadline ) {
+        my $size = -s $counter_file;
+        if ( defined $size && $size == 0 ) { $saw_empty = 1; last }
+        select undef, undef, undef, 0.001;
+    }
+    kill 9, $pid;
+    waitpid $pid, 0;
+    ok( !$saw_empty,
+        'crash-safety: the counter is never observed '
+          . 'empty while updates run - an update that '
+          . 'cannot complete leaves the previous value '
+          . 'intact' );
+    my $next =
+      Developer::Dashboard::WriteSequence::next_write_number($paths);
+    ok( $next > $highest,
+        'crash-safety: the number issued after the '
+          . 'interrupted updater exceeds every number '
+          . 'issued before it - no reissue' );
 }
 
 done_testing();
