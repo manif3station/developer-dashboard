@@ -218,8 +218,8 @@ ok( $deferred && $deferred =~ /openDetailForName/,
 # the drain's other users.
 my $detail_branch = $command ? _block( $command, 'if ([op isEqualToString:@"detail"])' ) : undef;
 ok( $detail_branch && $detail_branch !~ /stopModal|insertObject:command atIndex:0|drainDeferred/
-      && $detail_branch =~ /presentDetailForName|openDetailForName/,
-    'a detail command presents its successor at once, its modal block gone (AC1)' );
+      && $detail_branch =~ /presentDetailForName:[^\]]*report:YES/,
+    'a detail command presents its successor at once through the reporting presentation, its modal block gone (AC1)' );
 ok( $drain && $drain =~ /drainDeferred/,
     'the drain keeps its deferred resume for its other users (AC1 guard)' );
 
