@@ -157,8 +157,18 @@ my $plain_job = {
 my $broken_counter = File::Spec->catfile( $home, 'broken.runs' );
 my $broken_job = {
     name    => 'brokenbuilds',
+    # The marker prints on stdout, not stderr: the staged
+    # command must parse in both shell grammars the legs run
+    # - the POSIX >&2 merge is a PowerShell ParserError
+    # (MissingFileSpecification, proof 853's Windows premise
+    # pair, staged and probed on the box), which killed the
+    # whole script before its first statement. The premise
+    # is unchanged: the append, the marker printed, and
+    # exit 3 as the script's own exit; no assertion in this
+    # file reads the marker off stderr specifically - the
+    # failure-visibility pins read it off the payload.
     command => "echo run >> $broken_counter; "
-      . "echo SPLIT_FAILURE_MARKER >&2; exit 3",
+      . "echo SPLIT_FAILURE_MARKER; exit 3",
     cwd     => $home,
     indicator => {
         name    => 'broken.status',
