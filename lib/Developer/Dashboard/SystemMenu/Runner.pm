@@ -908,7 +908,13 @@ sub _shutdown_worker {
         }
         $self->{menu_pid} = undef if $gone;
     }
-    if ( defined $self->{items_file} ) {
+    # The items file is removed on the confirmation, as
+    # the pid clearing above is: an unconfirmed shutdown
+    # leaves a worker that may still run and still reads
+    # its items file on its poll, and the retry a later
+    # stop makes must find the file standing to complete
+    # the cleanup.
+    if ( $gone && defined $self->{items_file} ) {
         unlink $self->{items_file};
         $self->{items_file} = undef;
     }

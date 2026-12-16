@@ -1583,12 +1583,12 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             if ( !print {$rfh} $record ) {
                 my $write_error = $!;
                 unlink $tmp_path;
-                die "system-menu-foreground cannot write its instance record: $write_error";
+                die "system-menu-foreground cannot write its instance record: $write_error\n";
             }
             if ( !close $rfh ) {
                 my $write_error = $!;
                 unlink $tmp_path;
-                die "system-menu-foreground cannot write its instance record: $write_error";
+                die "system-menu-foreground cannot write its instance record: $write_error\n";
             }
             if ( !rename $tmp_path, $lock_path ) {
                 my $publish_error = $!;
