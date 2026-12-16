@@ -192,7 +192,7 @@ sub _row_for {
         my $trunc_row = _row_for( $table, $truncated );
         ok( $trunc_row && $trunc_row->{ppid} == $$ && defined $trunc_row->{start_token},
             $windows
-              ? 'a long image name ending in a parenthesis still parses to the true fields'
+              ? 'a long image name ending in a parenthesis still yields its true fields'
               : 'a name truncated at the kernel limit ending in a parenthesis still parses' );
         _reap($truncated);
 
