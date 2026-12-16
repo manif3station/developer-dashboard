@@ -582,11 +582,11 @@ SKIP: {
         my $orig_term    = \&main::terminate_process;
         {
             no warnings 'redefine';
-            *main::process_running = sub {
+            *main::process_running = sub ($) {
                 push @signal_log, [ 'running', $_[0] ];
                 return $orig_running->(@_);
             };
-            *main::terminate_process = sub {
+            *main::terminate_process = sub ($;$) {
                 push @signal_log, [ 'term', $_[0] ];
                 return $orig_term->(@_);
             };
