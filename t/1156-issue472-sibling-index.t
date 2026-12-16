@@ -953,16 +953,27 @@ for my $job_a (@mid_jobs) {
 # --- The capture pair is one generation -----------------
 #
 # Recheck finding (1) on PR 483 (comment 4950332936),
-# staged as holding. The capture marker and its sequence
-# sidecar publish as two separate writes, so a reader can
-# be handed a new marker with the previous capture's
-# number - the state a failed sidecar write leaves on
-# disk permanently. Judged by the stale number, an
-# earlier owner's record becomes the first following
-# write and the newer capture settles under the wrong
-# entry. Marker and number must publish as one
-# generation, so the pair a reader is handed always
-# belongs together.
+# staged as holding, and re-staged against the status
+# tear after the first correction published the number
+# in the status write. The capture's number stands in
+# the collector's status beside the marker's own value,
+# and a reader can be handed the new capture beside the
+# previous capture's status - the state a status write
+# that never landed leaves on disk permanently. The
+# binding between marker and number therefore rests on
+# three-way consistency - status, sidecar and marker
+# agreeing - never on the marker's timestamp string
+# alone: that string is second-precision, two runs
+# inside one second share it, and a torn status whose
+# string happens to match validates a number that is
+# not the capture's own. And a pair that fails
+# validation where a numbered generation stands is
+# unjudgeable - the tie withholds - never legacy: an
+# unnumbered reading hands the capture to the earliest
+# numbered record under the legacy rule, the same wrong
+# owner by another door. Unnumbered is reserved for a
+# collector with no numbered generation standing at
+# all.
 
 {
     my $job_a = {
@@ -981,11 +992,20 @@ for my $job_a (@mid_jobs) {
     };
     $store->sync_collectors( [$job_a] );
     $runner->run_once($job_a);
-    my $seq_a =
-      Developer::Dashboard::SystemMenu::_capture_file_sequence(
-        $collectors, 'z1' );
+    my $status_a = $collectors->read_status('z1');
+    my %gen_a = (
+        last_run       => $status_a->{last_run},
+        capture_seq    => $status_a->{capture_seq},
+        capture_domain => $status_a->{capture_domain},
+    );
     $collectors->write_job( 'z1', $job_b );
     $runner->run_once($job_b);
+    my $status_b = $collectors->read_status('z1');
+    my %gen_b = (
+        last_run       => $status_b->{last_run},
+        capture_seq    => $status_b->{capture_seq},
+        capture_domain => $status_b->{capture_domain},
+    );
     $collectors->write_job( 'z1', $job_a );
     my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => { collectors => [$job_a] },
@@ -993,46 +1013,108 @@ for my $job_a (@mid_jobs) {
         platform   => 'macos',
     )->[0];
 
-    my $control_wire =
-      Developer::Dashboard::SystemMenu->wire_items( [$summary] );
-    my %control_entry =
-      map { $_->{name} => $_ } @{ $control_wire->[0]{menu} };
-    is( $control_entry{'z1a.status'}{detail} || '',
-        'No captured result yet.',
-        'generation control: with the pair as published, '
-          . 'the wire entry withholds the second run\'s '
-          . 'capture - the standing judgement in the '
-          . 'undisturbed shape' );
-
-    my $sidecar;
+    my ($status_file) =
+      $collectors->_collector_file_candidates( 'z1', 'status.json' );
+    my ($marker_file, $combined_file);
     for my $root ( $paths->collectors_roots ) {
-        my $candidate =
-          File::Spec->catfile( $root, 'z1', 'last_run.seq' );
-        $sidecar = $candidate if -e $candidate;
+        my $m = File::Spec->catfile( $root, 'z1', 'last_run' );
+        $marker_file = $m if -e $m;
+        my $c = File::Spec->catfile( $root, 'z1', 'combined' );
+        $combined_file = $c if -e $c;
     }
-    if ($sidecar) {
-        open my $fh, '>', $sidecar or die $!;
-        print {$fh} "$seq_a\n";
+    my $read_file = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or die $!;
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        return $text;
+    };
+    my $write_file = sub {
+        my ( $file, $text ) = @_;
+        open my $fh, '>', $file or die $!;
+        print {$fh} $text;
         close $fh or die $!;
-    }
-    my $pair_seq =
-      Developer::Dashboard::SystemMenu::_capture_file_sequence(
-        $collectors, 'z1' );
-    is( $sidecar ? $pair_seq : 'no sidecar published',
-        $seq_a,
-        'generation premise held: the standing capture '
-          . 'is the second run\'s, while the number the '
-          . 'tie reads for it is the first run\'s - the '
-          . 'torn pair a failed sidecar write leaves' );
+    };
+    my $set_status_gen = sub {
+        my (%gen) = @_;
+        my $disk = JSON::XS->new->decode( $read_file->($status_file) );
+        $disk->{last_run}       = $gen{last_run};
+        $disk->{capture_seq}    = $gen{capture_seq};
+        $disk->{capture_domain} = $gen{capture_domain};
+        $write_file->( $status_file,
+            JSON::XS->new->canonical->encode($disk) );
+    };
+    my $wire_detail_a = sub {
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        my ($e) =
+          grep { $_->{name} eq 'z1a.status' } @{ $wire->[0]{menu} };
+        return $e->{detail} || '';
+    };
 
-    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
-    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
-    is( $entry{'z1a.status'}{detail} || '',
-        'No captured result yet.',
-        'generation: the wire entry withholds - the '
-          . 'capture is never judged by a number that is '
-          . 'not its own, so the second run\'s capture '
-          . 'cannot settle under the first entry' );
+    is( $wire_detail_a->(), 'No captured result yet.',
+        'generation control: with the second run\'s '
+          . 'generation standing consistent, the wire '
+          . 'entry withholds its capture - the standing '
+          . 'judgement in the undisturbed shape' );
+
+    # Distinct-second tear: the second run's generation
+    # is advanced to a later timestamp, consistently,
+    # and the status is then torn back to the first
+    # run's generation - the marker on disk is the
+    # second run's and its string differs from the torn
+    # status's, so validation rejects the pair.
+    my $later = '2026-12-16T19:30:00+0000';
+    $write_file->( $marker_file, "$later\n" );
+    $set_status_gen->( %gen_b, last_run => $later );
+    $set_status_gen->(%gen_a);
+    my $standing_marker = $read_file->($marker_file);
+    chomp $standing_marker;
+    my $torn_status = $collectors->read_status('z1');
+    is( "$standing_marker/$torn_status->{last_run}/"
+          . "$torn_status->{capture_seq}/"
+          . $read_file->($combined_file),
+        "$later/$gen_a{last_run}/$gen_a{capture_seq}/Z1B_RUN\n",
+        'generation premise held, distinct seconds: the '
+          . 'standing capture is the second run\'s, its '
+          . 'marker a later second than the torn status '
+          . 'carries, and the torn status carries the '
+          . 'first run\'s number - the pair a status '
+          . 'write that never landed leaves' );
+    is( $wire_detail_a->(), 'No captured result yet.',
+        'generation, distinct seconds: the wire entry '
+          . 'withholds - a pair that fails validation '
+          . 'where a numbered generation stands is '
+          . 'unjudgeable, never legacy, so the second '
+          . 'run\'s capture cannot fall to the first '
+          . 'entry under the unnumbered rule' );
+
+    # Same-second tear: both generations share one
+    # marker string, so the torn status's string matches
+    # the marker standing on disk exactly.
+    $write_file->( $marker_file, "$gen_a{last_run}\n" );
+    $set_status_gen->( %gen_b, last_run => $gen_a{last_run} );
+    $set_status_gen->(%gen_a);
+    my $marker_same = $read_file->($marker_file);
+    chomp $marker_same;
+    my $torn_same = $collectors->read_status('z1');
+    is( "$marker_same/$torn_same->{last_run}/"
+          . "$torn_same->{capture_seq}/"
+          . $read_file->($combined_file),
+        "$gen_a{last_run}/$gen_a{last_run}/"
+          . "$gen_a{capture_seq}/Z1B_RUN\n",
+        'generation premise held, one second: the '
+          . 'standing capture is the second run\'s, the '
+          . 'marker string and the torn status\'s string '
+          . 'are the same second\'s, and the torn status '
+          . 'carries the first run\'s number' );
+    is( $wire_detail_a->(), 'No captured result yet.',
+        'generation, one second: the wire entry '
+          . 'withholds - the binding rests on status, '
+          . 'sidecar and marker agreeing, never on the '
+          . 'timestamp string alone, so a torn status '
+          . 'that shares the second cannot validate a '
+          . 'number that is not the capture\'s own' );
 }
 
 # --- Sequence numbers compare only within their domain --
