@@ -13,6 +13,7 @@ use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
 use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
+use Developer::Dashboard::WriteSequence qw(next_write_number);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
@@ -104,6 +105,15 @@ sub set_indicator {
 
     $data{name}       = $name;
     $data{updated_at} = time if !exists $data{updated_at};
+
+    # Issue 472, limb 2: every record write through the store
+    # takes the next number from the state root's monotonic
+    # write sequence and carries it in the record, taken here
+    # inside the record's own lock so the number and the write
+    # land together. A re-persist takes a new number, exactly
+    # as it takes a new stamp. The capture-ownership tie orders
+    # by this sequence instead of by filesystem clock.
+    $data{write_seq} = next_write_number( $self->{paths} );
 
     # DD-989: the staging path used to be the bare literal "$file.pending"
     # (no uniquifier at all) and permissions were secured only AFTER the

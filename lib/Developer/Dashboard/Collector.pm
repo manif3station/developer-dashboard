@@ -17,6 +17,7 @@ use Developer::Dashboard::IsoTimestamp ();
 use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
+use Developer::Dashboard::WriteSequence qw(next_write_number);
 
 # readfile($alias)
 # Plain-function convenience wrapper around new_from_all_folders()->read_output($alias),
@@ -121,8 +122,19 @@ sub write_result {
     $self->_atomic_write_text( $paths->{stderr}, defined $result{stderr} ? $result{stderr} : '' );
     $self->_atomic_write_text( $paths->{combined}, ( defined $result{stdout} ? $result{stdout} : '' ) . ( defined $result{stderr} ? $result{stderr} : '' ) );
 
+    # Issue 472, limb 2: the capture takes the next number from
+    # the state root's monotonic write sequence before the
+    # capture file is written, in the same discipline as the
+    # record writes, and the number is kept in a sidecar beside
+    # the filed capture, where the capture-ownership tie reads
+    # it. The tie orders by this sequence instead of by
+    # filesystem clock.
+    my $capture_seq = next_write_number( $self->{paths} );
     my $timestamp = _now_iso8601( tz => "local" );
     $self->_atomic_write_text( $paths->{last_run}, $timestamp . "\n" );
+    $self->_atomic_write_text(
+        File::Spec->catfile( $paths->{dir}, 'last_run.seq' ),
+        $capture_seq . "\n" );
 
     my $written = $self->update_status(
         $name,

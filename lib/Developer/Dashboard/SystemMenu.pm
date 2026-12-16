@@ -199,6 +199,76 @@ sub _record_file_mtime {
     return undef;
 }
 
+# _capture_file_sequence($collector, $filing_name)
+# Reads the write-sequence number the runner kept in the
+# sidecar beside the filed capture (issue 472, limb 2), from
+# the first collectors root holding the capture itself.
+# Input: the collector store and the filing (job) name.
+# Output: the capture's sequence number, or undef when the
+# capture or its sidecar is absent or unreadable - an
+# unnumbered capture, predating the numbering.
+sub _capture_file_sequence {
+    my ( $collector, $filing_name ) = @_;
+    return undef
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('collectors_roots');
+    for my $root ( $paths->collectors_roots ) {
+        my $capture = File::Spec->catfile( $root, $filing_name, 'last_run' );
+        next if !-f $capture;
+        my $file = File::Spec->catfile( $root, $filing_name, 'last_run.seq' );
+        return undef if !-f $file;
+        open my $fh, '<:raw', $file or return undef;
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        return ( defined $text && $text =~ /(\d+)/ ) ? $1 + 0 : undef;
+    }
+    return undef;
+}
+
+# _write_follows($seq, $mtime, $capture_seq, $capture_mtime)
+# Whether one write follows the capture (or is the capture's
+# own write) under the sequence ordering (issue 472, limb 2):
+# two numbered writes compare by number; a numbered write
+# follows an unnumbered capture and an unnumbered write
+# precedes a numbered capture - the unnumbered write happened
+# before the numbering began; two unnumbered writes compare
+# by their files' stamps, the present rule.
+# Input: the write's sequence number and stamp, and the
+# capture's sequence number and stamp (numbers may be undef).
+# Output: boolean.
+sub _write_follows {
+    my ( $seq, $mtime, $capture_seq, $capture_mtime ) = @_;
+    return $seq >= $capture_seq
+      if defined $seq && defined $capture_seq;
+    return 1 if defined $seq;
+    return 0 if defined $capture_seq;
+    return $mtime >= $capture_mtime;
+}
+
+# _write_order($a, $b)
+# Orders two writes ascending under the sequence ordering
+# (issue 472, limb 2): unnumbered writes before numbered
+# ones, numbered by number, unnumbered by stamp, and equal
+# keys by the candidate order the sibling listing supplied,
+# preserving the listing-order behaviour stamp ties have
+# today. Each write is a hash reference with seq, mtime and
+# pos keys.
+# Input: two write hash references.
+# Output: -1, 0 or 1.
+sub _write_order {
+    my ( $a, $b ) = @_;
+    my $class_a = defined $a->{seq} ? 1 : 0;
+    my $class_b = defined $b->{seq} ? 1 : 0;
+    return $class_a <=> $class_b if $class_a != $class_b;
+    if ($class_a) {
+        return ( $a->{seq} <=> $b->{seq} )
+          || ( $a->{pos} <=> $b->{pos} );
+    }
+    return ( $a->{mtime} <=> $b->{mtime} )
+      || ( $a->{pos} <=> $b->{pos} );
+}
+
 # _indicator_records($collector)
 # The indicator store's records, read once through the store
 # construction the sibling path uses. A wire rebuild builds
@@ -501,23 +571,77 @@ sub _entry_payloads {
                         if ( defined $capture_mtime ) {
                             # The tie's evidence: the sibling
                             # records standing against the filing
-                            # name, timed by their files' writes,
-                            # and among them the writes following
-                            # the capture's stamp. Judged first
-                            # against the threaded list when the
-                            # rebuild built one.
+                            # name, and among them the writes
+                            # following the capture. Membership
+                            # drawn from a threaded list is
+                            # revalidated by name (issue 472,
+                            # limb 1): a candidate whose current
+                            # record no longer names the filing
+                            # collector is dropped, exactly as
+                            # the live call drops it; the filing
+                            # recompute at the reload point runs
+                            # first, so candidates are filtered
+                            # against the recomputed name. The
+                            # ordering is by the store's write
+                            # sequence (limb 2), not by clock:
+                            # numbered writes order by their
+                            # numbers; unnumbered writes,
+                            # predating the numbering, sort
+                            # before every numbered write and
+                            # order among themselves by their
+                            # files' stamps, as before.
+                            my $capture_seq =
+                              _capture_file_sequence( $collector, $filing );
                             my $evidence = sub {
                                 my ($list) = @_;
-                                my @timed =
-                                  grep { defined $_->[0] }
-                                  map {
-                                    [ _record_file_mtime( $collector, $_->{name} ),
-                                      $_->{name} ]
-                                  } _sibling_records( $collector, $filing, $list );
-                                return ( 0, () ) if !@timed;
+                                my @writes;
+                                my $position = 0;
+                                for my $candidate (
+                                    _sibling_records(
+                                        $collector, $filing, $list
+                                    )
+                                  )
+                                {
+                                    my $record = $candidate;
+                                    if ( defined $list ) {
+                                        $record = _record_for(
+                                            $collector,
+                                            $candidate->{name} );
+                                        next
+                                          if ref($record) ne 'HASH'
+                                          || !defined
+                                          $record->{collector_name}
+                                          || $record->{collector_name}
+                                          ne $filing;
+                                    }
+                                    my $seq = $record->{write_seq};
+                                    $seq = undef
+                                      if defined $seq
+                                      && $seq !~ /\A\d+\z/;
+                                    my $mtime =
+                                      _record_file_mtime( $collector,
+                                        $candidate->{name} );
+                                    next
+                                      if !defined $seq
+                                      && !defined $mtime;
+                                    push @writes,
+                                      { name  => $candidate->{name},
+                                        seq   => $seq,
+                                        mtime => $mtime,
+                                        pos   => $position++ };
+                                }
+                                return ( 0, () ) if !@writes;
+                                my @after =
+                                  grep {
+                                    _write_follows(
+                                        $_->{seq},   $_->{mtime},
+                                        $capture_seq, $capture_mtime
+                                    )
+                                  } @writes;
                                 return ( 1,
-                                    sort { $a->[0] <=> $b->[0] }
-                                    grep { $_->[0] >= $capture_mtime } @timed );
+                                    map { $_->{name} }
+                                      sort { _write_order( $a, $b ) }
+                                      @after );
                             };
                             my ( $judged, @after );
                             if ( !$index ) {
@@ -586,7 +710,7 @@ sub _entry_payloads {
                                 # and the capture settles nowhere.
                                 $capture_is_own = 0
                                   if !@after
-                                  || $after[0][1] ne $entry->{name};
+                                  || $after[0] ne $entry->{name};
                             }
                         }
                     }
