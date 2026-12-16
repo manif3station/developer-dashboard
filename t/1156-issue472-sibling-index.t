@@ -256,4 +256,46 @@ sibling path however many entries reach the tie, and every
 entry's payloads are identical to the per-entry calls', so
 the optimisation changes no resolution.
 
+=head1 WHY IT EXISTS
+
+The ownership tie inside _entry_payloads consulted the
+sibling records per entry, and each consultation scanned
+and parsed the whole indicator store afresh, so a wire
+rebuild listed the store once per bridged entry where one
+scan plus per-entry filtering suffices. CodeRabbit raised
+the waste as a Nitpick on PR 456; these pins are the TDD
+evidence that the threaded rebuild performs the one scan
+and that no entry's resolution moved under it.
+
+=head1 WHEN TO USE
+
+Run when SystemMenu's wire rebuild, _entry_payloads or the
+sibling-record path changes, and as part of the issue 472
+branch proof beside t/1146 and t/1147.
+
+=head1 HOW TO USE
+
+Run with prove from the repository root:
+
+  prove -Iblib/lib -Iblib/arch -Ilib \
+    t/1156-issue472-sibling-index.t
+
+after building with make. The file stages its own home,
+collectors and captures, and counts the store's listings
+through a wrapper around IndicatorStore::list_indicators.
+
+=head1 WHAT USES IT
+
+The issue 472 branch proof, and the hostile read of the
+threaded rebuild on that branch.
+
+=head1 EXAMPLES
+
+One wire rebuild over three rename-back collectors and one
+plain split collector performs four sibling consultations
+on the per-entry shape and lists the store four times; the
+pins require the threaded rebuild to list it exactly once
+while every entry's hint and detail stay string-equal to
+the per-entry calls'.
+
 =cut
