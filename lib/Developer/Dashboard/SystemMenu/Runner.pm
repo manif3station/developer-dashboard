@@ -408,7 +408,10 @@ sub _complete_instance_record {
 # the path follows neither the caller's temp directory nor any
 # other part of its environment (a start under a different TMPDIR
 # must still find the standing instance). Where no passwd home
-# exists, the fallback is a fixed system path keyed by the
+# stands - no entry at all, or an entry whose home field is
+# empty, which would otherwise resolve the lock relative to
+# the caller's working directory - the fallback is a fixed
+# system path keyed by the
 # account's uid - per-account in fact as well as in intent: two
 # passwd-less accounts on one machine resolve different locks
 # (and, the arbiter deriving from the lock, different arbiters),
@@ -427,7 +430,7 @@ sub _instance_lock_path {
     return $seam if defined $seam && $seam ne '';
     my $home = passwd_home_directory($>);
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' )
-      if defined $home;
+      if defined $home && $home ne '';
     return File::Spec->catfile( '/tmp', ".developer-dashboard-system-menu-$>.lock" );
 }
 
