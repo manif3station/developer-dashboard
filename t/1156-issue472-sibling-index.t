@@ -28,10 +28,19 @@ use warnings;
 # identity pins holding the threaded rebuild's payloads
 # string-equal to the per-entry two-argument calls across
 # every staged shape, so the optimisation cannot change a
+# resolution. Two sections from the PR 483 review round sit
+# below the composition pins: the runtime-layer guard (the
+# fixture must never let an inherited layer's records fall
+# under its sync cleanup), and the mid-rebuild interleaving
+# (a record landing after the snapshot must still settle
+# its capture, on one refresh at most). The header's next
+# lines predate those sections; read them as the original
+# contract the sections extend.
 # single resolution. The two-argument call the 444 statement
 # layer rides on, and the three-argument call carrying the
 # held record, are pinned as composing unchanged.
 
+use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -49,6 +58,7 @@ use JSON::XS                              ();
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths      = Developer::Dashboard::PathRegistry->new;
@@ -78,14 +88,36 @@ sub _count_lines {
 # The counting wrapper: every list_indicators call in the
 # process is counted, and the pins read the count across a
 # single call or a single rebuild, so what is judged is the
-# delta one operation performs.
+# delta one operation performs. The wrapper also carries the
+# mid-rebuild injection the interleaving pins below arm: a
+# callback fired once, after the first listing that carries
+# it returns, so a run can be landed inside a rebuild, after
+# its snapshot is taken, exactly as a scheduled run lands
+# while the menu rebuilds.
 my $listings = 0;
+my $inject;
 my $real_list_indicators =
   \&Developer::Dashboard::IndicatorStore::list_indicators;
 no warnings 'redefine';
 *Developer::Dashboard::IndicatorStore::list_indicators = sub {
+    if ( !wantarray ) {
+        my $result = $real_list_indicators->(@_);
+        $listings++;
+        if ($inject) {
+            my $cb = $inject;
+            $inject = undef;
+            $cb->();
+        }
+        return $result;
+    }
+    my @results = $real_list_indicators->(@_);
     $listings++;
-    return $real_list_indicators->(@_);
+    if ($inject) {
+        my $cb = $inject;
+        $inject = undef;
+        $cb->();
+    }
+    return @results;
 };
 use warnings;
 
@@ -237,6 +269,211 @@ for my $name ( 's1-a.status', 'plain.status' ) {
     is( $detail3, $detail2,
         "composition: the three-argument $name detail "
           . 'equals the two-argument call\'s' );
+}
+
+# --- The guard against an inherited runtime layer --------
+#
+# PathRegistry reads DEVELOPER_DASHBOARD_RUNTIME_LAYERS from
+# the environment, so without the guard at the top of this
+# file an inherited layer joins the fixture's roots, and
+# IndicatorStore's sync cleanup - which deletes every
+# managed record whose collector is not in the synced set,
+# across all roots - would delete that layer's records when
+# this fixture syncs only its own collectors. The staging
+# below proves both directions: the exposed construction
+# deletes a staged layer record (the control), and the
+# guarded construction leaves it standing.
+
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'guard: the inherited runtime layers variable is '
+      . 'deleted in this process before the paths are built' );
+
+{
+    my $layer_root = File::Spec->catdir( $home, 'inherited-layer' );
+    make_path( File::Spec->catdir( $layer_root, '.developer-dashboard' ) );
+
+    # A registry rescans its layers on every unscoped call, so
+    # each construction is used only inside the environment
+    # scope it was built for: the exposed half lives inside
+    # the set-variable scope, the guarded half inside the
+    # deleted-variable scope, and the verdicts are carried out
+    # as plain facts.
+    my ( $saw_extra_root, $saw_record, $control_deleted,
+        $guarded_blind, $guarded_left_standing );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} =
+          $layer_root;
+        my $epaths = Developer::Dashboard::PathRegistry->new;
+        my $estore = Developer::Dashboard::IndicatorStore->new(
+            files => Developer::Dashboard::FileRegistry->new(
+                paths => $epaths
+            ),
+            paths => $epaths,
+        );
+        my %guarded_root;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            my $gpaths = Developer::Dashboard::PathRegistry->new;
+            %guarded_root =
+              map { $_ => 1 } $gpaths->indicators_roots;
+        }
+        my ($layer_indicators) =
+          grep { !$guarded_root{$_} } $epaths->indicators_roots;
+        $saw_extra_root = $layer_indicators ? 1 : 0;
+        my $outside_dir =
+          File::Spec->catdir( $layer_indicators, 'outside.status' );
+        my $stage_outside = sub {
+            make_path($outside_dir);
+            open my $fh, '>',
+              File::Spec->catfile( $outside_dir, 'status.json' )
+              or die "Unable to stage the layer record: $!";
+            print {$fh} JSON::XS->new->canonical->encode(
+                {   name                 => 'outside.status',
+                    collector_name       => 'outside',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                }
+            );
+            close $fh or die "Unable to close the layer record: $!";
+        };
+        $stage_outside->();
+        $saw_record = ( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+        $estore->sync_collectors( [$plain_job] );
+        $control_deleted = !( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+        $stage_outside->();
+        {
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+            my $gpaths = Developer::Dashboard::PathRegistry->new;
+            my $gstore = Developer::Dashboard::IndicatorStore->new(
+                files => Developer::Dashboard::FileRegistry->new(
+                    paths => $gpaths
+                ),
+                paths => $gpaths,
+            );
+            $guarded_blind = !( grep { $_->{name} eq 'outside.status' }
+                  $gstore->list_indicators ) ? 1 : 0;
+            $gstore->sync_collectors( [$plain_job] );
+        }
+        $guarded_left_standing =
+          ( grep { $_->{name} eq 'outside.status' }
+              $estore->list_indicators ) ? 1 : 0;
+    }
+    ok( $saw_extra_root,
+        'layer premise: with the variable set, an extra '
+          . 'indicators root - the layer\'s - joins the paths, '
+          . 'and the guarded paths do not carry it' );
+    ok( $saw_record,
+        'layer premise: the staged layer record is listed '
+          . 'through the exposed paths' );
+    ok( $guarded_blind,
+        'layer premise: the guarded paths do not see the '
+          . 'layer record - it lives only in the layer' );
+    ok( $control_deleted,
+        'layer control: syncing only the fixture collectors '
+          . 'through the exposed paths deletes the layer '
+          . 'record - the exposure is live' );
+    ok( $guarded_left_standing,
+        'guarded: the layer record stands after the same '
+          . 'sync through the guarded paths' );
+}
+
+# --- The record that appears during the rebuild ----------
+#
+# CodeRabbit's interleaving, staged through the real build:
+# two collectors renamed from b to a, their entries projected
+# before either a record exists, and both a runs landing
+# inside the rebuild, after its snapshot is taken - the
+# injection the wrapper carries fires them at that exact
+# point. The ticket's terms admit no window: each entry must
+# resolve exactly as the per-entry scan resolved it, and the
+# per-entry scan, listing after the runs landed, settles
+# both captures as their own. The rebuild may refresh its
+# index once when the snapshot's tie evidence comes back
+# empty; it may not scan per entry.
+
+my @mid_jobs;
+my @mid_b_jobs;
+for my $pair (
+    [ 'mid1', 'mid1b.status', 'mid1a.status', 'MID1_A_MARKER' ],
+    [ 'mid2', 'mid2b.status', 'mid2a.status', 'MID2_A_MARKER' ],
+  )
+{
+    my ( $name, $b_name, $a_name, $marker ) = @{$pair};
+    my $job_b = {
+        name    => $name,
+        command => "echo ${name}_B",
+        cwd     => $home,
+        indicator =>
+          { name => $b_name, macmenu => 1, icon => 'M', label => uc $name },
+    };
+    my $job_a = {
+        name    => $name,
+        command => "echo $marker",
+        cwd     => $home,
+        indicator =>
+          { name => $a_name, macmenu => 1, icon => 'M', label => uc $name },
+    };
+    push @mid_b_jobs, $job_b;
+    push @mid_jobs,   $job_a;
+}
+$store->sync_collectors( \@mid_b_jobs );
+for my $job_b (@mid_b_jobs) {
+    $runner->run_once($job_b);
+}
+for my $job_a (@mid_jobs) {
+    $collectors->write_job( $job_a->{name}, $job_a );
+}
+
+{
+    my $config  = { collectors => \@mid_jobs };
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my ( $item1 ) = grep { $_->{name} eq 'mid1a.status' }
+      @{ $summary->{menu} };
+    my ( $item2 ) = grep { $_->{name} eq 'mid2a.status' }
+      @{ $summary->{menu} };
+    ok( $item1 && $item2,
+        'mid-rebuild premise: both a entries are projected '
+          . 'before either a record exists' );
+    ok( !( grep { $_->{name} eq 'mid1a.status' || $_->{name} eq 'mid2a.status' }
+            $store->list_indicators ),
+        'mid-rebuild premise: neither a record stands before '
+          . 'the rebuild' );
+
+    $inject = sub {
+        for my $name (qw(mid1 mid2)) {
+            my $job = $collectors->read_job($name);
+            $runner->run_once($job);
+        }
+    };
+    my $before = $listings;
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my $delta = $listings - $before;
+    my %detail = map { $_->{title} => $_->{detail} }
+      grep { $_->{type} eq 'detail' } @{$wire};
+    like( $detail{'MID1 menu detail'} || '',
+        qr/MID1_A_MARKER/,
+        'mid-rebuild: the first capture, landed after the '
+          . 'snapshot, settles as its own' );
+    like( $detail{'MID2 menu detail'} || '',
+        qr/MID2_A_MARKER/,
+        'mid-rebuild: the second capture settles on the '
+          . 'refreshed index, not on a refresh of its own' );
+    is( $delta, 2,
+        'mid-rebuild: the rebuild lists twice at the ceiling '
+          . '- the snapshot and one refresh - never per entry' );
+    ok( ( grep { $_->{name} eq 'mid1a.status' } $store->list_indicators )
+          && ( grep { $_->{name} eq 'mid2a.status' }
+            $store->list_indicators ),
+        'mid-rebuild premise held: both a records stand after '
+          . 'the rebuild - the runs really landed inside it' );
 }
 
 done_testing();
