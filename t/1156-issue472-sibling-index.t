@@ -974,6 +974,25 @@ for my $job_a (@mid_jobs) {
 # owner by another door. Unnumbered is reserved for a
 # collector with no numbered generation standing at
 # all.
+#
+# The one tear this binding cannot see stands as a
+# NAMED RESIDUAL, ruled by Ryan on 16 Dec 2026 beside
+# the shape-K precedent from issue 443: a run stopped
+# between the marker write and the sidecar write, both
+# runs inside one second, on a filesystem whose stamps
+# are quantised to the second, the state persisting to
+# a later read. There the second run's marker carries
+# the first run's timestamp string - the marker's
+# content is a bare timestamp by contract (t/07 and
+# t/1147 hold it) and carries nothing
+# generation-unique - so status, sidecar and marker
+# all agree on the first run's generation, and the
+# second run's capture is judged by the first run's
+# number. Closing it would need generation-unique
+# content in the marker, which the contract forbids,
+# or a stamp-order cross-check, which cannot convict
+# on the second-quantised platforms where the bound
+# lives. The residual is named, not chased.
 
 {
     my $job_a = {
