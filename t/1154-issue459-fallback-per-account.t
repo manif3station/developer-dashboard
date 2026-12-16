@@ -277,7 +277,7 @@ __END__
 
 =head1 NAME
 
-t/1152-issue459-fallback-per-account.t - pins for the single-instance fallback shared between passwd-less accounts
+t/1154-issue459-fallback-per-account.t - pins for the single-instance fallback shared between passwd-less accounts
 
 =head1 PURPOSE
 
@@ -328,8 +328,8 @@ requires this POD.
 
 =head1 EXAMPLES
 
-    prove -Iblib/lib -Iblib/arch -Ilib t/1152-issue459-fallback-per-account.t
+    prove -Iblib/lib -Iblib/arch -Ilib t/1154-issue459-fallback-per-account.t
 
-    prove -Iblib/lib -Iblib/arch -Ilib t/1144-issue436-single-menu-instance.t t/1152-issue459-fallback-per-account.t
+    prove -Iblib/lib -Iblib/arch -Ilib t/1144-issue436-single-menu-instance.t t/1154-issue459-fallback-per-account.t
 
 =cut
