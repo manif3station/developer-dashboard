@@ -1890,7 +1890,12 @@ HAMMER
 # read as older than the index. The staging holds
 # the whole rebuild inside one second; a rebuild
 # straddling a second boundary can only weaken this
-# pin's red, never manufacture it.
+# pin's red, never manufacture it. Build 930's
+# Windows leg straddled: the premise failed while
+# the judgement itself passed. The staging therefore
+# retries the rebuild until one stands inside a
+# single second, bounded at eight attempts, and the
+# premise asserts containment was achieved.
 
 {
     my $job_r7a = {
@@ -1919,49 +1924,66 @@ HAMMER
         indicators => [ $r_by{'r7a.status'}, $r_by{'r7b.status'} ],
         platform   => 'macos',
     )->[0];
-    for my $root ( $paths->indicators_roots ) {
-        my $f = File::Spec->catfile( $root, 'r7b.status', 'status.json' );
-        unlink $f if -e $f;
-    }
-    $collectors->write_job( 'r7', $job_r7a );
-    $collectors->write_result( 'r7',
-        exit_code => 0, stdout => "R7A_RUN\n", stderr => '' );
     my ($r_marker);
     for my $root ( $paths->collectors_roots ) {
         my $m = File::Spec->catfile( $root, 'r7', 'last_run' );
         $r_marker = $m if -e $m;
     }
-    my $r_builds = 0;
     my $orig_ib = \&Developer::Dashboard::SystemMenu::_index_build;
     my $r_wire;
-    my $r_t0 = time();
-    {
-        no warnings 'redefine';
-        local *Developer::Dashboard::SystemMenu::_index_build = sub {
-            my ( $collector, $index ) = @_;
-            my $result = $orig_ib->(@_);
-            $r_builds++;
-            if ( $r_builds == 2 ) {
-                $collectors->write_job( 'r7', $job_r7b );
-                $collectors->write_result( 'r7',
-                    exit_code => 0, stdout => "R7B_RUN\n", stderr => '' );
-                $store->set_indicator( 'r7b.status',
-                    name                 => 'r7b.status',
-                    collector_name       => 'r7',
-                    managed_by_collector => 1,
-                    status               => 'ok',
-                    label                => 'R7' );
-                my $whole = int( time() );
-                utime $whole, $whole, $r_marker or die $!;
-            }
-            return $result;
-        };
-        $r_wire =
-          Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
+    my $r_attempts  = 0;
+    my $r_contained = 0;
+    for my $attempt ( 1 .. 8 ) {
+        $r_attempts = $attempt;
+        for my $root ( $paths->indicators_roots ) {
+            my $f = File::Spec->catfile( $root, 'r7b.status', 'status.json' );
+            unlink $f if -e $f;
+        }
+        $collectors->write_job( 'r7', $job_r7a );
+        $collectors->write_result( 'r7',
+            exit_code => 0, stdout => "R7A_RUN\n", stderr => '' );
+        $r_marker = undef;
+        for my $root ( $paths->collectors_roots ) {
+            my $m = File::Spec->catfile( $root, 'r7', 'last_run' );
+            $r_marker = $m if -e $m;
+        }
+        my $r_builds = 0;
+        my $attempt_wire;
+        my $r_t0 = time();
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::_index_build = sub {
+                my ( $collector, $index ) = @_;
+                my $result = $orig_ib->(@_);
+                $r_builds++;
+                if ( $r_builds == 2 ) {
+                    $collectors->write_job( 'r7', $job_r7b );
+                    $collectors->write_result( 'r7',
+                        exit_code => 0, stdout => "R7B_RUN\n", stderr => '' );
+                    $store->set_indicator( 'r7b.status',
+                        name                 => 'r7b.status',
+                        collector_name       => 'r7',
+                        managed_by_collector => 1,
+                        status               => 'ok',
+                        label                => 'R7' );
+                    my $whole = int( time() );
+                    utime $whole, $whole, $r_marker or die $!;
+                }
+                return $result;
+            };
+            $attempt_wire =
+              Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
+        }
+        my $r_t1 = time();
+        $r_wire = $attempt_wire;
+        if ( $r_builds == 2 && $r_t0 == $r_t1 ) {
+            $r_contained = 1;
+            last;
+        }
     }
-    my $r_t1 = time();
+    diag("freshness staging attempts used: $r_attempts");
     my %r_entry = map { $_->{name} => $_ } @{ $r_wire->[0]{menu} };
-    ok( $r_builds == 2 && $r_t0 == $r_t1,
+    ok( $r_contained,
         'freshness premise held: the refresh was '
           . 'spent by the first entry, and the whole '
           . 'rebuild stood inside one second' );
