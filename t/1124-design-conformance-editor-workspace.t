@@ -3923,7 +3923,25 @@ subtest 'review pins round 2: wrapping and out-of-flow regions in the phone stac
         'flow pin: an absolute left rail is named out of flow' );
 };
 
+
+subtest 'review pins round 3: the CSS-wide flex-wrap values stand at nowrap' => sub {
+    # CodeRabbit Minor, round 3 on PR 460: flex-wrap is not
+    # an inherited property, so initial and unset both stand
+    # at its initial value, nowrap. The round 2 predicate
+    # compared the raw cascade value, so a non-wrapping
+    # column declared with either keyword was rejected and
+    # named as wrapping.
+    for my $keyword (qw(initial unset nowrap)) {
+        my $kw = $html;
+        $kw =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: $keyword; } }\n$1/;
+        my ($kw_diffs) = _conformance_differences($kw);
+        ok( !( grep { /^layout: responsive/ } @$kw_diffs ),
+            "wrap keyword pin: flex-wrap $keyword names no layout difference" );
+    }
+};
+
 done_testing();
+
 
 
 
