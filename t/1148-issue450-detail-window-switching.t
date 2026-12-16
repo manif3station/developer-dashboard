@@ -59,12 +59,25 @@ close $handle
 
 # A method's body: from its signature line to the first
 # line that is a closing brace alone, the file's own
-# method layout throughout.
+# method layout throughout. The search begins at the
+# @implementation and skips signature lines ending in a
+# semicolon: those are the @interface declarations, and
+# anchoring on one runs the extraction through whatever
+# follows the declaration instead of the method itself -
+# the two hint-road methods are declared in the
+# interface, so their extractions never reached the
+# real bodies until this was corrected (Iris's pin
+# check, proven by mutation in both directions).
 sub _method_body {
     my ($signature) = @_;
     my @lines = split /\n/, $contents;
-    my $start;
+    my $impl = 0;
     for my $i ( 0 .. $#lines ) {
+        if ( $lines[$i] =~ /^\@implementation/ ) { $impl = $i; last; }
+    }
+    my $start;
+    for my $i ( $impl .. $#lines ) {
+        next if $lines[$i] =~ /;\s*$/;
         if ( $lines[$i] =~ /^\Q$signature\E/ ) { $start = $i; last; }
     }
     return undef if !defined $start;
