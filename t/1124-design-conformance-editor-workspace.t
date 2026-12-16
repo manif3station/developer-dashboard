@@ -1409,16 +1409,25 @@ sub _check_layout {
         my $is_grid = $display eq 'grid';
         my $stacked =
           _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+        my $flex_direction =
+          _norm_value( $media_style->{'flex-direction'} // 'row' );
+        my $flex_wrap = _norm_value( $media_style->{'flex-wrap'} // 'nowrap' );
+        my $is_flex_display = $display =~ /^(?:flex|inline-flex)$/;
         my $is_flex_column =
-          ( $display eq 'flex' || $display eq 'inline-flex' )
-          && ( _norm_value( $media_style->{'flex-direction'} // 'row' ) eq 'column'
-            || _norm_value( $media_style->{'flex-direction'} // 'row' ) eq 'column-reverse' );
+          $is_flex_display
+          && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' )
+          && $flex_wrap eq 'nowrap';
         _difference( 'layout', "responsive rule at ${width}px",
             'the regions stack in a single column',
             $is_grid ? 'the grid keeps more than one track there'
-            : $display =~ /^(?:flex|inline-flex)$/
+            : ( $is_flex_display
+                && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' ) )
+            ? 'the flex workspace wraps there (flex-wrap: '
+              . $flex_wrap
+              . '), so the regions do not stay in one column'
+            : $is_flex_display
             ? 'the flex workspace does not stack (flex-direction: '
-              . ( $media_style->{'flex-direction'} // 'row' ) . ')'
+              . $flex_direction . ')'
             : 'the workspace is neither a one-track grid nor a flex column there (display: '
               . ( $display eq '' ? 'unset' : $display ) . ')' )
           if !( $is_grid && $stacked ) && !$is_flex_column;
@@ -1429,6 +1438,12 @@ sub _check_layout {
                 _difference( $name, "responsive rule at ${width}px",
                     'the region stacks in the single column',
                     'the region is hidden (display: none)' );
+            }
+            my $position = _norm_value( $region_media->{position} // 'static' );
+            if ( $position eq 'absolute' || $position eq 'fixed' ) {
+                _difference( $name, "responsive rule at ${width}px",
+                    'the region stacks in the single column',
+                    "the region is out of flow there (position: $position)" );
             }
         }
         _check_responsive_placement( $layout, $width, \@media )
