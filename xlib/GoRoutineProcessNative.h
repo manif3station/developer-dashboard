@@ -1083,8 +1083,9 @@ static int dd_proc_token_for(DWORD pid, char *token, size_t token_len) {
    presence in the table, never a run-state claim, and 'Z' is
    never synthesised - an exited process leaves the snapshot,
    and no zombie row exists to report. Returns 0 when the
-   snapshot cannot be taken - the table is absent - and 1
-   otherwise, with the rows in a malloc'd array the caller
+   snapshot cannot be taken, or its first entry cannot be
+   read - the table is absent, never present-but-empty - and
+   1 otherwise, with the rows in a malloc'd array the caller
    frees. */
 static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
     HANDLE snapshot;
@@ -1097,23 +1098,26 @@ static int dd_proc_collect(dd_proc_row **rows_out, size_t *count_out) {
     rows = (dd_proc_row *)malloc(cap * sizeof(dd_proc_row));
     if (rows == NULL) { CloseHandle(snapshot); croak("out of memory reading the process table"); }
     entry.dwSize = sizeof(entry);
-    if (Process32First(snapshot, &entry)) {
-        do {
-            dd_proc_row row;
-            row.pid = (UV)entry.th32ProcessID;
-            row.ppid = (UV)entry.th32ParentProcessID;
-            row.state = 'S';
-            if (!dd_proc_token_for(entry.th32ProcessID, row.token, sizeof(row.token))) continue;
-            if (count == cap) {
-                dd_proc_row *grown;
-                cap *= 2;
-                grown = (dd_proc_row *)realloc(rows, cap * sizeof(dd_proc_row));
-                if (grown == NULL) { free(rows); CloseHandle(snapshot); croak("out of memory reading the process table"); }
-                rows = grown;
-            }
-            rows[count++] = row;
-        } while (Process32Next(snapshot, &entry));
+    if (!Process32First(snapshot, &entry)) {
+        free(rows);
+        CloseHandle(snapshot);
+        return 0;
     }
+    do {
+        dd_proc_row row;
+        row.pid = (UV)entry.th32ProcessID;
+        row.ppid = (UV)entry.th32ParentProcessID;
+        row.state = 'S';
+        if (!dd_proc_token_for(entry.th32ProcessID, row.token, sizeof(row.token))) continue;
+        if (count == cap) {
+            dd_proc_row *grown;
+            cap *= 2;
+            grown = (dd_proc_row *)realloc(rows, cap * sizeof(dd_proc_row));
+            if (grown == NULL) { free(rows); CloseHandle(snapshot); croak("out of memory reading the process table"); }
+            rows = grown;
+        }
+        rows[count++] = row;
+    } while (Process32Next(snapshot, &entry));
     CloseHandle(snapshot);
     *rows_out = rows;
     *count_out = count;
