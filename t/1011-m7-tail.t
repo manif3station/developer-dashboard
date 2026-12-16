@@ -1867,11 +1867,15 @@ sub _m7_read_file {
         'watcher run: a numeric web pid below 1 returns at once' );
 }
 
-# --- _send_signal, Windows wait (lines 3470-3474) ----------------------
+# --- _send_signal, Windows wait (from line 5470) ------------------------
 # The fake taskkill ends the pid it is given and exits 1, so the
 # TERM wait sees a dead target at once. The no-op fake exits 1
-# without ending anything, so the wait runs its full budget, the
-# target is still running, and the stop dies.
+# without ending anything, so the wait runs its full budget and
+# the target is still running. What the two sends then do is
+# the settled contract (issue 343): the TERM send returns 0
+# and does not die, because a standing target after a graceful
+# TERM is the caller's escalation to make; the KILL send to
+# the same survivor dies, naming the pid.
 {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -1902,10 +1906,13 @@ sub _m7_read_file {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
-    my $died = eval { $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
-    ok( !$died, 'send signal: a surviving target makes the stop die' );
+    my $term_ret;
+    my $term_ok = eval { $term_ret = $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
+    ok( $term_ok && defined $term_ret && $term_ret == 0,
+        'send signal: a TERM the target survives returns 0 and does not die - the caller escalates' );
+    eval { $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
     like( $@, qr/Failed to stop Windows process ids $victim/,
-        'send signal: the die names the surviving pid' );
+        'send signal: a KILL the target survives dies, naming the surviving pid' );
     _m7_kill_child($victim);
 }
 
