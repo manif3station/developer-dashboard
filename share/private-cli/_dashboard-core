@@ -1512,15 +1512,21 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         # swallowed here, inside the writer, and nowhere else.
         my $poll_cycle         = 0;
         my $write_poll_heartbeat = sub {
-            my ( $path, $outcome, $error, %extra ) = @_;
+            my ( $outcome, $error, %extra ) = @_;
             my %record = (
                 outcome => $outcome,
-                cycle   => ++$poll_cycle,
+                cycle   => $poll_cycle,
                 stamp   => $extra{stamp} // time(),
                 pid     => $$,
             );
             $record{error} = $error if defined $error && $error ne '';
             eval {
+                # The record's path resolves here, inside the eval:
+                # resolving the state root rewrites its runtime
+                # metadata and can die when that write fails, and a
+                # resolution failure must skip the heartbeat as a
+                # write failure does, never stop the menu.
+                my $path = File::Spec->catfile( $paths->state_root, 'system-menu-poll-heartbeat-' . $$ . '.json' );
                 my ( $volume, $directory ) = File::Spec->splitpath($path);
                 if ( $directory ne '' && !-d $directory ) {
                     require File::Path;
@@ -1533,7 +1539,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
             return;
         };
         $poll = sub {
-            my $heartbeat_path = File::Spec->catfile( $paths->state_root, 'system-menu-poll-heartbeat-' . $$ . '.json' );
+            ++$poll_cycle;
             if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
                 $stopping = 1;
                 $menu->stop;
@@ -1571,10 +1577,10 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 # A failed cycle records itself before it returns, so
                 # consecutive failed cycles each leave their record
                 # and the freeze stops being silent.
-                $write_poll_heartbeat->( $heartbeat_path, 'skipped-failed', $@ );
+                $write_poll_heartbeat->( 'skipped-failed', $@ );
                 return;
             }
-            $write_poll_heartbeat->( $heartbeat_path, 'advanced', undef, stamp => time() );
+            $write_poll_heartbeat->( 'advanced', undef, stamp => time() );
             my $next_wire =
               Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];
             my $spawned_names = join "\0", map { $_->{name} } @{ $current_wire->{menu} // [] };
@@ -1588,7 +1594,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 $current      = $next;
                 $current_wire = $next_wire;
                 $respawn      = [$next_wire];
-                $write_poll_heartbeat->( $heartbeat_path, 'membership-changed', undef );
+                $write_poll_heartbeat->( 'membership-changed', undef );
                 $menu->stop;
                 return;
             }
