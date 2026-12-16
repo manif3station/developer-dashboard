@@ -1054,9 +1054,9 @@
         if (!sub.live || !sub.stoodAtClose) return;
         if (isColonCmd(identity)) {
           var bare = bareForm(identity);
-          sub.transmitted = true;
           if (rejoinedIds[bare]) return;
           rejoinedIds[bare] = true;
+          sub.transmitted = true;
           ws.send(attachForm(identity));
           return;
         }
@@ -1092,6 +1092,18 @@
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        // The transmitted mark is scoped to the connection
+        // that earned it, like the two marks above: it
+        // records that the entry's verb went out on a
+        // socket the server still holds, and the withdrawal
+        // rule reads it for exactly that. It dies with the
+        // socket; the next socket's replay or a fresh send
+        // earns it again - and under the attach rejoin
+        // (issue 437) only the entry whose attach went out
+        // earns it, so a deduplicated sibling stands
+        // untransmitted on the new socket however its
+        // earlier declarations went out.
+        subscriptions[identity].transmitted = false;
         // Issue 437: which entries stood on the socket that
         // just dropped. The next socket's replay rejoins
         // exactly those; an entry declared while no socket
