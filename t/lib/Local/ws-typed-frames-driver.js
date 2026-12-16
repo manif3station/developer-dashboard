@@ -605,6 +605,49 @@ function recorder(bucket) {
     if (args !== sModel.standingArgs) { sModel.standingArgs = args; sModel.displacedBy = frame; }
   });
   obs('phaseS', { frames: sFrames, attachSent: sFrames.indexOf(sAttach) >= 0, cmdSpellingSent: sFrames.some((f) => f.indexOf('ws:cmd:discatk:') === 0), standingRunSurvives: sModel.displacedBy === null && sModel.standingArgs === 'gamma' });
+  // Phase T: the deduplicated entry's leave accounting
+  // (Q's finding on PR 466, staged and upheld). Two
+  // spellings of one id stand at the drop; the rejoin
+  // sends one attach for the id, so the second spelling
+  // sent nothing on the new socket and its transmitted
+  // mark is unearned. Withdrawing that entry must
+  // therefore retire nothing: the sibling stands
+  // undisplaced, its resubscribe sends no stale leave,
+  // and no refusal count arms - judged by consequence:
+  // a refusal arriving for the sibling after its
+  // resubscribe reads as genuine and clears liveness,
+  // so the next reconnect sends nothing for the id.
+  const t = [];
+  const tAlpha = 'ws:cmd:dup:wsfixture.lines?alpha';
+  const tBeta = 'ws:cmd:dup:wsfixture.lines?beta';
+  const tRecorder = recorder(t);
+  const wsT0 = FakeWebSocket.last;
+  D2WS.subscribe(tAlpha, tRecorder);
+  await sleep(20);
+  D2WS.subscribe(tBeta, tRecorder);
+  await sleep(20);
+  wsT0.receive(env(tBeta, 'beta run line', { kind: 'output' }));
+  wsT0.readyState = 3;
+  if (wsT0.onclose) wsT0.onclose();
+  await sleep(1400);
+  const wsT = FakeWebSocket.last;
+  const tRejoin = wsT.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
+  wsT.sent.length = 0;
+  D2WS.unsubscribe(tBeta);
+  await sleep(20);
+  const tLeave = wsT.sent.slice();
+  wsT.sent.length = 0;
+  D2WS.resubscribe(tAlpha);
+  await sleep(20);
+  const tResub = wsT.sent.slice();
+  wsT.receive(env(tAlpha, "Subscription refused: this connection is not subscribed to '" + tAlpha + "'", { kind: 'refusal', refusal_kind: 'subscription' }));
+  await sleep(20);
+  wsT.readyState = 3;
+  if (wsT.onclose) wsT.onclose();
+  await sleep(1400);
+  const wsT2 = FakeWebSocket.last;
+  const tResent = wsT2.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
+  obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resubFrames: tResub, staleLeaveSent: tResub.indexOf('unsubscribe ' + tAlpha) >= 0, resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

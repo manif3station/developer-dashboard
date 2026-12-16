@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 49 if !$served;
-    skip 'node is not available on this machine', 49 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 49 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 49 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 52 if !$served;
+    skip 'node is not available on this machine', 52 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 52 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 52 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -466,6 +466,13 @@ SKIP: {
         'client observed rejoin, replaced in window: the rejoin is the attach form, not the observed spelling the window has already superseded' );
     ok( $ps->{standingRunSurvives},
         'client observed rejoin, replaced in window: the run that stands after the window survives the rejoin undisplaced - the hostile read staged form of the ticket harm, now pinned' );
+    my $pt = $obs{phaseT} || {};
+    ok( $pt->{rejoinAttachOnly} && $pt->{leaveWentOut},
+        'client dedup leave, premise: two spellings of one id stood at the drop, the rejoin sent the one attach, and the deduplicated entry leave goes out' );
+    ok( !$pt->{staleLeaveSent},
+        'client dedup leave: the deduplicated entry was never transmitted on this socket, so its withdrawal retires nothing - the sibling resubscribe sends no stale leave' );
+    ok( !$pt->{resentAfterRefusal},
+        'client dedup leave: no refusal count arms on the withdrawal - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
 }
 
 $server->stop;
