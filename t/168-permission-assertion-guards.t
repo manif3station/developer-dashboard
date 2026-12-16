@@ -87,7 +87,6 @@ sub dropped_uid_child_guard {
                 next;
             }
             last if $line =~ /\A\Q$tag\E\s*\z/;
-            if ( $line =~ /<<\s*'(\w+)'/ ) { $skip_tag = $1; next; }
             if ( !defined $drop_at
                 && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
                 $drop_at = $j;
@@ -98,8 +97,13 @@ sub dropped_uid_child_guard {
                 # nobody verifies is a hope, not a guard - if
                 # it silently failed, the child would run
                 # privileged and the denial would vanish
-                # exactly as in the unguarded shape.
-                my $askip;
+                # exactly as in the unguarded shape. The
+                # assertion is read on its own line before
+                # any heredoc that line opens - an assertion
+                # carrying a heredoc message is still an
+                # assertion - and a heredoc the drop line
+                # itself opens is skipped from the start.
+                my ($askip) = $line =~ /<<\s*'(\w+)'/;
                 for my $k ( $j + 1 .. $#$lines ) {
                     my $later = $lines->[$k];
                     if ( defined $askip ) {
@@ -107,14 +111,19 @@ sub dropped_uid_child_guard {
                         next;
                     }
                     last if $later =~ /\A\Q$tag\E\s*\z/;
-                    if ( $later =~ /<<\s*'(\w+)'/ ) { $askip = $1; next; }
                     if ( $later =~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
                         $assert_at = $k;
                         last;
                     }
+                    if ( $later =~ /<<\s*'(\w+)'/ ) { $askip = $1; next; }
                 }
             }
             $call_at //= $j if $line =~ /->\s*\w+\s*\(/;
+            # The line is read for what it does first; only
+            # then does a heredoc it opens take the lines
+            # that follow - the opener line is code, its
+            # body is data.
+            $skip_tag = $1 if $line =~ /<<\s*'(\w+)'/;
         }
         next if !defined $drop_at || !defined $assert_at;
 
