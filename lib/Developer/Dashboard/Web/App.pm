@@ -3065,6 +3065,10 @@ sub _editor_rail_state_line {
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
+    return 'The title of the page.'
+      if $name eq 'TITLE';
+    return 'Data the page keeps for its code to read.'
+      if $name eq 'STASH';
     return 'Not on this page yet';
 }
 

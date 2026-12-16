@@ -45,13 +45,17 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | Order | Name | Tag | Description |
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
+| 1 | TITLE | missing | The title of the page. |
 | 2 | ICON | missing | An icon for the page. |
 | 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
 | 4 | BOOKMARK | missing | A saved link that appears on the page. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
+| 6 | STASH | missing | Data the page keeps for its code to read. |
 | 7 | HTML | missing | Not on this page yet - the visible page content |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
+
+Update, issue 403 (16 December 2026) - the entry table also carries the missing-state lines for TITLE and STASH, the two entries the mock scene shows present. A missing TITLE serves "The title of the page." and a missing STASH serves "Data the page keeps for its code to read.", so the spec's table matches the served rail for those states as it already did for the other six.
 
 Correction, 13 December 2026 - the tag texts above are corrected, and this is the one place where the specification departs from the mock's literal text. As ruled on issue 303 and recorded in the header of t/1107-editor-workspace-restyle.t, a chip's word is the state word. The mock's rail tags mixed state with requirement - Optional, Needed, Hidden today - which was my specification transcribing the mock without carrying that standing ruling; it was not the design's intent, and the built page's state words are right. The corrected tags are the state words: present (TITLE), present and empty (STASH), and missing for the other six entries. Whether a section is optional or needed stays where the design already carries it, in each entry's description line. Every other value in this specification stands as read from the mock.
 
