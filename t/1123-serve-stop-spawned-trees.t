@@ -1290,6 +1290,95 @@ sub _collectors {
     return @found;
 }
 
+# Issue 479: the staging's readiness is judged against the
+# startup's observed progress, not the wall clock. Under the
+# cover pool's instrumented concurrency a serve's startup is
+# starved, not stopped: its processes keep burning CPU, its
+# log grows, its listener and its state record arrive, all of
+# it stretched past the fixed bounds the staging used to poll
+# against (the 120-second HTTP bound, the 30-second
+# identification window), while a launch that is truly dead
+# shows none of it. The fingerprint below is that progress,
+# sampled from the serve's own signals: the serve log's size
+# and mtime, the home's web state record (pid, port and the
+# record file's size and mtime), the listener pid set on the
+# port, the set of masters new since the launch, and the CPU
+# ticks of the CLI, the new masters and their children. The
+# waits in _start_serve fail only when a whole bound passes
+# with no change in the fingerprint - the bounds keep their
+# numbers, but they measure time without progress now, so a
+# starved startup is given exactly the time its own progress
+# earns and a dead one fails inside the original bound.
+sub _cpu_ticks {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return 0;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return 0 if !$stat;
+    my $rp = rindex( $stat, ')' );
+    return 0 if $rp < 0;
+    my @f = split ' ', substr( $stat, $rp + 2 );
+    my $ticks = 0;
+    $ticks += $_ for grep { defined } @f[ 11, 12, 13, 14 ];
+    return $ticks;
+}
+
+sub _staging_fingerprint {
+    my ( $home, $log, $port, $cli, $before ) = @_;
+    my @parts;
+    my @lst = stat $log;
+    push @parts, 'log=' . ( @lst ? "$lst[7]:$lst[9]" : 'none' );
+    my $state = _web_state($home);
+    push @parts,
+      'state='
+      . ( $state && $state->{pid}
+          ? $state->{pid} . ':' . ( defined $state->{port} ? $state->{port} : 'unset' )
+          : 'none' );
+    my $paths = eval { Developer::Dashboard::PathRegistry->new( home => $home ) };
+    if ($paths) {
+        my $file = File::Spec->catfile( $paths->state_root, 'web.json' );
+        my @sst = stat $file;
+        push @parts, 'sfile=' . ( @sst ? "$sst[7]:$sst[9]" : 'none' );
+    }
+    my @listeners = _listener_pids($port);
+    push @parts, 'listen=' . join( ',', @listeners );
+    my $after = _masters();
+    my @new = sort grep { !$before->{$_} } keys %$after;
+    push @parts, 'new=' . join( ',', @new );
+    my $ticks = _cpu_ticks($cli);
+    for my $m (@new) {
+        $ticks += _cpu_ticks($m);
+        $ticks += _cpu_ticks($_) for _children_of($m);
+    }
+    push @parts, "ticks=$ticks";
+    return join( '|', @parts );
+}
+
+# The HTTP readiness wait for a serve this staging launched:
+# _http_status is polled as _await_http polls it, but the
+# bound is a no-progress bound judged by the fingerprint,
+# sampled every fourth poll. Returns 1 when the serve
+# answers, 0 when the bound passes with the staging showing
+# no progress at all.
+sub _await_serve_ready {
+    my ( $home, $log, $port, $cli, $before, $bound ) = @_;
+    my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
+    my $quiet_since = time();
+    my $poll        = 0;
+    while (1) {
+        return 1 if _http_status($port);
+        Time::HiRes::sleep(0.5);
+        $poll++;
+        next if $poll % 4;
+        my $fp = _staging_fingerprint( $home, $log, $port, $cli, $before );
+        if ( $fp ne $last ) {
+            $last        = $fp;
+            $quiet_since = time();
+        }
+        return 0 if time() - $quiet_since >= $bound;
+    }
+}
+
 sub _start_serve {
     my ( $home, $port, $workers, $tag, %opts ) = @_;
     my $before = _masters();
@@ -1297,7 +1386,7 @@ sub _start_serve {
     my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
     push @args, '--foreground' if $opts{foreground};
     my $cli = _spawn_cli( $home, $log, @args );
-    my $ready = _await_http( $port, 120 );
+    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 120 );
     my $master;
     if ($ready) {
         # Identification polls briefly: the process-table
@@ -1308,9 +1397,15 @@ sub _start_serve {
         # must not be adopted as this serve's, and descent
         # from the CLI process cannot settle it - a
         # detached serve is reparented away from its CLI
-        # before identification runs.
-        my $deadline = time() + 30;
-        while ( !defined $master && time() < $deadline ) {
+        # before identification runs. Issue 479: the window
+        # is a no-progress window, judged by the staging
+        # fingerprint like the HTTP wait - it closes after
+        # 30 seconds in which nothing about the staging
+        # changed, and stays open while the settle is
+        # demonstrably still arriving.
+        my $last_fp     = _staging_fingerprint( $home, $log, $port, $cli, $before );
+        my $quiet_since = time();
+        while ( !defined $master ) {
             my $after = _masters();
             my @new = grep { !$before->{$_} } keys %$after;
             my %held = map { ( $_ => 1 ) } _listener_pids($port);
@@ -1356,6 +1451,12 @@ sub _start_serve {
                     last;
                 }
             }
+            my $fp = _staging_fingerprint( $home, $log, $port, $cli, $before );
+            if ( $fp ne $last_fp ) {
+                $last_fp     = $fp;
+                $quiet_since = time();
+            }
+            last if time() - $quiet_since >= 30;
             Time::HiRes::sleep(0.5);
         }
         if ( defined $master ) {
@@ -1367,7 +1468,7 @@ sub _start_serve {
             # left standing to answer the next section's
             # readiness on the shared port, and the staging
             # is reported not ready.
-            diag("serve $tag: master identification unverifiable inside 30 seconds");
+            diag("serve $tag: master identification unverifiable inside 30 seconds without staging progress");
             _run_form( $home, "$tag-ident-stop", 'stop' );
             $ready = 0;
         }
