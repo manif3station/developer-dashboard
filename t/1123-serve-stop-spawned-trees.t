@@ -3944,6 +3944,89 @@ package main;
     }
 }
 
+# Issue 479: the first-serve staging under manufactured
+# pool concurrency. Six cover builds died on this file's
+# staging cells with no figure printed: in the cover pool
+# the serve's startup is starved against _start_serve's
+# fixed readiness bounds by the pool's own instrumented
+# concurrency, while every cell passes alone, instrumented
+# or not - the bound failure was reproduced in staging
+# with test 352's cell as the casualty, its 120-second
+# HTTP readiness bound exhausted and the identification
+# window never reached. This cell manufactures the pool's
+# shape itself: instrumented load children that burn CPU
+# and churn the module stack for the staging's duration,
+# then a serve staged through the same helper in the
+# file's most load-sensitive form - two workers, detached,
+# the form of the token, escapee, zone and census
+# casualties - on this file's own home and ports, where
+# the reproduced casualty staged, after the same port
+# clearing every shared-port cell performs, judging only
+# that it staged.
+# The load is reaped before the cell ends, whatever the
+# verdict, and a serve left unstaged is stopped through
+# its own form, as the identification-failure path does.
+{
+    my $pc_home = $home;
+    my $pc_port = $port;
+    _clear_port_holders( $port, $wsport );
+    my $load_script =
+      File::Spec->catfile( $pc_home, 'wscratch', 'pool479-load.pl' );
+    if ( open my $lfh, '>', $load_script ) {
+        print {$lfh} <<'LOAD' or die "Unable to write load script: $!";
+use strict;
+use warnings;
+my ( $mode, $lib ) = @ARGV;
+if ( $mode eq 'spin' ) {
+    my $x = 0;
+    while (1) { $x += sin($_) for 1 .. 200; }
+}
+while (1) {
+    system( $^X, "-I$lib", '-MDeveloper::Dashboard::Platform', '-e', 'exit 0' );
+}
+LOAD
+        close $lfh or die "Unable to close load script: $!";
+    }
+    my $lib = File::Spec->catdir( $REPO, 'lib' );
+    my @load;
+    for my $n ( 1 .. 4 ) {
+        my $log =
+          File::Spec->catfile( $pc_home, 'wscratch', "pool479-spin$n.log" );
+        push @load,
+          spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir,"
+              . File::Spec->catdir( $pc_home, 'wscratch', "cover$n" ),
+              $load_script, 'spin', $lib ],
+            { env => _child_env($pc_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+    }
+    for my $n ( 1 .. 2 ) {
+        my $log =
+          File::Spec->catfile( $pc_home, 'wscratch', "pool479-churn$n.log" );
+        push @load,
+          spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir,"
+              . File::Spec->catdir( $pc_home, 'wscratch', "churn$n" ),
+              $load_script, 'churn', $lib ],
+            { env => _child_env($pc_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+    }
+    Time::HiRes::sleep(2);
+    my ( $ready, $master, $cli ) =
+      _start_serve( $pc_home, $pc_port, 2, 'pool479' );
+    ok( $ready,
+        'issue 479: the serve staged under manufactured pool concurrency' );
+    kill 9, @load;
+    wait_process($_) for @load;
+    if ($ready) {
+        _stop_quietly($pc_home);
+    }
+    else {
+        _run_form( $pc_home, 'pool479-stop', 'stop' );
+    }
+    _clear_port_holders( $port, $wsport );
+}
+
 # Issue 384, cell four: the stop inside the staging window.
 # A stop fired while the serve is still staging - its first
 # generation's master standing, its staging not yet complete
