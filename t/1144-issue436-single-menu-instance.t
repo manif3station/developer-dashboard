@@ -3097,6 +3097,40 @@ H10CHILD
     if ( !$n3_ended ) { terminate_process( $n3_worker, 'KILL' ); wait_process($n3_worker); }
 }
 
+# N4 (CodeRabbit 4939003931, ruled into the loop by
+# Ryan on PR 438 at 7755047637): successor identity
+# where neither record carries a token. On the
+# tokenless platform the record is pid-only, so a
+# successor whose worker received the stopped
+# worker's reaped pid leaves a record Part M's clause
+# cannot tell from the stopper's own - and the
+# predecessor's stop clears a live successor's claim.
+# Staged from the proven mechanism: the successor's
+# record is written exactly as a successor's fallback
+# would write it, at the same pid, because the format
+# carries nothing that could distinguish them - that
+# indistinguishability is the defect. The fix must
+# give the record a generation identity the stop can
+# check, as the token does where tokens exist.
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
+    _write_lock('');
+    my $n4_dir = tempdir( CLEANUP => 1 );
+    my $n4 = _new_runner($n4_dir);
+    my $n4_pid = eval { $n4->start };
+    ok( $n4_pid && _read_lock() eq "$n4_pid\n",
+        'the tokenless start leaves its pid-only record standing (N4 fixture)' );
+    _write_lock("$n4_pid\n");
+    my $n4_stopped = eval { $n4->stop } if $n4_pid;
+    ok( $n4_stopped && _read_lock() eq "$n4_pid\n",
+        'a stop does not clear a successor record at the same pid on a none-token platform (AC1)' );
+    _write_lock('');
+}
+
 done_testing;
 
 package Local::SystemMenuTestStore;
