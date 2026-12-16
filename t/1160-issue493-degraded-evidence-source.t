@@ -41,7 +41,12 @@ use Developer::Dashboard::GoRoutine qw(process_running spawn terminate_process w
 # the seam and the ticks read dies with the unreachable
 # root, so pins 1 to 3 stand red here; pin 4 is a guard,
 # green before and after, against the repair widening a
-# tokenless record to existence alone.
+# tokenless record to existence alone. Pin 5 is the
+# cross-mode cell: a record written in the forced
+# arrangement, judged with the table restored - the
+# guard against the degraded token living in a different
+# value space from the table's, which would read every
+# degraded-written record as a recycled pid.
 
 my $suite_lock_dir = tempdir( CLEANUP => 1 );
 $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
@@ -279,6 +284,38 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
     wait_process($sleeper);
 }
 
+# Pin 5: cross-mode - a record written in the forced
+# arrangement, judged standing with the table restored.
+# The degraded token read and the table must speak the
+# one token space: where they do not, the record the
+# degraded start wrote reads as another process to the
+# table-mode judgement, and a second start takes over a
+# standing instance.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( $pid, $error, $first );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_table
+          = sub { return { table_absent => 0, rows => [] } };
+        local $Developer::Dashboard::CollectorRunner::PROCFS_ROOT = $unreachable_root;
+        $first = _new_runner( $dir, _fake_worker_command($dir) );
+        $pid = eval { $first->start };
+        $error = $@ || '';
+    }
+    ok( $pid && !$error, 'pin 5 phase A: the degraded start stands and completes its record' );
+    my $second;
+    if ($pid) {
+        my $dir2 = tempdir( CLEANUP => 1 );
+        my $runner2 = _new_runner( $dir2, _fake_worker_command($dir2) );
+        $second = eval { $runner2->start };
+        eval { $runner2->stop } if $second;
+    }
+    ok( $pid && !$second,
+        'pin 5 phase B: with the table restored, a second start yields to the degraded-written record' );
+    eval { $first->stop } if $pid;
+}
+
 done_testing();
 
 __END__
@@ -355,9 +392,10 @@ read answers from the platform where procfs cannot.
 Expected state: on the master this file was written
 against, pins 1 to 3 fail (the state read ignores the
 seam; the own-token read dies with the unreachable
-root and the start dies at its claim) and pin 4
-passes. Once the degraded mode reads state and token
-from a platform-true source on the seam, the file
-passes in full.
+root and the start dies at its claim), pin 4 passes,
+and pin 5 fails at its first phase on the same claim
+death. Once the degraded mode reads state and token
+from a platform-true source on the seam, in the
+table's own token space, the file passes in full.
 
 =cut
