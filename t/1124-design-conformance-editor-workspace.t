@@ -3847,10 +3847,16 @@ subtest 'review pins: the flex message anchoring and the unresolved border colou
     ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc_diffs ),
         'unresolved pin: a currentcolor border on an initial colour is named unresolved, not skipped' );
     my $uc2 = $html;
-    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { border-top-color: currentcolor; }\n$1/;
+    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { color: inherit; border-top-color: currentcolor; }\n$1/;
     my ($uc2_diffs) = _conformance_differences($uc2);
     ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc2_diffs ),
         'unresolved pin: the walk reaching an initial colour is named unresolved too' );
+    # The walk arm stages color: inherit on the note because
+    # the page colours the note itself (#435468 in its own
+    # rule): without it the note's colour never climbs, and
+    # the arm would judge the note's own colour instead of
+    # the walk - the staging fault this pin set's first
+    # staging carried, caught on the debug run's own output.
 };
 
 done_testing();
