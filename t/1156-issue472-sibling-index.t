@@ -456,13 +456,12 @@ for my $job_a (@mid_jobs) {
     my $before = $listings;
     my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
     my $delta = $listings - $before;
-    my %detail = map { $_->{title} => $_->{detail} }
-      grep { $_->{type} eq 'detail' } @{$wire};
-    like( $detail{'MID1 menu detail'} || '',
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    like( $entry{'mid1a.status'}{detail} || '',
         qr/MID1_A_MARKER/,
         'mid-rebuild: the first capture, landed after the '
           . 'snapshot, settles as its own' );
-    like( $detail{'MID2 menu detail'} || '',
+    like( $entry{'mid2a.status'}{detail} || '',
         qr/MID2_A_MARKER/,
         'mid-rebuild: the second capture settles on the '
           . 'refreshed index, not on a refresh of its own' );
