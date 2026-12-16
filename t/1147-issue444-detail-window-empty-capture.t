@@ -378,6 +378,75 @@ my $entry = _wire_entry();
           . 'not the no-capture statement' );
 }
 
+# --- Cell 9: the layered road under a name split (joined) -----
+# Added on the hostile read: cells 7 and 8 each move one axis -
+# the layered read, the name split. Joined, the entry stands
+# under its record name, the layered capture stands under the
+# filing name, and the earlier root's empty stdout shadows the
+# later root's real capture in filing-name space. The composed
+# detail must still be the statement.
+{
+    my $join_home = tempdir( CLEANUP => 1 );
+    my $join_a    = File::Spec->catdir( $join_home, 'join-a' );
+    my $join_b    = File::Spec->catdir( $join_home, 'join-b' );
+    make_path( File::Spec->catdir( $join_a, '.developer-dashboard' ) );
+    make_path( File::Spec->catdir( $join_b, '.developer-dashboard' ) );
+
+    local $ENV{HOME} = $join_home;
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = join "\n",
+      File::Spec->catdir( $join_a, '.developer-dashboard' ),
+      File::Spec->catdir( $join_b, '.developer-dashboard' );
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = undef;
+    delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+
+    my $jpaths = Developer::Dashboard::PathRegistry->new( home => $join_home );
+    my $jfiles = Developer::Dashboard::FileRegistry->new( paths => $jpaths );
+    my $jcollectors = Developer::Dashboard::Collector->new(
+        files => $jfiles, paths => $jpaths );
+    my @jroots = $jpaths->collectors_roots;
+    ok( @jroots >= 2,
+        'cell 9 premise: the joined fixture has at least two '
+          . 'collector lookup roots' );
+
+    my $jearly = File::Spec->catdir( $jroots[0], 'splitlayer.status' );
+    my $jlater = File::Spec->catdir( $jroots[1], 'splitlayer.status' );
+    make_path($jearly);
+    make_path($jlater);
+    _write_file( File::Spec->catfile( $jearly, 'stdout' ), '' );
+    _write_file( File::Spec->catfile( $jlater, 'stdout' ),
+        "REAL_JOINED_CAPTURE\n" );
+    _write_file( File::Spec->catfile( $jlater, 'stderr' ), '' );
+    _write_file( File::Spec->catfile( $jlater, 'last_run' ),
+        "$LAST_RUN\n" );
+
+    my $jfiled = $jcollectors->read_output('splitlayer.status');
+    is( $jfiled->{stdout}, '',
+        'cell 9 premise: the layered read under the filing name '
+          . 'hands over the empty earlier stdout' );
+    is( $jfiled->{last_run}, $LAST_RUN,
+        'cell 9 premise: that read still hands over the real '
+          . 'last run' );
+    my $jrecord = $jcollectors->read_output('splitlayer.build');
+    ok( !defined $jrecord->{last_run} || $jrecord->{last_run} eq '',
+        'cell 9 premise: the record name reads no last run on '
+          . 'the layered fixture - the split stands' );
+
+    my ( $jhint, $jdetail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        {   name         => 'splitlayer.build',
+            capture_name => 'splitlayer.status',
+            status       => 'ok',
+        },
+        $jcollectors
+      );
+    is( $jhint, "ok - captured $LAST_RUN",
+        'cell 9 premise: the joined hint is meaningful, naming '
+          . 'the status and capture time over the empty detail' );
+    is( $jdetail, $STATEMENT,
+        'cell 9: the layered name-split join composes the '
+          . 'statement as its detail, not length 0' );
+}
+
 done_testing();
 
 __END__
@@ -392,8 +461,9 @@ Pins the payload composition behind the Mac system menu detail
 window: a run that captured nothing hands the window the
 statement "The last run captured no output." instead of an empty
 or whitespace-only detail, across the direct, overwrite,
-layered-read and name-split roads, with real, no-capture and
-stderr-only captures standing as controls.
+layered-read and name-split roads and the layered name-split
+join, with real, no-capture and stderr-only captures standing
+as controls.
 
 =head1 WHY IT EXISTS
 
