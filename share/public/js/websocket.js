@@ -1386,7 +1386,20 @@
       // 437): the revived entry is a new declaration, and
       // the next connection starts it with its own
       // spelling, never an attach.
-      if (!wasLive) { sub.transmitted = false; sub.stoodAtClose = false; }
+      if (!wasLive) {
+        sub.transmitted = false;
+        sub.stoodAtClose = false;
+        // The rejoined mark is taken in the same block
+        // (issue 480): the close snapshot judges standing
+        // as live and (transmitted or rejoined), so a
+        // stale rejoined mark from an earlier attach
+        // rejoin would name the revived entry stood at
+        // the snapshot, and its next replay would attach
+        // for the id instead of declaring - the revival
+        // is a new declaration and starts with the
+        // entry's own spelling, never an attach.
+        sub.rejoined = false;
+      }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
       // The stale-refusal exception is armed only for the
