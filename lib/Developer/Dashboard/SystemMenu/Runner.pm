@@ -17,7 +17,7 @@ use Developer::Dashboard::GoRoutine qw(
   terminate_process
   wait_process
 );
-use Developer::Dashboard::Platform qw(passwd_home_directory);
+use Developer::Dashboard::Platform qw(passwd_home_directory system_menu_instance_lock_path);
 use Developer::Dashboard::SystemMenu;
 
 # new(%args)
@@ -403,25 +403,18 @@ sub _complete_instance_record {
 }
 
 # _instance_lock_path()
-# The instance lock's home: one fixed place per machine and user -
-# the account's home directory as the passwd entry records it, so
-# the path follows neither the caller's temp directory nor any
-# other part of its environment (a start under a different TMPDIR
-# must still find the standing instance). A fixed system path is
-# the last resort, when no home can be resolved at all - never
-# the caller's TMPDIR, which two starts may differ in. The
-# DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK seam stands ahead of the
-# home: a test suite sets it per run so its starts contend on its
-# own lock file and never the account's; production never sets
-# it.
+# The instance lock's home, resolved by the one resolver both
+# ends of the claim share - the platform's
+# system_menu_instance_lock_path: the seam, then the account's
+# passwd home, then the uid-keyed fallback where no passwd
+# home stands. The runner and the foreground worker resolve
+# through the same function, so they can never resolve
+# different locks for one account.
 # Input: runner object.
 # Output: the lock file's path.
 sub _instance_lock_path {
     my ($self) = @_;
-    my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
-    return $seam if defined $seam && $seam ne '';
-    my $home = passwd_home_directory($>) || '/tmp';
-    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
+    return system_menu_instance_lock_path($>);
 }
 
 # _instance_arbiter_path()

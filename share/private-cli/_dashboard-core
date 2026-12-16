@@ -1495,12 +1495,14 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         require Developer::Dashboard::Platform;
         require File::Spec;
         require Fcntl;
-        my $lock_path = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
-        if ( !defined $lock_path || $lock_path eq '' ) {
-            my $home = Developer::Dashboard::Platform::passwd_home_directory($>)
-              || '/tmp';
-            $lock_path = File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
-        }
+        # The lock resolves through the platform's one
+        # resolver, the same function the runner resolves
+        # through - seam, passwd home, then the uid-keyed
+        # fallback where no passwd home stands - so this
+        # end of the claim can never resolve a different
+        # lock from the runner's for one account.
+        my $lock_path
+          = Developer::Dashboard::Platform::system_menu_instance_lock_path($>);
         my $arbiter_path = "$lock_path-arbiter";
         open my $arbiter_fh, '>>', $arbiter_path
           or die "system-menu-foreground cannot open the instance arbiter: $!";
