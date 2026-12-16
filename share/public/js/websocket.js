@@ -993,7 +993,22 @@
       });
     };
     ws.onmessage = function (event) { route(event.data); };
-    ws.onclose = function () {
+    // The close path, shared by the close event and the
+    // error arm. A transport can deliver the error event
+    // and never the close event - the refused connect on
+    // the legs whose client withholds it - and a call
+    // pending on that socket must still settle, so the
+    // error arm delivers the same routine the close event
+    // delivers: the connection-scoped cleanup and the
+    // close state the pending calls settle on. The
+    // routine runs once per socket, under this guard: the
+    // second of the two events delivers nothing. The
+    // reconnect stays the close event's own - no
+    // reconnect is armed off the error.
+    var closePathRan = false;
+    function runClosePath() {
+      if (closePathRan) return;
+      closePathRan = true;
       if (socket === ws) socket = null;
       connecting = false;
       stale = false;
@@ -1010,10 +1025,15 @@
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
+    }
+    ws.onclose = function () {
+      runClosePath();
+      if (closedByUser) return;
       fireState('reconnecting');
       reconnectTimer = global.setTimeout(openSocket, 1000);
     };
     ws.onerror = function () {
+      runClosePath();
       try { ws.close(); } catch (err) {}
     };
   }
