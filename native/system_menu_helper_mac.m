@@ -366,6 +366,22 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 // failed render on sight.
 - (void)presentDetailForName:(NSString *)name text:(NSString *)text report:(BOOL)report
 {
+    // A presentation is the newest selection made:
+    // any deferred successor still pending from an
+    // earlier one is superseded by it, cancelled
+    // against its held dictionary, so no presentation
+    // ever stands over a live pending deferral and
+    // the older selection cannot land after this one
+    // and displace it. On the roads that already
+    // cancelled at their own head this finds nothing
+    // pending; the command road's presentation is
+    // the one it exists for.
+    if (self.pendingDeferredDetail) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                 selector:@selector(presentDeferredDetail:)
+                                                   object:self.pendingDeferredDetail];
+        self.pendingDeferredDetail = nil;
+    }
     NSWindow *window = [self detailWindowOrCreate];
     window.title = name ?: @"";
     NSUInteger payloadLength = text.length;
@@ -436,6 +452,21 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 - (void)windowWillClose:(NSNotification *)notification
 {
     if (notification.object == self.detailWindow) {
+        // A close is the user's last word on the
+        // window: a deferred successor still pending
+        // is superseded by it - cancelled against its
+        // held dictionary, exactly as a superseding
+        // selection cancels it - so the window cannot
+        // reopen behind the user. Every close crosses
+        // this funnel: the Close button, the
+        // detail-close command and a system close
+        // alike.
+        if (self.pendingDeferredDetail) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                     selector:@selector(presentDeferredDetail:)
+                                                       object:self.pendingDeferredDetail];
+            self.pendingDeferredDetail = nil;
+        }
         if (self.detailPresented) {
             // The presentation ended with its window
             // closed - by a close command or by the
