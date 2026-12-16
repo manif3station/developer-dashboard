@@ -72,6 +72,7 @@ use Developer::Dashboard::GoRoutine     ();
 my $PRINTF_CMD = q{printf '{"cpu":{"load":7}}'};
 my $JSON       = q{{"cpu":{"load":7}}};
 my $PERL_CMD   = q{perl -e "print '{"cpu":{"load":7}}'"};
+my $PERL_CMD_POSIX = q{perl -e 'print "{\"cpu\":{\"load\":7}}"'};
 
 sub _write_file {
     my ( $path, $content ) = @_;
@@ -264,6 +265,19 @@ SKIP: {
     }
 
     # --- The perl-inline composition ------------------------
+    #
+    # Two spellings, two fates, corrected in the pair loop
+    # (16 Dec 2026): the double-quoted spelling is the
+    # PowerShell route's form, the one the temp-file rewrite
+    # exists for; through a shell -c route its inner double
+    # quotes are the shell's own syntax (dash and bash alike
+    # consume them, and the printed text loses its quotes),
+    # so no POSIX run of that spelling can return the quoted
+    # output. The arrival assertion therefore uses that
+    # spelling - what run_command hands the shell is the
+    # question - and the runs-as-written assertion uses the
+    # POSIX spelling of the same command, single-quoted,
+    # which is how the POSIX route's commands are written.
     {
         my ( $stdout, $stderr, $exit, $argv ) = $run_windows->(
             path      => $path_with_sh,
@@ -272,7 +286,15 @@ SKIP: {
         );
         is( $argv->[2], $PERL_CMD,
             'perl-inline: under a POSIX resolution the command reaches the shell exactly as written, unrewritten' );
-        is( $stdout, $JSON,
+
+        my ( $out_posix, $err_posix, $exit_posix ) = $run_windows->(
+            path      => $path_with_sh,
+            locations => [],
+            command   => $PERL_CMD_POSIX,
+        );
+        is( $exit_posix, 0,
+            'perl-inline: the POSIX-spelled perl command records exit 0 under the POSIX shell' );
+        is( $out_posix, $JSON,
             'perl-inline: the perl command runs as written under the POSIX shell' );
 
         my ( undef, undef, undef, $argv_ps ) = $run_windows->(
