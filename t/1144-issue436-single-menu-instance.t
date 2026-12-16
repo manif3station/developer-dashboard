@@ -1977,6 +1977,7 @@ F1CHILD
             return $class->$real_ticks($pid) if $pid == $$;
             return undef;
         };
+        local *Developer::Dashboard::GoRoutine::process_row = sub { return undef };
         my $h4 = _new_runner( $h4_dir, [ $^X, $h4_worker, $h4_dir ] );
         $h4_pid = eval { $h4->start };
         $h4_error = $@ || '';
