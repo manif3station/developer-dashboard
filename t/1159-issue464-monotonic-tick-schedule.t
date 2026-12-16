@@ -306,14 +306,15 @@ SKIP: {
     };
     my $body = '';
     if ( $source =~ /sub _run_loop_child \{/ ) {
-        my $start = $-[0];
+        my $start = index( $source, '{', $-[0] );
         my $depth = 0;
+        my $seen  = 0;
         for my $i ( $start .. length($source) - 1 ) {
             my $ch = substr( $source, $i, 1 );
-            $depth++ if $ch eq '{';
+            if ( $ch eq '{' ) { $depth++; $seen = 1 }
             $depth-- if $ch eq '}';
             $body .= $ch;
-            last if $i > $start && $depth == 0;
+            last if $seen && $depth == 0;
         }
     }
     ok( $body =~ /CLOCK_MONOTONIC/,
