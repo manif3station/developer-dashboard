@@ -42,6 +42,19 @@ use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process proc
 # same manner: premise first (the dropped account
 # truly has no passwd home), then the lock path the
 # start resolved, its outcome, and its arbiter.
+#
+# A fourth subtest judges the claim's other end:
+# the production foreground worker completes the
+# record the runner's marker opens, at the path
+# the worker itself resolves. Staged with the real
+# worker (a byte-identical copy, with the module
+# tree staged readable, since the account cannot
+# read the repository), it fails at the head this
+# file pins against on the split resolution: the
+# worker opens the arbiter at the old shared path,
+# reads an empty record there, judges itself
+# superseded and ends - so the start unwinds and
+# no record completes at the runner's path.
 
 my $repo = File::Spec->catdir( $RealBin, '..' );
 my @uids = ( 31771, 31772 );
@@ -80,7 +93,7 @@ use warnings;
 use File::Spec;
 use POSIX ();
 use JSON::XS ();
-my ( $uid, $state_dir, $result_path, $tmpdir, $repo ) = @ARGV;
+my ( $uid, $state_dir, $result_path, $tmpdir, $repo, $mode ) = @ARGV;
 require Developer::Dashboard::Platform;
 require Developer::Dashboard::SystemMenu::Runner;
 
@@ -90,20 +103,55 @@ require Developer::Dashboard::SystemMenu::Runner;
 # needs nothing beyond the core library - so the
 # repository paths and the caller's PERL5LIB come
 # off before the drop, now that the modules stand
-# loaded.
+# loaded. In real mode the worker is the production
+# foreground worker, which needs the product
+# modules: it is staged a readable copy of them
+# (and of its own script, byte for byte) under the
+# state directory before the drop, and finds them
+# through PERL5LIB there.
 my $repo_lib = File::Spec->catdir( $repo, 'lib' );
 @INC = grep { $_ ne $repo_lib && $_ !~ /\A\Q$repo\E/ } @INC;
-delete $ENV{PERL5LIB};
+if ( $mode eq 'real' ) {
+    my $stage = File::Spec->catdir( $state_dir, 'stage' );
+    mkdir $stage or die "stage: $!";
+    system( 'cp', '-r', $repo_lib, File::Spec->catdir( $stage, 'lib' ) ) == 0
+      or die "stage lib failed";
+    system( 'cp', '-r', File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $stage, 'arch' ) ) == 0
+      or die "stage arch failed";
+    system( 'cp', File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' ),
+            File::Spec->catfile( $stage, '_dashboard-core' ) ) == 0
+      or die "stage core failed";
+    my @perl5lib = ( File::Spec->catdir( $stage, 'lib' ),
+                     File::Spec->catdir( $stage, 'arch' ) );
+    my $extra = 0;
+    for my $dir ( split /:/, $ENV{PERL5LIB} // '' ) {
+        next if $dir eq '';
+        $extra++;
+        my $copy = File::Spec->catdir( $stage, "perl5-$extra" );
+        system( 'cp', '-r', $dir, $copy ) == 0 or die "stage perl5 failed";
+        push @perl5lib, $copy;
+    }
+    system( 'chmod', '-R', 'a+rX', $stage ) == 0 or die "stage chmod failed";
+    $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER}
+      = File::Spec->catfile( $stage, '_dashboard-core' );
+    $ENV{PERL5LIB} = join ':', @perl5lib;
+}
+else {
+    delete $ENV{PERL5LIB};
+}
 POSIX::setuid($uid) or die "setuid: $!";
 $> == $uid or die "the privilege drop did not take effect";
 delete $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
 $ENV{TMPDIR} = $tmpdir;
+$ENV{HOME} = $state_dir;
 
 my %result;
 $result{premise} = defined Developer::Dashboard::Platform::passwd_home_directory($>)
   ? 'failed' : 'ok';
 
 my $worker = File::Spec->catfile( $state_dir, 'fake-menu-worker.pl' );
+if ( $mode ne 'real' ) {
 open my $wfh, '>', $worker or die "worker: $!";
 print {$wfh} <<'WORKER' or die "worker: $!";
 use strict;
@@ -122,15 +170,16 @@ rename $entered_tmp, "$state_dir/entered.json"
 while (1) { sleep 1; }
 WORKER
 close $wfh or die "worker close: $!";
+}
 
 my $config = { collectors => [
     { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
 ] };
 my $runner = Developer::Dashboard::SystemMenu::Runner->new(
-    config         => $config,
-    platform       => 'macos',
-    store          => Local::SystemMenuTestStore->new,
-    worker_command => [ $^X, $worker, $state_dir ],
+    config   => $config,
+    platform => 'macos',
+    store    => Local::SystemMenuTestStore->new,
+    ( $mode eq 'real' ? () : ( worker_command => [ $^X, $worker, $state_dir ] ) ),
 );
 $result{lock} = $runner->_instance_lock_path;
 my $pid = eval { $runner->start };
@@ -147,6 +196,24 @@ else {
 }
 my $arbiter = $result{lock} . '-arbiter';
 $result{arbiter_owner} = -f $arbiter ? ( stat $arbiter )[4] : 'none';
+if ( $mode eq 'real' ) {
+    select undef, undef, undef, 3.0;
+    my $record = '';
+    if ( open my $lfh, '<', $result{lock} ) {
+        local $/;
+        $record = <$lfh> // '';
+        close $lfh;
+    }
+    $result{record_state} = $record eq '' ? 'missing'
+      : $record =~ /\Aspawning / ? 'spawning' : 'completed';
+    my $items_file = $runner->{items_file};
+    $result{items_standing}
+      = defined $items_file && -f $items_file ? 'yes' : 'no';
+    $result{old_arbiter}
+      = -f '/tmp/.developer-dashboard-system-menu.lock-arbiter' ? 'yes' : 'no';
+    $result{old_lock}
+      = -f '/tmp/.developer-dashboard-system-menu.lock' ? 'yes' : 'no';
+}
 my $result_tmp = "$result_path.tmp-$$";
 open my $rfh, '>', $result_tmp or die "result: $!";
 print {$rfh} "$_=$result{$_}\n" for sort keys %result;
@@ -183,9 +250,13 @@ CHILD
 
 my @children;
 sub _start_account {
-    my ( $uid, $tag ) = @_;
+    my ( $uid, $tag, $mode ) = @_;
+    $mode ||= 'fake';
     my $dir = tempdir( "dd459-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
     chmod 0777, $dir or die "Unable to open account dir: $!";
+    my $tmpdir = "/tmp/dd459-tmp-$tag";
+    mkdir $tmpdir;
+    chmod 0777, $tmpdir or die "Unable to open account temp dir: $!";
     my $result_path = File::Spec->catfile( $dir, 'result' );
     open my $rfh, '>', $result_path or die "Unable to create result '$result_path': $!";
     close $rfh or die "Unable to close result '$result_path': $!";
@@ -193,7 +264,7 @@ sub _start_account {
     unlink $result_path;
     my $child_pid = spawn(
         [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
-          $child_script, $uid, $dir, $result_path, "/tmp/dd459-tmp-$tag", $repo ],
+          $child_script, $uid, $dir, $result_path, $tmpdir, $repo, $mode ],
         {},
     );
     push @children, $child_pid;
@@ -223,10 +294,10 @@ sub _stop_account {
 }
 
 SKIP: {
-    skip 'the dropped-account staging is POSIX only', 3 if $^O eq 'MSWin32';
-    skip 'the dropped-account staging needs a root suite', 3 if $> != 0;
+    skip 'the dropped-account staging is POSIX only', 4 if $^O eq 'MSWin32';
+    skip 'the dropped-account staging needs a root suite', 4 if $> != 0;
     my @with_entry = grep { getpwuid($_) } @uids;
-    skip 'a staging account has a passwd entry on this machine', 3 if @with_entry;
+    skip 'a staging account has a passwd entry on this machine', 4 if @with_entry;
 
     my $script_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     chmod 0755, $script_dir or die "Unable to open script dir: $!";
@@ -269,6 +340,33 @@ SKIP: {
         wait_process( $again->{child_pid} );
         _stop_account($first) if $first;
         _stop_account($second) if $second;
+        _clean_fallback_root();
+    };
+
+    # The claim has two ends: the runner writes the
+    # spawning marker, and the production foreground
+    # worker completes the record - at the path the
+    # worker resolves, under the arbiter it opens.
+    # Both ends must resolve the one lock for a
+    # passwd-less account, or the worker reads an
+    # empty record at the old shared path, judges
+    # itself superseded and ends, leaving the shared
+    # arbiter standing as the trace of its visit.
+    subtest 'both ends of the claim resolve the same lock for a passwd-less account' => sub {
+        my $real = _start_account( $uids[0], 'real', 'real' );
+        is( $real->{premise}, 'ok',
+            'premise: the account has no passwd home' );
+        like( $real->{outcome} // '', qr/\Astarted [0-9]+\z/,
+            'the start with the production worker completes' );
+        is( $real->{record_state}, 'completed',
+            'the record at the runner\'s resolved lock stands completed, not left as a spawning marker' );
+        is( $real->{items_standing}, 'yes',
+            'the worker was not superseded: its items file stands, where a superseded worker removes its own on the way out' );
+        is( $real->{old_arbiter}, 'no',
+            'the worker opened no arbiter at the old shared path' );
+        is( $real->{old_lock}, 'no',
+            'no record stands at the old shared lock path' );
+        _stop_account($real);
         _clean_fallback_root();
     };
 }
@@ -320,7 +418,7 @@ Run it with prove from the repository root, against
 the built tree. The dropped-account staging needs
 a root suite on a POSIX platform and two uids with
 no passwd entry; where those do not stand, the
-file skips its three subtests and says why.
+file skips its four subtests and says why.
 
 =head1 WHAT USES IT
 
