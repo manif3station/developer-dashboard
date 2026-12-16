@@ -206,7 +206,7 @@ subtest 'a presentation that cannot be verified surfaces as a failure' => sub {
 # puts at risk (PR 461, Q 4938691021 and CodeRabbit
 # 4938758453; the span sampling per the second-tester
 # check and the review 6362608379 staging).
-subtest 'a burst of commands is handled in full and in order' => sub {
+subtest 'a burst of commands is handled across its sampled span' => sub {
     my @names = map { "burst$_" } 1 .. 40;
     _send_lines(
         map {
