@@ -1,0 +1,335 @@
+use strict;
+use warnings;
+use utf8;
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($RealBin);
+use Test::More;
+use JSON::XS ();
+
+use lib 'lib';
+
+use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process process_running);
+
+# Issue 459 pins: two accounts without a passwd home
+# must each be able to start, on the single-instance
+# fallback.
+#
+# Issue 436's apparatus resolves the instance lock
+# under the account's passwd home, and falls back to
+# a fixed system path where no passwd home exists.
+# At the head this file pins against, the fallback
+# is one fixed path for every such account: the
+# first account's start creates the lock and the
+# arbiter under its own ownership, and a second
+# passwd-less account's start dies at the arbiter
+# open, before its service stands. The pins stage
+# the acceptance shape itself: two dropped-uid
+# accounts with no passwd entry, sharing the
+# fallback root, starting in turn - both starts
+# complete, each with its own arbiter - and a third
+# start for the first account, which must still
+# yield, so the per-account ruling survives the
+# fix: one account, one instance, and the fallback
+# never derived from the caller's temp directory
+# (each child starts under a different TMPDIR and
+# the same account must resolve the same lock).
+#
+# The staging needs privilege to drop to the two
+# accounts, so it runs where the suite runs as
+# root, in t/1144's manner; elsewhere it skips.
+# The children write their own verdicts, in the
+# same manner: premise first (the dropped account
+# truly has no passwd home), then the lock path the
+# start resolved, its outcome, and its arbiter.
+
+my $repo = File::Spec->catdir( $RealBin, '..' );
+my @uids = ( 31771, 31772 );
+
+sub _wait_for_file {
+    my ( $path, $seconds ) = @_;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if -f $path;
+        select undef, undef, undef, 0.05;
+    }
+    return -f $path ? 1 : 0;
+}
+
+# The fallback artefacts in the shared root belong
+# to the test accounts alone; the suite runs as
+# root here, so it clears them before and after.
+sub _clean_fallback_root {
+    for my $path ( glob('/tmp/.developer-dashboard-system-menu*') ) {
+        my $owner = ( stat $path )[4];
+        next unless defined $owner
+          && ( $owner == $uids[0] || $owner == $uids[1] || $owner == 0 );
+        unlink $path;
+    }
+    return;
+}
+
+my $child_script;
+sub _write_child_script {
+    my ($dir) = @_;
+    $child_script = File::Spec->catfile( $dir, 'account-start.pl' );
+    open my $fh, '>', $child_script or die "Unable to write child '$child_script': $!";
+    print {$fh} <<'CHILD' or die "Unable to write child '$child_script': $!";
+use strict;
+use warnings;
+use File::Spec;
+use POSIX ();
+use JSON::XS ();
+my ( $uid, $state_dir, $result_path, $tmpdir, $repo ) = @ARGV;
+require Developer::Dashboard::Platform;
+require Developer::Dashboard::SystemMenu::Runner;
+
+# The runner spawns the worker with this process's
+# include paths; the worker runs at the dropped
+# account and cannot read the repository tree, and
+# needs nothing beyond the core library - so the
+# repository paths and the caller's PERL5LIB come
+# off before the drop, now that the modules stand
+# loaded.
+my $repo_lib = File::Spec->catdir( $repo, 'lib' );
+@INC = grep { $_ ne $repo_lib && $_ !~ /\A\Q$repo\E/ } @INC;
+delete $ENV{PERL5LIB};
+POSIX::setuid($uid) or die "setuid: $!";
+$> == $uid or die "the privilege drop did not take effect";
+delete $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+$ENV{TMPDIR} = $tmpdir;
+
+my %result;
+$result{premise} = defined Developer::Dashboard::Platform::passwd_home_directory($>)
+  ? 'failed' : 'ok';
+
+my $worker = File::Spec->catfile( $state_dir, 'fake-menu-worker.pl' );
+open my $wfh, '>', $worker or die "worker: $!";
+print {$wfh} <<'WORKER' or die "worker: $!";
+use strict;
+use warnings;
+my ($state_dir) = @ARGV;
+local $/;
+my $json = <STDIN>;
+$SIG{TERM} = sub { exit 0; };
+$SIG{INT} = $SIG{TERM};
+my $entered_tmp = "$state_dir/entered.json.tmp-$$";
+open my $fh, '>', $entered_tmp or die "fake worker cannot record entry: $!";
+print {$fh} $json;
+close $fh or die "fake worker cannot close entry file: $!";
+rename $entered_tmp, "$state_dir/entered.json"
+  or die "fake worker cannot publish entry file: $!";
+while (1) { sleep 1; }
+WORKER
+close $wfh or die "worker close: $!";
+
+my $config = { collectors => [
+    { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
+] };
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config         => $config,
+    platform       => 'macos',
+    store          => Local::SystemMenuTestStore->new,
+    worker_command => [ $^X, $worker, $state_dir ],
+);
+$result{lock} = $runner->_instance_lock_path;
+my $pid = eval { $runner->start };
+my $err = $@ || '';
+if ($pid) {
+    $result{outcome} = "started $pid";
+}
+elsif ( $err eq '' ) {
+    $result{outcome} = 'yielded';
+}
+else {
+    $err =~ s/\s+/ /g;
+    $result{outcome} = "died $err";
+}
+my $arbiter = $result{lock} . '-arbiter';
+$result{arbiter_owner} = -f $arbiter ? ( stat $arbiter )[4] : 'none';
+open my $rfh, '>', $result_path or die "result: $!";
+print {$rfh} "$_=$result{$_}\n" for sort keys %result;
+close $rfh or die "result close: $!";
+if ($pid) {
+    for ( 1 .. 600 ) {
+        if ( -f File::Spec->catfile( $state_dir, 'stop' ) ) {
+            $runner->stop;
+            open my $sfh, '>', File::Spec->catfile( $state_dir, 'stopped' )
+              or die "stopped: $!";
+            print {$sfh} "stopped\n";
+            close $sfh or die "stopped close: $!";
+            exit 0;
+        }
+        select undef, undef, undef, 0.2;
+    }
+    $runner->stop;
+}
+exit 0;
+
+package Local::SystemMenuTestStore;
+sub new { bless {}, shift }
+sub list_indicators {
+    return (
+        { name => 'build', icon => "\x{2705}", status => 'ok' },
+    );
+}
+1;
+CHILD
+    close $fh or die "Unable to close child '$child_script': $!";
+    return;
+}
+
+my @children;
+sub _start_account {
+    my ( $uid, $tag ) = @_;
+    my $dir = tempdir( "dd459-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
+    chmod 0777, $dir or die "Unable to open account dir: $!";
+    my $result_path = File::Spec->catfile( $dir, 'result' );
+    open my $rfh, '>', $result_path or die "Unable to create result '$result_path': $!";
+    close $rfh or die "Unable to close result '$result_path': $!";
+    chmod 0666, $result_path or die "Unable to open result '$result_path': $!";
+    unlink $result_path;
+    my $child_pid = spawn(
+        [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
+          $child_script, $uid, $dir, $result_path, "/tmp/dd459-tmp-$tag", $repo ],
+        {},
+    );
+    push @children, $child_pid;
+    my %result;
+    if ( _wait_for_file( $result_path, 30 ) ) {
+        open my $in, '<', $result_path or die "Unable to read result '$result_path': $!";
+        while (<$in>) {
+            chomp;
+            my ( $k, $v ) = split /=/, $_, 2;
+            $result{$k} = $v;
+        }
+        close $in;
+    }
+    $result{dir} = $dir;
+    $result{child_pid} = $child_pid;
+    return \%result;
+}
+
+sub _stop_account {
+    my ($account) = @_;
+    open my $fh, '>', File::Spec->catfile( $account->{dir}, 'stop' ) or return;
+    print {$fh} "stop\n";
+    close $fh;
+    _wait_for_file( File::Spec->catfile( $account->{dir}, 'stopped' ), 15 );
+    wait_process( $account->{child_pid} );
+    return;
+}
+
+SKIP: {
+    skip 'the dropped-account staging is POSIX only', 3 if $^O eq 'MSWin32';
+    skip 'the dropped-account staging needs a root suite', 3 if $> != 0;
+    my @with_entry = grep { getpwuid($_) } @uids;
+    skip 'a staging account has a passwd entry on this machine', 3 if @with_entry;
+
+    my $script_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    chmod 0755, $script_dir or die "Unable to open script dir: $!";
+    _write_child_script($script_dir);
+    _clean_fallback_root();
+
+    my ( $first, $second );
+    subtest 'the first passwd-less account starts on the fallback' => sub {
+        $first = _start_account( $uids[0], 'a' );
+        is( $first->{premise}, 'ok',
+            'premise: the first account has no passwd home' );
+        like( $first->{outcome} // '', qr/\Astarted [0-9]+\z/,
+            'the first start completes and stands its worker' );
+        ok( _wait_for_file( File::Spec->catfile( $first->{dir}, 'entered.json' ), 10 ),
+            'the first account\'s worker enters' );
+        is( $first->{arbiter_owner}, $uids[0],
+            'the first account holds its own arbiter' );
+    };
+
+    subtest 'the second passwd-less account starts beside the first' => sub {
+        $second = _start_account( $uids[1], 'b' );
+        is( $second->{premise}, 'ok',
+            'premise: the second account has no passwd home' );
+        like( $second->{outcome} // '', qr/\Astarted [0-9]+\z/,
+            'the second start completes beside the first - it does not die at the first account\'s arbiter' );
+        ok( _wait_for_file( File::Spec->catfile( $second->{dir}, 'entered.json' ), 10 ),
+            'the second account\'s worker enters' );
+        isnt( $second->{lock} // '', $first->{lock} // '',
+            'the second account resolves its own lock, not the first account\'s' );
+        is( $second->{arbiter_owner}, $uids[1],
+            'the second account holds its own arbiter' );
+    };
+
+    subtest 'the same account still stands only one instance on the fallback' => sub {
+        my $again = _start_account( $uids[0], 'a2' );
+        is( $again->{lock} // '', $first->{lock} // '',
+            'the same account under another temp directory resolves the same lock - the fallback is never temp-derived' );
+        is( $again->{outcome} // '', 'yielded',
+            'a second start for the same account yields, as the per-account ruling stands' );
+        wait_process( $again->{child_pid} );
+        _stop_account($first) if $first;
+        _stop_account($second) if $second;
+        _clean_fallback_root();
+    };
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1152-issue459-fallback-per-account.t - pins for the single-instance fallback shared between passwd-less accounts
+
+=head1 PURPOSE
+
+Pin issue 459's acceptance shape: two accounts with
+no passwd home, sharing the single-instance
+fallback root, can each start their system menu
+service - neither start dies at the other's
+fallback lock or arbiter, and each holds its own
+arbiter - while the per-account ruling stands: the
+same account still stands only one instance, and
+the fallback is never derived from the caller's
+temp directory.
+
+=head1 WHY IT EXISTS
+
+Issue 436's single-instance apparatus resolves its
+lock under the account's passwd home and falls back
+to a fixed system path where no passwd home
+exists. The fallback as built is one fixed path
+for every such account, so the first passwd-less
+account's arbiter blocks the second's start
+outright. These pins stage that shape with two
+dropped-uid accounts before the fix, so the
+uid-keyed fallback the ticket names is judged
+against the failure it removes.
+
+=head1 WHEN TO USE
+
+Run when the instance lock or arbiter path
+resolution changes, when the passwd-home resolution
+changes, and as part of the issue 459 branch proof
+beside issue 436's t/1144 set, which guards the
+standing claim shapes.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root, against
+the built tree. The dropped-account staging needs
+a root suite on a POSIX platform and two uids with
+no passwd entry; where those do not stand, the
+file skips its three subtests and says why.
+
+=head1 WHAT USES IT
+
+The issue 459 test branch and the branch proofs
+that run the t/ suite, including t/15, which
+requires this POD.
+
+=head1 EXAMPLES
+
+    prove -Iblib/lib -Iblib/arch -Ilib t/1152-issue459-fallback-per-account.t
+
+    prove -Iblib/lib -Iblib/arch -Ilib t/1144-issue436-single-menu-instance.t t/1152-issue459-fallback-per-account.t
+
+=cut
