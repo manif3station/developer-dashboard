@@ -3096,8 +3096,19 @@ H10CHILD
             if ( -e $n2_pid_file ) {
                 my $wpid = _slurp($n2_pid_file);
                 if ( !$n2_exit_confirmed ) {
+                    # The exit check peeks without reaping
+                    # (GoRoutine's own documentation says
+                    # so), which would leave the worker a
+                    # zombie the Runner can still see
+                    # through its own peek - the zombie
+                    # case, not the reaped case this pin
+                    # describes. The boundary is therefore
+                    # the reap itself: confirm the exit,
+                    # collect the child, and only then
+                    # serve the filtered table (review
+                    # 6363524089, 4940596839).
                     for ( 1 .. 40 ) {
-                        if ( $wpid && $real_exited->($wpid) ) { $n2_exit_confirmed = 1; last; }
+                        if ( $wpid && $real_exited->($wpid) && waitpid( $wpid, 0 ) == $wpid ) { $n2_exit_confirmed = 1; last; }
                         select undef, undef, undef, 0.25;
                     }
                 }
@@ -3111,7 +3122,7 @@ H10CHILD
         $n2_error = $@ || '';
     }
     ok( $n2_exit_confirmed,
-        'the worker exit stands confirmed before its row is omitted (N2 fixture)' );
+        'the worker exit stands confirmed and the child reaped before its row is omitted (N2 fixture)' );
     ok( !$n2_pid && !$n2_error,
         'a start whose worker exited and was reaped before the fallback read reports none standing, without an exception (AC1)' );
     ok( _read_lock() eq '',
@@ -3251,14 +3262,22 @@ SKIP: {
     close $ii or die "Unable to close P2 items '$p2_items': $!";
     my $p2_err = File::Spec->catfile( $p2_dir, 'err.txt' );
     my $p2_core = File::Spec->catfile( $d_repo, 'share', 'private-cli', '_dashboard-core' );
-    # The publish-entry carrier: the directory's change
-    # time. Creating the temp advances it, and the
-    # advance survives the cleanup the fix adds - a
-    # fixture that instead asserted the temp standing
-    # would invert under that fix, green at the defect
-    # head and red beside the fixed assertion's green
-    # (Faye's pin check on Part P).
-    require Time::HiRes;
+    # Setup is staged behind the arbiter: the suite
+    # precreates the branch's arbiter and holds its
+    # flock across the spawn and the limit call, so the
+    # branch - which takes that arbiter before anything
+    # in its publish block - cannot reach the publish
+    # until the limit stands. Without the hold, a pause
+    # in the setup window lets the branch publish before
+    # the limit applies, or complete its whole death
+    # before the fixture's evidence is armed, and the
+    # limit path goes unjudged either way (review
+    # 6363524089, 4940596852).
+    require Fcntl;
+    open my $p2_arb, '>>', "$p2_lock-arbiter"
+      or die "Unable to precreate P2 arbiter '$p2_lock-arbiter': $!";
+    flock( $p2_arb, Fcntl::LOCK_EX() )
+      or die "Unable to hold P2 arbiter '$p2_lock-arbiter': $!";
     my $p2_worker;
     {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $p2_lock;
@@ -3274,16 +3293,7 @@ SKIP: {
         my $p2_rc = syscall( $p2_syscall, $p2_worker, 1, $p2_lim, 0 );
         die "Unable to limit the P2 branch child\n" if !defined $p2_rc || $p2_rc != 0;
     }
-    # The before-sample stands here, after the spawn:
-    # the spawn itself creates the child's error file
-    # in this directory and advances its change time,
-    # which would satisfy the carrier whether or not
-    # the publish block is ever entered (Faye's probe
-    # on the re-check). From this point the child is
-    # still in its bootstrap and cannot have reached
-    # the publish; the only creations left in the
-    # window are the publish block's own.
-    my @p2_dir_before = Time::HiRes::stat($p2_dir);
+    close $p2_arb;
     my $p2_ended = 0;
     for ( 1 .. 80 ) { if ( process_exited($p2_worker) ) { $p2_ended = 1; last; } select undef, undef, undef, 0.25; }
     my $p2_status = 0;
@@ -3296,20 +3306,23 @@ SKIP: {
     # The die's own message cannot be the fixture: the
     # same limit that fails the temp's close also fails
     # the write of the message to the error file. The
-    # fixture is the shape instead - the branch ended
-    # uncleanly, the standing record is still the
-    # marker, and the directory's change time advanced
-    # past its pre-spawn sample: the temp was created,
-    # which only the publish block does, and the death
-    # came before its rename. The carrier is the change
-    # time rather than the temp itself, so the fixture
-    # reads the same at the defect head, where the temp
-    # stands, and at the fixed head, where the cleanup
-    # unlinks it.
-    my @p2_dir_after = Time::HiRes::stat($p2_dir);
-    my $p2_shape = $p2_ended && $p2_status != 0
-      && _slurp($p2_lock) eq "spawning $$ 424242\n"
-      && $p2_dir_after[10] > $p2_dir_before[10] ? 1 : 0;
+    # fixture's evidence is the death itself, read
+    # specifically: an uncaught die exits with the
+    # errno standing at the death, and the only write
+    # on the branch's path that this limit can fail is
+    # its staging file's - so the branch must have died
+    # of EFBIG, at its temp's print or close, inside
+    # the publish block, with the standing record still
+    # the marker. A directory-wide carrier (the change
+    # time Faye's shape used) could be satisfied by the
+    # arbiter's own creation on a run where the branch
+    # died earlier, at its start-token read, and never
+    # reached the staging file at all (review
+    # 6363524089, 4940596864).
+    require POSIX;
+    my $p2_efbig = POSIX::EFBIG();
+    my $p2_shape = $p2_ended && ( $p2_status >> 8 ) == $p2_efbig && ( $p2_status & 127 ) == 0
+      && _slurp($p2_lock) eq "spawning $$ 424242\n" ? 1 : 0;
     ok( $p2_shape,
         'the staged publish dies at its temp write, inside the publish block (P2 fixture)' );
     my @p2_left = glob( File::Spec->catfile( $p2_dir, '*.completing-*' ) );
