@@ -449,10 +449,10 @@ sub _stop_account {
 }
 
 SKIP: {
-    skip 'the dropped-account staging is POSIX only', 4 if $^O eq 'MSWin32';
-    skip 'the dropped-account staging needs a root suite', 4 if $> != 0;
+    skip 'the dropped-account staging is POSIX only', 5 if $^O eq 'MSWin32';
+    skip 'the dropped-account staging needs a root suite', 5 if $> != 0;
     _pick_uids();
-    skip 'no two unreserved accounts could be picked on this machine', 4 if @uids < 2;
+    skip 'no two unreserved accounts could be picked on this machine', 5 if @uids < 2;
 
     my $script_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     chmod 0755, $script_dir or die "Unable to open script dir: $!";
@@ -524,6 +524,79 @@ SKIP: {
         _stop_account($real);
         _clean_fallback_root();
     };
+
+    # The parent's stop is a privileged actor reading
+    # an account-published verdict. The verdict may
+    # report the start's outcome; it may never aim
+    # the parent's signals. Two cells stage the two
+    # ways a named PID betrays that: a foreign
+    # process still standing, and the account's own
+    # worker already reaped by the child that owned
+    # it, whose number another process may hold by
+    # the time the parent looks. The parent's own
+    # process calls are wrapped with a recorder for
+    # the length of the subtest, so what the stop
+    # consulted and what it signalled are evidence,
+    # not inference.
+    subtest 'the parent never signals a process the verdict names' => sub {
+        my @signal_log;
+        my $orig_running = \&main::process_running;
+        my $orig_term    = \&main::terminate_process;
+        {
+            no warnings 'redefine';
+            *main::process_running = sub {
+                push @signal_log, [ 'running', $_[0] ];
+                return $orig_running->(@_);
+            };
+            *main::terminate_process = sub {
+                push @signal_log, [ 'term', $_[0] ];
+                return $orig_term->(@_);
+            };
+        }
+        my $restore = sub {
+            no warnings 'redefine';
+            *main::process_running   = $orig_running;
+            *main::terminate_process = $orig_term;
+        };
+
+        my $fabricate = sub {
+            my ($named_pid) = @_;
+            my $dir = tempdir( 'dd459-fab-XXXXXX', DIR => '/tmp', CLEANUP => 1 );
+            my $ctl = tempdir( 'dd459-fabctl-XXXXXX', DIR => '/tmp', CLEANUP => 1 );
+            open my $sfh, '>', File::Spec->catfile( $dir, 'stopped' ) or die "stopped: $!";
+            print {$sfh} "stopped\n";
+            close $sfh or die "stopped close: $!";
+            my $child = spawn( [ $^X, '-e', 'sleep 1' ], {} );
+            return {
+                dir       => $dir,
+                ctl       => $ctl,
+                child_pid => $child,
+                outcome   => "started $named_pid",
+            };
+        };
+
+        my $bystander = spawn( [ $^X, '-e', 'sleep 60' ], {} );
+        _stop_account( $fabricate->($bystander) );
+        my @terms_foreign = grep { $_->[0] eq 'term' && $_->[1] == $bystander } @signal_log;
+        is( scalar @terms_foreign, 0,
+            'a verdict naming a foreign process is never signalled by the parent' );
+        ok( $orig_running->($bystander),
+            'the foreign process still stands after the stop' );
+        if ( $orig_running->($bystander) ) {
+            $orig_term->($bystander);
+            wait_process($bystander);
+        }
+
+        my $reaped = spawn( [ $^X, '-e', 'exit 0' ], {} );
+        wait_process($reaped);
+        @signal_log = ();
+        _stop_account( $fabricate->($reaped) );
+        my @consulted = grep { $_->[1] == $reaped } @signal_log;
+        is( scalar @consulted, 0,
+            'a verdict naming a reaped process is never consulted for signalling - the number is not the worker any more' );
+
+        $restore->();
+    };
 }
 
 done_testing();
@@ -573,7 +646,7 @@ Run it with prove from the repository root, against
 the built tree. The dropped-account staging needs
 a root suite on a POSIX platform and two uids with
 no passwd entry; where those do not stand, the
-file skips its four subtests and says why.
+file skips its five subtests and says why.
 
 =head1 WHAT USES IT
 
