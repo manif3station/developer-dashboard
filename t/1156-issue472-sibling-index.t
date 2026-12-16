@@ -55,7 +55,6 @@ use Developer::Dashboard::IndicatorStore  ();
 use Developer::Dashboard::PathRegistry    ();
 use Developer::Dashboard::SystemMenu      ();
 use Developer::Dashboard::WriteSequence   ();
-use POSIX                                 ();
 use JSON::XS                              ();
 
 my $home = tempdir( CLEANUP => 1 );
@@ -1043,14 +1042,14 @@ for my $job_a (@mid_jobs) {
     }
     my $read_file = sub {
         my ($file) = @_;
-        open my $fh, '<', $file or die $!;
+        open my $fh, '<:raw', $file or die $!;
         my $text = do { local $/; <$fh> };
         close $fh;
         return $text;
     };
     my $write_file = sub {
         my ( $file, $text ) = @_;
-        open my $fh, '>', $file or die $!;
+        open my $fh, '>:raw', $file or die $!;
         print {$fh} $text;
         close $fh or die $!;
     };
@@ -1171,7 +1170,7 @@ for my $job_a (@mid_jobs) {
         my ( undef, $layer_col ) = $lpaths->collectors_roots;
         my $write = sub {
             my ( $file, $text ) = @_;
-            open my $fh, '>', $file or die $!;
+            open my $fh, '>:raw', $file or die $!;
             print {$fh} $text;
             close $fh or die $!;
         };
@@ -1273,20 +1272,50 @@ for my $job_a (@mid_jobs) {
 # carrying higher numbers. The update must leave the
 # previous value intact when it cannot complete: the
 # counter is never observed empty once it has held a
-# value, and no number is ever reissued.
+# value, and no number is ever reissued. The hammering
+# writer is a separate perl process launched in the
+# suite's own pattern - no direct fork stands in this
+# suite (t/246) - and it stops itself after two minutes
+# whatever the parent does.
 
 {
     my $counter_file =
       File::Spec->catfile( $paths->state_root, 'write-sequence' );
     my $highest =
       Developer::Dashboard::WriteSequence::next_write_number($paths);
-    my $pid = fork();
-    die "fork failed" if !defined $pid;
-    if ( $pid == 0 ) {
-        Developer::Dashboard::WriteSequence::next_write_number($paths)
-          while 1;
-        POSIX::_exit(0);
+    my $hammer = File::Spec->catfile( $home, 'crash-hammer.pl' );
+    {
+        open my $fh, '>:raw', $hammer or die $!;
+        print {$fh} <<'HAMMER';
+use strict;
+use warnings;
+use Developer::Dashboard::PathRegistry  ();
+use Developer::Dashboard::WriteSequence ();
+
+my $paths = Developer::Dashboard::PathRegistry->new;
+my $until = time() + 120;
+while ( time() < $until ) {
+    Developer::Dashboard::WriteSequence::next_write_number($paths);
+}
+HAMMER
+        close $fh or die $!;
     }
+    my $repo = File::Spec->catdir( $Bin, File::Spec->updir() );
+    my @inc_args;
+    for my $entry (@INC) {
+        next if ref $entry || $entry eq '.';
+        my $abs = File::Spec->file_name_is_absolute($entry)
+          ? $entry
+          : File::Spec->catdir( $repo, $entry );
+        push @inc_args, '-I', $abs;
+    }
+    my $writer_out;
+    my $pid;
+    {
+        local $ENV{HOME} = $home;
+        $pid = open $writer_out, '-|', $^X, @inc_args, $hammer;
+    }
+    die "Unable to launch the hammering writer" if !$pid;
     my $saw_empty = 0;
     my $deadline  = time() + 20;
     while ( time() < $deadline ) {
@@ -1295,7 +1324,7 @@ for my $job_a (@mid_jobs) {
         select undef, undef, undef, 0.001;
     }
     kill 9, $pid;
-    waitpid $pid, 0;
+    close $writer_out;
     ok( !$saw_empty,
         'crash-safety: the counter is never observed '
           . 'empty while updates run - an update that '
@@ -1303,6 +1332,11 @@ for my $job_a (@mid_jobs) {
           . 'intact' );
     my $next =
       Developer::Dashboard::WriteSequence::next_write_number($paths);
+    ok( $next > $highest + 1,
+        'crash-safety premise held: the launched writer '
+          . 'issued numbers of its own while it ran - '
+          . 'the counter advanced past anything the '
+          . 'parent alone could have issued' );
     ok( $next > $highest,
         'crash-safety: the number issued after the '
           . 'interrupted updater exceeds every number '
