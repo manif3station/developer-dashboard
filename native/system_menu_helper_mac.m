@@ -35,6 +35,7 @@
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
 @property(nonatomic, assign) BOOL drainDeferred;
+@property(nonatomic, assign) BOOL detailWindowClosed;
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
@@ -352,12 +353,26 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }];
     }
     self.detailModalActive = YES;
+    self.detailWindowClosed = NO;
     // Commands queued behind the one that presented
     // this window are serviced while its modal stands:
     // arm a drain in the modes the modal session runs.
     [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
     [NSApp runModalForWindow:window];
     self.detailModalActive = NO;
+    if (self.detailWindowClosed) {
+        // The presentation ended with its window
+        // closed - by a close command or by the
+        // window's own Close button - and the closing
+        // is reported on the same protocol as the
+        // presentation was: detail-closed, with the
+        // item's name. A presentation displaced by a
+        // successor ends by the modal stopping with
+        // its window standing (the defer in
+        // handleCommand:), and no closing is reported
+        // for it: the window never closed.
+        [self emitEvent:@{ @"event" : @"detail-closed", @"name" : (name ?: @"") }];
+    }
 }
 
 - (void)closeDetail:(id)sender
@@ -370,8 +385,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
 - (void)windowWillClose:(NSNotification *)notification
 {
-    if (notification.object == self.detailWindow && self.detailModalActive) {
-        [NSApp stopModal];
+    if (notification.object == self.detailWindow) {
+        self.detailWindowClosed = YES;
+        if (self.detailModalActive) {
+            [NSApp stopModal];
+        }
     }
 }
 
@@ -639,8 +657,9 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         if (self.detailModalActive) {
             // A presentation is standing modal: it ends
-            // before the new one is handled - the window
-            // closes, which stops the modal - and this
+            // before the new one is handled - the modal
+            // stops, with the window left standing for
+            // the successor to reuse - and this
             // command goes back to the front of the queue,
             // ahead of everything queued behind it, so the
             // order the commands arrived in is the order
@@ -651,7 +670,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
             // default mode once the modal has unwound, so
             // no presentation begins inside another
             // presentation's modal session.
-            [self.detailWindow close];
+            [NSApp stopModal];
             @synchronized(self.commandQueue) {
                 [self.commandQueue insertObject:command atIndex:0];
             }
