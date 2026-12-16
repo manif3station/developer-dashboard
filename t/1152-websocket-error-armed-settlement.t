@@ -59,6 +59,24 @@ use warnings;
 # by elapsed time, so a stalled event loop cannot fail
 # it on correct behaviour.
 #
+# Phases H and I (added on CodeRabbit review 6367769545,
+# staged and upheld): phase H stages a socket retired by
+# an explicit library close whose first error arrives
+# after the page reconnected and a successor call stands
+# pending - at c6c3220a the retired error runs the close
+# path and rejects the successor's call, because the
+# close() retirement never consumed the socket's
+# once-guard and the closedByUser shield drops when the
+# page reconnects. Phase I stages the first socket's
+# late close after its successor already published
+# 'reconnecting' on its own close: at c6c3220a the late
+# close publishes a second 'reconnecting', because the
+# successor key Lucas added passes when the slot stands
+# empty again. The driver's phases that observe chained
+# events wait for the event under a bound rather than
+# sleeping a fixed interval (the same review's inline
+# Minor).
+#
 # EXPECTED STATE: Red at master a16e3c8f on phases A, E
 # and F (the error-only and mid-call calls never settle)
 # and on phase C's timing assertion (the call settles
@@ -111,9 +129,9 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 36 if !$served;
-    skip 'node is not available on this machine', 36 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 36 if !command_in_path('timeout');
+    skip 'the library was not found, so the driver cannot run', 45 if !$served;
+    skip 'node is not available on this machine', 45 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 45 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -178,6 +196,19 @@ SKIP: {
     ok( $pg->{settledByErrorArm}, 'stale close, premise: the dead call settled through the first socket error arm' );
     ok( !$pg->{reconnectingFromStaleClose}, 'stale close: the obsolete socket close publishes no reconnecting state while its replacement stands open' );
     is( $pg->{replayedAfterStaleClose}, 'open', 'stale close: a state handler registering afterwards is replayed the standing state, open - the stale close does not overwrite the current state' );
+
+    my $ph = $obs{phaseH} || {};
+    ok( $ph->{premiseTwoSockets}, 'retired error, premise: the page closed the library and reconnected on a second, distinct socket' );
+    ok( $ph->{pendingBefore}, 'retired error, premise: the successor call stands pending with output collected when the retired error arrives' );
+    ok( !$ph->{settledByRetiredError}, 'retired error: the retired socket first error settles nothing on its successor - the call stays pending' );
+    is( $ph->{closeStatesAfter}, $ph->{closeStatesBefore}, 'retired error: no close state is published against the successor standing connection' );
+    ok( $ph->{resolvedAfter}, 'retired error: the successor call completes on its own closing frame' );
+    is( $ph->{outputAfter}, 'alpha one', 'retired error: the successor call resolves with the output it collected' );
+
+    my $pi = $obs{phaseI} || {};
+    is( $pi->{reconnectingBefore}, 1, 'obsolete close, premise: the successor own close published reconnecting once and armed the reconnect' );
+    is( $pi->{reconnectingAfter}, 1, 'obsolete close: the first socket late close publishes no second reconnecting - the recovery decision belongs to the successor' );
+    is( $pi->{constructions}, 3, 'obsolete close: exactly one reconnect construction follows the successor close' );
 }
 
 done_testing();

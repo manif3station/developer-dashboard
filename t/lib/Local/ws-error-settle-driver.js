@@ -14,6 +14,21 @@ const fs = require('fs');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 function obs(name, value) { process.stdout.write('OBS ' + name + ' ' + JSON.stringify(value) + '\n'); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+// A bounded wait for an expected condition, polled: the
+// phases that observe chained events (a settlement, a
+// reconnect construction) wait for the event itself, not
+// for a fixed interval after which it is assumed - a
+// stalled event loop delays the event and the wait
+// together, where a fixed sleep would record too early
+// and fail on correct behaviour.
+async function waitFor(cond, bound) {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > bound) return false;
+    await sleep(10);
+  }
+  return true;
+}
 
 const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:7890', href: 'http://127.0.0.1:7890/' };
 
@@ -58,7 +73,7 @@ function makeTransport(behaviours) {
         this.readyState = 3;
         stats.closeDelivered += 1;
         if (this.onclose) this.onclose();
-      } else if (kind === 'answer' || kind === 'answerError') {
+      } else if (kind === 'answer' || kind === 'answerError' || kind === 'answerOutput') {
         const identity = this.sent[0];
         if (identity == null) return;
         const frame = (k, payload) => JSON.stringify({ identity, kind: k, payload });
@@ -74,6 +89,11 @@ function makeTransport(behaviours) {
       }
     }
     send(data) { this.sent.push(String(data)); }
+    deliverClosing() {
+      const identity = this.sent[0];
+      if (identity == null || !this.onmessage) return;
+      this.onmessage({ data: JSON.stringify({ identity, kind: 'closing', payload: "Command 'runfix.live' finished - stream ended" }) });
+    }
     close() {
       stats.closeCalled += 1;
       if (this._closeOnCall != null) {
@@ -119,7 +139,8 @@ function watch(lib, command, options) {
     const states = [];
     lib.onstate((s) => states.push(String(s)));
     const rec = watch(lib, 'runfix.dead');
-    await sleep(1200);
+    await waitFor(() => rec.settleCount >= 1, 2500);
+    await sleep(150);
     obs('phaseA', {
       premiseError: stats.errorDelivered === 1,
       premiseNoClose: stats.closeDelivered === 0,
@@ -147,10 +168,11 @@ function watch(lib, command, options) {
     ]);
     const lib = loadLibrary(ScriptedWS);
     const first = watch(lib, 'runfix.dead');
-    await sleep(600);
+    await waitFor(() => first.settleCount >= 1, 2000);
     const firstSettled = first.settleCount >= 1;
     const second = watch(lib, 'runfix.live');
-    await sleep(900);
+    await waitFor(() => second.settleCount >= 1, 2500);
+    await sleep(100);
     obs('phaseE', {
       firstSettled,
       firstKind: first.kind,
@@ -174,7 +196,8 @@ function watch(lib, command, options) {
     const states = [];
     lib.onstate((s) => states.push(String(s)));
     const rec = watch(lib, 'runfix.dead');
-    await sleep(1400);
+    await waitFor(() => stats.constructions >= 2, 3000);
+    await sleep(150);
     obs('phaseB', {
       premiseError: stats.errorDelivered === 1,
       premiseClose: stats.closeDelivered === 1,
@@ -212,7 +235,8 @@ function watch(lib, command, options) {
       settleCountAtClose = rec.settleCount;
       first._step('close');
     }, 400);
-    await sleep(1600);
+    await waitFor(() => stats.constructions >= 2, 3500);
+    await sleep(150);
     obs('phaseC', {
       premiseError: stats.errorDelivered === 1,
       premiseClose: stats.closeDelivered === 1,
@@ -236,7 +260,8 @@ function watch(lib, command, options) {
     const states = [];
     lib.onstate((s) => states.push(String(s)));
     const rec = watch(lib, 'runfix.dead');
-    await sleep(1600);
+    await waitFor(() => stats.constructions >= 2, 3000);
+    await sleep(150);
     obs('phaseD', {
       premiseClose: stats.closeDelivered === 1,
       premiseError: stats.errorDelivered === 1,
@@ -257,7 +282,8 @@ function watch(lib, command, options) {
     ]);
     const lib = loadLibrary(ScriptedWS);
     const rec = watch(lib, 'runfix.live');
-    await sleep(1200);
+    await waitFor(() => rec.settleCount >= 1, 2500);
+    await sleep(100);
     obs('phaseF', {
       premiseError: stats.errorDelivered === 1,
       premiseNoClose: stats.closeDelivered === 0,
@@ -306,6 +332,88 @@ function watch(lib, command, options) {
         states.filter((s) => s === 'reconnecting').length >
         statesBeforeStaleClose.filter((s) => s === 'reconnecting').length,
       replayedAfterStaleClose: replayed,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase H (the retired socket's first error): socket A
+  // opens; the page closes the library, retiring A with
+  // its transport's close never answered; the page
+  // reconnects and socket B opens; a call on B collects
+  // output and stands pending; only then does A deliver
+  // its first terminal event, an error. The retired
+  // socket's error must settle nothing on B: the call
+  // stays pending, no close state is published against
+  // B's standing connection, and B's own closing frame
+  // then completes the call with its output.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['open', 20]],
+      [['open', 20], ['answerOutput', 400]],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    lib.connect({});
+    const socketA = ScriptedWS.last;
+    await sleep(120);
+    lib.close();
+    lib.connect({});
+    const socketB = ScriptedWS.last;
+    await sleep(120);
+    const rec = watch(lib, 'runfix.live');
+    await sleep(500); // B's output has arrived; no closing yet.
+    const pendingBefore = rec.settleCount === 0;
+    const closeStatesBefore = states.filter((s) => s === 'close').length;
+    socketA._step('error');
+    await sleep(250);
+    const settledByRetiredError = rec.settleCount >= 1;
+    const closeStatesAfter = states.filter((s) => s === 'close').length;
+    if (rec.settleCount === 0) socketB.deliverClosing();
+    await waitFor(() => rec.settleCount >= 1, 1500);
+    obs('phaseH', {
+      premiseTwoSockets: stats.constructions === 2 && socketA !== socketB,
+      pendingBefore,
+      settledByRetiredError,
+      closeStatesBefore,
+      closeStatesAfter,
+      resolvedAfter: rec.resolved === true,
+      outputAfter: rec.output,
+      constructions: stats.constructions,
+    });
+  }
+
+  // Phase I (the obsolete close and the successor's own
+  // recovery): socket A errors and detaches; socket B is
+  // constructed, and B's own close arrives - publishing
+  // reconnecting once and arming the reconnect. A's late
+  // close then arrives with the slot empty again. It
+  // must not publish reconnecting a second time: the
+  // recovery decision belongs to B. Exactly one
+  // reconnect construction follows.
+  {
+    const { ScriptedWS, stats } = makeTransport([
+      [['error', 30]],
+      [['close', 40]],
+      [],
+    ]);
+    const lib = loadLibrary(ScriptedWS);
+    const states = [];
+    lib.onstate((s) => states.push(String(s)));
+    lib.runCommand('runfix.dead', {}).then(() => {}, () => {});
+    const socketA = ScriptedWS.last;
+    await sleep(150);
+    lib.connect({});
+    await sleep(200); // B's close has published and armed.
+    const reconnectingBefore = states.filter((s) => s === 'reconnecting').length;
+    socketA._step('close');
+    await sleep(200);
+    const reconnectingAfter = states.filter((s) => s === 'reconnecting').length;
+    await waitFor(() => stats.constructions >= 3, 2500);
+    obs('phaseI', {
+      premiseTwoSockets: stats.constructions >= 2,
+      reconnectingBefore,
+      reconnectingAfter,
       constructions: stats.constructions,
     });
   }
