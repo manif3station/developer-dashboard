@@ -220,52 +220,107 @@ sub _capture_file_sequence {
       if !defined $filing_name || ref($filing_name) || $filing_name eq '';
     my $paths = eval { $collector->{paths} };
     return undef if !$paths || !$paths->can('collectors_roots');
+    my ( $seq, undef ) = _capture_sidecar( $collector, $filing_name );
+    return $seq;
+}
+
+# _capture_sidecar($collector, $filing_name)
+# Reads the write-sequence number and counter domain kept in
+# the sidecar beside the filed capture (issue 472, limb 2),
+# from the first collectors root holding the capture itself.
+# The sidecar carries the domain and number together
+# ("domain:number"), or a bare number from before domains
+# were carried.
+# Input: the collector store and the filing (job) name.
+# Output: a list of (sequence number, domain), either of
+# which is undef when the capture or its sidecar is absent or
+# unreadable.
+sub _capture_sidecar {
+    my ( $collector, $filing_name ) = @_;
+    return ( undef, undef )
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return ( undef, undef ) if !$paths || !$paths->can('collectors_roots');
     for my $root ( $paths->collectors_roots ) {
         my $capture = File::Spec->catfile( $root, $filing_name, 'last_run' );
         next if !-f $capture;
         my $file = File::Spec->catfile( $root, $filing_name, 'last_run.seq' );
-        return undef if !-f $file;
-        open my $fh, '<:raw', $file or return undef;
+        return ( undef, undef ) if !-f $file;
+        open my $fh, '<:raw', $file or return ( undef, undef );
         my $text = do { local $/; <$fh> };
         close $fh;
-        return ( defined $text && $text =~ /(\d+)\s*\z/ ) ? $1 + 0 : undef;
+        return ( undef, undef ) if !defined $text;
+        return ( $2 + 0, $1 )
+          if $text =~ /\A([0-9A-Za-z-]+):(\d+)\s*\z/;
+        return ( $1 + 0, undef )
+          if $text =~ /\A(\d+)\s*\z/;
+        return ( undef, undef );
     }
-    return undef;
+    return ( undef, undef );
 }
 
-# _capture_status_sequence($collector, $filing_name)
-# Reads the write-sequence number and counter domain the
-# capture's status carries (issue 472, limb 2): write_result
-# publishes them in the status write alongside the marker's
-# own value, and this reader accepts them only when the
-# status's last_run matches the marker the layered read hands
-# over - the pair belongs to one generation. A torn
-# observation (a new marker beside the previous capture's
-# status, or a status with no number) reads as unnumbered, so
-# the tie never judges a capture by a number that is not its
-# own.
+# _capture_generation($collector, $filing_name)
+# Judges the filed capture's write-sequence standing (issue
+# 472, limb 2) by three-way consistency: the number is
+# carried by the capture's status (published beside the
+# marker's own value) and by the sidecar beside the marker,
+# and the binding between them rests on all three agreeing -
+# the status's number and domain matching the sidecar's, and
+# the status's marker value matching the marker the layered
+# read hands over - never on the timestamp string alone,
+# which is second-precision and lets a torn status whose
+# string happens to match validate a number that is not the
+# capture's own. A carrier that does not stand at all does
+# not vote. The outcomes: 'numbered', with the agreed number
+# and domain; 'unnumbered', when no numbered generation
+# stands at all (the legacy reading, reserved for exactly
+# that); and 'unjudgeable', when a numbered generation stands
+# but the carriers disagree - the tie withholds, because an
+# unnumbered reading there would hand the capture to the
+# earliest numbered record, the same wrong owner by another
+# door.
 # Input: the collector store and the filing (job) name.
-# Output: a list of (sequence number, domain), either of
-# which is undef when no trustworthy number stands - an
-# unnumbered capture reads as legacy.
-sub _capture_status_sequence {
+# Output: a list of (state, sequence number, domain); the
+# number and domain are undef unless the state is 'numbered'.
+sub _capture_generation {
     my ( $collector, $filing_name ) = @_;
-    return ( undef, undef )
+    return ( 'unnumbered', undef, undef )
       if !defined $filing_name || ref($filing_name) || $filing_name eq '';
     my $status = eval { $collector->read_status($filing_name) };
-    return ( undef, undef ) if ref($status) ne 'HASH';
-    my $seq = $status->{capture_seq};
-    return ( undef, undef )
-      if !defined $seq || ref($seq) || $seq !~ /\A\d+\z/;
-    my $output = eval { $collector->read_output($filing_name) } // {};
-    my $marker = $output->{last_run};
-    return ( undef, undef )
-      if !defined $marker
-      || !defined $status->{last_run}
-      || $marker ne $status->{last_run};
-    my $domain = $status->{capture_domain};
-    $domain = undef if defined $domain && ref($domain);
-    return ( $seq + 0, $domain );
+    $status = undef if ref($status) ne 'HASH';
+    my $status_seq;
+    my $status_domain;
+    if ($status) {
+        my $seq = $status->{capture_seq};
+        $status_seq = $seq + 0
+          if defined $seq && !ref($seq) && $seq =~ /\A\d+\z/;
+        my $domain = $status->{capture_domain};
+        $status_domain = $domain
+          if defined $domain && !ref($domain);
+    }
+    my ( $sidecar_seq, $sidecar_domain ) =
+      _capture_sidecar( $collector, $filing_name );
+    return ( 'unnumbered', undef, undef )
+      if !defined $status_seq && !defined $sidecar_seq;
+    if ( defined $status_seq ) {
+        my $output = eval { $collector->read_output($filing_name) } // {};
+        my $marker = $output->{last_run};
+        my $marker_agrees =
+             defined $marker
+          && defined $status->{last_run}
+          && $marker eq $status->{last_run};
+        return ( 'unjudgeable', undef, undef ) if !$marker_agrees;
+        if ( defined $sidecar_seq ) {
+            return ( 'unjudgeable', undef, undef )
+              if $status_seq != $sidecar_seq
+              || !_same_domain( $status_domain, $sidecar_domain );
+            return ( 'numbered', $status_seq,
+                defined $status_domain ? $status_domain
+                : $sidecar_domain );
+        }
+        return ( 'numbered', $status_seq, $status_domain );
+    }
+    return ( 'numbered', $sidecar_seq, $sidecar_domain );
 }
 
 # _same_domain($a, $b)
@@ -663,9 +718,17 @@ sub _entry_payloads {
                             # before every numbered write and
                             # order among themselves by their
                             # files' stamps, as before.
-                            my ( $capture_seq, $capture_domain ) =
-                              _capture_status_sequence( $collector,
+                            my ( $capture_state, $capture_seq,
+                                $capture_domain ) =
+                              _capture_generation( $collector,
                                 $filing );
+
+                            # A capture whose numbered
+                            # generation stands torn is
+                            # unjudgeable: it settles nowhere,
+                            # and no evidence is taken for it.
+                            $capture_is_own = 0
+                              if $capture_state eq 'unjudgeable';
                             my $evidence = sub {
                                 my ($list) = @_;
                                 my @writes;
