@@ -223,6 +223,23 @@ ok( $detail_branch && $detail_branch !~ /stopModal|insertObject:command atIndex:
 ok( $drain && $drain =~ /drainDeferred/,
     'the drain keeps its deferred resume for its other users (AC1 guard)' );
 
+# The landing seam (Maya's hostile read at 34b9c897):
+# the standing flag is cleared only by a close, so a
+# deferred successor that re-enters the consult finds
+# the displaced presentation still standing and defers
+# again, at zero delay, for ever - the successor never
+# presents. In the modal design the presentation's own
+# end cleared the flag; in the modeless shape the
+# displacement itself must end the standing, or the
+# landing must present without re-consulting. Either
+# sufficient shape satisfies this pin; the loop's
+# absence under both is what it judges.
+my $consult_block = $open ? _block( $open, 'if (self.detailPresented)' ) : undef;
+my $ends_standing = $consult_block && $consult_block =~ /self\.detailPresented = NO/ ? 1 : 0;
+my $presents_on_landing = $deferred && $deferred =~ /presentDetailForName/ ? 1 : 0;
+ok( $ends_standing || $presents_on_landing,
+    'a deferred successor can land: the displacement ends the standing it replaces, or the landing presents (AC1)' );
+
 done_testing;
 
 __END__
