@@ -1029,6 +1029,13 @@
     ws.onclose = function () {
       runClosePath();
       if (closedByUser) return;
+      // A close that arrives after a successor socket has
+      // taken this socket's place is stale: the error arm
+      // freed the slot, the successor stands in it, and
+      // this close publishes nothing and arms nothing -
+      // the standing state and the reconnect belong to
+      // the successor, not to the socket that left.
+      if (socket) return;
       fireState('reconnecting');
       reconnectTimer = global.setTimeout(openSocket, 1000);
     };
