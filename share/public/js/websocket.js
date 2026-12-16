@@ -15,7 +15,50 @@
 //   D2WS.unsubscribe('ws:collector:build');
 //   D2WS.resubscribe('ws:collector:build');
 //   D2WS.onstate(function (state) { ... });
-//   D2WS.send('ws:cmd@d2.ws.echo', 'ping');
+//   D2WS.send('ws:cmd@skill.command', 'ping');
+//   D2WS.runCommand('skill.command').then(function (output) { ... });
+//
+// D2WS.runCommand(command, options) is the one-shot form of a
+// command subscription: it subscribes to the command under a
+// name (options.identity, or a generated unique name) - the
+// command written as a command line, its first word the
+// dotted command and the rest its argument text - collects
+// the output lines as they arrive, and settles a promise when
+// the documented closing line ends the stream - resolving with
+// the complete output as one string, the closing line itself
+// excluded, a final line without a newline included like any
+// other. It rejects with an Error whose kind a caller can
+// switch on - refused (the subscription was refused),
+// connection (the socket closed while the call was pending; a
+// stale socket alone never rejects), timeout (options.timeoutMs
+// elapsed; absent, the helper sets no timeout of its own),
+// cancelled (options.signal, an AbortSignal, aborted; an
+// already-aborted signal rejects before anything is
+// subscribed), error (the stream closed with the
+// output-could-not-be-read closing line) or invalid (the call
+// itself was malformed - no command string - and nothing was
+// subscribed) - and every rejection carries the output
+// collected before the outcome on its output property, an
+// empty string when nothing arrived. A call under a supplied
+// name follows the replacement run a later subscription under
+// that name declares for the same command with different
+// arguments, receiving the replacement's output in full once
+// the replacement stands; a refused replacement leaves the
+// call on its own run, untouched. On
+// every outcome the call cleans up after itself: its handler
+// and its state handler are removed, the call leaves the
+// identity (by the unsubscribe verb where the server still
+// holds the subscription and no other one-shot call is still
+// pending on it; the server's own ending of a completed or
+// refused subscription needs no verb and answers one with a
+// refusal), and the subscription entry it created is deleted
+// once nothing remains registered on it, while a handler of
+// the page's own on a shared identity is left registered and
+// untouched. The cleanup detaches the subscription only: it
+// does not stop the run, which continues for any remaining
+// listener and, with none, ends under the server's idle rule.
+// An explicit D2WS.close() settles every pending call as a
+// connection failure.
 //
 // A state handler registered with onstate after the connection
 // already has a state is told the current state immediately, so
@@ -45,10 +88,38 @@
 // library canonicalises that pair the same way wherever an
 // identity enters or leaves it, so a page may subscribe with
 // either spelling and hear the stream. A refusal travels in an envelope naming the
-// identity it answers: it is delivered to that subscription's
-// handlers (with the envelope itself as the frame's json, so the
-// caller can see which identity was refused) and marks the
-// subscription not-live, so a reconnect does not re-send it.
+// identity it answers and carrying kind "refusal" with a
+// refusal_kind of "subscription" or "send" (issue 389): it is
+// delivered to that subscription's handlers (with the envelope
+// itself as the frame's json, so the caller can see which
+// identity was refused); a subscription refusal marks the
+// subscription not-live, so a reconnect does not re-send it,
+// while a send refusal leaves the subscription live. One
+// exception: a resubscribe first unsubscribes the previous
+// subscription, and when the server no longer holds it (the
+// ended case) the refusal that answers that unsubscribe is
+// stale for the subscription the resubscribe has just opened,
+// so it is delivered without clearing the new liveness.
+// On a reconnect, a colon-form command subscription rejoins
+// its id rather than re-sending a spelling (issue 437): the
+// replay sends the attach form
+// (ws:attach:<name>:<command>), which names the id, claims
+// no arguments, and joins whatever run stands - a run
+// replaced inside the disconnect window under arguments no
+// frame here observed survives it, and so does a run whose
+// replacement was observed before the drop, which the
+// window may have replaced again since. The server refuses an
+// attach that finds nothing standing, by name through the
+// refusal channel, and that refusal marks the subscription
+// not-live like any subscription refusal. A replacement the
+// page declares while the socket is down is never carried
+// by the replay: it follows the rejoin as its own explicit
+// subscribe, replacing in the open. The frame
+// that ends a run carries kind "closing" and is delivered the
+// same way, so consumers settle on the field, never on the
+// closing text. Classification is on the kind field only:
+// output whose text begins with a refusal prefix, or carries
+// the closing line, is delivered as the output it is.
 // The one frame that is not an envelope is the connection-level
 // protocol error, which answers to no identity and is delivered
 // nowhere. The server also sends a liveness envelope under the
@@ -64,6 +135,7 @@
 
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
+  var pendingRunCalls = [];  // D2WS.runCommand calls still pending
   var currentState = null;   // the last state fired, for late onstate replay
 
   // The canonical form of a subscription identity: the long
@@ -79,10 +151,92 @@
     if (!m || m[1] !== m[2]) return identity;
     return 'ws:cmd@' + m[2] + (m[3] ? '?' + m[3] : '');
   }
+
+  // The identity without its argument part. Two spellings
+  // that agree here address the same standing run: the
+  // server carries a connected subscriber over when a run
+  // is replaced under different arguments, so later frames
+  // for one subscription can arrive under a spelling whose
+  // arguments differ from the spelling subscribed with.
+  function bareForm(identity) {
+    var q = identity.indexOf('?');
+    return q < 0 ? identity : identity.slice(0, q);
+  }
+
+  // The attach form of a colon-form command identity
+  // (issue 437): ws:attach:<name>:<command> - the id named
+  // with no arguments claimed, so a reconnect replay can
+  // join the run standing under the id without any chance
+  // of replacing it. Only the colon form has an attach
+  // form; the short form's runs are keyed by their full
+  // spelling and stand outside the id rule.
+  function attachForm(identity) {
+    return 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
+  }
+
+  function isColonCmd(identity) {
+    return identity.indexOf('ws:cmd:') === 0;
+  }
+
+  // The held key a frame's identity answers to: the exact
+  // key when held, otherwise the one held key sharing the
+  // frame's bare identity, otherwise the identity itself
+  // (held nowhere, and the frame is delivered nowhere).
+  // The bare fallback is for named identities only
+  // (ws:cmd:<name>:<command>), whose runs the server
+  // replaces under one name, carrying the subscribers
+  // over. The short form (ws:cmd@<command>) names its run
+  // by the command and its arguments together, and
+  // different arguments run side by side: a frame under
+  // different arguments is a different run's frame and
+  // resolves nowhere here.
+  function resolveKey(identity) {
+    if (subscriptions[identity]) return identity;
+    if (identity.indexOf('ws:attach:') === 0) {
+      // A frame answering an attach (its refusal) names the
+      // attach spelling, which no entry is held under: it
+      // answers to the entries the attach covered - the
+      // held entries of the id it names that stood at the
+      // drop, whose rejoin the attach was. Where exactly
+      // one stood, it is that entry. The group's latest
+      // declaration is never the answer on its own: a
+      // declaration made inside the window is the group's
+      // latest and the attach did not cover it - it
+      // travelled as its own explicit subscribe and stands
+      // or falls by its own answer.
+      var target = 'ws:cmd:' + identity.slice('ws:attach:'.length);
+      var cands = Object.keys(subscriptions).filter(function (key) {
+        return bareForm(key) === target;
+      });
+      if (cands.length === 1) return cands[0];
+      if (cands.length > 1) {
+        var stood = cands.filter(function (key) {
+          return subscriptions[key].stoodAtClose;
+        });
+        if (stood.length) return stood[0];
+        var latest = latestByGroup[target.split(':')[2] + '\n'
+          + identityBaseCommand(target)];
+        if (latest && cands.indexOf(latest) >= 0) return latest;
+      }
+      return identity;
+    }
+    var bare = bareForm(identity);
+    if (bare.indexOf('ws:cmd@') === 0) {
+      return identity;
+    }
+    var matches = Object.keys(subscriptions).filter(function (key) {
+      return bareForm(key) === bare;
+    });
+    return matches.length === 1 ? matches[0] : identity;
+  }
   var socket = null;
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // The count of close paths run, in order: a socket
+  // whose close path is no longer the latest has no
+  // recovery decision left to publish or arm.
+  var closePathGeneration = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -127,6 +281,45 @@
   function deliver(identity, frame) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
+    // The stale-leave counts are retired only by a
+    // frame of the current declaration. A frame of an
+    // earlier run can be written ahead of the leave's
+    // refusal in the connection's queue, and retiring
+    // on it would leave the refusal to reach the
+    // accepted call; but the current run's closing
+    // line is its own by construction - an earlier
+    // run's closing line never arrives under the
+    // identity once the subscription has moved - and
+    // it is generated after the verb that followed the
+    // leave, so the leave's response, if one was owed,
+    // has already arrived ahead of it in wire order.
+    // The closing line therefore retires the counts:
+    // nothing a leave could answer can still arrive,
+    // and a later refusal on this identity is genuine.
+    // Classification here is on the frame's kind, stamped by
+    // route() from the envelope: the retirement below is
+    // judged on the retiring frame's kind, and the
+    // confirmation guard asks only that the frame is not a
+    // refusal (route() diverts subscription refusals to
+    // deliverRefusal, so what reaches deliver() as a refusal
+    // is a send refusal or a refusal deliverRefusal itself
+    // passes on). The text tests stand only for a frame
+    // whose envelope carried no kind, the pre-kind shape.
+    if (sub.staleLeaveRefusals) {
+      var closing = closingTexts(identity);
+      if (frame.kind === 'closing'
+        || (frame.kind === undefined
+          && (frame.raw === closing.end || frame.raw === closing.error))) {
+        delete sub.staleLeaveRefusals;
+        notifyShieldHolders(identity, 'silent', false);
+      }
+    }
+    if (identity.indexOf('ws:cmd:') === 0
+      && frame.kind !== 'refusal'
+      && (frame.kind !== undefined
+        || !/^(Subscription|Send) refused:/.test(frame.raw))) {
+      confirmedDeclarations[identity] = true;
+    }
     sub.handlers.slice().forEach(function (fn) {
       try { fn(frame); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
@@ -152,10 +345,90 @@
     }
   }
 
+  // The outcome of a stale-leave count lives on each
+  // call holding buffered frames for the identity, not
+  // on the shared entry: the resolvers push it to every
+  // such call at the moment the count resolves - a
+  // consumed refusal discards each holder's buffer
+  // there and then, and the closing line's retirement
+  // flushes each holder's buffer into its own lines
+  // ahead of the closing frame.
+  function notifyShieldHolders(identity, kind, countsRemain) {
+    // Iterate a snapshot: a holder's resolution can
+    // settle the call, and settlement's cleanup splices
+    // its record out of pendingRunCalls - stepping an
+    // index over the live array would pass over the
+    // next holder and leave its buffer unprocessed.
+    var holders = pendingRunCalls.slice();
+    for (var i = 0; i < holders.length; i++) {
+      var rec = holders[i];
+      if (rec.inheritedShield && rec.identity === identity
+        && typeof rec.resolveShield === 'function') {
+        rec.resolveShield(kind, countsRemain);
+      }
+    }
+  }
+
   function deliverRefusal(identity, frame) {
-    deliver(identity, frame);
+    var shielded = subscriptions[identity];
+    if (shielded && shielded.staleLeaveRefusals) {
+      var shield = shielded.staleLeaveRefusals;
+      // The correlation is the response's own shape, so
+      // it cannot be flipped by anything the group does
+      // after the leave was sent: the answer to a leave
+      // for a run this connection does not hold is the
+      // not-subscribed refusal naming the identity the
+      // leave named, and no subscription verb draws that
+      // answer - a declaration's own refusal carries its
+      // own reason. A refusal of that shape, while
+      // counts stand on this socket, answers one of the
+      // outstanding leaves and consumes one count.
+      var answersLeave = shield.socket === socket && shield.count > 0
+        && frame.raw.indexOf(
+          "Subscription refused: this connection is not subscribed to '"
+            + identity + "'") === 0;
+      if (answersLeave) {
+        shield.count -= 1;
+        if (shield.count <= 0) delete shielded.staleLeaveRefusals;
+        notifyShieldHolders(identity, 'refusal',
+          !!shielded.staleLeaveRefusals);
+        return;
+      }
+      // This refusal is the standing declaration's own:
+      // it answers the declaration the counts were staged
+      // against, so the staging is spent - a leave that
+      // resolved silently to a held run has no response
+      // left to come, and its counts lapse with the
+      // declaration they belonged to.
+      delete shielded.staleLeaveRefusals;
+      notifyShieldHolders(identity, 'refusal', false);
+    }
     var sub = subscriptions[identity];
-    if (sub) sub.live = false;
+    if (sub && sub.staleUnsubRefusal) {
+      // This refusal answers the leading unsubscribe a
+      // resubscribe sent for the previous subscription, not
+      // the subscription the resubscribe has just opened:
+      // the server refused the unsubscribe because it no
+      // longer held that subscription (the ended case), and
+      // the new subscription stands. It is consumed here,
+      // ahead of the declaration rollback below: the refusal
+      // is not the new declaration's own, so the declaration
+      // stands and the new subscription stays live. Deliver
+      // the refusal and leave the new subscription live.
+      sub.staleUnsubRefusal = false;
+      deliver(identity, frame);
+      return;
+    }
+    // A refusal delivered on an identity rolls its
+    // declaration back at the point of delivery, whoever
+    // declared it: the declaring call's own refusal reaches
+    // no watch or track observer, so without this the
+    // rollback in noteDeclarationRefused would never run
+    // for it and the refused declaration would go on
+    // standing as the group's latest.
+    noteDeclarationRefused(identity);
+    deliver(identity, frame);
+    if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
   function route(data) {
@@ -176,56 +449,869 @@
     // subscribe attempt on the reserved identity and takes the
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
-    var identity = canonicalIdentity(env.identity);
+    frameSeq += 1;
+    var identity = resolveKey(canonicalIdentity(env.identity));
     var payload = env.payload;
+    // The last spelling seen on the wire for this subscription:
+    // it names the run actually standing under the identity,
+    // with that run's arguments, as of the frame that carried
+    // it. The reconnect replay does not join on it - a
+    // colon-form rejoin attaches instead (issue 437), since
+    // the window may have replaced the observed run again -
+    // but the recording still stands for the shapes that read
+    // it. Only a frame that evidences
+    // a standing run may record it - the run's own output and
+    // closing frames. A refusal names an attempt that did not
+    // stand and can arrive under a superseded spelling (a send
+    // raced a replacement); it is delivered as before but
+    // never moves the recorded spelling.
+    var routedSub = subscriptions[identity];
+    var isRefusal = env.kind === 'refusal'
+      || (typeof payload === 'string' && env.kind === undefined
+          && /^(Subscription|Send) refused:/.test(payload));
+    if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
+    // The attached run's frames (issue 437): where the
+    // frame's spelling is held by no entry - the run the
+    // attach rejoined stands under another actor's
+    // spelling - and the id has entries the attach
+    // covered (they stood at the drop and this socket's
+    // replay rejoined them), the frame is delivered to
+    // every covered entry: the attach joined each of
+    // them to the run, so each is a recipient, and
+    // delivering to only one would silently drop the
+    // other's stream. The recording above applies to
+    // each covered entry on the same terms. Identities
+    // the page does not hold at all stay discarded, and
+    // a refusal is never fanned out: it answers an
+    // attempt, and the attach's own refusal resolves to
+    // a covered entry through the attach branch above.
+    var fanout = null;
+    if (!routedSub && !isRefusal
+        && env.identity.indexOf('ws:cmd:') === 0) {
+      var fbare = bareForm(env.identity);
+      var covered = Object.keys(subscriptions).filter(function (key) {
+        var sub = subscriptions[key];
+        return sub.live && sub.stoodAtClose && bareForm(key) === fbare;
+      });
+      if (covered.length) {
+        fanout = covered;
+        covered.forEach(function (key) {
+          subscriptions[key].wireSpelling = env.identity;
+        });
+      }
+    }
     if (typeof payload === 'string') {
-      if (/^(Subscription|Send) refused:/.test(payload)) {
-        deliverRefusal(identity, { raw: payload, json: env });
+      // Issue 389: classification is on the envelope kind field
+      // only, never on the payload text. A refusal is delivered
+      // with the envelope as the frame's json; only a
+      // subscription refusal marks the subscription not live -
+      // a send refusal leaves it live. A closing frame is
+      // delivered the same way, so a consumer settles on the
+      // field. Output is delivered untouched, whatever its text.
+      if (env.kind === 'refusal') {
+        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind });
+        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+        return;
+      }
+      if (env.kind === 'closing') {
+        // A closing frame carries two different meanings,
+        // told apart by the identity it answers. A command's
+        // closing is its finalise: the server detaches every
+        // subscriber and frees the identity, so the
+        // subscription has ended and is no longer held
+        // server-side. A collector's closing is only a stop:
+        // the producer stands, its subscribers stay attached
+        // and the subscription is still held, ready to
+        // reattach when the collector restarts. The ended
+        // state is therefore remembered for a command closing
+        // only: it is what makes a later resubscribe's
+        // leading unsubscribe draw a refusal that belongs to
+        // the old subscription, not the new one. After a
+        // collector stop no such refusal is coming - the
+        // unsubscribe is accepted silently - so no stale
+        // exception may be armed against the next refusal.
+        var closingSub = subscriptions[identity];
+        if (closingSub && identity !== 'ws:collectors'
+            && identity.indexOf('ws:collector:') !== 0) {
+          closingSub.serverEnded = true;
+        }
+        if (fanout) {
+          // The attached run's closing reaches every
+          // entry the attach covered, with the same
+          // per-entry effects as the resolved path: the
+          // ended state is remembered for each, the frame
+          // is delivered to each, and each covered
+          // declaration completes.
+          fanout.forEach(function (key) {
+            var sub = subscriptions[key];
+            if (sub && key !== 'ws:collectors'
+                && key.indexOf('ws:collector:') !== 0) {
+              sub.serverEnded = true;
+            }
+            deliver(key, { raw: payload, json: env, kind: env.kind });
+            if (key.indexOf('ws:cmd:') === 0) {
+              noteDeclarationCompleted(key);
+            }
+          });
+          return;
+        }
+        deliver(identity, { raw: payload, json: env, kind: env.kind });
+        // A command's closing line completes its declaration,
+        // the same completion the untyped path below records
+        // on the closing texts: the typed frame is identified
+        // by its kind here, so the completion is recorded on
+        // the kind, not on a text comparison.
+        if (identity.indexOf('ws:cmd:') === 0) {
+          noteDeclarationCompleted(identity);
+        }
+        return;
+      }
+      if (env.kind === undefined && /^(Subscription|Send) refused:/.test(payload)) {
+        // An envelope from before the kind field existed: the
+        // text test is kept for that shape only.
+        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' });
         return;
       }
       var json = null;
       try { json = JSON.parse(payload); } catch (err) { json = null; }
+      if (fanout) {
+        // The attached run's output reaches every entry
+        // the attach covered, on the same terms as the
+        // closing fan-out above.
+        fanout.forEach(function (key) {
+          deliver(key, {
+            raw: payload,
+            json: json && typeof json === 'object' ? json : null,
+            kind: env.kind
+          });
+          if (env.kind === undefined && key.indexOf('ws:cmd:') === 0) {
+            var ftexts = closingTexts(key);
+            if (payload === ftexts.end || payload === ftexts.error) {
+              noteDeclarationCompleted(key);
+            }
+          }
+        });
+        return;
+      }
       deliver(identity, {
         raw: payload,
-        json: json && typeof json === 'object' ? json : null
+        json: json && typeof json === 'object' ? json : null,
+        kind: env.kind
+      });
+      // The declaration completion on the closing texts is
+      // the pre-kind shape's trigger only: a typed frame's
+      // completion is recorded in the closing branch above
+      // on its kind, and an output frame that happens to
+      // carry the closing text completes nothing.
+      if (env.kind === undefined && identity.indexOf('ws:cmd:') === 0) {
+        var texts = closingTexts(identity);
+        if (payload === texts.end || payload === texts.error) {
+          noteDeclarationCompleted(identity);
+        }
+      }
+      return;
+    }
+    if (fanout) {
+      fanout.forEach(function (key) {
+        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
       });
       return;
     }
-    deliver(identity, { raw: JSON.stringify(payload), json: payload });
+    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
   }
 
   function sendRaw(text) {
     if (socket && socket.readyState === 1) socket.send(text);
   }
 
+  // The one-shot helper's rejection shape: an Error a caller
+  // can switch on, carrying the outcome's kind and the output
+  // collected before the outcome.
+  function outcomeError(kind, message, output) {
+    var err = new Error(message);
+    err.kind = kind;
+    err.output = output;
+    return err;
+  }
+
+  var oneshotSeq = 0;
+
+  // A generated stream name for a one-shot call that supplies
+  // none: unique within the page, and free of the characters
+  // the identity grammar reserves.
+  function generatedOneshotName() {
+    oneshotSeq += 1;
+    return 'oneshot-' + oneshotSeq + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
+  // The command segment of a command identity: the part after
+  // ws:cmd:<name>:, with any arguments suffix removed. It is
+  // the string the server names in that run's closing lines.
+  function identityCommandSegment(identity) {
+    var rest;
+    if (identity.indexOf('ws:cmd@') === 0) {
+      rest = identity.slice('ws:cmd@'.length);
+    } else {
+      rest = identity.split(':').slice(3).join(':');
+    }
+    var q = rest.indexOf('?');
+    return q >= 0 ? rest.slice(0, q) : rest;
+  }
+
+  // The base command of an identity: its command segment's
+  // first word. Two subscriptions under one name whose base
+  // commands agree are runs of the one command, however their
+  // argument text differs.
+  function identityBaseCommand(identity) {
+    return identityCommandSegment(identity).split(/\s+/)[0];
+  }
+
+  // The group name an identity belongs to: the supplied
+  // name of the colon form, and for the short form - where
+  // the supplied name equalled the command and
+  // canonicalisation folded the two together - the base
+  // command itself.
+  function identityGroupName(identity) {
+    if (identity.indexOf('ws:cmd:') === 0) return identity.split(':')[2];
+    return identityBaseCommand(identity);
+  }
+
+  // The two closing lines a run of the identity's command can
+  // end with, spelled exactly as the server writes them.
+  function closingTexts(identity) {
+    var segment = identityCommandSegment(identity);
+    return {
+      end: "Command '" + segment + "' finished - stream ended",
+      error: "Command '" + segment + "' finished - output could not be read, stream ended"
+    };
+  }
+
+  // How many pending one-shot calls besides the given record
+  // still stand on an identity. A joined call's cleanup leaves
+  // the shared subscription standing while the count is
+  // non-zero.
+  function pendingCallsOn(identity, except) {
+    var n = 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec !== except && rec.identities.indexOf(identity) >= 0) n += 1;
+    }
+    return n;
+  }
+
+  // How many pending one-shot calls besides the given record
+  // share its replacement group - the same supplied name and
+  // base command. The server resolves an unsubscribe naming
+  // an earlier spelling of the group to the run the group
+  // currently holds, so a cleanup leaves the group's
+  // subscription standing while the count is non-zero.
+  function pendingInGroup(except) {
+    var n = 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec !== except && rec.name === except.name && rec.base === except.base) n += 1;
+    }
+    return n;
+  }
+
+  // The latest replacement declared in each group, by group
+  // key (supplied name and base command). A declaration is a
+  // subscription sent for a colon-form command identity -
+  // through runCommand or through an ordinary subscribe
+  // alike, the verb being the same - and it does two things
+  // here: it becomes the group's latest, which a call joining
+  // an already-replaced spelling consults, and it sets every
+  // pending one-shot call in the group watching it.
+  var latestByGroup = {};
+  var groupDeclarations = {};
+  // Identities whose declaration was refused and rolled
+  // back (noteDeclarationRefused): the server kept nothing
+  // under the identity, so when it is declared again the
+  // declaration is a birth, not a replacement: it fans no
+  // watch out to the group's pending calls, and the calls
+  // its run displaced stand their own subscriptions again
+  // when it closes. A completed identity is not here: its
+  // revival is a replacement like any other (its
+  // completion only took it off the order,
+  // noteDeclarationCompleted).
+  var refusedDeclarations = {};
+  // How many declarations each group has had rolled
+  // back. A rollback breaks the group's replacement
+  // chain: whether the refused subscription displaced
+  // the standing run before the refusal came back is not
+  // observable from the refusal frame. The break binds
+  // the calls that joined the group after it - a call
+  // declares with the count as it stands then (its
+  // declaredRollbackCount), and while that count is
+  // still the group's latest, a new declaration is a
+  // birth for that call: it fans no watch out to it, and
+  // the call re-stands when the new run closes. A call
+  // standing from before the break is not bound by it:
+  // the next declaration the server keeps is a
+  // replacement it follows like any other.
+  var groupRollbackCount = {};
+  // Declarations whose run has produced a frame: the
+  // declaration stood and the server kept it. A watch
+  // superseded by a declaration not yet confirmed is not
+  // spent on that account alone - the declaration may
+  // still be refused, and its rollback restores the
+  // pointer to the watched identity.
+  var confirmedDeclarations = {};
+  // The frame sequence declarations are stamped with:
+  // route counts the frames it delivers, and a declaration
+  // made during a frame's own delivery carries that
+  // frame's number, so a watch meeting the frame can tell
+  // a pointer that moved during the delivery from one
+  // that had already moved before the frame arrived.
+  var frameSeq = 0;
+  var declarationFrame = {};
+
+  function declareReplacement(identity) {
+    var name = identity.split(':')[2];
+    var base = identityBaseCommand(identity);
+    var key = name + '\n' + base;
+    // Declarations stand in order for a group, and a
+    // declaration is the birth or rebirth of a
+    // subscription - a verb sent for an entry that was
+    // not live - never the re-send of a standing one:
+    // the socket-open replay and a resubscribe of a live
+    // entry register nothing (their callers do not call
+    // this at all). A re-declared spelling takes the top
+    // of the order again; a refused declaration is
+    // rolled back off it (noteDeclarationRefused), so
+    // the latest standing declaration is always the one
+    // the server kept.
+    var order = groupDeclarations[key]
+      || (groupDeclarations[key] = []);
+    var at = order.indexOf(identity);
+    if (at >= 0) order.splice(at, 1);
+    order.push(identity);
+    latestByGroup[key] = identity;
+    declarationFrame[identity] = frameSeq;
+    // A fresh declaration of this spelling starts
+    // unconfirmed: a frame the spelling's earlier run
+    // produced says nothing about this declaration,
+    // which the server may yet refuse.
+    delete confirmedDeclarations[identity];
+    var revival = !!refusedDeclarations[identity];
+    if (revival) delete refusedDeclarations[identity];
+    var displaced = [];
+    var rollbacks = groupRollbackCount[key] || 0;
+    for (var i = 0; i < pendingRunCalls.length; i++) {
+      var rec = pendingRunCalls[i];
+      if (rec.name !== name || rec.base !== base) continue;
+      if (rec.identity === identity) continue;
+      if (rec.identity.indexOf('ws:cmd@') === 0) continue;
+      // A revival is a birth for every pending call. Any
+      // other declaration is a birth only for a call that
+      // joined the group after its latest rollback, while
+      // that rollback is still the latest; a call standing
+      // from before the break follows the declaration.
+      if (revival || (rollbacks > 0
+        && rec.declaredRollbackCount === rollbacks)) {
+        displaced.push(rec);
+      } else {
+        rec.watchReplacement(identity);
+      }
+    }
+    if (displaced.length) watchForRestand(identity, displaced);
+    // A deferred retirement in the group is carried onto
+    // the new declaration as well: the run it was registered
+    // against has been replaced by this one, and the
+    // retirement's answer - a first frame, or a refusal -
+    // now comes from here.
+    for (var d = 0; d < deferredRetirements.length; d++) {
+      var de = deferredRetirements[d];
+      if (de.vacated.indexOf('ws:cmd:') !== 0) continue;
+      if (de.vacated.split(':')[2] !== name) continue;
+      if (identityBaseCommand(de.vacated) !== base) continue;
+      addDeferredTrack(de, identity);
+    }
+  }
+
+  // The re-send of a subscription verb for an entry
+  // already live, the socket-open replay's own step.
+  function sendSubscriptionVerb(identity) {
+    if (socket && socket.readyState === 1) socket.send(identity);
+    else openSocket();
+  }
+
+  // A revival's run displaces the group's pending calls
+  // server-side all the same - the held subscription is
+  // rewritten to the revived identity and their producers
+  // are terminated - so this watch stands on the revived
+  // identity for its closing line: when the run closes,
+  // each displaced call still pending re-sends its own
+  // subscription and completes on its own run. A refusal
+  // of the revived identity means its run never stood and
+  // displaced nothing, so the watch just ends.
+  function watchForRestand(identity, displaced) {
+    var sub = subscriptions[identity];
+    if (!sub) return;
+    var texts = closingTexts(identity);
+    var watcher = function (frame) {
+      // The classification is the router's own, on the
+      // frame's kind: a refusal is a frame of kind
+      // 'refusal' and the run's end is a frame of kind
+      // 'closing', and a predicate testing anything else
+      // never fires, leaving this watcher standing on a
+      // run that never stood. The text tests stand only
+      // for a frame whose envelope carried no kind.
+      var refused = frame.kind === 'refusal'
+        || (frame.kind === undefined && typeof frame.raw === 'string'
+          && /^(Subscription|Send) refused:/.test(frame.raw));
+      var closing = frame.kind === 'closing'
+        || (frame.kind === undefined
+          && (frame.raw === texts.end || frame.raw === texts.error));
+      if (!refused && !closing) return;
+      var at = sub.handlers.indexOf(watcher);
+      if (at >= 0) sub.handlers.splice(at, 1);
+      if (!sub.handlers.length && pendingCallsOn(identity, null) === 0) {
+        sub.live = false;
+        delete subscriptions[identity];
+      }
+      if (refused) return;
+      for (var i = 0; i < displaced.length; i++) {
+        var rec = displaced[i];
+        if (pendingRunCalls.indexOf(rec) < 0) continue;
+        sendSubscriptionVerb(rec.identity);
+      }
+    };
+    sub.handlers.push(watcher);
+  }
+
+  // A refused declaration never stood: it comes off the
+  // group's order whatever its position - left on, a
+  // later rollback would restore it as latest though the
+  // server refused it. The latest pointer moves only
+  // when the refused declaration was the latest, falling
+  // back to the declaration before it, so a watch on that
+  // earlier replacement can still promote and a later
+  // call consults the identity the server actually kept.
+  // The rollback also breaks the group's replacement
+  // chain for the calls that join it afterwards: the
+  // group's rollback count moves, and a call declares
+  // with the count as it stands then (declareReplacement).
+  function noteDeclarationRefused(identity) {
+    var name = identity.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(identity);
+    var order = groupDeclarations[key] || [];
+    var at = order.indexOf(identity);
+    if (at < 0) return;
+    var wasLatest = latestByGroup[key] === identity;
+    order.splice(at, 1);
+    if (wasLatest) {
+      if (order.length) latestByGroup[key] = order[order.length - 1];
+      else delete latestByGroup[key];
+    }
+    refusedDeclarations[identity] = true;
+    groupRollbackCount[key] = (groupRollbackCount[key] || 0) + 1;
+  }
+
+  // A declaration stops standing: the identity comes
+  // off its group's order and the latest pointer falls
+  // back to the declaration before it. A run's closing
+  // line ends its declaration this way, and so does the
+  // page withdrawing the subscription (D2WS.unsubscribe).
+  function withdrawDeclaration(identity) {
+    var name = identity.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(identity);
+    var order = groupDeclarations[key] || [];
+    var at = order.indexOf(identity);
+    if (at < 0) return;
+    order.splice(at, 1);
+    if (latestByGroup[key] === identity) {
+      if (order.length) latestByGroup[key] = order[order.length - 1];
+      else delete latestByGroup[key];
+    }
+  }
+
+  // A completed declaration stops standing at its run's
+  // closing line, so a later refusal in the group has no
+  // completed identity to roll back to. Nothing else is
+  // recorded against the identity: if it is declared
+  // again, the declaration is a replacement like any
+  // other, and a call it displaces follows it.
+  function noteDeclarationCompleted(identity) {
+    withdrawDeclaration(identity);
+  }
+
+  // The entries a withdrawn accepted replacement
+  // displaced: their runs ended on the server when the
+  // replacement took the group's held subscription, so
+  // they stop reporting live, and the displaced mark
+  // tells their resubscribe to restart them under the
+  // stale-leave shield.
+  function retireDisplacedEntries(withdrawn) {
+    var name = withdrawn.split(':')[2];
+    if (!name) return;
+    var key = name + '\n' + identityBaseCommand(withdrawn);
+    var order = groupDeclarations[key] || [];
+    for (var i = 0; i < order.length; i++) {
+      if (order[i] === withdrawn) continue;
+      var entry = subscriptions[order[i]];
+      if (entry && entry.live) {
+        entry.live = false;
+        entry.displaced = true;
+      }
+    }
+  }
+
+  // Retirements owed for an entry a call vacated by settling
+  // while a replacement it watched was still unconfirmed.
+  // The group guard rightly suppressed the call's
+  // unsubscribe, and its promotion - the retirement's usual
+  // home - never ran, so the retirement is registered
+  // against the declared identity itself, as one handler per
+  // tracked declaration: a tracked run's first frame retires
+  // the vacated entry (a page's own handlers standing there
+  // are preserved), a refusal drops only that track, and
+  // when the last track is refused the deferred leave is
+  // finished once no one-shot call still needs the vacated
+  // subscription. A later declaration in the group carries
+  // the retirement onto itself, and two moments settle it
+  // without a frame: the vacated identity's last pending
+  // helper detaching retires the entry at once, and the
+  // declared identity's last detach - its unsubscribe -
+  // settles every retirement tracking it.
+  var deferredRetirements = [];
+
+  // A vacated spelling can be re-based: a fresh subscription
+  // under it, after the deferral was registered, gives the
+  // spelling a run of its own, and the deferred retirement
+  // must not touch the entry then - its subscribers are
+  // entitled to its delivery. Retirements and rebases are
+  // sequenced here, outside the entries themselves, so the
+  // order survives an entry's deletion and recreation.
+  var spellingMarks = {};
+  var spellingSeq = 0;
+
+  function markSpelling(vacated, kind) {
+    var m = spellingMarks[vacated] || (spellingMarks[vacated] = {});
+    m[kind] = ++spellingSeq;
+  }
+
+  function spellingRebasedSince(vacated, seq) {
+    var m = spellingMarks[vacated];
+    return !!(m && m.rebased && m.rebased > seq);
+  }
+
+  function retireVacatedEntry(vacated) {
+    var v = subscriptions[vacated];
+    if (v) {
+      v.live = false;
+      if (v.handlers.length === 0) delete subscriptions[vacated];
+    }
+    markSpelling(vacated, 'retired');
+  }
+
+  function addDeferredTrack(entry, declared) {
+    if (entry.tracks[declared]) return;
+    var handler = function (frame) {
+      if (!frame || typeof frame.raw !== 'string') return;
+      if (frame.kind === 'refusal'
+        || (frame.kind === undefined
+          && /^(Subscription|Send) refused:/.test(frame.raw))) {
+        removeDeferredTrack(entry, declared);
+        noteDeclarationRefused(declared);
+        if (!Object.keys(entry.tracks).length) {
+          var rebased = spellingRebasedSince(entry.vacated, entry.seq);
+          removeDeferred(entry);
+          if (!rebased) finishDeferred(entry.vacated);
+        }
+        return;
+      }
+      confirmDeferred(entry);
+    };
+    entry.tracks[declared] = handler;
+    var sub = subscriptions[declared];
+    if (sub && sub.handlers.indexOf(handler) < 0) {
+      sub.handlers.push(handler);
+    }
+  }
+
+  function removeDeferredTrack(entry, declared) {
+    var handler = entry.tracks[declared];
+    if (!handler) return;
+    var sub = subscriptions[declared];
+    if (sub) {
+      var i = sub.handlers.indexOf(handler);
+      if (i >= 0) sub.handlers.splice(i, 1);
+    }
+    delete entry.tracks[declared];
+  }
+
+  function deferRetirement(vacated, declared) {
+    var entry = { vacated: vacated, tracks: {}, seq: spellingSeq };
+    deferredRetirements.push(entry);
+    addDeferredTrack(entry, declared);
+  }
+
+  function removeDeferred(entry) {
+    var declaredList = Object.keys(entry.tracks);
+    for (var i = 0; i < declaredList.length; i++) {
+      removeDeferredTrack(entry, declaredList[i]);
+    }
+    var j = deferredRetirements.indexOf(entry);
+    if (j >= 0) deferredRetirements.splice(j, 1);
+  }
+
+  function confirmDeferred(entry) {
+    if (!spellingRebasedSince(entry.vacated, entry.seq)) {
+      retireVacatedEntry(entry.vacated);
+    }
+    var siblings = deferredRetirements.filter(function (e) {
+      return e.vacated === entry.vacated;
+    });
+    for (var i = 0; i < siblings.length; i++) removeDeferred(siblings[i]);
+  }
+
+  function settleDeferredOn(declared) {
+    var tracking = deferredRetirements.filter(function (e) {
+      return !!e.tracks[declared];
+    });
+    for (var i = 0; i < tracking.length; i++) confirmDeferred(tracking[i]);
+  }
+
+  function finishDeferred(vacated) {
+    for (var i = 0; i < deferredRetirements.length; i++) {
+      if (deferredRetirements[i].vacated === vacated) return;
+    }
+    if (pendingCallsOn(vacated, null) !== 0) return;
+    var sub = subscriptions[vacated];
+    if (sub && sub.live) {
+      D2WS.unsubscribe(vacated);
+      return;
+    }
+    // The entry was retired locally before the refusal
+    // landed, so the unsubscribe call above cannot speak
+    // for it - but the refusal means the server never
+    // moved this connection, and the leave is still owed
+    // at the wire whatever the local entry's state.
+    sendRaw('unsubscribe ' + vacated);
+    if (sub) sub.live = false;
+  }
+
   function openSocket() {
     if (socket || connecting || closedByUser) return;
     connecting = true;
-    var ws = new global.WebSocket(endpoint());
+    var ws;
+    try {
+      ws = new global.WebSocket(endpoint());
+    } catch (err) {
+      // A construction that throws - a malformed endpoint
+      // is the staged case - is a connection failure, not
+      // an exception that escapes the library: the flag
+      // clears so a later attempt can construct again, and
+      // the close state carries the failure to the calls
+      // pending on it, which reject as connection.
+      connecting = false;
+      fireState('close');
+      return;
+    }
     socket = ws;
+    // Whether this socket ever opened. A connection
+    // attempt that never opens carries no standing
+    // evidence of its own, and its close must not rewrite
+    // the standing snapshot the last opened socket left
+    // (issue 437, phase X).
+    var opened = false;
     ws.onopen = function () {
+      opened = true;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
       if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
       fireState(hasConnected ? 'reconnected' : 'open');
       hasConnected = true;
-      Object.keys(subscriptions).forEach(function (identity) {
-        if (subscriptions[identity].live) ws.send(identity);
+      var entryKeys = Object.keys(subscriptions);
+      // The replay's first pass rejoins what stood on the
+      // socket that dropped. A colon-form command entry
+      // rejoins its id with the attach form (issue 437),
+      // never with a spelling: a spelling observed on the
+      // wire before the drop proves a replacement stood
+      // then, but the window is exactly the period in which
+      // it may have been replaced again, under arguments no
+      // frame here ever carried - and re-sending any
+      // spelling whose arguments differ from the run now
+      // standing displaces that run. The attach names the
+      // id, claims no arguments, and joins whatever stands
+      // under its own identity. One rejoin frame goes out
+      // per id, however many of its spellings stood. Every
+      // other stood entry rejoins on its recorded spelling,
+      // as before.
+      var rejoinedIds = {};
+      entryKeys.forEach(function (identity) {
+        var sub = subscriptions[identity];
+        if (!sub.live || !sub.stoodAtClose) return;
+        if (isColonCmd(identity)) {
+          var bare = bareForm(identity);
+          if (rejoinedIds[bare]) {
+            // The id's attach went out on this entry's
+            // behalf too: it stands on this socket, and
+            // the drop snapshot reads this mark beside
+            // the transmitted one.
+            sub.rejoined = true;
+            return;
+          }
+          rejoinedIds[bare] = true;
+          sub.transmitted = true;
+          ws.send(attachForm(identity));
+          return;
+        }
+        ws.send(sub.wireSpelling || identity);
+        sub.transmitted = true;
+      });
+      // The second pass: an entry declared while no socket
+      // stood - a replacement issued inside the window is
+      // the staged case - travels as its own explicit
+      // subscribe, after the rejoin for its id, so the
+      // replay itself never carries it (issue 437). On the
+      // first connect nothing stood, so every live entry
+      // takes this pass with its own spelling, as the
+      // replay has always sent them.
+      entryKeys.forEach(function (identity) {
+        var sub = subscriptions[identity];
+        if (!sub.live || sub.stoodAtClose) return;
+        ws.send(sub.wireSpelling || identity);
+        sub.transmitted = true;
       });
     };
     ws.onmessage = function (event) { route(event.data); };
-    ws.onclose = function () {
+    // The close path, shared by the close event and the
+    // error arm. A transport can deliver the error event
+    // and never the close event - the refused connect on
+    // the legs whose client withholds it - and a call
+    // pending on that socket must still settle, so the
+    // error arm delivers the same routine the close event
+    // delivers: the connection-scoped cleanup and the
+    // close state the pending calls settle on. The
+    // routine runs once per socket, under this guard: the
+    // second of the two events delivers nothing. The
+    // reconnect stays the close event's own - no
+    // reconnect is armed off the error.
+    var closePathRan = false;
+    var ownClosePathGeneration = 0;
+    function runClosePath() {
+      if (closePathRan) return false;
+      closePathRan = true;
+      ownClosePathGeneration = ++closePathGeneration;
       if (socket === ws) socket = null;
       connecting = false;
       stale = false;
+      // The stale-refusal marker and the ended state are
+      // scoped to the connection that armed them: the
+      // refusal they wait for can only arrive on that
+      // connection, and on any later connection every
+      // refusal is genuine until a closing frame there arms
+      // a new expectation. Neither outlives its socket.
+      Object.keys(subscriptions).forEach(function (identity) {
+        subscriptions[identity].staleUnsubRefusal = false;
+        subscriptions[identity].serverEnded = false;
+        // Issue 437: which entries stood on the socket that
+        // just dropped, judged on transmitted evidence: an
+        // entry stood when its verb went out on this
+        // socket, or when this socket's attach rejoined
+        // its id on its behalf (the deduplicated sibling).
+        // An entry declared while the socket was still
+        // connecting - live, but its verb never went out -
+        // never stood: the next connection starts its
+        // command with its own spelling, as a fresh
+        // declaration. The next socket's replay rejoins
+        // exactly the entries this snapshot names; an entry
+        // declared while no socket stands is no rejoin -
+        // it travels as its own explicit subscribe, after
+        // any rejoin for its id. The snapshot is taken
+        // before the per-connection marks below clear.
+        // The snapshot is rewritten only by a socket that
+        // opened: an attempt that never opens leaves the
+        // standing snapshot of the last opened socket as
+        // it stands, since nothing on the attempt could
+        // have earned or lost any entry's standing.
+        if (opened) {
+          subscriptions[identity].stoodAtClose
+            = !!subscriptions[identity].live
+              && !!(subscriptions[identity].transmitted
+                || subscriptions[identity].rejoined);
+        }
+        // The transmitted mark is scoped to the connection
+        // that earned it, like the two marks above: it
+        // records that the entry's verb went out on a
+        // socket the server still holds, and the withdrawal
+        // rule reads it for exactly that. It dies with the
+        // socket; the next socket's replay or a fresh send
+        // earns it again - and under the attach rejoin
+        // (issue 437) only the entry whose attach went out
+        // earns it, so a deduplicated sibling stands
+        // untransmitted on the new socket however its
+        // earlier declarations went out. The rejoined mark
+        // dies with the socket on the same terms.
+        subscriptions[identity].transmitted = false;
+        subscriptions[identity].rejoined = false;
+      });
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
-      fireState('reconnecting');
+      return true;
+    }
+    // The retirement hook D2WS.close() calls: an explicit
+    // close settles this socket's once-guard itself, so a
+    // terminal event arriving for the retired socket
+    // after the page has reconnected runs no close path
+    // against its successor. The retirement also leaves
+    // the shared state as the close path would have left
+    // it: the connecting flag clears - a close during the
+    // handshake otherwise wedges every later connect on
+    // the standing flag - and the connection-scoped
+    // subscription flags clear, since the marks armed on
+    // this connection are not the successor's to answer.
+    ws._d2Retire = function () {
+      closePathRan = true;
+      connecting = false;
+      Object.keys(subscriptions).forEach(function (identity) {
+        subscriptions[identity].staleUnsubRefusal = false;
+        subscriptions[identity].serverEnded = false;
+      });
+    };
+    ws.onclose = function () {
+      runClosePath();
+      if (closedByUser) return;
+      // A close that arrives after a successor socket has
+      // taken this socket's place is stale: the error arm
+      // freed the slot, the successor stands in it, and
+      // this close publishes nothing and arms nothing -
+      // the standing state and the reconnect belong to
+      // the successor, not to the socket that left.
+      if (socket) return;
+      // The same staleness one step on: the successor has
+      // itself detached and its own close path has run
+      // since this socket's, so the recovery decision -
+      // the publication and the arming - belongs to the
+      // successor's close, not to this late one. Only the
+      // socket whose close path is the latest to run for
+      // the connection publishes and arms.
+      if (ownClosePathGeneration === 0 || ownClosePathGeneration !== closePathGeneration) return;
+      // One armed retry at a time: a standing handle is
+      // cancelled before the new one replaces it, so no
+      // superseded timer is orphaned beyond the shared
+      // variable's reach - an explicit close, which
+      // cancels the handle it can see, then leaves no
+      // armed retry behind it, and no callback whose
+      // authorization predates that close can construct
+      // a socket in a later session. The retry is
+      // installed before the state is published: a
+      // listener may answer the publication by closing
+      // the library, synchronously, and the close must
+      // cancel the very timer the publication announces,
+      // not a handle the arming then replaces.
+      if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
+      fireState('reconnecting');
     };
     ws.onerror = function () {
+      runClosePath();
       try { ws.close(); } catch (err) {}
     };
   }
@@ -238,12 +1324,45 @@
     },
     subscribe: function (identity, handler) {
       identity = canonicalIdentity(identity);
-      var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false });
+      var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false, wireSpelling: identity });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
       if (!sub.live) {
         sub.live = true;
-        if (socket && socket.readyState === 1) socket.send(identity);
+        sub.serverEnded = false;
+        sub.wireSpelling = identity;
+        sub.unsubscribed = false;
+        sub.displaced = false;
+        // Stale-leave counts staged on this socket stand
+        // across the retry: their refusals may still be
+        // queued, and they answer the leaves, not this
+        // declaration. Only counts staged on a replaced
+        // socket have lapsed, and only those clear here.
+        if (sub.staleLeaveRefusals
+            && sub.staleLeaveRefusals.socket !== socket) {
+          delete sub.staleLeaveRefusals;
+        }
+        // A new declaration starts untransmitted, however
+        // the entry's earlier subscriptions went out: the
+        // mark is this declaration's to earn, at its send
+        // below or at the socket-open replay, and a stale
+        // mark would let a later withdrawal retire
+        // displaced entries this declaration never
+        // displaced. The standing stamp clears on the same
+        // terms (issue 437): a declaration made again is a
+        // new declaration, and the next connection starts
+        // it with its own spelling, never an attach for a
+        // run this declaration has not started.
+        sub.transmitted = false;
+        sub.stoodAtClose = false;
+        if (socket && socket.readyState === 1) {
+          socket.send(identity);
+          sub.transmitted = true;
+        }
         else openSocket();
+        if (identity.indexOf('ws:cmd:') === 0) {
+          markSpelling(identity, 'rebased');
+          declareReplacement(identity);
+        }
       }
     },
     unsubscribe: function (identity) {
@@ -251,41 +1370,881 @@
       var sub = subscriptions[identity];
       if (!sub || !sub.live) return;
       sub.live = false;
+      sub.serverEnded = false;
+      sub.staleUnsubRefusal = false;
+      // The entry's leave has gone out under this call:
+      // a helper settling on the entry afterwards owes
+      // no second leave of its own (its cleanup reads
+      // this mark), where an entry the helper retired
+      // locally still owes the server its leave.
+      sub.unsubscribed = true;
       sendRaw('unsubscribe ' + identity);
+      // The withdrawal ends the identity's standing as a
+      // declaration too: it comes off its group's order,
+      // and the latest pointer falls back to the
+      // declaration before it, so a withdrawn replacement
+      // no longer stands between the group's standing
+      // entry and its resubscribe.
+      if (identity.indexOf('ws:cmd:') === 0) {
+        var groupKey = identity.split(':')[2] + '\n'
+          + identityBaseCommand(identity);
+        var wasLatest = latestByGroup[groupKey] === identity;
+        var wasTransmitted = !!sub.transmitted;
+        withdrawDeclaration(identity);
+        // Withdrawing a replacement the server accepted -
+        // its verb went out and no refusal came back -
+        // leaves the entries it displaced falsely live:
+        // the server terminated their runs when it moved
+        // this connection to the replacement, and the
+        // withdrawal does not restore them. They are
+        // retired here and marked displaced, so their
+        // resubscribe restarts them as the displaced
+        // entries they are. A replacement withdrawn
+        // before its verb ever went out displaced nothing
+        // on the server, and its group's entries stand
+        // untouched.
+        if (wasLatest && wasTransmitted) {
+          retireDisplacedEntries(identity);
+        }
+        // The ruled dual (issue 437): withdrawing an entry
+        // whose verb never went out on this socket - the
+        // deduplicated sibling of the attach rejoin is the
+        // staged case - still sends its leave, and the
+        // leave resolves to the run this connection holds
+        // under the id, detaching the connection from it.
+        // The hold is single for the whole id, so it is
+        // gone for every entry of the id: the other held
+        // entries end their liveness here, plainly,
+        // without the displaced mark - nothing displaced
+        // them, no leave is owed for them, and their
+        // resubscribe is a clean revival. The transmitted
+        // withdrawals above keep their own ground, the
+        // 317 displacement, untouched by this.
+        if (!wasTransmitted && socket && socket.readyState === 1) {
+          var bare = bareForm(identity);
+          Object.keys(subscriptions).forEach(function (other) {
+            if (other !== identity && bareForm(other) === bare) {
+              subscriptions[other].live = false;
+            }
+          });
+        }
+      }
     },
     resubscribe: function (identity) {
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
-      if (sub.live) sendRaw('unsubscribe ' + identity);
+      // A live entry whose spelling a later declaration
+      // in its group has superseded is left untouched:
+      // the connection holds the replacement run under
+      // this identity, and the re-send churn - an
+      // unsubscribe that resolves to the held run, then
+      // a subscribe that replaces it - would terminate
+      // the replacement's producer. A reconnect replays
+      // live entries on open, which is the re-send a
+      // standing subscription ever needs.
+      if (sub.live && identity.indexOf('ws:cmd:') === 0) {
+        var groupKey = identity.split(':')[2] + '\n'
+          + identityBaseCommand(identity);
+        if (latestByGroup[groupKey]
+          && latestByGroup[groupKey] !== identity) {
+          if (!socket || socket.readyState !== 1) openSocket();
+          return;
+        }
+      }
+      var wasLive = sub.live;
+      var displaced = !!sub.displaced;
+      // A revival is a new declaration: it starts
+      // untransmitted, like a fresh subscribe, until its
+      // own send below or the replay earns the mark. The
+      // standing stamp clears on the same terms (issue
+      // 437): the revived entry is a new declaration, and
+      // the next connection starts it with its own
+      // spelling, never an attach.
+      if (!wasLive) {
+        sub.transmitted = false;
+        sub.stoodAtClose = false;
+        // The rejoined mark is taken in the same block
+        // (issue 480): the close snapshot judges standing
+        // as live and (transmitted or rejoined), so a
+        // stale rejoined mark from an earlier attach
+        // rejoin would name the revived entry stood at
+        // the snapshot, and its next replay would attach
+        // for the id instead of declaring - the revival
+        // is a new declaration and starts with the
+        // entry's own spelling, never an attach.
+        sub.rejoined = false;
+      }
+      var staleLeaveSent = displaced
+        && !!(socket && socket.readyState === 1);
+      // The stale-refusal exception is armed only for the
+      // one case it exists for: the subscription has ended
+      // server-side (its closing frame arrived), so the
+      // server no longer holds it, and the unsubscribe
+      // below is actually sent on an open socket, so the
+      // server will answer it with a subscription refusal.
+      // That refusal belongs to the old subscription, not
+      // the one opened below, so deliverRefusal must not
+      // let it clear the new liveness. In every other case
+      // - the server still holds the subscription and
+      // accepts the unsubscribe silently, or the socket is
+      // down and the unsubscribe is never sent - no such
+      // refusal is coming, and the next subscription
+      // refusal is a genuine answer to the new subscribe:
+      // it must clear liveness as usual.
+      if (sub.live && sub.serverEnded
+          && socket && socket.readyState === 1) {
+        sub.staleUnsubRefusal = true;
+      }
+      if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
+      sub.serverEnded = false;
+      if (displaced) {
+        sub.displaced = false;
+        // Each transmitted stale leave counts one
+        // outstanding refusal on this socket, so two
+        // stale leaves in one turn are both answered for.
+        // Whether a given leave's refusal is in fact owed
+        // cannot be judged here: the leave may resolve
+        // silently to a held run, or be refused. The
+        // refusal path correlates the outstanding leave
+        // with its response by the response's own shape
+        // when it arrives, independently of anything the
+        // group does in between. A leave never
+        // transmitted owes nothing and counts nothing.
+        if (staleLeaveSent) {
+          if (sub.staleLeaveRefusals
+            && sub.staleLeaveRefusals.socket === socket) {
+            sub.staleLeaveRefusals.count += 1;
+          }
+          else {
+            sub.staleLeaveRefusals = { socket: socket, count: 1 };
+          }
+        }
+      }
       sub.live = true;
-      if (socket && socket.readyState === 1) socket.send(identity);
-      else openSocket();
+      if (socket && socket.readyState === 1) {
+        socket.send(identity);
+        sub.transmitted = true;
+        // The emission above re-declares the entry's own
+        // spelling, on the live restart and the inactive
+        // revival alike: the recorded standing spelling
+        // is spent from this point, since the connection
+        // now holds the entry under its own spelling and
+        // the server refuses the recorded one. Invalidate
+        // it; the new run's frames record the standing
+        // spelling afresh as they arrive (issue 437).
+        // The superseded entry's no-op above returns
+        // before any emission and keeps its recording, as
+        // nothing was re-declared there.
+        sub.wireSpelling = null;
+      }
+      else {
+        // The offline branch mirrors the emission path
+        // (issue 480), conditioned on the revival
+        // declaring, judged on two limbs: the entry
+        // neither stood at the close - its stoodAtClose
+        // stamp clear as this resubscribe leaves it,
+        // lapsed revivals and live entries that never
+        // stood alike - nor holds transmission on the
+        // socket now closing. The second limb covers the
+        // resubscribe that lands while the socket is
+        // closing, before the close snapshot finalizes
+        // the stamp: an entry declared on this very
+        // socket still reads clear on the unfinished
+        // stamp, but its transmission here stands it at
+        // the snapshot, so its replay attaches. Where
+        // either limb holds, the replay only attaches
+        // and declares nothing: the recorded spelling is
+        // still the standing one the connection holds
+        // the run under, and it is kept. Where neither
+        // holds, the replay declares in the second pass,
+        // so the recorded spelling is spent here, or
+        // that pass sends the recorded replacement
+        // spelling and the revived run carries the other
+        // actor's arguments.
+        if (!sub.stoodAtClose && !sub.transmitted) {
+          sub.wireSpelling = null;
+        }
+        openSocket();
+      }
+      // Reviving a lapsed subscription is a declaration;
+      // re-sending a standing one is not.
+      if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
+        markSpelling(identity, 'rebased');
+        declareReplacement(identity);
+      }
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
-        socket.send('send ' + canonicalIdentity(identity) + ' ' + text);
+        var target = canonicalIdentity(identity);
+        var sub = subscriptions[target];
+        // Where the run stands under another spelling -
+        // a replacement observed on the wire, or the run
+        // an attach rejoined under another actor's
+        // spelling - the server holds this connection
+        // under the standing spelling, and a send
+        // addressed to the entry's own superseded
+        // spelling is refused, the input lost. Address
+        // the standing spelling instead: it is the
+        // identity the attach rejoined to, the one the
+        // run's own frames arrive under (issue 437).
+        if (sub && sub.wireSpelling && sub.wireSpelling !== target) {
+          target = sub.wireSpelling;
+        }
+        socket.send('send ' + target + ' ' + text);
         return true;
       }
       return false;
+    },
+    runCommand: function (command, options) {
+      options = options || {};
+      return new Promise(function (resolve, reject) {
+        if (typeof command !== 'string' || command === '') {
+          reject(outcomeError('invalid', 'D2WS.runCommand: a command string is required', ''));
+          return;
+        }
+        var signal = options.signal || null;
+        if (signal && signal.aborted) {
+          reject(outcomeError('cancelled', 'D2WS.runCommand: the call was cancelled before it subscribed', ''));
+          return;
+        }
+        var name = options.identity != null ? String(options.identity) : generatedOneshotName();
+        // The command is written as a command line: its first
+        // word is the dotted command and the rest, when any,
+        // is the argument text, which the identity grammar
+        // carries after the '?'.
+        var cmdParts = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command);
+        if (!cmdParts) {
+          reject(outcomeError('invalid', 'D2WS.runCommand: a command string is required', ''));
+          return;
+        }
+        var cmdArgs = cmdParts[2] ? cmdParts[2].replace(/^\s+|\s+$/g, '') : '';
+        var identity = canonicalIdentity(
+          'ws:cmd:' + name + ':' + cmdParts[1] + (cmdArgs ? '?' + cmdArgs : '')
+        );
+        var lines = [];
+        var settled = false;
+        var timer = null;
+        var expected = closingTexts(identity);
+        var record = {
+          name: name,
+          base: identityBaseCommand(identity),
+          identity: identity,
+          identities: [identity],
+          settleConnection: null,
+          watches: [],
+          watchReplacement: null,
+          inheritedShield: false,
+          shieldBuffer: [],
+          resolveShield: function (kind, countsRemain) {
+            // The count this call inherited has resolved,
+            // and the outcome is this call's own: consumed
+            // by the leave's refusal, the frames held so
+            // far were written ahead of the response and
+            // are discarded; retired by the current run's
+            // closing line with no refusal - the leave
+            // succeeded silently - they are the current
+            // run's, collected in order. The inheritance
+            // stands while further counts remain.
+            if (kind === 'refusal') {
+              record.shieldBuffer = [];
+            }
+            else {
+              // A buffered frame keeps the classification
+              // it arrived with: an ordinary line joins the
+              // collection, and a refusal held in the buffer
+              // takes the refusal road here, failing the
+              // call as refused rather than flushing into
+              // its lines as successful output.
+              for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
+                var entry = record.shieldBuffer[bi];
+                if (entry.kind === 'refusal'
+                  || (entry.kind === undefined
+                    && /^(Subscription|Send) refused:/.test(entry.raw))) {
+                  record.shieldBuffer = [];
+                  fail('refused', 'D2WS.runCommand: ' + entry.raw, true);
+                  break;
+                }
+                lines.push(entry.raw);
+              }
+              record.shieldBuffer = [];
+            }
+            if (!countsRemain) record.inheritedShield = false;
+          },
+          generatedName: options.identity == null
+        };
+
+        function collected() { return lines.join('\n'); }
+        function fail(kind, message, serverEnded) {
+          settle(reject, outcomeError(kind, message, collected()), serverEnded);
+        }
+        function onAbort() {
+          fail('cancelled', 'D2WS.runCommand: the call was cancelled');
+        }
+        record.settleConnection = function () {
+          fail('connection', 'D2WS.runCommand: the page closed the connection while the command was pending');
+        };
+        // A later subscription under this call's name for the
+        // same command with different arguments declares the
+        // replacement run (the 317 rule), but the declaration
+        // is not the replacement: the server creates the new
+        // producer first and replaces only on success, and on
+        // failure it preserves this call's run and this
+        // connection's subscription to it. So the call keeps
+        // its original binding and watches each declared
+        // identity, retaining every watch until its outcome
+        // is known: a refusal withdraws only that watch,
+        // leaving the call bound wherever it stood, and a
+        // declared run's first frame promotes the call onto
+        // that run - standing in its entry, judging its
+        // closing lines, and retiring the vacated entry,
+        // which the server has already moved this connection
+        // off. Watches declared before the promoting one can
+        // never fire once it has - their runs were replaced
+        // by it - so promotion drops them; watches declared
+        // after it stay outstanding, and the call follows the
+        // group onward if a later replacement stands. The
+        // output collected from the first run stays
+        // collected.
+        function dropWatch(watch) {
+          var wEntry = subscriptions[watch.identity];
+          if (wEntry) {
+            var wi = wEntry.handlers.indexOf(watch.handler);
+            if (wi >= 0) wEntry.handlers.splice(wi, 1);
+          }
+          if (watch.identity !== record.identity) {
+            var ii = record.identities.indexOf(watch.identity);
+            if (ii >= 0) record.identities.splice(ii, 1);
+          }
+          var ri = record.watches.indexOf(watch);
+          if (ri >= 0) record.watches.splice(ri, 1);
+        }
+        function clearWatches() {
+          while (record.watches.length) {
+            dropWatch(record.watches[record.watches.length - 1]);
+          }
+        }
+        // Settling early with watches outstanding: the
+        // entry this call stands on was vacated in fact when
+        // the replacement was declared, and the retirement
+        // its promotion would have done is owed independently
+        // of this call's promise, so each watch becomes a
+        // deferred retirement registered against the
+        // declared identity.
+        function deferWatches() {
+          var outstanding = record.watches.slice();
+          for (var i = 0; i < outstanding.length; i++) {
+            var declared = outstanding[i].identity;
+            dropWatch(outstanding[i]);
+            deferRetirement(record.identity, declared);
+          }
+          return outstanding.length > 0;
+        }
+        function promote(newIdentity) {
+          var oldIdentity = record.identity;
+          var oldEntry = subscriptions[oldIdentity];
+          if (oldEntry) {
+            var oi = oldEntry.handlers.indexOf(handler);
+            if (oi >= 0) oldEntry.handlers.splice(oi, 1);
+            oldEntry.live = false;
+            if (oldEntry.handlers.length === 0) {
+              delete subscriptions[oldIdentity];
+            }
+          }
+          var staleIdx = record.identities.indexOf(oldIdentity);
+          if (staleIdx >= 0) record.identities.splice(staleIdx, 1);
+          record.identity = newIdentity;
+          expected = closingTexts(newIdentity);
+        }
+        record.watchReplacement = function (newIdentity) {
+          // One watch per declared identity, however many
+          // calls join the declaration that carried it.
+          for (var w = 0; w < record.watches.length; w++) {
+            if (record.watches[w].identity === newIdentity) return;
+          }
+          var watch = { identity: newIdentity, handler: null };
+          watch.handler = function (frame) {
+            if (settled || !frame || typeof frame.raw !== 'string') return;
+            // A watch already spent or dropped is inert,
+            // even when a handler snapshot taken before its
+            // removal still reaches it.
+            if (record.watches.indexOf(watch) < 0) return;
+            if (frame.kind === 'refusal'
+              || (frame.kind === undefined
+                && /^(Subscription|Send) refused:/.test(frame.raw))) {
+              dropWatch(watch);
+              noteDeclarationRefused(newIdentity);
+              return;
+            }
+            // A watch superseded by a later declaration is
+            // spent without promoting only once that
+            // declaration has been confirmed by a frame, or
+            // when the watched run itself closes under it:
+            // an unconfirmed declaration may still be
+            // refused, and its rollback restores the pointer
+            // to this identity, where the standing watch
+            // then carries the call as usual. While the
+            // outcome is open the watch stands and this
+            // frame is not its to act on.
+            var groupKey = record.name + '\n' + record.base;
+            if (latestByGroup[groupKey] !== newIdentity) {
+              var superseder = latestByGroup[groupKey];
+              // A declaration made during this frame's own
+              // delivery has not moved the pointer for this
+              // frame: the frame belongs to the watched run
+              // as it stood when its delivery began, and the
+              // new declaration's standing is decided by its
+              // own outcome - so the watch acts on the frame
+              // as if the pointer had not moved, and the
+              // promotion below runs.
+              var movedDuringThisFrame = !!superseder
+                && declarationFrame[superseder] === frameSeq;
+              if (!movedDuringThisFrame) {
+                var ownTexts = closingTexts(newIdentity);
+                var ownClosing = frame.kind === 'closing'
+                  || (frame.kind === undefined
+                    && (frame.raw === ownTexts.end
+                      || frame.raw === ownTexts.error));
+                if (superseder && confirmedDeclarations[superseder]) {
+                  // The superseding declaration stood: the
+                  // watch is spent, and the call follows the
+                  // superseder through its own watch on it.
+                  dropWatch(watch);
+                  return;
+                }
+                if (!ownClosing) {
+                  // The superseding declaration is still
+                  // unconfirmed - it may yet be refused, and
+                  // its rollback restores this identity - so
+                  // the watched run's frames are the call's
+                  // to collect while the outcome is open.
+                  // The watch stands; only the promotion
+                  // waits.
+                  handler(frame);
+                  return;
+                }
+                if (superseder) {
+                  // The watched run closes under a
+                  // declaration whose outcome is still open:
+                  // fall through and promote on the closing
+                  // line - the call settles on the run it
+                  // watched, whatever the open declaration
+                  // comes to.
+                }
+              }
+            }
+            // The promoting watch and every watch declared
+            // before it are spent; later watches stay.
+            // Promotion switches the current identity first,
+            // so dropping the spent watches keeps the
+            // promoted identity on the record.
+            var at = record.watches.indexOf(watch);
+            var spent = record.watches.slice(0, at + 1);
+            promote(newIdentity);
+            for (var s = 0; s < spent.length; s++) dropWatch(spent[s]);
+            var wEntry = subscriptions[newIdentity];
+            if (wEntry && wEntry.handlers.indexOf(handler) < 0) {
+              wEntry.handlers.push(handler);
+            }
+            handler(frame);
+          };
+          record.watches.push(watch);
+          var entry = subscriptions[newIdentity];
+          if (entry && entry.handlers.indexOf(watch.handler) < 0) {
+            entry.handlers.push(watch.handler);
+          }
+          if (record.identities.indexOf(newIdentity) < 0) {
+            record.identities.push(newIdentity);
+          }
+        };
+        // The cleanup removes everything the call registered:
+        // its timer, its abort listener, its state handler and
+        // its frame handler, and leaves the identity. Where
+        // the server still holds the subscription (timeout,
+        // cancellation, connection loss) the unsubscribe verb
+        // is what leaves - unless another one-shot call is
+        // still pending on the same entry, or anywhere in
+        // this call's replacement group (the server resolves
+        // an unsubscribe naming an earlier spelling of the
+        // group to the run the group currently holds, which
+        // may be a group member's), in which case only this
+        // call's handler goes and the subscription stands for
+        // the call that remains. Where the server
+        // already ended it - the closing line detaches every
+        // subscriber as the producer is forgotten, and a
+        // refusal never stood - the verb would draw a not-held
+        // refusal under this identity, whose delivery marks
+        // the identity not-live here and would silently drop
+        // the frames of the identity's next subscription, so
+        // the leaving is done locally instead.
+        function cleanup(serverEnded) {
+          if (timer !== null) {
+            if (typeof global.clearTimeout === 'function') global.clearTimeout(timer);
+            timer = null;
+          }
+          if (signal && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          // The invariant this fallback stands on:
+          // stateRegistration is assigned by the onstate
+          // call itself, so a cleanup that runs before
+          // that assignment - setup settling the call
+          // synchronously - runs when onState was never
+          // registered at all, and removing it here is a
+          // no-op that leaves nothing behind. Registration
+          // and the assignment must stay the one step: a
+          // registration made separately ahead of it would
+          // leave this fallback removing a reference that
+          // was never the registered one.
+          var registered = stateRegistration || onState;
+          var sIdx = stateHandlers.indexOf(registered);
+          if (sIdx >= 0) stateHandlers.splice(sIdx, 1);
+          var pIdx = pendingRunCalls.indexOf(record);
+          if (pIdx >= 0) pendingRunCalls.splice(pIdx, 1);
+          var deferredAny = false;
+          if (!serverEnded) deferredAny = deferWatches();
+          else clearWatches();
+          for (var i = 0; i < record.identities.length; i++) {
+            var stood = subscriptions[record.identities[i]];
+            if (stood) {
+              var hIdx = stood.handlers.indexOf(handler);
+              if (hIdx >= 0) stood.handlers.splice(hIdx, 1);
+            }
+          }
+          // The last pending helper off an identity this
+          // call vacated by settling early: its entry stops
+          // reporting live at once - no helper stands on it
+          // any longer, and the deferred retirements keep
+          // only their refused-branch leave outstanding.
+          if (deferredAny
+            && pendingCallsOn(record.identity, record) === 0) {
+            retireVacatedEntry(record.identity);
+          }
+          var current = subscriptions[record.identity];
+          if (serverEnded) {
+            if (current) current.live = false;
+          } else if (record.identity.indexOf('ws:cmd@') === 0
+            && pendingCallsOn(record.identity, record) === 0) {
+            // A short-form identity is its own server run:
+            // the identity is the command and its arguments
+            // together, different arguments run side by
+            // side, and the named form's replacement never
+            // reaches it. Another call of the group pending
+            // on different arguments therefore does not hold
+            // this call's leave back - the verb names this
+            // call's exact identity and detaches its run
+            // alone, at its own settle. An exact-identity
+            // join still holds the leave back, through the
+            // pending count on the identity itself. An
+            // entry the page itself has already
+            // unsubscribed owes no second leave: the verb
+            // went out under the page's own call, and a
+            // second one would land on the run a retry of
+            // this identity stands next.
+            if (current && current.live) D2WS.unsubscribe(record.identity);
+            else if (current && current.unsubscribed) { /* leave already sent */ }
+            else sendRaw('unsubscribe ' + record.identity);
+            if (current) current.live = false;
+          } else if (pendingCallsOn(record.identity, record) === 0
+            && pendingInGroup(record) === 0) {
+            // The leave is the group's, not only this
+            // call's: the server resolves an unsubscribe
+            // naming any spelling of the group to the run
+            // the group currently holds, so the one verb
+            // detaches the held replacement, and every
+            // declared entry in the group is retired with
+            // it - a later call on any of those identities
+            // subscribes afresh instead of joining an entry
+            // this connection has left. Where this call's
+            // own entry was already retired locally (the
+            // early retire above), the unsubscribe call
+            // cannot speak for it and the verb goes out
+            // verbatim, as the deferred leave's own
+            // fallback sends it. An entry the page itself
+            // has already unsubscribed owes no second
+            // leave either, the short-form branch's own
+            // check: the verb went out under the page's
+            // call, and a second one would land on the
+            // run a retry of this identity stands next.
+            // The leave is owned by the identity whose run
+            // the connection still holds, which is not
+            // always this call's: where this call's entry
+            // was left earlier and a later declaration of
+            // the group took the held subscription, the
+            // owed leave is the later identity's, and this
+            // call's earlier leave does not discharge it.
+            var order = groupDeclarations[record.name + '\n' + record.base] || [];
+            var owed = record.identity;
+            if (!(current && current.live)) {
+              for (var o = order.length - 1; o >= 0; o--) {
+                var owedEntry = subscriptions[order[o]];
+                if (owedEntry && owedEntry.live) { owed = order[o]; break; }
+              }
+            }
+            var owedSub = subscriptions[owed];
+            if (owedSub && owedSub.live) D2WS.unsubscribe(owed);
+            else if (owedSub && owedSub.unsubscribed) { /* the owed leave already went out */ }
+            else sendRaw('unsubscribe ' + owed);
+            // The declared identity's last detach settles
+            // the retirements tracking it: no frame can
+            // reach their handlers once this connection has
+            // left the run.
+            settleDeferredOn(record.identity);
+            for (var g = 0; g < order.length; g++) {
+              var member = order[g];
+              if (member === record.identity) continue;
+              settleDeferredOn(member);
+              var memberEntry = subscriptions[member];
+              if (memberEntry
+                && pendingCallsOn(member, record) === 0) {
+                memberEntry.live = false;
+                if (memberEntry.handlers.length === 0) {
+                  delete subscriptions[member];
+                }
+              }
+            }
+          }
+          // The last pending call out of the group retires
+          // the entries the group guard left standing: an
+          // entry a settled call vacated - above all a
+          // short-form entry, which no watch or deferred
+          // path ever touches - otherwise stands live for a
+          // later call on that identity to join silently,
+          // while the run it names is gone. Only entries no
+          // one stands on are retired: no handlers, and no
+          // pending call.
+          if (pendingInGroup(record) === 0) {
+            Object.keys(subscriptions).forEach(function (id) {
+              if (id === record.identity) return;
+              if (id.indexOf('ws:cmd:') !== 0
+                && id.indexOf('ws:cmd@') !== 0) return;
+              if (identityGroupName(id) !== record.name) return;
+              if (identityBaseCommand(id) !== record.base) return;
+              if (pendingCallsOn(id, null) !== 0) return;
+              var entry = subscriptions[id];
+              if (!entry || entry.handlers.length !== 0) return;
+              entry.live = false;
+              delete subscriptions[id];
+            });
+          }
+          for (var j = 0; j < record.identities.length; j++) {
+            var after = subscriptions[record.identities[j]];
+            if (after && !after.live && after.handlers.length === 0) {
+              delete subscriptions[record.identities[j]];
+            }
+          }
+          // A settled call's declaration tracking is
+          // pruned with it, on the shape the completion
+          // path set for latestByGroup, so settled calls
+          // leave no residue in the tracking maps on a
+          // long-lived page. The per-identity entries -
+          // the declaration's frame stamp and its
+          // confirmation - go when no other pending call
+          // stands on the identity. The group-shared
+          // entries are narrower: the group key, its
+          // rollback count, the refused record and the
+          // spelling marks are the group's history,
+          // which the next call in the group inherits
+          // when it declares, so they are a call's own
+          // residue only where the call's name was
+          // generated for it - a generated name is
+          // unique to the call and no later declaration
+          // can reuse it - and only when the group
+          // stands idle with its order empty.
+          if (pendingCallsOn(record.identity, null) === 0) {
+            delete declarationFrame[record.identity];
+            delete confirmedDeclarations[record.identity];
+            if (record.generatedName
+              && record.identity.indexOf('ws:cmd:') === 0
+              && pendingInGroup(record) === 0) {
+              var trackKey = record.name + '\n' + record.base;
+              withdrawDeclaration(record.identity);
+              delete refusedDeclarations[record.identity];
+              delete spellingMarks[record.identity];
+              var trackOrder = groupDeclarations[trackKey];
+              if (trackOrder && trackOrder.length === 0) {
+                delete groupDeclarations[trackKey];
+                delete groupRollbackCount[trackKey];
+              }
+            }
+          }
+        }
+        function settle(fn, value, serverEnded) {
+          if (settled) return;
+          settled = true;
+          cleanup(serverEnded);
+          fn(value);
+        }
+        function handler(frame) {
+          if (settled || !frame || typeof frame.raw !== 'string') return;
+          if (record.inheritedShield) {
+            var shieldEntry = subscriptions[record.identity];
+            if (shieldEntry && shieldEntry.staleLeaveRefusals) {
+              // The leave's response is still
+              // outstanding: hold the frame undecided.
+              // The buffer owns the call's collection
+              // order until the count resolves - every
+              // line the handler serves is held in
+              // arrival order, a watched replacement's
+              // lines included, so the resolution's
+              // flush keeps the buffered prefix ahead of
+              // the lines that followed it. Ownership is
+              // decided on this call alone when the
+              // count resolves, by the resolver's push
+              // to resolveShield. The frame is held with
+              // its kind, so a refusal buffered here keeps
+              // its classification for the flush.
+              record.shieldBuffer.push({ raw: frame.raw, kind: frame.kind });
+              return;
+            }
+            record.inheritedShield = false;
+          }
+          var line = frame.raw;
+          // Classification is on the frame's kind, as
+          // everywhere in this bridge: a refusal is a frame
+          // of kind 'refusal' and the run's end is a frame
+          // of kind 'closing', never a reading of the output
+          // text. The text tests stand only for a frame
+          // whose envelope carried no kind.
+          if (frame.kind === 'refusal'
+            || (frame.kind === undefined
+              && /^(Subscription|Send) refused:/.test(line))) {
+            fail('refused', 'D2WS.runCommand: ' + line, true);
+            return;
+          }
+          if (frame.kind === 'closing'
+            || (frame.kind === undefined
+              && (line === expected.end || line === expected.error))) {
+            // The frame stands identified as the run's
+            // closing by its kind; which of the two
+            // closings it is - the resolve or the fail -
+            // is read from the closing line itself, the
+            // one text read that classifies no output.
+            if (line === expected.error) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
+            else {
+              settle(resolve, collected(), true);
+            }
+            return;
+          }
+          lines.push(line);
+        }
+        // A state replayed at registration describes the past,
+        // not this call: only a close that fires while the call
+        // is pending is its connection failure. A stale state
+        // never settles the call.
+        var registering = true;
+        function onState(state) {
+          if (settled || registering) return;
+          if (state === 'close') {
+            fail('connection', 'D2WS.runCommand: the connection closed while the command was pending');
+          }
+        }
+        var stateRegistration = D2WS.onstate(onState);
+        registering = false;
+        if (signal && typeof signal.addEventListener === 'function') {
+          signal.addEventListener('abort', onAbort);
+        }
+        if (options.timeoutMs != null && typeof global.setTimeout === 'function') {
+          var timeoutMs = Number(options.timeoutMs);
+          if (isFinite(timeoutMs) && timeoutMs >= 0) {
+            timer = global.setTimeout(function () {
+              fail('timeout', 'D2WS.runCommand: no closing line within ' + timeoutMs + ' ms');
+            }, timeoutMs);
+          }
+        }
+        // The record registers before the subscription is
+        // made: setup can settle the call synchronously -
+        // a construction throw fires the close state inside
+        // the subscribe - and the cleanup that runs then
+        // must find the record standing to take it out
+        // again. A record pushed after the subscribe would
+        // stand in the registry already settled, and a
+        // later call on the identity would count it as
+        // pending and hold its own leave back for it.
+        pendingRunCalls.push(record);
+        D2WS.subscribe(identity, handler);
+        // A call that joins an entry with a stale-leave
+        // count outstanding joined the declaration that
+        // followed the leave. The count tracks the
+        // leave's response alone; the call's output is a
+        // separate ownership, decided as that response
+        // is accounted for: frames delivered while the
+        // count stands are held undecided - if the
+        // leave's refusal accounts for the count, they
+        // were written ahead of it and belong to the
+        // earlier run; if the count lapses with no
+        // refusal (the leave succeeded silently), they
+        // are the current run's own and are collected
+        // when the count resolves.
+        var joinedEntry = subscriptions[identity];
+        record.inheritedShield = !!(joinedEntry
+          && joinedEntry.staleLeaveRefusals);
+        record.shieldBuffer = [];
+        // The call joins its group as the group stands:
+        // the rollback count it declares under is the one
+        // later declarations judge it by - a call standing
+        // from before a rollback follows the next kept
+        // declaration, and a call that joined after one
+        // takes a birth's treatment until a newer rollback
+        // moves the count past it.
+        record.declaredRollbackCount =
+          groupRollbackCount[name + '\n' + record.base] || 0;
+        // The subscription above declared this call's run at
+        // the shared declaration point, which set the calls
+        // pending before it watching. What remains is the
+        // mirror case: this call joined an identity the
+        // group has already replaced - its entry still live
+        // locally, its run gone - so it watches the group's
+        // latest declaration like a call that was pending
+        // when the declaration was made. A call the setup
+        // itself settled does none of this work.
+        if (!settled) {
+          var latest = latestByGroup[name + '\n' + record.base];
+          if (latest && latest !== identity) {
+            record.watchReplacement(latest);
+          }
+        }
+      });
     },
     onstate: function (fn) {
       if (!fn) return;
       if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
       if (currentState !== null) deliverState(fn, currentState);
+      return fn;
     },
     unsubscribeAll: function () {
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
+      // An explicit close settles every pending one-shot call
+      // as a connection failure through the call's own
+      // cleanup; the state handlers see nothing of it, so the
+      // replay rules for ordinary subscribers are untouched.
+      // The close is marked and the socket detached before
+      // the settles run: a settling call's cleanup leaves its
+      // identity over the wire when a socket stands attached,
+      // and a close owes the server nothing - with the socket
+      // detached, the settles run entirely locally. The
+      // detached socket is closed through its own close()
+      // once the settles are done.
       closedByUser = true;
+      var ws = socket;
+      socket = null;
+      // The retirement settles the socket's once-guard:
+      // its terminal events, whenever they arrive, run
+      // no close path - the closedByUser shield drops on
+      // the next connect, and the guard is what stands
+      // after it.
+      if (ws && ws._d2Retire) ws._d2Retire();
+      var pending = pendingRunCalls.slice();
+      for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      if (socket) {
-        var ws = socket;
-        socket = null;
+      if (ws) {
         try { ws.close(); } catch (err) {}
       }
     }

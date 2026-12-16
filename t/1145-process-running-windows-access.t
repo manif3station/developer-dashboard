@@ -89,6 +89,20 @@ is( comparison_assignment_after( $win_code, 'ERROR_ACCESS_DENIED' ), '== 1',
 is( comparison_assignment_after( $win_code, 'ERROR_INVALID_PARAMETER' ), '== 0',
     'a no-such-process OpenProcess failure reads as not running (compared with ==, RETVAL = 0)' );
 
+# --- The explicit pid 0 guard: red at master (issue 447) ------------------
+# Pid 0's not-running answer on the Windows path must be stated as a
+# deliberate guard ahead of OpenProcess, not inherited from the failure
+# split above. The guard is pid == 0 alone: the siblings' combined
+# oversized-pid half would change the oversized answer on this path,
+# which the ticket forbids, so no pin here demands it.
+
+my ($before_open) = $win_code =~ /^(.*?)OpenProcess\s*\(/s;
+ok( defined $before_open && $before_open =~ /pid\s*==\s*0/,
+    'the Windows branch states a pid == 0 guard ahead of the OpenProcess call' );
+
+is( comparison_assignment_after( $win_code, '0' ), '== 0',
+    'the pid == 0 guard answers not running (compared with ==, RETVAL = 0)' );
+
 # --- The standing Windows behaviour: green at master ----------------------
 
 ok( $win_code =~ /WaitForSingleObject\s*\(\s*process\s*,\s*0\s*\)/,
@@ -174,7 +188,7 @@ leg; the live pins run where the XS bundle is built on a POSIX platform.
 
 Run it with prove from the repository root:
 
-  prove -l t/1145-process-running-windows-access.t
+  prove -l -b t/1145-process-running-windows-access.t
 
 The construction pins read xlib/GoRoutineProcess.xs relative to the test
 file, extract the process_running entry whole (the extraction premises are

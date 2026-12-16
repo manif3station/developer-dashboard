@@ -369,10 +369,12 @@ the hint: a summary of the last captured result for that
 collector. Moving the pointer away closes the submenu.
 Clicking the hint item opens a window with the full last
 captured detail, in a scrollable view, with a close button
-that dismisses it. The window is modal: choosing the hint
-item closes the menu, as choosing any menu item does,
-while the window stands, and opening it disturbs no
-running collector. Hovering and opening the detail window never run
+that dismisses it. Choosing the hint item closes the menu,
+as choosing any menu item does. The window stands
+modeless: while it stands, choosing another entry's hint
+item makes the standing window that entry's, showing its
+full last captured detail in place of the first, and
+opening it disturbs no running collector. Hovering and opening the detail window never run
 anything themselves: both show the last captured result,
 exactly as it stands. The hint and the detail keep pace
 with the entry: after a click-run they take the fresh
@@ -392,7 +394,9 @@ same way a scheduled failure is shown, and the hint and the
 detail window carry the error summary; a failed run never
 takes the menu down. A collector with no captured result yet
 says so in plain words, in the hint and in the detail window
-alike.
+alike. A run that captured no output says so in the detail
+window: the window reads C<The last run captured no output.>
+rather than opening blank.
 
 =begin html
 

@@ -851,8 +851,21 @@ sub _resolved {
         my $style = _computed($cur);
         if ( defined $style->{$prop} ) {
             return undef if $style->{$prop} eq 'initial';
+            # currentcolor declared on the color property
+            # itself is not a terminal value: it takes the
+            # inherited colour, so the walk continues past it
+            # (issue 421).
             return $style->{$prop}
-              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/;
+              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/
+              && !( $prop eq 'color'
+                && _norm_value( $style->{$prop} ) eq 'currentcolor' );
+            # An explicit inherit takes the parent's value
+            # for any property, inherited or not: the walk
+            # continues past it instead of ending here.
+            if ( $style->{$prop} eq 'inherit' ) {
+                $cur = $cur->{parent};
+                next;
+            }
         }
         return undef if !$INHERITED{$prop};
         $cur = $cur->{parent};
@@ -924,23 +937,38 @@ sub _difference {
       defined $actual   ? "'$actual'"   : 'nothing';
 }
 
+# A value of currentcolor is compared resolved, never as the
+# literal keyword (issue 421): on the color property itself it
+# takes the inherited colour, and on any other property it
+# takes the element's own effective colour.
+sub _colour_resolved {
+    my ( $node, $prop, $value ) = @_;
+    return $value if !defined $value || _norm_value($value) ne 'currentcolor';
+    return $node->{parent} ? _resolved( $node->{parent}, 'color' ) : undef
+      if $prop eq 'color';
+    return _effective( $node, 'color' );
+}
+
 # The node's effective value for a property: its own declarations
 # first (including the font shorthand), then inheritance.
 sub _effective {
     my ( $node, $prop ) = @_;
     my $own = _computed($node);
     if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|revert|revert-layer)$/ ) {
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef;
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef );
     }
     if ( defined $own->{$prop} && $own->{$prop} eq 'unset' ) {
         # unset follows the property: an inherited property
         # inherits, any other resets to its initial value.
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef )
           if $INHERITED{$prop};
         return undef;
     }
     return undef if defined $own->{$prop} && $own->{$prop} eq 'initial';
-    return $own->{$prop} if defined $own->{$prop};
+    return _colour_resolved( $node, $prop, $own->{$prop} )
+      if defined $own->{$prop};
     if ( $prop eq 'font-size' || $prop eq 'font-family' ) {
         if ( defined $own->{font} ) {
             my $f = _norm_value( $own->{font} );
@@ -950,9 +978,10 @@ sub _effective {
         }
     }
     if ( $prop eq 'background' && defined $own->{'background-color'} ) {
-        return $own->{'background-color'};
+        return _colour_resolved( $node, $prop, $own->{'background-color'} );
     }
-    return _resolved( $node->{parent}, $prop )
+    return _colour_resolved( $node, $prop,
+        _resolved( $node->{parent}, $prop ) )
       if $INHERITED{$prop} && $node->{parent};
     return undef;
 }
@@ -1118,6 +1147,21 @@ sub _check_border_edge {
     # currentcolor: the element's own effective colour. It is
     # compared, never skipped.
     $gc = _effective( $node, 'color' ) if !defined $gc;
+    if ( defined $want->{color} && !defined $gc ) {
+        # A border colour declared on the element whose
+        # resolution ends at no value - its currentcolor chain
+        # reaches a colour standing at initial, on the element
+        # or up the walk - is named unresolved, the same
+        # treatment as an unresolved width above, rather than
+        # passed over in silence.
+        my $own = _computed($node);
+        my $declared = $own->{ _border_edge_key( $label, 'color' ) };
+        if ( defined $declared ) {
+            _difference( $region, $label, _border_phrase($want),
+                "color $declared (unresolved)" );
+            return;
+        }
+    }
     if ( defined $want->{color} && defined $gc
         && _norm_value( $want->{color} ) ne _norm_value($gc) ) {
         _difference( $region, $label, _border_phrase($want), "color $gc" );
@@ -1339,13 +1383,14 @@ sub _check_layout {
         $rspec->{left_rail}{placement}{parent}{min_height} );
 
     # The responsive rule: at 900px or less the layout becomes a
-    # single column and the regions stack. The judgement resolves
-    # the full cascade at every width in that range where the
-    # applicable rules can change - 900px itself and every
-    # breakpoint boundary at or below it - so a narrower override
-    # restoring the desktop columns is judged where it applies,
-    # and the workspace must still be a grid there for the
-    # one-track template to mean anything.
+    # single column and the regions stack. Two forms carry the
+    # ruled stack: the grid form (one 1fr track) and, since issue
+    # 377 stacked the editing column first at phone width, the
+    # flex form (a flex column). The judgement resolves the full
+    # cascade at every width in that range where the applicable
+    # rules can change - 900px itself and every breakpoint
+    # boundary at or below it - so a narrower override restoring
+    # the desktop columns is judged where it applies.
     my %width_seen;
     my @widths = grep { !$width_seen{$_}++ } (
         900,
@@ -1367,15 +1412,42 @@ sub _check_layout {
     for my $width ( sort { $b <=> $a } grep { $_ <= 900 } @widths ) {
         my @media = _rules_at_width($width);
         my $media_style = _computed( $layout, \@media );
-        my $is_grid = ( $media_style->{display} // '' ) eq 'grid';
+        my $display = $media_style->{display} // '';
+        my $is_grid = $display eq 'grid';
         my $stacked =
           _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+        my $flex_direction =
+          _norm_value( $media_style->{'flex-direction'} // 'row' );
+        # The wrap is judged at its effective value: flex-wrap
+        # is not inherited, so a CSS-wide keyword on it (initial,
+        # or unset acting as initial) stands at nowrap, which
+        # _effective reports as no value.
+        my $flex_wrap = do {
+            my @saved = @RULES;
+            @RULES = @media;
+            my $w = _effective( $layout, 'flex-wrap' );
+            @RULES = @saved;
+            _norm_value( $w // 'nowrap' );
+        };
+        my $is_flex_display = $display =~ /^(?:flex|inline-flex)$/;
+        my $is_flex_column =
+          $is_flex_display
+          && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' )
+          && $flex_wrap eq 'nowrap';
         _difference( 'layout', "responsive rule at ${width}px",
-            'grid-template-columns becomes 1fr and the regions stack',
-            !$is_grid ? 'the workspace is not a grid there (display: '
-              . ( $media_style->{display} // 'unset' ) . ')'
-            : 'no such rule' )
-          if !$is_grid || !$stacked;
+            'the regions stack in a single column',
+            $is_grid ? 'the grid keeps more than one track there'
+            : ( $is_flex_display
+                && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' ) )
+            ? 'the flex workspace wraps there (flex-wrap: '
+              . $flex_wrap
+              . '), so the regions do not stay in one column'
+            : $is_flex_display
+            ? 'the flex workspace does not stack (flex-direction: '
+              . $flex_direction . ')'
+            : 'the workspace is neither a one-track grid nor a flex column there (display: '
+              . ( $display eq '' ? 'unset' : $display ) . ')' )
+          if !( $is_grid && $stacked ) && !$is_flex_column;
         for my $name (qw(left_rail centre_column right_guidance_panel)) {
             my $node = $region->{$name} or next;
             my $region_media = _computed( $node, \@media );
@@ -1384,8 +1456,15 @@ sub _check_layout {
                     'the region stacks in the single column',
                     'the region is hidden (display: none)' );
             }
+            my $position = _norm_value( $region_media->{position} // 'static' );
+            if ( $position eq 'absolute' || $position eq 'fixed' ) {
+                _difference( $name, "responsive rule at ${width}px",
+                    'the region stacks in the single column',
+                    "the region is out of flow there (position: $position)" );
+            }
         }
-        _check_responsive_placement( $layout, $width, \@media );
+        _check_responsive_placement( $layout, $width, \@media )
+          if $is_grid;
     }
     return;
 }
@@ -2572,7 +2651,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     # columns defeats the stacking rule; the checker must name
     # the missing stack.
     my $media = $html;
-    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
+    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
     my ($media_diffs) = _conformance_differences($media);
     ok( ( grep { /^layout: responsive rule/ } @$media_diffs ),
         'media rule precedence is resolved before the stacking judgement' );
@@ -2676,6 +2755,101 @@ subtest 'the card order and extra cards are judged' => sub {
     }
 };
 
+# The note strip fixture (issue 473): the shipped
+# specification no longer carries the note_strip region -
+# issue 473 removed it, restoring the issue 368 position -
+# so the subtests below that judge the checker's note
+# strip machinery carry the region themselves, as it
+# stood in the specification, and swap it in for their
+# runs. The checker follows the specification (issue
+# 374): the machinery is judged against a specification
+# carrying the region, and the shipped specification
+# without it judges nothing for the strip.
+my $note_strip_region = {
+    name           => 'note_strip',
+    role           => 'The design note strip under the layout - what the design changes, what it keeps, and its cost or risk',
+    mock_selector  => 'section.note',
+    identification => 'The full-width strip below the three-column layout, identified by role (the design note), not by class name',
+    placement      => { position => 'Below the layout, full width', order_on_page => 'after the layout' },
+    box            => {
+        background  => '#fffbe8',
+        border_top  => '3px solid #c9a227',
+        padding     => '16px 20px',
+        font_size   => '14px',
+        line_height => '1.6',
+    },
+    heading => {
+        element   => 'h2',
+        text      => 'Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)',
+        font_size => '15px',
+        margin    => '0 0 6px',
+    },
+    paragraphs => [
+        {   label => 'What it changes:',
+            text  => 'Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.',
+        },
+        {   label => 'What it keeps:',
+            text  => 'Block editing, blocks labelled from the first line directive, the full section model, and a single save action.',
+        },
+        {   label => 'Cost or risk:',
+            text  => 'The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.',
+        },
+    ],
+    counts => {
+        paragraphs              => 3,
+        paragraph_labels_in_order => [ 'What it changes:', 'What it keeps:', 'Cost or risk:' ],
+    },
+};
+
+# A deep copy of the loaded specification with the
+# fixture region carried, in the page order.
+sub _spec_with_note_strip {
+    my $with = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
+    $with->{regions}{note_strip} = $note_strip_region;
+    $with->{page}{region_order} = [ @{ $with->{page}{region_order} }, 'note_strip' ];
+    return $with;
+}
+
+# A page carrying the strip entire, as the shipped page
+# carried it before issue 473: the section built from
+# the fixture in the page's own emission shape, at the
+# foot of main, and its three style rules in the page's
+# style. Specimens that rewrite or compete with those
+# rules judge against the standing cascade, so the
+# fixture page carries both. A page already carrying a
+# part stands as served for that part.
+sub _page_with_note_strip {
+    my ($page) = @_;
+    if ( $page !~ /<section class="editor-note">/ ) {
+        my $section = '<section class="editor-note"><h2>'
+          . $note_strip_region->{heading}{text} . '</h2>'
+          . join( '', map { '<p><strong>' . $_->{label} . '</strong> ' . $_->{text} . '</p>' }
+                  @{ $note_strip_region->{paragraphs} } )
+          . '</section>';
+        $page =~ s{</main>}{$section</main>};
+    }
+    if ( $page !~ /\.editor-note \{/ ) {
+        my $rules = ".editor-note {\n"
+          . "      background: #fffbe8;\n"
+          . "      border-top: 3px solid #c9a227;\n"
+          . "      padding: 16px 20px;\n"
+          . "      font-size: 14px;\n"
+          . "      line-height: 1.6;\n"
+          . "      color: #435468;\n"
+          . "    }\n"
+          . "    .editor-note h2 {\n"
+          . "      font-size: 15px;\n"
+          . "      margin: 0 0 6px;\n"
+          . "      color: #1c2733;\n"
+          . "    }\n"
+          . "    .editor-note p {\n"
+          . "      margin: 0 0 6px;\n"
+          . "    }\n    ";
+        $page =~ s{</style>}{$rules</style>};
+    }
+    return $page;
+}
+
 subtest 'the panel counts its elements and the note strip counts its paragraphs' => sub {
     my $extra = $html;
     my $done = $extra =~ s{</aside>}{<p>An extra panel paragraph.</p></aside>};
@@ -2684,11 +2858,19 @@ subtest 'the panel counts its elements and the note strip counts its paragraphs'
     ok( ( grep { /^right_guidance_panel: element count/ } @$panel_diffs ),
         'an extra panel element is named' );
 
-    my $tail = substr( $spec->{regions}{note_strip}{paragraphs}[2]{text}, -20 );
-    my $extra_note = $html;
+    # The note half judges the count machinery against the
+    # fixture region (issue 473): the shipped specification
+    # no longer carries the region, so the specimen page
+    # carries the strip by staging and the run swaps the
+    # carrying specification in, restoring it after.
+    my $tail = substr( $note_strip_region->{paragraphs}[2]{text}, -20 );
+    my $extra_note = _page_with_note_strip($html);
     my $done2 = $extra_note =~ s/\Q$tail\E<\/p>/$tail<\/p><p>An extra note paragraph.<\/p>/;
     ok( $done2, 'the extra note paragraph is staged' );
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
     my ($note_diffs) = _conformance_differences($extra_note);
+    $spec = $loaded_spec;
     ok( ( grep { /^note_strip: paragraph count/ } @$note_diffs ),
         'an extra note paragraph is named' );
 };
@@ -2698,44 +2880,42 @@ subtest 'the note strip is judged only when the specification carries it' => sub
     # specification. It judges the strip only when the
     # specification carries the region - reporting it absent
     # from the page when the region is specified - and reports
-    # nothing when the region is not specified, which is the
-    # specification's shape as corrected under this ticket.
+    # nothing when the region is not specified. Since issue
+    # 473 the shipped specification is the not-specified
+    # shape, and the specified shape is the fixture's.
     my $no_strip = $html;
-    my $cut = $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
-    ok( $cut, 'the strip-less page is staged' );
+    $no_strip =~ s/<section class="editor-note">.*?<\/section>//s;
     ok( $no_strip !~ /<section class="editor-note">/,
-        'the staged page carries no note strip section' );
+        'the strip-less page is staged' );
 
-    # The specification without the region: a deep copy of the
-    # loaded specification with the region deleted and the page
-    # order carrying no strip, the corrected shape.
-    my $spec_without = JSON::XS->new->decode( JSON::XS->new->encode($spec) );
-    delete $spec_without->{regions}{note_strip};
-    $spec_without->{page}{region_order} =
-      [ grep { $_ ne 'note_strip' } @{ $spec_without->{page}{region_order} } ];
-
-    # The loaded specification is a file-scope lexical the
-    # checker closes over, and a lexical cannot be localized
-    # from inside a subtest: swap it by assignment and restore
-    # it on every path out.
-    my $loaded_spec = $spec;
-    $spec = $spec_without;
+    # The specification without the region is the loaded
+    # specification itself (issue 473): the shipped
+    # specification carries no note strip region, so its run
+    # against the strip-less page reports nothing for it.
     my $without_diffs;
     my $eval_ok = eval { ($without_diffs) = _conformance_differences($no_strip); 1 };
-    $spec = $loaded_spec;
     ok( $eval_ok, 'the region-less specification run completes' );
     ok( $eval_ok && !( grep { /^note_strip:/ } @$without_diffs ),
         'a specification without the region reports no note strip difference' );
 
-    # The specification carrying the region, read against the
-    # same strip-less page: the strip is still reported missing.
+    # The specification carrying the region is the fixture
+    # (issue 473), swapped in for these runs: the loaded
+    # specification is a file-scope lexical the checker
+    # closes over, and a lexical cannot be localized from
+    # inside a subtest, so it is swapped by assignment and
+    # restored on every path out. Read against the same
+    # strip-less page, the carried region still reports the
+    # strip missing.
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
     my ($carried_diffs) = _conformance_differences($no_strip);
     ok( ( grep { /^note_strip: the note strip/ } @$carried_diffs ),
         'a specification carrying the region still reports the strip missing' );
 
     # And with the strip standing on the page, the carried
     # region judges it present: no note strip difference.
-    my ($present_diffs) = _conformance_differences($html);
+    my ($present_diffs) = _conformance_differences( _page_with_note_strip($html) );
+    $spec = $loaded_spec;
     ok( !( grep { /^note_strip:/ } @$present_diffs ),
         'the standing strip is judged present under the carried region' );
 };
@@ -3267,12 +3447,20 @@ subtest 'the fresh STASH value and the visible region order are judged' => sub {
     ok( ( grep { /^centre_column: block STASH \(present\) field value/ } @$filled_diffs ),
         'a non-empty fresh STASH body is named even with the empty presentation standing' );
 
-    my $wrong = $html;
+    # The order pair judges the workspace crossing the
+    # strip: the strip is the order-0 sibling the workspace
+    # at order 1 passes, and levelling to 0 restores the
+    # design order against it. Since issue 473 the shipped
+    # page carries no strip, so both pages carry it by
+    # staging (the FF2 pattern); the judgement is the
+    # page's own order machinery, under the loaded
+    # specification.
+    my $wrong = _page_with_note_strip($html);
     $wrong =~ s/(<\/style>)/.editor-workspace { order: 1; }\n$1/;
     my ($wrong_diffs) = _conformance_differences($wrong);
     ok( ( grep { /^page: visible region order/ } @$wrong_diffs ),
         'a staged wrong visible order is named' );
-    my $levelled = $html;
+    my $levelled = _page_with_note_strip($html);
     $levelled =~ s/(<\/style>)/.editor-workspace { order: 0; }\n$1/;
     my ($levelled_diffs) = _conformance_differences($levelled);
     ok( !( grep { /^page: visible region order/ } @$levelled_diffs ),
@@ -3300,16 +3488,33 @@ subtest 'the region order check fires on a staged out-of-order page' => sub {
 };
 
 subtest 'quoting, attribute selectors, signed widths and the hidden strip' => sub {
-    my $sq = $html;
+    # The strip specimens judge the cascade machinery against
+    # the fixture region (issue 473): the shipped
+    # specification no longer carries the region, so their
+    # pages carry the strip by staging and their runs swap
+    # the carrying specification in, restoring it after.
+    my $strip_page = _page_with_note_strip($html);
+    my $sq = $strip_page;
     $sq =~ s/(<section class="editor-note">)/<section class="editor-note" style='font-size: 25px'>/;
+    my $at = $strip_page;
+    $at =~ s/(<\/style>)/.editor-note h2 { font-size: 16px; }\n.editor-note h2[data-density] { font-size: 15px; }\n$1/;
+    my $hn = $strip_page;
+    $hn =~ s/(<\/style>)/.editor-note { display: none; }\n$1/;
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
+    # Each run is judged before the next is made: the
+    # checker returns its file-scope differences list, so a
+    # later run overwrites an earlier run's list.
     my ($sq_d) = _conformance_differences($sq);
     ok( ( grep { /^note_strip: note strip font-size/ } @$sq_d ),
         'a single-quoted inline style reaches the cascade' );
-    my $at = $html;
-    $at =~ s/(<\/style>)/.editor-note h2 { font-size: 16px; }\n.editor-note h2[data-density] { font-size: 15px; }\n$1/;
     my ($at_d) = _conformance_differences($at);
     ok( ( grep { /^note_strip: note heading font-size/ } @$at_d ),
         'a rule whose attribute condition the element fails does not win' );
+    my ($hn_d) = _conformance_differences($hn);
+    $spec = $loaded_spec;
+    ok( ( grep { /^note_strip:/ } @$hn_d ),
+        'a note strip that generates no box is reported' );
     my $sz = $html;
     $sz =~ s/(<\/style>)/.editor-topbar-actions button { border-style: solid; border-width: +0px; }\n$1/;
     my ($sz_d) = _conformance_differences($sz);
@@ -3320,11 +3525,6 @@ subtest 'quoting, attribute selectors, signed widths and the hidden strip' => su
     my ($uc_d) = _conformance_differences($uc);
     ok( ( grep { /^centre_column: .*border/ } @$uc_d ),
         'an unresolved width on a required border is named, not passed over' );
-    my $hn = $html;
-    $hn =~ s/(<\/style>)/.editor-note { display: none; }\n$1/;
-    my ($hn_d) = _conformance_differences($hn);
-    ok( ( grep { /^note_strip:/ } @$hn_d ),
-        'a note strip that generates no box is reported' );
     my $cr = $html;
     $cr =~ s/(<\/style>)/main { flex-direction: column-reverse; }\n$1/;
     my ($cr_d) = _conformance_differences($cr);
@@ -3335,12 +3535,12 @@ subtest 'quoting, attribute selectors, signed widths and the hidden strip' => su
 subtest 'the responsive judgement resolves the cascade at the width' => sub {
     my $imp = $html;
     $imp =~ s/(\.editor-workspace \{[^}]*grid-template-columns: 240px minmax\(0, 1fr\) 270px;)/$1/;
-    $imp =~ s/(<\/style>)/.editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
+    $imp =~ s/(<\/style>)/.editor-workspace { display: grid !important; grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
     my ($imp_d) = _conformance_differences($imp);
     ok( ( grep { /^layout: responsive rule/ } @$imp_d ),
         'an important desktop declaration wins at the breakpoint and is named' );
     my $mw = $html;
-    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($mw_d) = _conformance_differences($mw);
     ok( ( grep { /^layout: responsive rule/ } @$mw_d ),
         'a media rule applying at the width joins the cascade' );
@@ -3386,17 +3586,26 @@ subtest 'the rendered centre answers for present cards, identified under its own
 
 subtest 'media chains, alternatives and the responsive range' => sub {
     my $nest = $html;
-    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
     my ($nest_d) = _conformance_differences($nest);
-    ok( !( grep { /^layout: responsive/ } @$nest_d ),
+    ok( !( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_d ),
         'a nested rule whose outer condition excludes the width stays out' );
+    my $nest_in = $html;
+    $nest_in =~ s/(<\/style>)/\@media (max-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    my ($nest_in_d) = _conformance_differences($nest_in);
+    ok( ( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_in_d ),
+        'the same nested payload under a chain that admits the width is named' );
+    ok( !_media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 900 ),
+        'the chain itself excludes the judged width on its outer link' );
+    ok( _media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 950 ),
+        'the chain applies where both links hold, so the exclusion is the outer link at work' );
     my $alt = $html;
-    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($alt_d) = _conformance_differences($alt);
     ok( ( grep { /^layout: responsive/ } @$alt_d ),
         'a media list applies when any alternative applies' );
     my $low = $html;
-    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($low_d) = _conformance_differences($low);
     ok( ( grep { /^layout: responsive/ } @$low_d ),
         'a narrower rule restoring three columns below the breakpoint is named' );
@@ -3404,7 +3613,7 @@ subtest 'media chains, alternatives and the responsive range' => sub {
     $blk =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: block; } }\n$1/;
     my ($blk_d) = _conformance_differences($blk);
     ok( ( grep { /^layout: responsive/ } @$blk_d ),
-        'the workspace must remain a grid at the breakpoint' );
+        'the workspace must keep its stacking form at the breakpoint' );
     my $hide = $html;
     $hide =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { display: none; } }\n$1/;
     my ($hide_d) = _conformance_differences($hide);
@@ -3413,34 +3622,45 @@ subtest 'media chains, alternatives and the responsive range' => sub {
 };
 
 subtest 'attribute names, values and body attributes' => sub {
-    my $dg = $html;
+    # Every specimen in this subtest works on the strip's
+    # heading, so the whole subtest judges against the
+    # fixture region (issue 473): its pages carry the strip
+    # by staging and its runs swap the carrying
+    # specification in, restoring it after.
+    my $strip_page = _page_with_note_strip($html);
+    my $dg = $strip_page;
     $dg =~ s/(<h2>Note)/<h2 data-density2="x">Note/;
     $dg =~ s/(<\/style>)/.editor-note h2[data-density] { font-size: 15px; }\n.editor-note h2 { font-size: 16px; }\n$1/;
+    my $sp = $strip_page;
+    $sp =~ s/(<h2>Note)/<h2 data-density="wide mode">Note/;
+    $sp =~ s/(<\/style>)/.editor-note h2[data-density="wide mode"] { font-size: 16px; }\n$1/;
+    my $op = $strip_page;
+    $op =~ s/(<h2>Note)/<h2 data-density="wide">Note/;
+    $op =~ s/(<\/style>)/.editor-note h2[data-density^="zz"] { font-size: 16px; }\n$1/;
+    my $bd = $strip_page;
+    $bd =~ s/<body>/<body data-density="wide">/;
+    $bd =~ s/(<\/style>)/body[data-density] .editor-note h2 { font-size: 16px; }\n$1/;
+    my $spec_case = $strip_page;
+    $spec_case =~ s/(<h2>Note)/<h2 class="red" data-tone="hot.red">Note/;
+    $spec_case =~ s/(<\/style>)/.editor-note h2[data-tone="hot.red"] { font-size: 15px; }\n.editor-note h2[data-tone] { font-size: 16px; }\n$1/;
+    my $loaded_spec = $spec;
+    $spec = _spec_with_note_strip();
+    # Judged run by run, as in the quoting subtest: a later
+    # run overwrites an earlier run's differences list.
     my ($dg_d) = _conformance_differences($dg);
     ok( ( grep { /^note_strip: note heading font-size/ } @$dg_d ),
         'an attribute name is read whole, digits included' );
-    my $sp = $html;
-    $sp =~ s/(<h2>Note)/<h2 data-density="wide mode">Note/;
-    $sp =~ s/(<\/style>)/.editor-note h2[data-density="wide mode"] { font-size: 16px; }\n$1/;
     my ($sp_d) = _conformance_differences($sp);
     ok( ( grep { /^note_strip: note heading font-size/ } @$sp_d ),
         'a quoted attribute value with a space matches as one condition' );
-    my $op = $html;
-    $op =~ s/(<h2>Note)/<h2 data-density="wide">Note/;
-    $op =~ s/(<\/style>)/.editor-note h2[data-density^="zz"] { font-size: 16px; }\n$1/;
     my ($op_d) = _conformance_differences($op);
     ok( !( grep { /^note_strip: note heading font-size/ } @$op_d ),
         'a prefix attribute condition is evaluated, not passed over' );
-    my $bd = $html;
-    $bd =~ s/<body>/<body data-density="wide">/;
-    $bd =~ s/(<\/style>)/body[data-density] .editor-note h2 { font-size: 16px; }\n$1/;
     my ($bd_d) = _conformance_differences($bd);
     ok( ( grep { /^note_strip: note heading font-size/ } @$bd_d ),
         'the body carries its attributes to the matcher' );
-    my $spec_case = $html;
-    $spec_case =~ s/(<h2>Note)/<h2 class="red" data-tone="hot.red">Note/;
-    $spec_case =~ s/(<\/style>)/.editor-note h2[data-tone="hot.red"] { font-size: 15px; }\n.editor-note h2[data-tone] { font-size: 16px; }\n$1/;
     my ($spec_d) = _conformance_differences($spec_case);
+    $spec = $loaded_spec;
     ok( ( grep { /^note_strip: note heading font-size/ } @$spec_d ),
         'specificity counts tokens, not punctuation inside values' );
 };
@@ -3451,9 +3671,12 @@ subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
     my ($sw_d) = _conformance_differences($sw);
     ok( !( grep { /^top_bar: .*border/ } @$sw_d ),
         'a signed zero in the border shorthand is zero' );
-    my $ct = $html;
+    my $ct = _page_with_note_strip($html);
     $ct =~ s/(<\/style>)/.editor-note { display: contents; }\n$1/;
+    my $loaded_spec_ct = $spec;
+    $spec = _spec_with_note_strip();
     my ($ct_d) = _conformance_differences($ct);
+    $spec = $loaded_spec_ct;
     ok( ( grep { /^note_strip:/ } @$ct_d ),
         'a contents strip generates no box and is reported' );
     my $ff = $html;
@@ -3475,19 +3698,24 @@ subtest 'signed shorthand widths, contents strips and flex shapes' => sub {
 
 subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals are honoured' => sub {
     # CC1: a comma inside a quoted attribute value does not
-    # split the selector list.
-    my $cc1 = $html;
+    # split the selector list. (Fixture region, issue 473:
+    # CC1 and CC2 judge the strip, so their pages carry it
+    # by staging and their runs swap the carrying
+    # specification in.)
+    my $cc1 = _page_with_note_strip($html);
     $cc1 =~ s/(<\/style>)/.editor-note h2[data-tone="a,b"] { font-size: 16px; }\n$1/;
+    # CC2: a > inside a quoted attribute does not end the tag;
+    # the inline style after it still reads.
+    my $cc2 = _page_with_note_strip($html);
+    my $cc2_done = $cc2 =~ s/(<section class="editor-note")/${1} data-label="A > B" style="font-size: 25px"/;
+    ok( $cc2_done, 'the quoted tag end case is staged' );
+    my $loaded_spec_cc = $spec;
+    $spec = _spec_with_note_strip();
     my ($cc1_diffs) = _conformance_differences($cc1);
     ok( !( grep { /^note_strip: note heading/ } @$cc1_diffs ),
         'a quoted comma does not split a selector list' );
-
-    # CC2: a > inside a quoted attribute does not end the tag;
-    # the inline style after it still reads.
-    my $cc2 = $html;
-    my $cc2_done = $cc2 =~ s/(<section class="editor-note")/${1} data-label="A > B" style="font-size: 25px"/;
-    ok( $cc2_done, 'the quoted tag end case is staged' );
     my ($cc2_diffs) = _conformance_differences($cc2);
+    $spec = $loaded_spec_cc;
     ok( ( grep { /^note_strip: note strip font-size/ } @$cc2_diffs ),
         'a tag end inside a quoted attribute does not lose the tag' );
 
@@ -3526,7 +3754,7 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
 
     # CC6: grid placement is judged in the responsive cascade.
     my $cc6 = $html;
-    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { grid-column: 2; } }\n$1/;
+    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: minmax(0, 1fr); } .editor-workspace > form { grid-column: 2; } }\n$1/;
     my ($cc6_diffs) = _conformance_differences($cc6);
     ok( ( grep { /responsive placement at 900px/ } @$cc6_diffs ),
         'a placement override in the responsive cascade is named' );
@@ -3554,9 +3782,15 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
 
 subtest 'comments, spaced slashes, family-less fonts and the flex scope are honoured' => sub {
     # DD3: a comment's apostrophe does not stop the parse.
-    my $dd3 = $html;
+    # (Fixture region, issue 473: the specimen judges the
+    # strip, so its page carries it by staging and its run
+    # swaps the carrying specification in.)
+    my $dd3 = _page_with_note_strip($html);
     $dd3 =~ s/(<section class="editor-note">)/<!-- author's note -->$1/;
+    my $loaded_spec_dd = $spec;
+    $spec = _spec_with_note_strip();
     my ($dd3_diffs) = _conformance_differences($dd3);
+    $spec = $loaded_spec_dd;
     ok( !( grep { /^note_strip: the note strip/ } @$dd3_diffs ),
         'an HTML comment does not stop the parse' );
 
@@ -3592,7 +3826,10 @@ subtest 'invalid fonts fall before duplicates, and grid containers order their i
         'an invalid font declaration does not discard the valid one before it' );
 
     # EE2: a grid container sequences by order-modified order.
-    my $ee2 = $html;
+    # (Fixture page, issue 473, as the order pair above: the
+    # workspace at order 1 crosses the strip at order 0, so
+    # the page carries the strip by staging.)
+    my $ee2 = _page_with_note_strip($html);
     $ee2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-workspace { order: 1; }\n$1/;
     my ($ee2_diffs) = _conformance_differences($ee2);
     ok( ( grep { /^page: visible region order/ } @$ee2_diffs ),
@@ -3601,17 +3838,26 @@ subtest 'invalid fonts fall before duplicates, and grid containers order their i
 
 subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => sub {
     # FF1: font: inherit is a valid declaration and resolves
-    # through the ancestors.
-    my $ff1 = $html;
+    # through the ancestors. (Fixture region, issue 473:
+    # the specimen rewrites the strip's own rule, so its
+    # page carries the strip entire by staging and its run
+    # swaps the carrying specification in.)
+    my $ff1 = _page_with_note_strip($html);
     my $ff1_done = $ff1 =~ s/\.editor-note h2 \{[^}]*\}/.editor-note h2 { font: 15px Arial; font: inherit; }/;
     ok( $ff1_done, 'the CSS-wide font case is staged' );
+    my $loaded_spec_ff = $spec;
+    $spec = _spec_with_note_strip();
     my ($ff1_diffs) = _conformance_differences($ff1);
+    $spec = $loaded_spec_ff;
     ok( ( grep { /^note_strip: note heading font-size/ } @$ff1_diffs ),
         'a CSS-wide font resolves to the inherited value' );
 
     # FF2: definite grid rows place their items; order governs
-    # only the auto-placed remainder.
-    my $ff2 = $html;
+    # only the auto-placed remainder. (Its page carries the
+    # strip element by staging, as the third placed item;
+    # the judgement is the page's own order machinery, under
+    # the loaded specification.)
+    my $ff2 = _page_with_note_strip($html);
     $ff2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 2; order: 1; } .editor-note { grid-row: 3; }\n$1/;
     my ($ff2_diffs) = _conformance_differences($ff2);
     ok( !( grep { /^page: visible region order/ } @$ff2_diffs ),
@@ -3620,14 +3866,19 @@ subtest 'CSS-wide fonts resolve, and explicit grid rows place their items' => su
 
 subtest 'unset follows inheritance, and placed rows run past the item count' => sub {
     # GG1: unset on a non-inherited property resets it.
-    my $gg1 = $html;
+    # (Fixture region, issue 473, as FF1.)
+    my $gg1 = _page_with_note_strip($html);
     $gg1 =~ s/(<\/style>)/main { border-top-style: solid; } .editor-note { border-top-style: unset; }\n$1/;
+    my $loaded_spec_gg = $spec;
+    $spec = _spec_with_note_strip();
     my ($gg1_diffs) = _conformance_differences($gg1);
+    $spec = $loaded_spec_gg;
     ok( ( grep { /^note_strip:/ } @$gg1_diffs ),
         'unset on a non-inherited property does not inherit' );
 
     # GG2: a region placed beyond the item count still stands.
-    my $gg2 = $html;
+    # (Fixture page, as FF2.)
+    my $gg2 = _page_with_note_strip($html);
     $gg2 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 5; }\n$1/;
     my ($gg2_diffs) = _conformance_differences($gg2);
     ok( !( grep { /^page: visible region order/ } @$gg2_diffs ),
@@ -3636,21 +3887,51 @@ subtest 'unset follows inheritance, and placed rows run past the item count' => 
 
 subtest 'initial border colours compare, and far rows cost no walk' => sub {
     # HH4: an unset border colour resolves to currentcolor and
-    # is compared, not skipped.
-    my $hh4 = $html;
+    # is compared, not skipped. (Fixture region, issue 473,
+    # as FF1.)
+    my $hh4 = _page_with_note_strip($html);
     $hh4 =~ s/(<\/style>)/main { border-top-color: red; } .editor-note { border-top-color: unset; }\n$1/;
+    my $loaded_spec_hh = $spec;
+    $spec = _spec_with_note_strip();
     my ($hh4_diffs) = _conformance_differences($hh4);
+    $spec = $loaded_spec_hh;
     ok( ( grep { /^note_strip:.*border/ } @$hh4_diffs ),
         'an unset border colour is compared as currentcolor' );
 
     # HH5: a region placed at a far row is sequenced without
-    # walking every row up to it.
-    my $hh5 = $html;
+    # walking every row up to it. (Fixture page, as FF2.)
+    my $hh5 = _page_with_note_strip($html);
     $hh5 =~ s/(<\/style>)/main { display: grid; grid-template-columns: 1fr; } .editor-topbar { grid-row: 1; } .editor-workspace { grid-row: 3; } .editor-note { grid-row: 1000000000; }\n$1/;
     my $started = time();
     my ($hh5_diffs) = _conformance_differences($hh5);
     ok( !( grep { /^page: visible region order/ } @$hh5_diffs ) && time() - $started < 30,
         'a far placed row is sequenced without a row-by-row walk' );
+};
+
+subtest 'a border colour resolving through currentcolor compares resolved' => sub {
+    # Issue 421: on the color property, currentcolor means
+    # inheritance - the note's colour resolves to main's, and
+    # the unset border colour (initial currentcolor) compares
+    # as that resolved colour, not as the literal keyword.
+    # (Fixture region, issue 473: both specimens judge the
+    # strip, so their pages carry it by staging and their
+    # runs swap the carrying specification in.)
+    my $cc = _page_with_note_strip($html);
+    $cc =~ s/(<\/style>)/main { color: #c9a227; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    # The control: the inherited colour differs from the
+    # design, and the difference is named with the resolved
+    # colour.
+    my $cc2 = _page_with_note_strip($html);
+    $cc2 =~ s/(<\/style>)/main { color: #111111; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my $loaded_spec_ccx = $spec;
+    $spec = _spec_with_note_strip();
+    my ($cc_diffs) = _conformance_differences($cc);
+    ok( !( grep { /^note_strip:.*border/ } @$cc_diffs ),
+        'a currentcolor resolution matching the design names no difference' );
+    my ($cc2_diffs) = _conformance_differences($cc2);
+    $spec = $loaded_spec_ccx;
+    ok( ( grep { /^note_strip:.*border.*#111111/ } @$cc2_diffs ),
+        'a currentcolor resolution away from the design is named resolved' );
 };
 
 # Issue 431 pin: the render driver's wait must be sized by
@@ -3752,7 +4033,141 @@ setTimeout(function () {
     }
 }
 
+
+subtest 'review pins: the flex message anchoring and the unresolved border colour' => sub {
+    # Q on PR 460: the message branch /^flex|inline-flex$/
+    # reads as (^flex) or (inline-flex$), so a display that
+    # merely starts or ends with the word is described as a
+    # flex workspace. The verdict is eq-guarded; the named
+    # text is the defect.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flexible; flex-direction: column; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^layout: responsive/ } @$fx_diffs ),
+        'flex pin premise: a non-stacking phone form names a layout difference' );
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx_diffs ),
+        'flex pin: a display merely starting with flex is not described as a flex workspace' );
+    ok( ( grep { /^layout: responsive.*neither a one-track grid nor a flex column/ } @$fx_diffs ),
+        'flex pin: the difference names the neither form' );
+    my $fx2 = $html;
+    $fx2 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: -webkit-inline-flex; flex-direction: column; } }\n$1/;
+    my ($fx2_diffs) = _conformance_differences($fx2);
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx2_diffs ),
+        'flex pin: a display merely ending with inline-flex is not described as a flex workspace' );
+
+    # CodeRabbit on PR 460: a border colour declared as
+    # currentcolor whose colour resolves to no value (the
+    # colour stands at initial, on the element or up the
+    # walk) is skipped by the defined guard - the required
+    # comparison must be named unresolved instead.
+    # (Fixture region, issue 473: both unresolved specimens
+    # judge the strip, so their pages carry it by staging
+    # and their runs swap the carrying specification in.)
+    my $uc = _page_with_note_strip($html);
+    $uc =~ s/(<\/style>)/.editor-note { color: initial; border-top-color: currentcolor; }\n$1/;
+    my $uc2 = _page_with_note_strip($html);
+    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { color: inherit; border-top-color: currentcolor; }\n$1/;
+    my $loaded_spec_uc = $spec;
+    $spec = _spec_with_note_strip();
+    my ($uc_diffs) = _conformance_differences($uc);
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc_diffs ),
+        'unresolved pin: a currentcolor border on an initial colour is named unresolved, not skipped' );
+    my ($uc2_diffs) = _conformance_differences($uc2);
+    $spec = $loaded_spec_uc;
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc2_diffs ),
+        'unresolved pin: the walk reaching an initial colour is named unresolved too' );
+    # The walk arm stages color: inherit on the note because
+    # the page colours the note itself (#435468 in its own
+    # rule): without it the note's colour never climbs, and
+    # the arm would judge the note's own colour instead of
+    # the walk - the staging fault this pin set's first
+    # staging carried, caught on the debug run's own output.
+};
+
+
+subtest 'review pins round 2: wrapping and out-of-flow regions in the phone stack' => sub {
+    # CodeRabbit Minor, review 6362759874: a flex column
+    # that wraps is not a single column. The staged shape is
+    # the review's own: wrap on, a fixed height and children
+    # sized so the regions require separate flex lines.
+    my $wr = $html;
+    $wr =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wr_diffs) = _conformance_differences($wr);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wr_diffs ),
+        'wrap pin: a wrapping flex column names a layout difference for the wrap' );
+    # The same through the flex-flow shorthand.
+    my $wf = $html;
+    $wf =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-flow: column wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wf_diffs) = _conformance_differences($wf);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wf_diffs ),
+        'wrap pin: flex-flow column wrap names the wrap too' );
+
+    # CodeRabbit Minor, outside the diff in the same review:
+    # a required region taken out of flow (position fixed or
+    # absolute) leaves the stack, but the region guard read
+    # only display: none.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { position: fixed; inset: 0; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^centre_column: responsive.*out of flow/ } @$fx_diffs ),
+        'flow pin: a fixed centre column is named out of flow' );
+    my $ab = $html;
+    $ab =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > nav { position: absolute; } }\n$1/;
+    my ($ab_diffs) = _conformance_differences($ab);
+    ok( ( grep { /^left_rail: responsive.*out of flow/ } @$ab_diffs ),
+        'flow pin: an absolute left rail is named out of flow' );
+};
+
+
+subtest 'review pins round 3: the CSS-wide flex-wrap values stand at nowrap' => sub {
+    # CodeRabbit Minor, round 3 on PR 460: flex-wrap is not
+    # an inherited property, so initial and unset both stand
+    # at its initial value, nowrap. The round 2 predicate
+    # compared the raw cascade value, so a non-wrapping
+    # column declared with either keyword was rejected and
+    # named as wrapping.
+    for my $keyword (qw(initial unset nowrap)) {
+        my $kw = $html;
+        $kw =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: $keyword; } }\n$1/;
+        my ($kw_diffs) = _conformance_differences($kw);
+        ok( !( grep { /^layout: responsive/ } @$kw_diffs ),
+            "wrap keyword pin: flex-wrap $keyword names no layout difference" );
+    }
+};
+
+
+subtest 'review pins round 4: explicit inherit resolves from the parent' => sub {
+    # CodeRabbit Minor, round 4 on PR 460: _resolved cuts
+    # its walk at a non-inherited property even when the
+    # value there is an explicit inherit, so a wrap
+    # propagated by inherit from body through main never
+    # reaches the flex-wrap check, which then accepts the
+    # wrapping column at the substituted nowrap.
+    my $inh = $html;
+    $inh =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: wrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($inh_diffs) = _conformance_differences($inh);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$inh_diffs ),
+        'inherit pin: a wrap propagated by explicit inherit names the wrapping difference' );
+    # Controls: an inherit chain that resolves to nowrap,
+    # and one that resolves to no declaration at all, both
+    # keep the column accepted.
+    my $ctl = $html;
+    $ctl =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: nowrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl_diffs) = _conformance_differences($ctl);
+    ok( !( grep { /^layout: responsive/ } @$ctl_diffs ),
+        'inherit control: an inherit chain resolving to nowrap names no layout difference' );
+    my $ctl2 = $html;
+    $ctl2 =~ s/(<\/style>)/\@media (max-width: 900px) { main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl2_diffs) = _conformance_differences($ctl2);
+    ok( !( grep { /^layout: responsive/ } @$ctl2_diffs ),
+        'inherit control: an inherit chain reaching no declaration names no layout difference' );
+};
+
 done_testing();
+
+
+
+
 
 __END__
 
@@ -3828,7 +4243,7 @@ A difference line, as the first run printed them:
   top_bar: buttons - design says '1 (Save page)', page has '2 (Play, Save page)'
 
 Differences are grouped by region - page, layout, top_bar,
-left_rail, centre_column, right_guidance_panel, note_strip - and
+left_rail, centre_column, right_guidance_panel - and
 name the property, the design's value and the page's value, or
 state that the page has nothing where the design specifies a
 piece.
