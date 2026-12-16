@@ -280,11 +280,22 @@ question on CronSchedule as the settled design reads,
 then the neighbour set (t/1018, t/1085 and the
 system-menu files) and the branch proof.
 
-=head1 EXPECTED STATE
+=head1 EXAMPLES
 
-On current master phases 1 to 3 fail (the entry reads
-paused) and phases 4 to 7 pass. Once the refresh asks
-window membership instead of due-ness, the file passes
-in full.
+A collector on the expression "0,30 9 * * *" whose last
+run finished clean at 09:30 reads ok when the menu
+refreshes at 09:41 - inside its window, at a minute
+when nothing fires.
+
+The same collector read at 09:41 with a run in flight
+reads running, and the same collector read on a day
+its weekday field excludes reads paused whatever the
+hour says.
+
+Expected state: on the master this file was written
+against, phases 1 to 3 fail (the entry reads paused)
+and phases 4 to 7 pass. Once the refresh asks window
+membership instead of due-ness, the file passes in
+full.
 
 =cut
