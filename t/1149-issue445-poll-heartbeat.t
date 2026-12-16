@@ -28,7 +28,9 @@ use utf8;
 # must never surface in a projection, and the indicator records
 # belong to collectors.
 #
-# The pins come in five parts, A to E, plus premises. Because
+# The pins come in six parts, A to F, plus premises (Part F,
+# pinning the heartbeat writer itself, was added at the hostile
+# read on the implementation head). Because
 # the poll is a closure inside the _dashboard-core script whose
 # menu needs the native helper - the foreground process cannot
 # run in a test on this platform, as t/1085 states - parts A to
@@ -358,6 +360,36 @@ subtest 'E: the heartbeat never reaches the projection or the indicator records'
     }
 };
 
+# --- Part F: the writer itself cannot take the menu down ---------------
+#
+# Added at the hostile read on the implementation head: parts A
+# to E read the poll block, but the writer stands beside it, and
+# a mutation that stripped the writer's eval - letting a failed
+# heartbeat write die into the timer handler - passed every pin
+# above. The writer is an artefact too, and it is pinned here:
+# its failure must stay inside it, each cycle's record must
+# replace the last, and no outcome but a failed one may carry
+# an error text.
+
+subtest 'F: the heartbeat writer is best effort, overwrites, and keeps error text for failed cycles only' => sub {
+    my ($source) = _poll_block();
+    my ($writer) = $source =~ /(my \$write_poll_heartbeat = sub \{.*?\n        \};)/s;
+    ok( $writer, 'F premise: the heartbeat writer is found beside the poll' );
+    SKIP: {
+        skip 'writer not found', 4 if !$writer;
+        my $eval_at = index( $writer, 'eval {' );
+        my $open_at = index( $writer, 'open my $fh' );
+        ok( $eval_at >= 0 && $open_at > $eval_at,
+            'F: the writer wraps its file work in an eval, so a write that fails cannot take the menu down' );
+        like( $writer, qr/open my \$fh, '>', \$path/,
+            'F: the writer opens the record for overwrite, so each cycle replaces the last and no stale error text lingers' );
+        like( $writer, qr/\$record\{error\} = \$error if defined \$error/,
+            'F: the error text is recorded only when a cycle carried one, so an advanced record never inherits a failure' );
+        like( $writer, qr/my \%record = \(/,
+            'F: the record is built fresh on every call, not carried across cycles' );
+    }
+};
+
 done_testing();
 
 __END__
@@ -413,9 +445,10 @@ Nothing in the product uses this file; it is a test.
 =head1 EXPECTED STATE
 
 At master 60528bed the premise and Part E tests pass and the
-Part A to D source pins fail: the poll block names no
-heartbeat, no outcome and no state-root record, and the failed
-cycle is still a bare return. When the heartbeat is
-implemented to the ruled shape, every test passes.
+Part A to D and Part F source pins fail: the poll block names
+no heartbeat, no outcome and no state-root record, the failed
+cycle is still a bare return, and no heartbeat writer stands
+beside the poll. When the heartbeat is implemented to the
+ruled shape, every test passes.
 
 =cut
