@@ -229,23 +229,45 @@ sub _indicator_records {
 
 # _sibling_index($collector)
 # The sibling-record index a wire rebuild threads through its
-# entries (issue 472): the record list, built once from
-# _indicator_records, plus whether the rebuild has spent its
-# one refresh. When an entry's tie evidence against the
-# snapshot comes back empty - a run landing inside the rebuild
-# wrote its record after the snapshot was taken - the entry
-# refreshes the index once from the live store and is judged
-# again against it, and later entries judge against the
-# refreshed list; a rebuild lists the store twice at the
-# ceiling, never per entry.
+# entries (issue 472). The index is built lazily, at the first
+# entry that bridges to a filing name - the first entry that
+# can reach the ownership tie - so a rebuild whose entries
+# never bridge never lists the store for the index at all.
+# It records its build time alongside the record list: an
+# entry whose filed capture is newer than the index it would
+# be judged against is never judged on evidence that predates
+# its capture - the rebuild refreshes the index once for it,
+# or, the refresh already spent, the entry falls back to the
+# live per-entry scan. When an entry's tie evidence against
+# the index comes back empty - a run landing inside the
+# rebuild wrote its record after the index was built - the
+# entry likewise spends the one refresh and is judged again
+# against the refreshed list, and later entries judge against
+# that list; a settled rebuild lists the store once, a
+# refreshed one twice, never per entry.
 # Input: the collector store.
-# Output: a hash reference with records and refreshed keys.
+# Output: a hash reference with built, records, build_time
+# and refreshed keys.
 sub _sibling_index {
     my ($collector) = @_;
-    return {
-        records   => [ _indicator_records($collector) ],
-        refreshed => 0,
-    };
+    return { built => 0, records => undef, build_time => undef,
+        refreshed => 0 };
+}
+
+# _index_build($collector, $index)
+# Builds (or rebuilds, for the one refresh) the index's record
+# list from the live store, stamping the build time the scan
+# begins at, so a capture written after that stamp is always
+# newer than the index that would judge it.
+# Input: the collector store and the index hash reference.
+# Output: the index, updated in place.
+sub _index_build {
+    my ( $collector, $index ) = @_;
+    require Time::HiRes;
+    $index->{build_time} = Time::HiRes::time();
+    $index->{records}    = [ _indicator_records($collector) ];
+    $index->{built}      = 1;
+    return $index;
 }
 
 # _sibling_records($collector, $filing_name, $records?)
@@ -375,10 +397,11 @@ sub _filing_name_for {
 # does not change.
 # Input: one summary menu entry and the collector store, an
 # optional held record (the live-entry path's third argument)
-# and an optional sibling index built once per wire rebuild
-# (issue 472), threaded through to the ownership tie so the
-# rebuild scans the store once; without it the tie scans per
-# entry, as before.
+# and an optional sibling index threaded from the wire
+# rebuild (issue 472), built lazily at the first tie it
+# serves and recording its build time, so the rebuild scans
+# the store once for the tie instead of once per entry;
+# without it the tie scans per entry, as before.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
     my ( $entry, $collector, $record, $index ) = @_;
@@ -403,6 +426,18 @@ sub _entry_payloads {
           || $record->{name} ne $entry->{name};
         my $filing = _filing_name_for( $collector, $entry->{name}, $record );
         if ( $filing ne $entry->{name} ) {
+            if ($index) {
+                # The index builds lazily, at the first entry
+                # that bridges to a filing name - the first
+                # entry that can reach the ownership tie - and
+                # the entry's record is read again with the
+                # build done, so a record landing inside the
+                # rebuild, while the index was being built,
+                # stands for the tie as it does for a live call.
+                _index_build( $collector, $index )
+                  if !$index->{built};
+                $record = _record_for( $collector, $entry->{name} );
+            }
             # The bridged capture settles only while the filing
             # job still records under the entry's name - the
             # same re-test the click path applies to the bridged
@@ -472,29 +507,61 @@ sub _entry_payloads {
                                     sort { $a->[0] <=> $b->[0] }
                                     grep { $_->[0] >= $capture_mtime } @timed );
                             };
-                            my ( $judged, @after ) =
-                              $evidence->( $index ? $index->{records} : undef );
-                            if ( $index
-                                && !$index->{refreshed}
-                                && !( $judged && @after ) )
-                            {
-                                # The snapshot's tie evidence
-                                # came back empty: a run landing
-                                # inside the rebuild writes its
-                                # record after the snapshot was
-                                # taken, so the rebuild refreshes
-                                # its index once from the live
-                                # store and this entry is judged
-                                # again against it; later entries
-                                # judge against the refreshed
-                                # list. A genuinely removed owner
-                                # refreshes to the same emptiness
-                                # and withholds identically.
-                                $index->{records} =
-                                  [ _indicator_records($collector) ];
-                                $index->{refreshed} = 1;
-                                ( $judged, @after ) =
-                                  $evidence->( $index->{records} );
+                            my ( $judged, @after );
+                            if ( !$index ) {
+                                ( $judged, @after ) = $evidence->(undef);
+                            }
+                            else {
+                                if ( $capture_mtime > $index->{build_time} ) {
+                                    # The filed capture is newer
+                                    # than the index: its evidence
+                                    # must not predate the capture
+                                    # it judges. The rebuild
+                                    # refreshes the index once
+                                    # and the entry is judged
+                                    # against the refreshed list;
+                                    # the refresh already spent,
+                                    # the entry falls back to the
+                                    # live per-entry scan.
+                                    if ( !$index->{refreshed} ) {
+                                        _index_build( $collector, $index );
+                                        $index->{refreshed} = 1;
+                                        ( $judged, @after ) =
+                                          $evidence->( $index->{records} );
+                                    }
+                                    else {
+                                        ( $judged, @after ) =
+                                          $evidence->(undef);
+                                    }
+                                }
+                                else {
+                                    ( $judged, @after ) =
+                                      $evidence->( $index->{records} );
+                                    if ( !$index->{refreshed}
+                                        && !( $judged && @after ) )
+                                    {
+                                        # The index's tie evidence
+                                        # came back empty: a run
+                                        # landing inside the
+                                        # rebuild writes its record
+                                        # after the index was
+                                        # built, so the rebuild
+                                        # refreshes the index once
+                                        # from the live store and
+                                        # this entry is judged
+                                        # again against it; later
+                                        # entries judge against
+                                        # the refreshed list. A
+                                        # genuinely removed owner
+                                        # refreshes to the same
+                                        # emptiness and withholds
+                                        # identically.
+                                        _index_build( $collector, $index );
+                                        $index->{refreshed} = 1;
+                                        ( $judged, @after ) =
+                                          $evidence->( $index->{records} );
+                                    }
+                                }
                             }
                             if ($judged) {
                                 # The tie requires the following
