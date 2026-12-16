@@ -103,6 +103,11 @@ sub _pick_uids {
             pop @reservations;
             next;
         }
+        if ( _claim_is_live("/tmp/.developer-dashboard-system-menu-$uid.lock") ) {
+            unlink $reservation;
+            pop @reservations;
+            next;
+        }
         unlink "/tmp/.developer-dashboard-system-menu-$uid.lock",
           "/tmp/.developer-dashboard-system-menu-$uid.lock-arbiter";
         push @uids, $uid;
@@ -124,14 +129,36 @@ sub _wait_for_file {
     return -f $path ? 1 : 0;
 }
 
+# A claim is live while the record at its lock
+# path names a process that still stands - a
+# worker record or a spawning marker alike. A
+# live claim is never this run's to clear, whoever
+# owns its files.
+sub _claim_is_live {
+    my ($lock_path) = @_;
+    return 0 unless -f $lock_path;
+    open my $fh, '<', $lock_path or return 0;
+    local $/;
+    my $record = <$fh> // '';
+    close $fh;
+    return 0 unless $record =~ /\A(?:spawning )?([0-9]+)/;
+    return process_running($1) ? 1 : 0;
+}
+
 # The fallback artefacts in the shared root belong
 # to the test accounts alone; the suite runs as
-# root here, so it clears them before and after.
+# root here, so it clears them before and after -
+# by claim identity, not by name alone: an
+# artefact whose claim still stands is left
+# standing, its arbiter with it.
 sub _clean_fallback_root {
     for my $path ( glob('/tmp/.developer-dashboard-system-menu*') ) {
+        next if $path =~ /\.reserved\z/;
         my $owner = ( stat $path )[4];
         next unless defined $owner
           && ( $owner == $uids[0] || $owner == $uids[1] );
+        my $lock = $path =~ /-arbiter\z/ ? substr( $path, 0, -8 ) : $path;
+        next if _claim_is_live($lock);
         unlink $path;
     }
     return;
@@ -218,9 +245,16 @@ if ( $mode eq 'real' ) {
         system( 'cp', '-r', $dir, $copy ) == 0 or die "stage perl5 failed";
         push @perl5lib, $copy;
     }
+    # The copies stay root-owned - the staging
+    # lends the worker the trees the suite itself
+    # runs under, it does not transfer them to the
+    # account - and are made readable throughout,
+    # which is the lending itself: nothing outside
+    # those trees is ever copied, and nothing in
+    # them changes hands.
+    system( 'chmod', '-R', 'a+rX', $stage ) == 0 or die "stage chmod failed";
     my $placed = File::Spec->catdir( $state_dir, 'stage' );
     rename $stage, $placed or die "stage move: $!";
-    system( 'chown', '-R', $uid, $placed ) == 0 or die "stage chown failed";
     $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER}
       = File::Spec->catfile( $placed, '_dashboard-core' );
     $ENV{PERL5LIB} = join ':', map { my $p = $_; $p =~ s/\A\Q$stage\E/$placed/; $p } @perl5lib;
@@ -365,10 +399,6 @@ sub _start_account {
     my $ctl = tempdir( "dd459-ctl-$tag-XXXXXX", DIR => '/tmp', CLEANUP => 1 );
     chmod 0711, $ctl or die "Unable to open the control dir: $!";
     my $result_path = File::Spec->catfile( $dir, 'result' );
-    open my $rfh, '>', $result_path or die "Unable to create result '$result_path': $!";
-    close $rfh or die "Unable to close result '$result_path': $!";
-    chmod 0666, $result_path or die "Unable to open result '$result_path': $!";
-    unlink $result_path;
     my $child_pid = spawn(
         [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
           $child_script, $uid, $dir, $result_path, $tmpdir, $repo, $mode, $ctl ],
@@ -398,6 +428,23 @@ sub _stop_account {
     close $fh;
     _wait_for_file( File::Spec->catfile( $account->{dir}, 'stopped' ), 15 );
     wait_process( $account->{child_pid} );
+
+    # The child's exit is not the worker's: the
+    # runner retains a claim whose shutdown it
+    # cannot confirm, and its worker may still
+    # stand. Confirm the worker the start named is
+    # gone - and end it if it stands - before any
+    # cleanup touches the shared fallback root.
+    if ( ( $account->{outcome} // '' ) =~ /\Astarted ([0-9]+)\z/ ) {
+        my $worker_pid = $1;
+        if ( process_running($worker_pid) ) {
+            terminate_process($worker_pid);
+            for ( 1 .. 50 ) {
+                last unless process_running($worker_pid);
+                select undef, undef, undef, 0.1;
+            }
+        }
+    }
     return;
 }
 
