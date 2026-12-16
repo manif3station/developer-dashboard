@@ -851,8 +851,21 @@ sub _resolved {
         my $style = _computed($cur);
         if ( defined $style->{$prop} ) {
             return undef if $style->{$prop} eq 'initial';
+            # currentcolor declared on the color property
+            # itself is not a terminal value: it takes the
+            # inherited colour, so the walk continues past it
+            # (issue 421).
             return $style->{$prop}
-              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/;
+              if $style->{$prop} !~ /^(?:inherit|unset|revert|revert-layer)$/
+              && !( $prop eq 'color'
+                && _norm_value( $style->{$prop} ) eq 'currentcolor' );
+            # An explicit inherit takes the parent's value
+            # for any property, inherited or not: the walk
+            # continues past it instead of ending here.
+            if ( $style->{$prop} eq 'inherit' ) {
+                $cur = $cur->{parent};
+                next;
+            }
         }
         return undef if !$INHERITED{$prop};
         $cur = $cur->{parent};
@@ -924,23 +937,38 @@ sub _difference {
       defined $actual   ? "'$actual'"   : 'nothing';
 }
 
+# A value of currentcolor is compared resolved, never as the
+# literal keyword (issue 421): on the color property itself it
+# takes the inherited colour, and on any other property it
+# takes the element's own effective colour.
+sub _colour_resolved {
+    my ( $node, $prop, $value ) = @_;
+    return $value if !defined $value || _norm_value($value) ne 'currentcolor';
+    return $node->{parent} ? _resolved( $node->{parent}, 'color' ) : undef
+      if $prop eq 'color';
+    return _effective( $node, 'color' );
+}
+
 # The node's effective value for a property: its own declarations
 # first (including the font shorthand), then inheritance.
 sub _effective {
     my ( $node, $prop ) = @_;
     my $own = _computed($node);
     if ( defined $own->{$prop} && $own->{$prop} =~ /^(?:inherit|revert|revert-layer)$/ ) {
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef;
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef );
     }
     if ( defined $own->{$prop} && $own->{$prop} eq 'unset' ) {
         # unset follows the property: an inherited property
         # inherits, any other resets to its initial value.
-        return $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef
+        return _colour_resolved( $node, $prop,
+            $node->{parent} ? _resolved( $node->{parent}, $prop ) : undef )
           if $INHERITED{$prop};
         return undef;
     }
     return undef if defined $own->{$prop} && $own->{$prop} eq 'initial';
-    return $own->{$prop} if defined $own->{$prop};
+    return _colour_resolved( $node, $prop, $own->{$prop} )
+      if defined $own->{$prop};
     if ( $prop eq 'font-size' || $prop eq 'font-family' ) {
         if ( defined $own->{font} ) {
             my $f = _norm_value( $own->{font} );
@@ -950,9 +978,10 @@ sub _effective {
         }
     }
     if ( $prop eq 'background' && defined $own->{'background-color'} ) {
-        return $own->{'background-color'};
+        return _colour_resolved( $node, $prop, $own->{'background-color'} );
     }
-    return _resolved( $node->{parent}, $prop )
+    return _colour_resolved( $node, $prop,
+        _resolved( $node->{parent}, $prop ) )
       if $INHERITED{$prop} && $node->{parent};
     return undef;
 }
@@ -1118,6 +1147,21 @@ sub _check_border_edge {
     # currentcolor: the element's own effective colour. It is
     # compared, never skipped.
     $gc = _effective( $node, 'color' ) if !defined $gc;
+    if ( defined $want->{color} && !defined $gc ) {
+        # A border colour declared on the element whose
+        # resolution ends at no value - its currentcolor chain
+        # reaches a colour standing at initial, on the element
+        # or up the walk - is named unresolved, the same
+        # treatment as an unresolved width above, rather than
+        # passed over in silence.
+        my $own = _computed($node);
+        my $declared = $own->{ _border_edge_key( $label, 'color' ) };
+        if ( defined $declared ) {
+            _difference( $region, $label, _border_phrase($want),
+                "color $declared (unresolved)" );
+            return;
+        }
+    }
     if ( defined $want->{color} && defined $gc
         && _norm_value( $want->{color} ) ne _norm_value($gc) ) {
         _difference( $region, $label, _border_phrase($want), "color $gc" );
@@ -1339,13 +1383,14 @@ sub _check_layout {
         $rspec->{left_rail}{placement}{parent}{min_height} );
 
     # The responsive rule: at 900px or less the layout becomes a
-    # single column and the regions stack. The judgement resolves
-    # the full cascade at every width in that range where the
-    # applicable rules can change - 900px itself and every
-    # breakpoint boundary at or below it - so a narrower override
-    # restoring the desktop columns is judged where it applies,
-    # and the workspace must still be a grid there for the
-    # one-track template to mean anything.
+    # single column and the regions stack. Two forms carry the
+    # ruled stack: the grid form (one 1fr track) and, since issue
+    # 377 stacked the editing column first at phone width, the
+    # flex form (a flex column). The judgement resolves the full
+    # cascade at every width in that range where the applicable
+    # rules can change - 900px itself and every breakpoint
+    # boundary at or below it - so a narrower override restoring
+    # the desktop columns is judged where it applies.
     my %width_seen;
     my @widths = grep { !$width_seen{$_}++ } (
         900,
@@ -1367,15 +1412,42 @@ sub _check_layout {
     for my $width ( sort { $b <=> $a } grep { $_ <= 900 } @widths ) {
         my @media = _rules_at_width($width);
         my $media_style = _computed( $layout, \@media );
-        my $is_grid = ( $media_style->{display} // '' ) eq 'grid';
+        my $display = $media_style->{display} // '';
+        my $is_grid = $display eq 'grid';
         my $stacked =
           _norm_value( $media_style->{'grid-template-columns'} // '' ) =~ /^(minmax\(0, )?1fr\)?$/;
+        my $flex_direction =
+          _norm_value( $media_style->{'flex-direction'} // 'row' );
+        # The wrap is judged at its effective value: flex-wrap
+        # is not inherited, so a CSS-wide keyword on it (initial,
+        # or unset acting as initial) stands at nowrap, which
+        # _effective reports as no value.
+        my $flex_wrap = do {
+            my @saved = @RULES;
+            @RULES = @media;
+            my $w = _effective( $layout, 'flex-wrap' );
+            @RULES = @saved;
+            _norm_value( $w // 'nowrap' );
+        };
+        my $is_flex_display = $display =~ /^(?:flex|inline-flex)$/;
+        my $is_flex_column =
+          $is_flex_display
+          && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' )
+          && $flex_wrap eq 'nowrap';
         _difference( 'layout', "responsive rule at ${width}px",
-            'grid-template-columns becomes 1fr and the regions stack',
-            !$is_grid ? 'the workspace is not a grid there (display: '
-              . ( $media_style->{display} // 'unset' ) . ')'
-            : 'no such rule' )
-          if !$is_grid || !$stacked;
+            'the regions stack in a single column',
+            $is_grid ? 'the grid keeps more than one track there'
+            : ( $is_flex_display
+                && ( $flex_direction eq 'column' || $flex_direction eq 'column-reverse' ) )
+            ? 'the flex workspace wraps there (flex-wrap: '
+              . $flex_wrap
+              . '), so the regions do not stay in one column'
+            : $is_flex_display
+            ? 'the flex workspace does not stack (flex-direction: '
+              . $flex_direction . ')'
+            : 'the workspace is neither a one-track grid nor a flex column there (display: '
+              . ( $display eq '' ? 'unset' : $display ) . ')' )
+          if !( $is_grid && $stacked ) && !$is_flex_column;
         for my $name (qw(left_rail centre_column right_guidance_panel)) {
             my $node = $region->{$name} or next;
             my $region_media = _computed( $node, \@media );
@@ -1384,8 +1456,15 @@ sub _check_layout {
                     'the region stacks in the single column',
                     'the region is hidden (display: none)' );
             }
+            my $position = _norm_value( $region_media->{position} // 'static' );
+            if ( $position eq 'absolute' || $position eq 'fixed' ) {
+                _difference( $name, "responsive rule at ${width}px",
+                    'the region stacks in the single column',
+                    "the region is out of flow there (position: $position)" );
+            }
         }
-        _check_responsive_placement( $layout, $width, \@media );
+        _check_responsive_placement( $layout, $width, \@media )
+          if $is_grid;
     }
     return;
 }
@@ -2572,7 +2651,7 @@ subtest 'the cascade pins: state rules, importance, longhands, media precedence'
     # columns defeats the stacking rule; the checker must name
     # the missing stack.
     my $media = $html;
-    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
+    $media =~ s{</style>}{\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; } }</style>};
     my ($media_diffs) = _conformance_differences($media);
     ok( ( grep { /^layout: responsive rule/ } @$media_diffs ),
         'media rule precedence is resolved before the stacking judgement' );
@@ -3335,12 +3414,12 @@ subtest 'quoting, attribute selectors, signed widths and the hidden strip' => su
 subtest 'the responsive judgement resolves the cascade at the width' => sub {
     my $imp = $html;
     $imp =~ s/(\.editor-workspace \{[^}]*grid-template-columns: 240px minmax\(0, 1fr\) 270px;)/$1/;
-    $imp =~ s/(<\/style>)/.editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
+    $imp =~ s/(<\/style>)/.editor-workspace { display: grid !important; grid-template-columns: 240px minmax(0, 1fr) 270px !important; }\n$1/;
     my ($imp_d) = _conformance_differences($imp);
     ok( ( grep { /^layout: responsive rule/ } @$imp_d ),
         'an important desktop declaration wins at the breakpoint and is named' );
     my $mw = $html;
-    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $mw =~ s/(<\/style>)/\@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($mw_d) = _conformance_differences($mw);
     ok( ( grep { /^layout: responsive rule/ } @$mw_d ),
         'a media rule applying at the width joins the cascade' );
@@ -3386,17 +3465,26 @@ subtest 'the rendered centre answers for present cards, identified under its own
 
 subtest 'media chains, alternatives and the responsive range' => sub {
     my $nest = $html;
-    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    $nest =~ s/(<\/style>)/\@media (min-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
     my ($nest_d) = _conformance_differences($nest);
-    ok( !( grep { /^layout: responsive/ } @$nest_d ),
+    ok( !( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_d ),
         'a nested rule whose outer condition excludes the width stays out' );
+    my $nest_in = $html;
+    $nest_in =~ s/(<\/style>)/\@media (max-width: 950px) { \@media (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } } }\n$1/;
+    my ($nest_in_d) = _conformance_differences($nest_in);
+    ok( ( grep { /^layout: responsive rule at .*keeps more than one track/ } @$nest_in_d ),
+        'the same nested payload under a chain that admits the width is named' );
+    ok( !_media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 900 ),
+        'the chain itself excludes the judged width on its outer link' );
+    ok( _media_applies_at( "(min-width: 950px)\n\@\@\n(max-width: 950px)", 950 ),
+        'the chain applies where both links hold, so the exclusion is the outer link at work' );
     my $alt = $html;
-    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $alt =~ s/(<\/style>)/\@media print, (max-width: 950px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($alt_d) = _conformance_differences($alt);
     ok( ( grep { /^layout: responsive/ } @$alt_d ),
         'a media list applies when any alternative applies' );
     my $low = $html;
-    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
+    $low =~ s/(<\/style>)/\@media (max-width: 800px) { .editor-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr) 270px; } }\n$1/;
     my ($low_d) = _conformance_differences($low);
     ok( ( grep { /^layout: responsive/ } @$low_d ),
         'a narrower rule restoring three columns below the breakpoint is named' );
@@ -3404,7 +3492,7 @@ subtest 'media chains, alternatives and the responsive range' => sub {
     $blk =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: block; } }\n$1/;
     my ($blk_d) = _conformance_differences($blk);
     ok( ( grep { /^layout: responsive/ } @$blk_d ),
-        'the workspace must remain a grid at the breakpoint' );
+        'the workspace must keep its stacking form at the breakpoint' );
     my $hide = $html;
     $hide =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { display: none; } }\n$1/;
     my ($hide_d) = _conformance_differences($hide);
@@ -3526,7 +3614,7 @@ subtest 'quoted commas and tag ends, shorthand cascades and responsive intervals
 
     # CC6: grid placement is judged in the responsive cascade.
     my $cc6 = $html;
-    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { grid-column: 2; } }\n$1/;
+    $cc6 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: grid; grid-template-columns: minmax(0, 1fr); } .editor-workspace > form { grid-column: 2; } }\n$1/;
     my ($cc6_diffs) = _conformance_differences($cc6);
     ok( ( grep { /responsive placement at 900px/ } @$cc6_diffs ),
         'a placement override in the responsive cascade is named' );
@@ -3653,6 +3741,27 @@ subtest 'initial border colours compare, and far rows cost no walk' => sub {
         'a far placed row is sequenced without a row-by-row walk' );
 };
 
+subtest 'a border colour resolving through currentcolor compares resolved' => sub {
+    # Issue 421: on the color property, currentcolor means
+    # inheritance - the note's colour resolves to main's, and
+    # the unset border colour (initial currentcolor) compares
+    # as that resolved colour, not as the literal keyword.
+    my $cc = $html;
+    $cc =~ s/(<\/style>)/main { color: #c9a227; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my ($cc_diffs) = _conformance_differences($cc);
+    ok( !( grep { /^note_strip:.*border/ } @$cc_diffs ),
+        'a currentcolor resolution matching the design names no difference' );
+
+    # The control: the inherited colour differs from the
+    # design, and the difference is named with the resolved
+    # colour.
+    my $cc2 = $html;
+    $cc2 =~ s/(<\/style>)/main { color: #111111; } .editor-note { color: currentcolor; border-top-color: unset; }\n$1/;
+    my ($cc2_diffs) = _conformance_differences($cc2);
+    ok( ( grep { /^note_strip:.*border.*#111111/ } @$cc2_diffs ),
+        'a currentcolor resolution away from the design is named resolved' );
+};
+
 # Issue 431 pin: the render driver's wait must be sized by
 # the build's own progress, not a flat eight seconds. Under
 # the instrumented gate the page build runs several times
@@ -3752,7 +3861,135 @@ setTimeout(function () {
     }
 }
 
+
+subtest 'review pins: the flex message anchoring and the unresolved border colour' => sub {
+    # Q on PR 460: the message branch /^flex|inline-flex$/
+    # reads as (^flex) or (inline-flex$), so a display that
+    # merely starts or ends with the word is described as a
+    # flex workspace. The verdict is eq-guarded; the named
+    # text is the defect.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flexible; flex-direction: column; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^layout: responsive/ } @$fx_diffs ),
+        'flex pin premise: a non-stacking phone form names a layout difference' );
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx_diffs ),
+        'flex pin: a display merely starting with flex is not described as a flex workspace' );
+    ok( ( grep { /^layout: responsive.*neither a one-track grid nor a flex column/ } @$fx_diffs ),
+        'flex pin: the difference names the neither form' );
+    my $fx2 = $html;
+    $fx2 =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: -webkit-inline-flex; flex-direction: column; } }\n$1/;
+    my ($fx2_diffs) = _conformance_differences($fx2);
+    ok( !( grep { /^layout: responsive.*the flex workspace does not stack/ } @$fx2_diffs ),
+        'flex pin: a display merely ending with inline-flex is not described as a flex workspace' );
+
+    # CodeRabbit on PR 460: a border colour declared as
+    # currentcolor whose colour resolves to no value (the
+    # colour stands at initial, on the element or up the
+    # walk) is skipped by the defined guard - the required
+    # comparison must be named unresolved instead.
+    my $uc = $html;
+    $uc =~ s/(<\/style>)/.editor-note { color: initial; border-top-color: currentcolor; }\n$1/;
+    my ($uc_diffs) = _conformance_differences($uc);
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc_diffs ),
+        'unresolved pin: a currentcolor border on an initial colour is named unresolved, not skipped' );
+    my $uc2 = $html;
+    $uc2 =~ s/(<\/style>)/main { color: initial; } .editor-note { color: inherit; border-top-color: currentcolor; }\n$1/;
+    my ($uc2_diffs) = _conformance_differences($uc2);
+    ok( ( grep { /^note_strip:.*border.*unresolved/ } @$uc2_diffs ),
+        'unresolved pin: the walk reaching an initial colour is named unresolved too' );
+    # The walk arm stages color: inherit on the note because
+    # the page colours the note itself (#435468 in its own
+    # rule): without it the note's colour never climbs, and
+    # the arm would judge the note's own colour instead of
+    # the walk - the staging fault this pin set's first
+    # staging carried, caught on the debug run's own output.
+};
+
+
+subtest 'review pins round 2: wrapping and out-of-flow regions in the phone stack' => sub {
+    # CodeRabbit Minor, review 6362759874: a flex column
+    # that wraps is not a single column. The staged shape is
+    # the review's own: wrap on, a fixed height and children
+    # sized so the regions require separate flex lines.
+    my $wr = $html;
+    $wr =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wr_diffs) = _conformance_differences($wr);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wr_diffs ),
+        'wrap pin: a wrapping flex column names a layout difference for the wrap' );
+    # The same through the flex-flow shorthand.
+    my $wf = $html;
+    $wf =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-flow: column wrap; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($wf_diffs) = _conformance_differences($wf);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$wf_diffs ),
+        'wrap pin: flex-flow column wrap names the wrap too' );
+
+    # CodeRabbit Minor, outside the diff in the same review:
+    # a required region taken out of flow (position fixed or
+    # absolute) leaves the stack, but the region guard read
+    # only display: none.
+    my $fx = $html;
+    $fx =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > form { position: fixed; inset: 0; } }\n$1/;
+    my ($fx_diffs) = _conformance_differences($fx);
+    ok( ( grep { /^centre_column: responsive.*out of flow/ } @$fx_diffs ),
+        'flow pin: a fixed centre column is named out of flow' );
+    my $ab = $html;
+    $ab =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace > nav { position: absolute; } }\n$1/;
+    my ($ab_diffs) = _conformance_differences($ab);
+    ok( ( grep { /^left_rail: responsive.*out of flow/ } @$ab_diffs ),
+        'flow pin: an absolute left rail is named out of flow' );
+};
+
+
+subtest 'review pins round 3: the CSS-wide flex-wrap values stand at nowrap' => sub {
+    # CodeRabbit Minor, round 3 on PR 460: flex-wrap is not
+    # an inherited property, so initial and unset both stand
+    # at its initial value, nowrap. The round 2 predicate
+    # compared the raw cascade value, so a non-wrapping
+    # column declared with either keyword was rejected and
+    # named as wrapping.
+    for my $keyword (qw(initial unset nowrap)) {
+        my $kw = $html;
+        $kw =~ s/(<\/style>)/\@media (max-width: 900px) { .editor-workspace { display: flex; flex-direction: column; flex-wrap: $keyword; } }\n$1/;
+        my ($kw_diffs) = _conformance_differences($kw);
+        ok( !( grep { /^layout: responsive/ } @$kw_diffs ),
+            "wrap keyword pin: flex-wrap $keyword names no layout difference" );
+    }
+};
+
+
+subtest 'review pins round 4: explicit inherit resolves from the parent' => sub {
+    # CodeRabbit Minor, round 4 on PR 460: _resolved cuts
+    # its walk at a non-inherited property even when the
+    # value there is an explicit inherit, so a wrap
+    # propagated by inherit from body through main never
+    # reaches the flex-wrap check, which then accepts the
+    # wrapping column at the substituted nowrap.
+    my $inh = $html;
+    $inh =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: wrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; height: 200px; min-height: 0; } .editor-workspace > * { flex: 0 0 150px; min-height: 150px; } }\n$1/;
+    my ($inh_diffs) = _conformance_differences($inh);
+    ok( ( grep { /^layout: responsive.*wrap/ } @$inh_diffs ),
+        'inherit pin: a wrap propagated by explicit inherit names the wrapping difference' );
+    # Controls: an inherit chain that resolves to nowrap,
+    # and one that resolves to no declaration at all, both
+    # keep the column accepted.
+    my $ctl = $html;
+    $ctl =~ s/(<\/style>)/\@media (max-width: 900px) { body { flex-wrap: nowrap; } main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl_diffs) = _conformance_differences($ctl);
+    ok( !( grep { /^layout: responsive/ } @$ctl_diffs ),
+        'inherit control: an inherit chain resolving to nowrap names no layout difference' );
+    my $ctl2 = $html;
+    $ctl2 =~ s/(<\/style>)/\@media (max-width: 900px) { main { flex-wrap: inherit; } .editor-workspace { display: flex; flex-direction: column; flex-wrap: inherit; } }\n$1/;
+    my ($ctl2_diffs) = _conformance_differences($ctl2);
+    ok( !( grep { /^layout: responsive/ } @$ctl2_diffs ),
+        'inherit control: an inherit chain reaching no declaration names no layout difference' );
+};
+
 done_testing();
+
+
+
+
 
 __END__
 

@@ -2996,7 +2996,7 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty, but it should never be invisible.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
 );
