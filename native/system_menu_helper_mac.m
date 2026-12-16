@@ -34,6 +34,7 @@
 @property(nonatomic, assign) BOOL detailModalActive;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
+@property(nonatomic, assign) BOOL drainDeferred;
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
@@ -351,6 +352,10 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }];
     }
     self.detailModalActive = YES;
+    // Commands queued behind the one that presented
+    // this window are serviced while its modal stands:
+    // arm a drain in the modes the modal session runs.
+    [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
     [NSApp runModalForWindow:window];
     self.detailModalActive = NO;
 }
@@ -418,6 +423,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         BOOL clickStay = [spec[@"click_stay"] boolValue];
         if (!name.length) continue;
+        // Every named item's detail is recorded as the
+        // run states it, whatever surface the item
+        // carries - an item with a real submenu included,
+        // whose detail no hint item holds.
+        if (detail) self.detailsByName[name] = detail;
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
@@ -588,20 +598,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     [self.detailsByName removeObjectForKey:name];
 }
 
-- (void)presentDetailCommand:(NSString *)name
-{
-    if (self.detailModalActive) {
-        // The standing modal has not unwound yet: defer
-        // again rather than present inside its session.
-        [self performSelector:@selector(presentDetailCommand:)
-                   withObject:name
-                   afterDelay:0.0
-                      inModes:@[ NSRunLoopCommonModes ]];
-        return;
-    }
-    [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
-}
-
 - (void)handleCommand:(NSDictionary *)command
 {
     NSString *op = [command[@"op"] isKindOfClass:[NSString class]] ? command[@"op"] : @"";
@@ -644,16 +640,22 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         if (self.detailModalActive) {
             // A presentation is standing modal: it ends
             // before the new one is handled - the window
-            // closes, which stops the modal - and the new
-            // presentation is deferred to a later pass,
-            // once the standing modal has unwound, so no
-            // presentation is ever begun inside another
+            // closes, which stops the modal - and this
+            // command goes back to the front of the queue,
+            // ahead of everything queued behind it, so the
+            // order the commands arrived in is the order
+            // they are handled in: a close queued behind
+            // this detail is spent on this detail's
+            // presentation, never on the one it replaces.
+            // The drain stops here and resumes in the
+            // default mode once the modal has unwound, so
+            // no presentation begins inside another
             // presentation's modal session.
             [self.detailWindow close];
-            [self performSelector:@selector(presentDetailCommand:)
-                       withObject:name
-                       afterDelay:0.0
-                          inModes:@[ NSRunLoopCommonModes ]];
+            @synchronized(self.commandQueue) {
+                [self.commandQueue insertObject:command atIndex:0];
+            }
+            self.drainDeferred = YES;
             return;
         }
         [self presentDetailForName:name text:(self.detailsByName[name] ?: @"") report:YES];
@@ -713,12 +715,24 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // proof 827: the queued close never ran, the first
         // modal never ended, and the next detail command
         // was never dispatched).
-        [self.commandQueue addObject:(NSDictionary *)json];
-        [self performSelectorOnMainThread:@selector(processCommandQueue)
-                               withObject:nil
-                            waitUntilDone:NO
-                                    modes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
+        // The queue is fed from this handler's context
+        // while the drain runs on the main run loop: the
+        // add and the drain's pop are each locked, never
+        // across a command's handling, so the two never
+        // race and no command of a burst is lost.
+        @synchronized(self.commandQueue) {
+            [self.commandQueue addObject:(NSDictionary *)json];
+        }
+        [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode, NSModalPanelRunLoopMode ]];
     }
+}
+
+- (void)scheduleCommandDrainInModes:(NSArray<NSString *> *)modes
+{
+    [self performSelectorOnMainThread:@selector(processCommandQueue)
+                           withObject:nil
+                        waitUntilDone:NO
+                                modes:modes];
 }
 
 - (void)processCommandQueue
@@ -728,11 +742,28 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     // burst above all - is never caught between a copy of
     // the queue and a clear of it and dropped unhandled.
     // A dropped command is a silent failure, the family
-    // this ticket exists to kill.
-    while (self.commandQueue.count) {
-        NSDictionary *command = self.commandQueue.firstObject;
-        [self.commandQueue removeObjectAtIndex:0];
+    // this ticket exists to kill. The pop is locked, the
+    // handling is not: the lock never spans handleCommand.
+    for (;;) {
+        NSDictionary *command = nil;
+        @synchronized(self.commandQueue) {
+            if (self.commandQueue.count) {
+                command = self.commandQueue.firstObject;
+                [self.commandQueue removeObjectAtIndex:0];
+            }
+        }
+        if (!command) return;
         [self handleCommand:command];
+        if (self.drainDeferred) {
+            // A presentation deferred itself behind the
+            // standing modal's unwind: the rest of the
+            // queue keeps its order behind it, and the
+            // drain resumes in the default mode only, once
+            // the modal has ended.
+            self.drainDeferred = NO;
+            [self scheduleCommandDrainInModes:@[ NSDefaultRunLoopMode ]];
+            return;
+        }
     }
 }
 
