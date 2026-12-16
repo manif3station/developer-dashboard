@@ -127,20 +127,17 @@ sub cron_match {
     return $values->{$value} ? 1 : 0;
 }
 
-# cron_fields_match_now($fields)
-# Matches a parsed cron expression against the current local minute.
-# Input: fields array reference from parse_cron_expression.
-# Output: boolean true when the current minute is inside the window.
-sub cron_fields_match_now {
-    my ($fields) = @_;
-    return 0 if ref($fields) ne 'ARRAY';
-    my @now = localtime();
-    return 0 if !$fields->[0]{ $now[1] };
-    return 0 if !$fields->[1]{ $now[2] };
-    return 0 if !$fields->[3]{ $now[4] + 1 };
-
-    my $day_of_month_matches = $fields->[2]{ $now[3] } ? 1 : 0;
-    my $day_of_week_matches  = $fields->[4]{ $now[6] } ? 1 : 0;
+# _cron_day_matches_now($fields, $now)
+# The day limb shared by the matching questions: the day-of-month
+# and day-of-week fields against the current day, under crontab's
+# wildcard rule - when both fields are restricted, either matching
+# is enough; when one is a wildcard, the other decides.
+# Input: fields array reference and a localtime array reference.
+# Output: boolean true when the current day matches.
+sub _cron_day_matches_now {
+    my ( $fields, $now ) = @_;
+    my $day_of_month_matches = $fields->[2]{ $now->[3] } ? 1 : 0;
+    my $day_of_week_matches  = $fields->[4]{ $now->[6] } ? 1 : 0;
     my $dom_is_wildcard = $fields->[2]{_wildcard} ? 1 : 0;
     my $dow_is_wildcard = $fields->[4]{_wildcard} ? 1 : 0;
     my $day_matches = $dom_is_wildcard && $dow_is_wildcard
@@ -153,6 +150,38 @@ sub cron_fields_match_now {
     return $day_matches ? 1 : 0;
 }
 
+# cron_fields_match_now($fields)
+# Matches a parsed cron expression against the current local minute.
+# Input: fields array reference from parse_cron_expression.
+# Output: boolean true when the current minute is inside the window.
+sub cron_fields_match_now {
+    my ($fields) = @_;
+    return 0 if ref($fields) ne 'ARRAY';
+    my @now = localtime();
+    return 0 if !$fields->[0]{ $now[1] };
+    return 0 if !$fields->[1]{ $now[2] };
+    return 0 if !$fields->[3]{ $now[4] + 1 };
+    return _cron_day_matches_now( $fields, \@now );
+}
+
+# cron_fields_within_window_now($fields)
+# Matches a parsed cron expression's window against the current
+# local time: the hour, month and day limbs, without the minute
+# limb. Window membership is not due-ness - a firing is due only
+# at the minutes the minute limb names, while the window is the
+# span those minutes sit in, so a schedule firing at :00 and :30
+# stands inside its window at every minute of its active hour.
+# Input: fields array reference from parse_cron_expression.
+# Output: boolean true when the current time is inside the window.
+sub cron_fields_within_window_now {
+    my ($fields) = @_;
+    return 0 if ref($fields) ne 'ARRAY';
+    my @now = localtime();
+    return 0 if !$fields->[1]{ $now[2] };
+    return 0 if !$fields->[3]{ $now[4] + 1 };
+    return _cron_day_matches_now( $fields, \@now );
+}
+
 # cron_expression_matches_now($expr)
 # Parses a cron expression and matches it against the current minute.
 # A missing or malformed expression never matches.
@@ -163,6 +192,20 @@ sub cron_expression_matches_now {
     my ( $fields, $error ) = parse_cron_expression($expr);
     return 0 if $error;
     return cron_fields_match_now($fields);
+}
+
+# cron_expression_within_window_now($expr)
+# Parses a cron expression and asks whether the current local
+# time is inside its window, without asking whether a firing is
+# due this minute. A missing or malformed expression is never
+# inside its window.
+# Input: cron expression string.
+# Output: boolean true when the current time is inside the window.
+sub cron_expression_within_window_now {
+    my ($expr) = @_;
+    my ( $fields, $error ) = parse_cron_expression($expr);
+    return 0 if $error;
+    return cron_fields_within_window_now($fields);
 }
 
 1;
@@ -202,6 +245,15 @@ fields into match sets, with the standard month and weekday names.
 
 Match a parsed expression, or a raw expression, against the current
 local minute. A missing or malformed expression never matches.
+
+=head2 cron_fields_within_window_now, cron_expression_within_window_now
+
+Ask whether the current local time is inside a parsed or raw
+expression's window: the hour, month and day limbs, without the
+minute limb. Window membership is not due-ness - a schedule firing
+at :00 and :30 stands inside its window at every minute of its
+active hour, while a firing is due only at the named minutes. A
+missing or malformed expression is never inside its window.
 
 =head1 PURPOSE
 
