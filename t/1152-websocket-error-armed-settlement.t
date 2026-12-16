@@ -100,10 +100,10 @@ my $served = defined $lib_source && $lib_source =~ /D2WS/;
 ok( $served, 'setup: the bridge library stands in the tree at share/public/js/websocket.js' );
 
 SKIP: {
-    skip 'the library was not found, so the driver cannot run', 30 if !$served;
-    skip 'node is not available on this machine', 30 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 30 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 30 if !$Config::Config{useithreads};
+    skip 'the library was not found, so the driver cannot run', 32 if !$served;
+    skip 'node is not available on this machine', 32 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 32 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 32 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $lib_source );
@@ -152,6 +152,8 @@ SKIP: {
 
     my $pe = $obs{phaseE} || {};
     ok( $pe->{firstSettled}, 'one instance: the dead-endpoint call settles off the error arm' );
+    is( $pe->{firstKind}, 'connection', 'one instance: the dead-endpoint call settles as connection' );
+    is( $pe->{constructions}, 2, 'one instance: the live call constructs a second socket - the dead socket was detached, not joined' );
     ok( $pe->{secondResolved}, 'one instance: a later call on the same instance, against a live endpoint, completes normally - the arming leaves nothing latched' );
     is( $pe->{secondOutput}, 'alpha one', 'one instance: the later call resolves with its output' );
 

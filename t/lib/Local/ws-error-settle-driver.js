@@ -130,11 +130,6 @@ function watch(lib, command, options) {
       closeStates: states.filter((s) => s === 'close').length,
       reconnectingStates: states.filter((s) => s === 'reconnecting').length,
     });
-    // Phase E (pin 5) continues on this same library
-    // instance below, so keep the pieces.
-    var phaseALib = lib;
-    var phaseAStats = stats;
-    var phaseAStates = states;
   }
 
   // Phase E (pin 5): on the SAME instance as phase A, a
