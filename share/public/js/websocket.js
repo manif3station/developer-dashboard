@@ -233,6 +233,10 @@
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // The count of close paths run, in order: a socket
+  // whose close path is no longer the latest has no
+  // recovery decision left to publish or arm.
+  var closePathGeneration = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -1176,7 +1180,24 @@
       });
     };
     ws.onmessage = function (event) { route(event.data); };
-    ws.onclose = function () {
+    // The close path, shared by the close event and the
+    // error arm. A transport can deliver the error event
+    // and never the close event - the refused connect on
+    // the legs whose client withholds it - and a call
+    // pending on that socket must still settle, so the
+    // error arm delivers the same routine the close event
+    // delivers: the connection-scoped cleanup and the
+    // close state the pending calls settle on. The
+    // routine runs once per socket, under this guard: the
+    // second of the two events delivers nothing. The
+    // reconnect stays the close event's own - no
+    // reconnect is armed off the error.
+    var closePathRan = false;
+    var ownClosePathGeneration = 0;
+    function runClosePath() {
+      if (closePathRan) return false;
+      closePathRan = true;
+      ownClosePathGeneration = ++closePathGeneration;
       if (socket === ws) socket = null;
       connecting = false;
       stale = false;
@@ -1233,10 +1254,64 @@
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
-      fireState('reconnecting');
+      return true;
+    }
+    // The retirement hook D2WS.close() calls: an explicit
+    // close settles this socket's once-guard itself, so a
+    // terminal event arriving for the retired socket
+    // after the page has reconnected runs no close path
+    // against its successor. The retirement also leaves
+    // the shared state as the close path would have left
+    // it: the connecting flag clears - a close during the
+    // handshake otherwise wedges every later connect on
+    // the standing flag - and the connection-scoped
+    // subscription flags clear, since the marks armed on
+    // this connection are not the successor's to answer.
+    ws._d2Retire = function () {
+      closePathRan = true;
+      connecting = false;
+      Object.keys(subscriptions).forEach(function (identity) {
+        subscriptions[identity].staleUnsubRefusal = false;
+        subscriptions[identity].serverEnded = false;
+      });
+    };
+    ws.onclose = function () {
+      runClosePath();
+      if (closedByUser) return;
+      // A close that arrives after a successor socket has
+      // taken this socket's place is stale: the error arm
+      // freed the slot, the successor stands in it, and
+      // this close publishes nothing and arms nothing -
+      // the standing state and the reconnect belong to
+      // the successor, not to the socket that left.
+      if (socket) return;
+      // The same staleness one step on: the successor has
+      // itself detached and its own close path has run
+      // since this socket's, so the recovery decision -
+      // the publication and the arming - belongs to the
+      // successor's close, not to this late one. Only the
+      // socket whose close path is the latest to run for
+      // the connection publishes and arms.
+      if (ownClosePathGeneration === 0 || ownClosePathGeneration !== closePathGeneration) return;
+      // One armed retry at a time: a standing handle is
+      // cancelled before the new one replaces it, so no
+      // superseded timer is orphaned beyond the shared
+      // variable's reach - an explicit close, which
+      // cancels the handle it can see, then leaves no
+      // armed retry behind it, and no callback whose
+      // authorization predates that close can construct
+      // a socket in a later session. The retry is
+      // installed before the state is published: a
+      // listener may answer the publication by closing
+      // the library, synchronously, and the close must
+      // cancel the very timer the publication announces,
+      // not a handle the arming then replaces.
+      if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
+      fireState('reconnecting');
     };
     ws.onerror = function () {
+      runClosePath();
       try { ws.close(); } catch (err) {}
     };
   }
@@ -2116,6 +2191,12 @@
       closedByUser = true;
       var ws = socket;
       socket = null;
+      // The retirement settles the socket's once-guard:
+      // its terminal events, whenever they arrive, run
+      // no close path - the closedByUser shield drops on
+      // the next connect, and the guard is what stands
+      // after it.
+      if (ws && ws._d2Retire) ws._d2Retire();
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
