@@ -529,7 +529,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
         NSString *name = [spec[@"name"] isKindOfClass:[NSString class]] ? spec[@"name"] : nil;
         NSString *icon = [spec[@"icon"] isKindOfClass:[NSString class]] ? spec[@"icon"] : @"";
+        NSString *detail = [spec[@"detail"] isKindOfClass:[NSString class]] ? spec[@"detail"] : nil;
         if (!name.length) continue;
+        // The top-level items are installed here, not by
+        // the menu build: record the item's detail as the
+        // run states it, matching buildMenu's recording,
+        // so a top-level item carrying a submenu presents
+        // its own payload rather than the empty message.
+        if (detail) self.detailsByName[name] = detail;
 
         NSStatusItem *statusItem = [[NSStatusBar systemStatusBar]
             statusItemWithLength:NSVariableStatusItemLength];
