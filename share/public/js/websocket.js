@@ -1071,6 +1071,15 @@
       // the connection publishes and arms.
       if (ownClosePathGeneration === 0 || ownClosePathGeneration !== closePathGeneration) return;
       fireState('reconnecting');
+      // One armed retry at a time: a standing handle is
+      // cancelled before the new one replaces it, so no
+      // superseded timer is orphaned beyond the shared
+      // variable's reach - an explicit close, which
+      // cancels the handle it can see, then leaves no
+      // armed retry behind it, and no callback whose
+      // authorization predates that close can construct
+      // a socket in a later session.
+      if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
     };
     ws.onerror = function () {
