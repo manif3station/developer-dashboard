@@ -50,8 +50,21 @@ sub run_command {
     # a POSIX shell the command reaches the shell exactly as
     # written, unrewritten.
     my $windows_posix_shell;
+    my $posix_script_file;
     if ( is_windows() ) {
         $windows_posix_shell = _windows_posix_shell();
+        if ( defined $windows_posix_shell ) {
+            # The command text travels out of band, in a temp
+            # script file of our own making: on Windows the spawn
+            # joins argv into one command line whose quoting the
+            # POSIX shell's own runtime reconstructs wrongly
+            # (proof 928: the shell exited 2 on the damaged text),
+            # so the only thing allowed to cross that boundary is
+            # the script's path, which carries no quotes. The
+            # file is removed below once the child has run, on
+            # the perl-inline temp file's lifecycle.
+            $posix_script_file = _windows_posix_script_file($cmd);
+        }
     }
 
     # On Windows, PowerShell -Command quoting does not survive a double-quoted
@@ -82,11 +95,12 @@ sub run_command {
         # On Windows the command goes through _windows_powershell_argv, not
         # shell_command_argv: see that sub for why -Command loses quotes.
         # Issue 494: where the presence resolution found a POSIX-capable
-        # shell, the run takes it instead, with the command as written.
+        # shell, the run takes it instead, the command delivered out of
+        # band in its temp script file (see _windows_posix_script_file).
         my @argv = !is_windows()
             ? shell_command_argv( $cmd, login => 0 )
             : defined $windows_posix_shell
-            ? ( $windows_posix_shell, '-c', $cmd )
+            ? ( $windows_posix_shell, $posix_script_file )
             : _windows_powershell_argv($cmd);
 
         local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15 ) };
@@ -122,6 +136,7 @@ sub run_command {
     alarm(0);
     unlink $pidfile;
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
+    unlink $posix_script_file if defined $posix_script_file && $posix_script_file ne '';
     chdir $old or die "Unable to restore cwd to $old: $!";
 
     # Issue 468: the Windows exit plumbing masquerade. A command
@@ -163,6 +178,25 @@ sub _windows_perl_inline_command {
     close $fh or die "Unable to close $file: $!";
     my $rewritten = join ' ', grep { $_ ne '' } ( $perl, $flags, $file );
     return { command => $rewritten, file => $file };
+}
+
+# _windows_posix_script_file($command)
+# Issue 494's out-of-band delivery for the POSIX route: writes
+# the command byte for byte to a temp script file and returns
+# its path, so the spawn argv carries (shell, path) and no
+# fragment of the command crosses the Windows argv-joining
+# boundary, whose reconstruction by the shell's runtime damaged
+# the raw text on proof 928. The caller unlinks the file once
+# the run returns, on the perl-inline temp file's lifecycle.
+# Input: shell command string.
+# Output: the script file's path.
+sub _windows_posix_script_file {
+    my ($command) = @_;
+    my ( $fh, $file ) = tempfile( 'dashboard-posix-command-XXXXXX', SUFFIX => '.sh', TMPDIR => 1, UNLINK => 0 );
+    binmode $fh or die "Unable to set binmode on $file: $!";
+    print {$fh} $command or die "Unable to write $file: $!";
+    close $fh or die "Unable to close $file: $!";
+    return $file;
 }
 
 # _windows_posix_shell_locations()
