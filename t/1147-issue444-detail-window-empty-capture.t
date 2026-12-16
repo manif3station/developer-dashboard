@@ -134,6 +134,7 @@ if ( $mode eq 'blank' ) { print "  \n\n \t \n"; exit 0; }
 if ( $mode eq 'real' )  { print "REAL_LINE_ONE\nREAL_LINE_TWO\n"; exit 0; }
 if ( $mode eq 'err' )   { print STDERR "ERR_ONLY_LINE\n"; exit 0; }
 if ( $mode eq 'split' ) { print "SPLIT_CAPTURE_MARKER\n"; exit 0; }
+if ( $mode eq 'joined' ) { print "REAL_JOINED_CAPTURE\n"; exit 0; }
 if ( $mode eq 'toggle' ) {
     my ( $flag, $readable ) = @args;
     exit 0 if -f $flag;
@@ -425,6 +426,141 @@ my $entry = _wire_entry();
           . 'not the no-capture statement' );
 }
 
+# --- Cell 9: the layered road under a name split (joined) -----
+# Added on the hostile read: cells 7 and 8 each move one axis -
+# the layered read, the name split. Joined, the entry stands
+# under its record name, the layered capture stands under the
+# filing name, and the earlier root's empty stdout shadows the
+# later root's real capture in filing-name space. The composed
+# detail must still be the statement.
+#
+# Re-staged on the crossing ruling (16 Dec 2026): the first
+# staging built the entry by hand with the filing name carried
+# on it and staged no job and no record, so under the governing
+# read-point mechanism there was nothing in the store to
+# resolve from - a shape red in the composed run (tests 46-47
+# at 92e99005), ruled as such by Ryan. The cell now stages the
+# join the way cell 8 stages the split: a real job filed under
+# the filing name, run through the real runner in the later
+# root so its capture and its indicator record stand there,
+# the earlier root holding only the empty shadow stdout,
+# written before the run as an earlier run's leavings would
+# be, and the payload read back through the real summary
+# build. The claims and assertions are the same.
+{
+    my $join_home = tempdir( CLEANUP => 1 );
+    my $join_a    = File::Spec->catdir( $join_home, 'join-a' );
+    my $join_b    = File::Spec->catdir( $join_home, 'join-b' );
+    make_path( File::Spec->catdir( $join_a, '.developer-dashboard' ) );
+    make_path( File::Spec->catdir( $join_b, '.developer-dashboard' ) );
+
+    local $ENV{HOME} = $join_home;
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = join "\n",
+      File::Spec->catdir( $join_a, '.developer-dashboard' ),
+      File::Spec->catdir( $join_b, '.developer-dashboard' );
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = undef;
+    delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+
+    my $jpaths = Developer::Dashboard::PathRegistry->new( home => $join_home );
+    my $jfiles = Developer::Dashboard::FileRegistry->new( paths => $jpaths );
+    my $jcollectors = Developer::Dashboard::Collector->new(
+        files => $jfiles, paths => $jpaths );
+    my @jroots = $jpaths->collectors_roots;
+    ok( @jroots >= 2,
+        'cell 9 premise: the joined fixture has at least two '
+          . 'collector lookup roots' );
+
+    # The earlier root holds only the empty shadow stdout for
+    # the filing name, written before the run below.
+    my $jearly = File::Spec->catdir( $jroots[0], 'splitlayer.status' );
+    make_path($jearly);
+    _write_file( File::Spec->catfile( $jearly, 'stdout' ), '' );
+
+    my $join_job = {
+        name    => 'splitlayer.status',
+        command => _fixture_command('joined'),
+        cwd     => $join_b,
+        indicator => {
+            macmenu => 1,
+            name    => 'splitlayer.build',
+            icon    => 'J',
+            label   => 'Joined',
+        },
+    };
+
+    # The real run, in the later root: registries rooted there,
+    # with the layers lifted for the run's duration so the run
+    # lands in that root alone.
+    my $bstore;
+    my $jrun;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = undef;
+        delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+        my $bpaths = Developer::Dashboard::PathRegistry->new( home => $join_b );
+        my $bfiles = Developer::Dashboard::FileRegistry->new( paths => $bpaths );
+        my $bcollectors = Developer::Dashboard::Collector->new(
+            files => $bfiles, paths => $bpaths );
+        $bstore = Developer::Dashboard::IndicatorStore->new(
+            files => $bfiles, paths => $bpaths );
+        my $brunner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $bcollectors,
+            files      => $bfiles,
+            indicators => $bstore,
+            paths      => $bpaths,
+        );
+        $bstore->sync_collectors( [$join_job] );
+        $jrun = $brunner->run_once($join_job);
+    }
+    is( $jrun->{exit_code}, 0,
+        'cell 9 premise: the joined collector run succeeds' );
+
+    my $jlater = File::Spec->catdir( $jroots[1], 'splitlayer.status' );
+    is( _slurp( File::Spec->catfile( $jlater, 'stdout' ) ),
+        "REAL_JOINED_CAPTURE\n",
+        'cell 9 premise: the later root holds the real capture '
+          . 'the run wrote, under the filing name' );
+    is( _slurp( File::Spec->catfile( $jearly, 'stdout' ) ), '',
+        'cell 9 premise: the earlier root holds only the empty '
+          . 'shadow stdout' );
+    my $jlast = _slurp( File::Spec->catfile( $jlater, 'last_run' ) );
+    $jlast =~ s/\r?\n\z//;
+    ok( $jlast ne '',
+        'cell 9 premise: the later root holds the run stamp' );
+    ok( ( grep { $_->{name} eq 'splitlayer.build' }
+            $bstore->list_indicators ),
+        'cell 9 premise: the indicator record stands under the '
+          . 'record name in the later root' );
+
+    my $jfiled = $jcollectors->read_output('splitlayer.status');
+    is( $jfiled->{stdout}, '',
+        'cell 9 premise: the layered read under the filing name '
+          . 'hands over the empty earlier stdout' );
+    is( $jfiled->{last_run}, $jlast,
+        'cell 9 premise: that read still hands over the real '
+          . 'last run' );
+    my $jrecord = $jcollectors->read_output('splitlayer.build');
+    ok( !defined $jrecord->{last_run} || $jrecord->{last_run} eq '',
+        'cell 9 premise: the record name reads no last run on '
+          . 'the layered fixture - the split stands' );
+
+    my $jitems = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$join_job] },
+        indicators => [ $bstore->list_indicators ],
+        platform   => 'macos',
+    );
+    my $jwire = Developer::Dashboard::SystemMenu->wire_items(
+        [ $jitems->[0] ] );
+    my %jentry = map { $_->{name} => $_ } @{ $jwire->[0]{menu} };
+    ok( $jentry{'splitlayer.build'},
+        'cell 9 premise: the entry stands under its record name' );
+    is( $jentry{'splitlayer.build'}{hint}, "ok - captured $jlast",
+        'cell 9 premise: the joined hint is meaningful, naming '
+          . 'the status and capture time over the empty detail' );
+    is( $jentry{'splitlayer.build'}{detail}, $STATEMENT,
+        'cell 9: the layered name-split join composes the '
+          . 'statement as its detail, not length 0' );
+}
+
 done_testing();
 
 __END__
@@ -439,8 +575,9 @@ Pins the payload composition behind the Mac system menu detail
 window: a run that captured nothing hands the window the
 statement "The last run captured no output." instead of an empty
 or whitespace-only detail, across the direct, overwrite,
-layered-read and name-split roads, with real, no-capture and
-stderr-only captures standing as controls.
+layered-read and name-split roads and the layered name-split
+join, with real, no-capture and stderr-only captures standing
+as controls.
 
 =head1 WHY IT EXISTS
 
