@@ -466,6 +466,36 @@
       || (typeof payload === 'string' && env.kind === undefined
           && /^(Subscription|Send) refused:/.test(payload));
     if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
+    // The attached run's frames (issue 437): where the
+    // frame's spelling is held by no entry - the run the
+    // attach rejoined stands under another actor's
+    // spelling - and the id has entries the attach
+    // covered (they stood at the drop and this socket's
+    // replay rejoined them), the frame is delivered to
+    // every covered entry: the attach joined each of
+    // them to the run, so each is a recipient, and
+    // delivering to only one would silently drop the
+    // other's stream. The recording above applies to
+    // each covered entry on the same terms. Identities
+    // the page does not hold at all stay discarded, and
+    // a refusal is never fanned out: it answers an
+    // attempt, and the attach's own refusal resolves to
+    // a covered entry through the attach branch above.
+    var fanout = null;
+    if (!routedSub && !isRefusal
+        && env.identity.indexOf('ws:cmd:') === 0) {
+      var fbare = bareForm(env.identity);
+      var covered = Object.keys(subscriptions).filter(function (key) {
+        var sub = subscriptions[key];
+        return sub.live && sub.stoodAtClose && bareForm(key) === fbare;
+      });
+      if (covered.length) {
+        fanout = covered;
+        covered.forEach(function (key) {
+          subscriptions[key].wireSpelling = env.identity;
+        });
+      }
+    }
     if (typeof payload === 'string') {
       // Issue 389: classification is on the envelope kind field
       // only, never on the payload text. A refusal is delivered
@@ -501,6 +531,26 @@
             && identity.indexOf('ws:collector:') !== 0) {
           closingSub.serverEnded = true;
         }
+        if (fanout) {
+          // The attached run's closing reaches every
+          // entry the attach covered, with the same
+          // per-entry effects as the resolved path: the
+          // ended state is remembered for each, the frame
+          // is delivered to each, and each covered
+          // declaration completes.
+          fanout.forEach(function (key) {
+            var sub = subscriptions[key];
+            if (sub && key !== 'ws:collectors'
+                && key.indexOf('ws:collector:') !== 0) {
+              sub.serverEnded = true;
+            }
+            deliver(key, { raw: payload, json: env, kind: env.kind });
+            if (key.indexOf('ws:cmd:') === 0) {
+              noteDeclarationCompleted(key);
+            }
+          });
+          return;
+        }
         deliver(identity, { raw: payload, json: env, kind: env.kind });
         // A command's closing line completes its declaration,
         // the same completion the untyped path below records
@@ -520,6 +570,25 @@
       }
       var json = null;
       try { json = JSON.parse(payload); } catch (err) { json = null; }
+      if (fanout) {
+        // The attached run's output reaches every entry
+        // the attach covered, on the same terms as the
+        // closing fan-out above.
+        fanout.forEach(function (key) {
+          deliver(key, {
+            raw: payload,
+            json: json && typeof json === 'object' ? json : null,
+            kind: env.kind
+          });
+          if (env.kind === undefined && key.indexOf('ws:cmd:') === 0) {
+            var ftexts = closingTexts(key);
+            if (payload === ftexts.end || payload === ftexts.error) {
+              noteDeclarationCompleted(key);
+            }
+          }
+        });
+        return;
+      }
       deliver(identity, {
         raw: payload,
         json: json && typeof json === 'object' ? json : null,
@@ -536,6 +605,12 @@
           noteDeclarationCompleted(identity);
         }
       }
+      return;
+    }
+    if (fanout) {
+      fanout.forEach(function (key) {
+        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
+      });
       return;
     }
     deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
@@ -1373,7 +1448,22 @@
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
-        socket.send('send ' + canonicalIdentity(identity) + ' ' + text);
+        var target = canonicalIdentity(identity);
+        var sub = subscriptions[target];
+        // Where the run stands under another spelling -
+        // a replacement observed on the wire, or the run
+        // an attach rejoined under another actor's
+        // spelling - the server holds this connection
+        // under the standing spelling, and a send
+        // addressed to the entry's own superseded
+        // spelling is refused, the input lost. Address
+        // the standing spelling instead: it is the
+        // identity the attach rejoined to, the one the
+        // run's own frames arrive under (issue 437).
+        if (sub && sub.wireSpelling && sub.wireSpelling !== target) {
+          target = sub.wireSpelling;
+        }
+        socket.send('send ' + target + ' ' + text);
         return true;
       }
       return false;
