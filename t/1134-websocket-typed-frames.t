@@ -547,8 +547,8 @@ SKIP: {
     ok( $pcl->{afterNamesGamma} && !$pcl->{afterNamesAlpha},
         'client offline revival closing: a resubscribe landing while the socket is closing keeps the recorded spelling - the unfinished stamp does not spend what the entry transmission on the closing socket proves it still needs' );
     my $prj = $obs{phaseABrejoined} || {};
-    ok( $prj->{rejoinAttachOnly},
-        'client offline revival rejoined, premise: the rejoin sent the one attach for the id, so the second spelling stands as the rejoined sibling the revival later concerns' );
+    ok( $prj->{rejoinAttachOnly} && $prj->{alphaRedeclared},
+        'client offline revival rejoined, premise: the rejoin sent the one attach for the id, so the second spelling stands as the rejoined sibling, and after its leave the standing sibling re-declares on its own holding before the window opens' );
     ok( $prj->{betaDeclared},
         'client offline revival rejoined: the sibling lapses and is resubscribed inside the closing window, and the replay declares its own spelling - the revival clears the rejoined mark with its stamps, so the snapshot cannot name the revived entry stood' );
     ok( $prj->{replayAttachAndBeta},

@@ -1033,6 +1033,16 @@ function recorder(bucket) {
   const rjRejoin = wsRJ1.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
   D2WS.unsubscribe(rjBeta);
   await sleep(20);
+  // Beta's leave ends every entry held under the id
+  // (437's phase T dual, merged and standing), alpha
+  // included - so the sibling's standing is
+  // established afresh after the leave, on its own
+  // holding: alpha re-declares on the rejoin socket
+  // before the closing window opens.
+  wsRJ1.sent.length = 0;
+  D2WS.resubscribe(rjAlpha);
+  await sleep(20);
+  const rjAlphaRedeclared = wsRJ1.sent.indexOf(rjAlpha) >= 0;
   wsRJ1.readyState = 2;
   await sleep(20);
   D2WS.resubscribe(rjBeta);
@@ -1042,7 +1052,7 @@ function recorder(bucket) {
   await sleep(1400);
   const wsRJ2 = FakeWebSocket.last;
   const rjReplay = wsRJ2 === wsRJ1 ? [] : wsRJ2.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
-  obs('phaseABrejoined', { rejoinFrames: rjRejoin, rejoinAttachOnly: rjRejoin.length === 1 && rjRejoin[0] === rjAttach, replayFrames: rjReplay, betaDeclared: rjReplay.indexOf(rjBeta) >= 0, replayAttachAndBeta: rjReplay.length === 2 && rjReplay[0] === rjAttach && rjReplay[1] === rjBeta });
+  obs('phaseABrejoined', { rejoinFrames: rjRejoin, rejoinAttachOnly: rjRejoin.length === 1 && rjRejoin[0] === rjAttach, alphaRedeclared: rjAlphaRedeclared, replayFrames: rjReplay, betaDeclared: rjReplay.indexOf(rjBeta) >= 0, replayAttachAndBeta: rjReplay.length === 2 && rjReplay[0] === rjAttach && rjReplay[1] === rjBeta });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
