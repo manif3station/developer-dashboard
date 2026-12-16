@@ -654,7 +654,7 @@ function recorder(bucket) {
   await sleep(1400);
   const wsT3 = FakeWebSocket.last;
   const tResent = wsT3.sent.filter((f) => f.indexOf('dup') >= 0 || f.indexOf('ws:attach:dup') === 0);
-  obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resentAfterWithdrawal: tAfterWithdrawal.length > 0, afterWithdrawalFrames: tAfterWithdrawal, resubFrames: tResub, resubSpellingOnly: tResub.length === 1 && tResub[0] === tAlpha, alphaOutputDelivered: t.some((x) => x.payload === 'alpha revived run line'), resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
+  obs('phaseT', { rejoinFrames: tRejoin, rejoinAttachOnly: tRejoin.length === 1 && tRejoin[0] === 'ws:attach:dup:wsfixture.lines', leaveWentOut: tLeave.indexOf('unsubscribe ' + tBeta) >= 0, resentAfterWithdrawal: tAfterWithdrawal.length > 0, afterWithdrawalFrames: tAfterWithdrawal, resubFrames: tResub, resubSpellingOnly: tResub.length === 1 && tResub[0] === tAlpha, alphaOutputDelivered: t.some((x) => x.raw === 'alpha revived run line'), resentAfterRefusal: tResent.length > 0, resentFrames: tResent });
   // Phase U: the attach refusal settles the entries the
   // attach covered (CodeRabbit 4942171816 on PR 466,
   // staged and upheld). Alpha stood at the drop and its
@@ -683,7 +683,7 @@ function recorder(bucket) {
   await sleep(20);
   wsU.receive(env(uBeta, 'beta run line', { kind: 'output' }));
   await sleep(20);
-  obs('phaseU', { replay: uReplay, replayAttachThenBeta: uReplay.length === 2 && uReplay[0] === uAttach && uReplay[1] === uBeta, alphaGotRefusal: uA.some((x) => x.raw.indexOf('found no standing run') >= 0), betaGotRefusal: uB.some((x) => x.raw.indexOf('found no standing run') >= 0), betaOutputDelivered: uB.some((x) => x.payload === 'beta run line') });
+  obs('phaseU', { replay: uReplay, replayAttachThenBeta: uReplay.length === 2 && uReplay[0] === uAttach && uReplay[1] === uBeta, alphaGotRefusal: uA.some((x) => x.raw.indexOf('found no standing run') >= 0), betaGotRefusal: uB.some((x) => x.raw.indexOf('found no standing run') >= 0), betaOutputDelivered: uB.some((x) => x.raw === 'beta run line') });
   // Phase V: standing is judged on transmitted evidence
   // (CodeRabbit 4942171827). A declaration made while
   // the socket is still connecting, the socket closing
