@@ -842,6 +842,112 @@ for my $job_a (@mid_jobs) {
           . 'capture settled' );
 }
 
+# --- Ownership is ordered by sequence, not by clock -----
+#
+# The granularity limb (build 904's Windows failure,
+# design settled and ruled): on the Windows proof leg the
+# modification stamps the tie reads are quantised to one
+# second, so two causally ordered writes inside one second
+# read with the same stamp, the stable sort keeps listing
+# order, and the wrong record is named the capture's
+# owner. The tie must order by the store's monotonic
+# write sequence instead of by clock. This section stages
+# the platform's reading directly: the membership shape
+# (the capture is the second run's, the first record
+# re-persisted after it), judged once in true stamp order
+# as the control, then with the capture file and both
+# record files set to one shared whole second - the
+# reading the Windows leg hands the tie - where the
+# sequence, not the stamp, must still name the second
+# run's record as the first following write.
+
+{
+    my $job_a = {
+        name    => 'w4',
+        command => 'echo W4A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w4a.status', macmenu => 1, icon => 'W', label => 'W4' },
+    };
+    my $job_b = {
+        name    => 'w4',
+        command => 'echo W4B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'w4b.status', macmenu => 1, icon => 'W', label => 'W4' },
+    };
+    $store->sync_collectors( [$job_a] );
+    $runner->run_once($job_a);
+    $collectors->write_job( 'w4', $job_b );
+    $runner->run_once($job_b);
+    $collectors->write_job( 'w4', $job_a );
+    my ($rec_a) = grep { $_->{name} eq 'w4a.status' }
+      $store->list_indicators;
+    $store->set_indicator( 'w4a.status', %{ $rec_a || {} } );
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+
+    my $control_wire =
+      Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %control_entry =
+      map { $_->{name} => $_ } @{ $control_wire->[0]{menu} };
+    is( $control_entry{'w4a.status'}{detail} || '',
+        'No captured result yet.',
+        'sequence control: in true stamp order the wire '
+          . 'entry withholds the second run\'s capture - '
+          . 'the tie names its record as the first '
+          . 'following write on this platform as it '
+          . 'stands' );
+
+    my $cap_file;
+    for my $root ( $paths->collectors_root ) {
+        my $candidate =
+          File::Spec->catfile( $root, 'w4', 'last_run' );
+        $cap_file = $candidate if -e $candidate;
+    }
+    my @rec_files;
+    for my $root ( $paths->indicators_roots ) {
+        for my $name ( 'w4a.status', 'w4b.status' ) {
+            my $candidate =
+              File::Spec->catfile( $root, $name, 'status.json' );
+            push @rec_files, $candidate if -e $candidate;
+        }
+    }
+    my $capture_stamp =
+      Developer::Dashboard::SystemMenu::_capture_file_mtime(
+        $collectors, 'w4' );
+    my $shared = int($capture_stamp);
+    utime $shared, $shared, $cap_file, @rec_files;
+    my $cap_read =
+      Developer::Dashboard::SystemMenu::_capture_file_mtime(
+        $collectors, 'w4' );
+    my $a_read =
+      Developer::Dashboard::SystemMenu::_record_file_mtime(
+        $collectors, 'w4a.status' );
+    my $b_read =
+      Developer::Dashboard::SystemMenu::_record_file_mtime(
+        $collectors, 'w4b.status' );
+    is( "$cap_read/$a_read/$b_read",
+        "$shared/$shared/$shared",
+        'sequence premise held: the capture and both '
+          . 'records now read at one shared whole second '
+          . '- the stamp evidence is exactly what the '
+          . 'Windows leg hands the tie' );
+
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    is( $entry{'w4a.status'}{detail} || '',
+        'No captured result yet.',
+        'sequence: with the stamps collapsed to one '
+          . 'second, the wire entry still withholds - '
+          . 'the store\'s write sequence names the '
+          . 'second run\'s record as the first following '
+          . 'write, not the listing order of tied stamps' );
+}
+
 done_testing();
 
 __END__
