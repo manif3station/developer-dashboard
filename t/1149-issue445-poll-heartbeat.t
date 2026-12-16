@@ -35,10 +35,12 @@ use utf8;
 # D are source pins on the poll block itself, in the t/1085
 # shape, and each one is built adversarially: the premise
 # subtest first proves, at master, that the block the pins read
-# is the real poll (it holds the four-feed refresh call, the
-# membership comparison and the silent bare return), and that
-# the staged throw really kills a refresh, so no pin here can
-# pass on an empty reading. Part E is behavioural, on the
+# is the real poll (it holds the four-feed refresh call and the
+# membership comparison; the silent bare return it held at
+# master is recorded in the premise as the observation the fix
+# retired, not asserted, because Part B pins its absence), and
+# that the staged throw really kills a refresh, so no pin here
+# can pass on an empty reading. Part E is behavioural, on the
 # t/1085 file-layer harness: the heartbeat must leave the
 # projection and the indicator records exactly as they are.
 #
@@ -209,13 +211,19 @@ subtest 'premise: the poll block read here is the real poll, and the staged thro
     my ( $source, $poll ) = _poll_block();
     ok( $poll, 'premise: the foreground poll block is found in _dashboard-core' );
     SKIP: {
-        skip 'poll block not found', 3 if !$poll;
+        skip 'poll block not found', 2 if !$poll;
         like( $poll, qr/refresh_summary\( \$current, \\\@sources, \\\@records, \$merged \)/,
             'premise: the poll refreshes from its four feeds' );
         like( $poll, qr/\$next_names ne \$spawned_names/,
             'premise: the poll holds the membership comparison' );
-        like( $poll, qr/\}\s*or\s*return\s*;/,
-            'premise at master: a failed cycle is a bare return, with no record - the silence itself' );
+        # Recorded, not asserted: at master (60528bed) this block
+        # ended a failed cycle in a bare "} or return;" with no
+        # record - the silence itself. That was a master-state
+        # observation, proven by the red run at pin time; it is not
+        # a standing assertion, because Part B pins its absence and
+        # the two cannot both stand. The observation stays here as
+        # the premise the fix retired.
+        note('premise at master, recorded: a failed cycle was a bare return, with no record');
     }
     like( $source, qr/\$SIG\{ALRM\} = sub \{ \$poll->\(\)/,
         'premise: the timer calls this same poll closure every cycle, so a record written inside it is written every cycle' );
