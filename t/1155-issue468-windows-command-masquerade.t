@@ -52,6 +52,7 @@ use warnings;
 # cannot run; on that leg t/1075 itself is the judge.
 
 use Test::More;
+use Capture::Tiny qw(capture);
 use File::Temp qw(tempdir);
 use File::Spec ();
 use FindBin qw($Bin);
@@ -78,240 +79,242 @@ sub _write_file {
     return;
 }
 
-SKIP: {
-    skip 'the fake powershell is a perl script, which cmd cannot run', 1
-      if $^O eq 'MSWin32';
+if ( $^O eq 'MSWin32' ) {
+    plan skip_all => 'the fake powershell is a perl script, which cmd cannot run';
+}
 
-    my $home = tempdir( CLEANUP => 1 );
-    local $ENV{HOME} = $home;
 
-    my $fakebin = File::Spec->catdir( $home, 'fakebin' );
-    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
-    my $fake_ps = File::Spec->catfile( $fakebin, 'powershell' );
-    _write_file(
-        $fake_ps,
-        "#!/usr/bin/env perl\n"
-          . "use strict;\nuse warnings;\nuse MIME::Base64 ();\nuse Encode ();\n"
-          . "my \$encoded;\n"
-          . "for ( my \$i = 0; \$i < \@ARGV; \$i++ ) { if ( \$ARGV[\$i] eq '-EncodedCommand' ) { \$encoded = \$ARGV[ \$i + 1 ]; } }\n"
-          . "exit 0 if !defined \$encoded;\n"
-          . "my \$script = Encode::decode( 'UTF-16LE', MIME::Base64::decode_base64(\$encoded) );\n"
-          . "my \$mode = \$ENV{DD_FAKE_PS_MODE} || q{};\n"
-          . "if ( \$mode eq 'notfound' ) {\n"
-          . "    my (\$term) = \$script =~ /;\\s*(\\S+)/;\n"
-          . "    \$term = 'printf' if !defined \$term;\n"
-          . "    print STDERR \"#< CLIXML\\n\";\n"
-          . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
-          . "      . '<S S=\"Error\">' . \$term . \" : The term '\" . \$term . \"' is not recognized as the name of a cmdlet, function, script file, or operable program. _x000D__x000A_</S>\"\n"
-          . "      . '<S S=\"Error\">Check the spelling of the name, or if a path was included, verify that the path is correct and try again._x000D__x000A_</S>'\n"
-          . "      . '<S S=\"Error\">    + CategoryInfo          : ObjectNotFound: (' . \$term . ':String) [], CommandNotFoundException_x000D__x000A_</S>'\n"
-          . "      . '<S S=\"Error\">    + FullyQualifiedErrorId : CommandNotFoundException_x000D__x000A_</S>'\n"
-          . "      . '<S S=\"Error\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
-          . "    exit 0;\n"
-          . "}\n"
-          . "if ( \$mode eq 'ok' ) { print '{\"cpu\":{\"load\":7}}'; exit 0; }\n"
-          . "if ( \$mode eq 'badjson' ) { print 'this is not json'; exit 0; }\n"
-          . "if ( \$mode eq 'okwarn' ) {\n"
-          . "    print '{\"cpu\":{\"load\":7}}';\n"
-          . "    print STDERR \"#< CLIXML\\n\";\n"
-          . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
-          . "      . '<S S=\"Error\">printf : a warning record from a command that ran. _x000D__x000A_</S>'\n"
-          . "      . '<S S=\"Error\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
-          . "    exit 0;\n"
-          . "}\n"
-          . "if ( \$mode eq 'clixmlinfo' ) {\n"
-          . "    print STDERR \"#< CLIXML\\n\";\n"
-          . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
-          . "      . '<S S=\"Information\">d2-info-tool : completed with notes. _x000D__x000A_</S>'\n"
-          . "      . '<S S=\"Information\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
-          . "    exit 0;\n"
-          . "}\n"
-          . "if ( \$mode eq 'fail' ) { print STDERR \"d2fake-native: the command failed on its own terms\\n\"; exit 3; }\n"
-          . "exit 0;\n"
-    );
-    local $ENV{PATH} = join( ':', $fakebin, $ENV{PATH} );
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
 
-    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
-    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
-    my $collector_store = Developer::Dashboard::Collector->new( paths => $paths );
-    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
-    my $runner = Developer::Dashboard::CollectorRunner->new(
-        collectors => $collector_store,
-        files      => $files,
-        indicators => $store,
-        paths      => $paths,
-    );
+my $fakebin = File::Spec->catdir( $home, 'fakebin' );
+mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+my $fake_ps = File::Spec->catfile( $fakebin, 'powershell' );
+_write_file(
+    $fake_ps,
+    "#!/usr/bin/env perl\n"
+      . "use strict;\nuse warnings;\nuse MIME::Base64 ();\nuse Encode ();\n"
+      . "my \$encoded;\n"
+      . "for ( my \$i = 0; \$i < \@ARGV; \$i++ ) { if ( \$ARGV[\$i] eq '-EncodedCommand' ) { \$encoded = \$ARGV[ \$i + 1 ]; } }\n"
+      . "exit 0 if !defined \$encoded;\n"
+      . "my \$script = Encode::decode( 'UTF-16LE', MIME::Base64::decode_base64(\$encoded) );\n"
+      . "my \$mode = \$ENV{DD_FAKE_PS_MODE} || q{};\n"
+      . "if ( \$mode eq 'notfound' ) {\n"
+      . "    my (\$term) = \$script =~ /;\\s*(\\S+)/;\n"
+      . "    \$term = 'printf' if !defined \$term;\n"
+      . "    print STDERR \"#< CLIXML\\n\";\n"
+      . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+      . "      . '<S S=\"Error\">' . \$term . \" : The term '\" . \$term . \"' is not recognized as the name of a cmdlet, function, script file, or operable program. _x000D__x000A_</S>\"\n"
+      . "      . '<S S=\"Error\">Check the spelling of the name, or if a path was included, verify that the path is correct and try again._x000D__x000A_</S>'\n"
+      . "      . '<S S=\"Error\">    + CategoryInfo          : ObjectNotFound: (' . \$term . ':String) [], CommandNotFoundException_x000D__x000A_</S>'\n"
+      . "      . '<S S=\"Error\">    + FullyQualifiedErrorId : CommandNotFoundException_x000D__x000A_</S>'\n"
+      . "      . '<S S=\"Error\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
+      . "    exit 0;\n"
+      . "}\n"
+      . "if ( \$mode eq 'ok' ) { print '{\"cpu\":{\"load\":7}}'; exit 0; }\n"
+      . "if ( \$mode eq 'badjson' ) { print 'this is not json'; exit 0; }\n"
+      . "if ( \$mode eq 'okwarn' ) {\n"
+      . "    print '{\"cpu\":{\"load\":7}}';\n"
+      . "    print STDERR \"#< CLIXML\\n\";\n"
+      . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+      . "      . '<S S=\"Error\">printf : a warning record from a command that ran. _x000D__x000A_</S>'\n"
+      . "      . '<S S=\"Error\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
+      . "    exit 0;\n"
+      . "}\n"
+      . "if ( \$mode eq 'clixmlinfo' ) {\n"
+      . "    print STDERR \"#< CLIXML\\n\";\n"
+      . "    print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+      . "      . '<S S=\"Information\">d2-info-tool : completed with notes. _x000D__x000A_</S>'\n"
+      . "      . '<S S=\"Information\"> _x000D__x000A_</S></Objs>' . \"\\n\";\n"
+      . "    exit 0;\n"
+      . "}\n"
+      . "if ( \$mode eq 'fail' ) { print STDERR \"d2fake-native: the command failed on its own terms\\n\"; exit 3; }\n"
+      . "exit 0;\n"
+);
+local $ENV{PATH} = join( ':', $fakebin, $ENV{PATH} );
 
-    my %jobs = (
-        notfound => {
-            name      => 'cpu.status',
-            command   => $PRINTF_CMD,
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        ok => {
-            name      => 'ok.status',
-            command   => $PRINTF_CMD,
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        fail => {
-            name      => 'fail.status',
-            command   => q{d2-native-tool --run},
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        silent => {
-            name      => 'silent.status',
-            command   => q{d2-quiet-tool},
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        clixmlinfo => {
-            name      => 'info.status',
-            command   => q{d2-info-tool},
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        badjson => {
-            name      => 'badjson.status',
-            command   => q{d2-badjson-tool},
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-        okwarn => {
-            name      => 'warn.status',
-            command   => $PRINTF_CMD,
-            cwd       => $home,
-            indicator => { macmenu => 1, icon => $TEMPLATE },
-        },
-    );
-    $store->sync_collectors( [ values %jobs ] );
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $collector_store = Developer::Dashboard::Collector->new( paths => $paths );
+my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+my $runner = Developer::Dashboard::CollectorRunner->new(
+    collectors => $collector_store,
+    files      => $files,
+    indicators => $store,
+    paths      => $paths,
+);
 
-    # Run one job through the staged Windows path: the platform
-    # and spawn seams doubled, everything else the real code.
-    my $run_windows = sub {
-        my ( $mode, $job ) = @_;
-        local $ENV{DD_FAKE_PS_MODE} = $mode;
-        no warnings 'redefine';
-        local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
-        local *Developer::Dashboard::CommandRunner::spawn_windows_command = sub {
-            my (@argv) = @_;
-            return Developer::Dashboard::GoRoutine::spawn(
-                [ $fake_ps, @argv[ 1 .. $#argv ] ], {} );
-        };
-        use warnings 'redefine';
-        return $runner->run_once($job);
+my %jobs = (
+    notfound => {
+        name      => 'cpu.status',
+        command   => $PRINTF_CMD,
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    ok => {
+        name      => 'ok.status',
+        command   => $PRINTF_CMD,
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    fail => {
+        name      => 'fail.status',
+        command   => q{d2-native-tool --run},
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    silent => {
+        name      => 'silent.status',
+        command   => q{d2-quiet-tool},
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    clixmlinfo => {
+        name      => 'info.status',
+        command   => q{d2-info-tool},
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    badjson => {
+        name      => 'badjson.status',
+        command   => q{d2-badjson-tool},
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+    okwarn => {
+        name      => 'warn.status',
+        command   => $PRINTF_CMD,
+        cwd       => $home,
+        indicator => { macmenu => 1, icon => $TEMPLATE },
+    },
+);
+$store->sync_collectors( [ values %jobs ] );
+
+# Run one job through the staged Windows path: the platform
+# and spawn seams doubled, everything else the real code.
+my $run_windows = sub {
+    my ( $mode, $job ) = @_;
+    local $ENV{DD_FAKE_PS_MODE} = $mode;
+    no warnings 'redefine';
+    local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
+    local *Developer::Dashboard::CommandRunner::spawn_windows_command = sub {
+        my (@argv) = @_;
+        return Developer::Dashboard::GoRoutine::spawn(
+            [ $fake_ps, @argv[ 1 .. $#argv ] ], {} );
     };
+    use warnings 'redefine';
+    return $runner->run_once($job);
+};
 
-    # --- Premise: the fake reproduces the recorded stream -------
-    {
-        my @argv = Developer::Dashboard::CommandRunner::_windows_powershell_argv($PRINTF_CMD);
-        my $encoded = $argv[-1];
-        local $ENV{DD_FAKE_PS_MODE} = 'notfound';
-        my $err = qx{$fake_ps -EncodedCommand $encoded 2>&1 1>/dev/null};
-        my $code = $? >> 8;
-        like( $err, qr/#< CLIXML/, 'premise: the fake emits the CLIXML error stream shape recorded in build 912' );
-        like( $err, qr/The term 'printf' is not recognized as the name of a cmdlet/,
-            'premise: the fake carries the command-not-found text for printf' );
-        like( $err, qr/CommandNotFoundException/,
-            'premise: the fake names the CommandNotFoundException' );
-        is( $code, 0, 'premise: the fake exits 0 for an unresolvable command, as real PowerShell does' );
-    }
+# --- Premise: the fake reproduces the recorded stream -------
+{
+    my @argv = Developer::Dashboard::CommandRunner::_windows_powershell_argv($PRINTF_CMD);
+    my $encoded = $argv[-1];
+    local $ENV{DD_FAKE_PS_MODE} = 'notfound';
+    my ( $fake_stdout, $err, $code ) = capture {
+        system( $fake_ps, '-EncodedCommand', $encoded );
+        return $? >> 8;
+    };
+    $err //= q{};
+    like( $err, qr/#< CLIXML/, 'premise: the fake emits the CLIXML error stream shape recorded in build 912' );
+    like( $err, qr/The term 'printf' is not recognized as the name of a cmdlet/,
+        'premise: the fake carries the command-not-found text for printf' );
+    like( $err, qr/CommandNotFoundException/,
+        'premise: the fake names the CommandNotFoundException' );
+    is( $code, 0, 'premise: the fake exits 0 for an unresolvable command, as real PowerShell does' );
+}
 
-    # --- Control: a resolvable command's run is unchanged -------
-    {
-        my $run = $run_windows->( 'ok', $jobs{ok} );
-        is( $run->{exit_code}, 0, 'control: a resolvable command records exit 0' );
-        is( $store->get_indicator('ok.status')->{icon}, '7 CPU',
-            'control: the rendered icon materializes from the run output' );
-        is( $store->get_indicator('ok.status')->{status}, 'ok',
-            'control: the indicator record stands ok' );
-        unlike( $run->{stderr}, qr/not recognized|requires collector stdout JSON/,
-            'control: the run record carries no error text' );
-    }
+# --- Control: a resolvable command's run is unchanged -------
+{
+    my $run = $run_windows->( 'ok', $jobs{ok} );
+    is( $run->{exit_code}, 0, 'control: a resolvable command records exit 0' );
+    is( $store->get_indicator('ok.status')->{icon}, '7 CPU',
+        'control: the rendered icon materializes from the run output' );
+    is( $store->get_indicator('ok.status')->{status}, 'ok',
+        'control: the indicator record stands ok' );
+    unlike( $run->{stderr}, qr/not recognized|requires collector stdout JSON/,
+        'control: the run record carries no error text' );
+}
 
-    # --- The masquerade: an unresolvable command fails as itself -
-    {
-        my $run = $run_windows->( 'notfound', $jobs{notfound} );
-        isnt( $run->{exit_code}, 0,
-            'masquerade: an unresolvable command does not record as a success' );
-        like( $run->{stderr}, qr/The term 'printf' is not recognized as the name of a cmdlet/,
-            'masquerade: the recorded error is the command its own failure text' );
-        unlike( $run->{stderr}, qr/requires collector stdout JSON/,
-            'masquerade: the failure is not converted into a template complaint' );
-        is( $store->get_indicator('cpu.status')->{status}, 'error',
-            'masquerade: the indicator record stands at error' );
-        is( $store->get_indicator('cpu.status')->{icon}, q{},
-            'masquerade: no icon is materialized from a run that produced nothing' );
-    }
+# --- The masquerade: an unresolvable command fails as itself -
+{
+    my $run = $run_windows->( 'notfound', $jobs{notfound} );
+    isnt( $run->{exit_code}, 0,
+        'masquerade: an unresolvable command does not record as a success' );
+    like( $run->{stderr}, qr/The term 'printf' is not recognized as the name of a cmdlet/,
+        'masquerade: the recorded error is the command its own failure text' );
+    unlike( $run->{stderr}, qr/requires collector stdout JSON/,
+        'masquerade: the failure is not converted into a template complaint' );
+    is( $store->get_indicator('cpu.status')->{status}, 'error',
+        'masquerade: the indicator record stands at error' );
+    is( $store->get_indicator('cpu.status')->{icon}, q{},
+        'masquerade: no icon is materialized from a run that produced nothing' );
+}
 
-    # --- A command that fails on its own terms keeps its failure -
-    {
-        my $run = $run_windows->( 'fail', $jobs{fail} );
-        is( $run->{exit_code}, 3,
-            'own failure: a command exiting 3 keeps its own exit code' );
-        like( $run->{stderr}, qr/d2fake-native: the command failed on its own terms/,
-            'own failure: the recorded error is the command its own text' );
-        unlike( $run->{stderr}, qr/requires collector stdout JSON/,
-            'own failure: the materialize step does not overwrite a failed run error' );
-        is( $store->get_indicator('fail.status')->{status}, 'error',
-            'own failure: the indicator record stands at error' );
-    }
+# --- A command that fails on its own terms keeps its failure -
+{
+    my $run = $run_windows->( 'fail', $jobs{fail} );
+    is( $run->{exit_code}, 3,
+        'own failure: a command exiting 3 keeps its own exit code' );
+    like( $run->{stderr}, qr/d2fake-native: the command failed on its own terms/,
+        'own failure: the recorded error is the command its own text' );
+    unlike( $run->{stderr}, qr/requires collector stdout JSON/,
+        'own failure: the materialize step does not overwrite a failed run error' );
+    is( $store->get_indicator('fail.status')->{status}, 'error',
+        'own failure: the indicator record stands at error' );
+}
 
-    # --- A silent success stands as its own result ---------------
-    {
-        my $run = $run_windows->( 'silent', $jobs{silent} );
-        is( $run->{exit_code}, 0,
-            'silent success: a resolvable command with no output records exit 0' );
-        unlike( $run->{stderr}, qr/requires collector stdout JSON/,
-            'silent success: no template failure is recorded against it' );
-        is( $store->get_indicator('silent.status')->{status}, 'ok',
-            'silent success: the indicator record stands ok' );
-        is( $store->get_indicator('silent.status')->{icon}, q{},
-            'silent success: the icon is left unmaterialized' );
-    }
+# --- A silent success stands as its own result ---------------
+{
+    my $run = $run_windows->( 'silent', $jobs{silent} );
+    is( $run->{exit_code}, 0,
+        'silent success: a resolvable command with no output records exit 0' );
+    unlike( $run->{stderr}, qr/requires collector stdout JSON/,
+        'silent success: no template failure is recorded against it' );
+    is( $store->get_indicator('silent.status')->{status}, 'ok',
+        'silent success: the indicator record stands ok' );
+    is( $store->get_indicator('silent.status')->{icon}, q{},
+        'silent success: the icon is left unmaterialized' );
+}
 
-    # --- A CLIXML stream with no error record is not the masquerade -
-    {
-        my $run = $run_windows->( 'clixmlinfo', $jobs{clixmlinfo} );
-        is( $run->{exit_code}, 0,
-            'clixml without error: an informational CLIXML stream does not convert the run' );
-        unlike( $run->{stderr}, qr/requires collector stdout JSON/,
-            'clixml without error: no template failure is recorded against it' );
-        is( $store->get_indicator('info.status')->{status}, 'ok',
-            'clixml without error: the indicator record stands ok' );
-        is( $store->get_indicator('info.status')->{icon}, q{},
-            'clixml without error: the icon is left unmaterialized' );
-    }
+# --- A CLIXML stream with no error record is not the masquerade -
+{
+    my $run = $run_windows->( 'clixmlinfo', $jobs{clixmlinfo} );
+    is( $run->{exit_code}, 0,
+        'clixml without error: an informational CLIXML stream does not convert the run' );
+    unlike( $run->{stderr}, qr/requires collector stdout JSON/,
+        'clixml without error: no template failure is recorded against it' );
+    is( $store->get_indicator('info.status')->{status}, 'ok',
+        'clixml without error: the indicator record stands ok' );
+    is( $store->get_indicator('info.status')->{icon}, q{},
+        'clixml without error: the icon is left unmaterialized' );
+}
 
-    # --- A run with output is judged on it, exactly as before -----
-    {
-        my $run = $run_windows->( 'badjson', $jobs{badjson} );
-        is( $run->{exit_code}, 255,
-            'bad json: a run that produced unusable output keeps the standing template judgement' );
-        like( $run->{stderr}, qr/requires collector stdout JSON/,
-            'bad json: the template failure is the recorded failure for a run with output' );
-        is( $store->get_indicator('badjson.status')->{status}, 'error',
-            'bad json: the indicator record stands at error' );
-        is( $store->get_indicator('badjson.status')->{icon}, q{},
-            'bad json: no icon is materialized from unusable output' );
-    }
+# --- A run with output is judged on it, exactly as before -----
+{
+    my $run = $run_windows->( 'badjson', $jobs{badjson} );
+    is( $run->{exit_code}, 255,
+        'bad json: a run that produced unusable output keeps the standing template judgement' );
+    like( $run->{stderr}, qr/requires collector stdout JSON/,
+        'bad json: the template failure is the recorded failure for a run with output' );
+    is( $store->get_indicator('badjson.status')->{status}, 'error',
+        'bad json: the indicator record stands at error' );
+    is( $store->get_indicator('badjson.status')->{icon}, q{},
+        'bad json: no icon is materialized from unusable output' );
+}
 
-    # --- Output standing is untouched by an error stream ---------
-    {
-        my $run = $run_windows->( 'okwarn', $jobs{okwarn} );
-        is( $run->{exit_code}, 0,
-            'output with an error stream: the run records exit 0' );
-        is( $store->get_indicator('warn.status')->{icon}, '7 CPU',
-            'output with an error stream: the rendered icon materializes from the output' );
-        is( $store->get_indicator('warn.status')->{status}, 'ok',
-            'output with an error stream: the indicator record stands ok' );
-    }
+# --- Output standing is untouched by an error stream ---------
+{
+    my $run = $run_windows->( 'okwarn', $jobs{okwarn} );
+    is( $run->{exit_code}, 0,
+        'output with an error stream: the run records exit 0' );
+    is( $store->get_indicator('warn.status')->{icon}, '7 CPU',
+        'output with an error stream: the rendered icon materializes from the output' );
+    is( $store->get_indicator('warn.status')->{status}, 'ok',
+        'output with an error stream: the indicator record stands ok' );
 }
 
 done_testing();
-
 __END__
 
 =head1 NAME
