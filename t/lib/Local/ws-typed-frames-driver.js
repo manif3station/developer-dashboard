@@ -965,6 +965,43 @@ function recorder(bucket) {
   await sleep(20);
   const atAfter = wsAT1.sent.slice();
   obs('phaseABattach', { beforeNamesGamma: atBefore.indexOf('send ' + atGamma + ' before') >= 0, replayFrames: atReplay, attachOnly: atReplay.length === 1 && atReplay[0] === 'ws:attach:att:wsfixture.lines', afterNamesGamma: atAfter.indexOf('send ' + atGamma + ' after') >= 0, afterNamesAlpha: atAfter.indexOf('send ' + atAlpha + ' after') >= 0 });
+  // Phase AB, closing arm: the resubscribe lands while
+  // the socket is CLOSING, before the close snapshot
+  // finalizes the standing stamp (CodeRabbit comment
+  // 4947761992 on PR 482, staged and upheld). The entry
+  // was declared on this very socket, so its stamp
+  // still describes the previous connection and reads
+  // clear - but it holds transmission on the socket
+  // now closing and will stand at the snapshot, so its
+  // replay attaches and the recorded spelling is still
+  // the standing one: the spend must not judge the
+  // unfinished stamp alone.
+  const clAlpha = 'ws:cmd:cls:wsfixture.lines?alpha';
+  const clGamma = 'ws:cmd:cls:wsfixture.lines?gamma';
+  const wsCL0 = FakeWebSocket.last;
+  D2WS.subscribe(clAlpha, function () {});
+  await sleep(20);
+  wsCL0.receive(env(clAlpha, 'alpha run line', { kind: 'output' }));
+  wsCL0.receive(env(clGamma, 'gamma run line', { kind: 'output' }));
+  await sleep(20);
+  wsCL0.sent.length = 0;
+  D2WS.send(clAlpha, 'before');
+  await sleep(20);
+  const clBefore = wsCL0.sent.slice();
+  wsCL0.readyState = 2;
+  await sleep(20);
+  D2WS.resubscribe(clAlpha);
+  await sleep(20);
+  wsCL0.readyState = 3;
+  if (wsCL0.onclose) wsCL0.onclose();
+  await sleep(1400);
+  const wsCL1 = FakeWebSocket.last;
+  const clReplay = wsCL1 === wsCL0 ? [] : wsCL1.sent.filter((f) => f === 'ws:attach:cls:wsfixture.lines' || f.indexOf('ws:cmd:cls:') === 0);
+  wsCL1.sent.length = 0;
+  D2WS.send(clAlpha, 'after');
+  await sleep(20);
+  const clAfter = wsCL1.sent.slice();
+  obs('phaseABclosing', { beforeNamesGamma: clBefore.indexOf('send ' + clGamma + ' before') >= 0, replayFrames: clReplay, attachOnly: clReplay.length === 1 && clReplay[0] === 'ws:attach:cls:wsfixture.lines', afterNamesGamma: clAfter.indexOf('send ' + clGamma + ' after') >= 0, afterNamesAlpha: clAfter.indexOf('send ' + clAlpha + ' after') >= 0 });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

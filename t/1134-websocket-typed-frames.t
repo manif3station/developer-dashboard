@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 80 if !$served;
-    skip 'node is not available on this machine', 80 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 80 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 80 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 83 if !$served;
+    skip 'node is not available on this machine', 83 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 83 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 83 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -539,6 +539,13 @@ SKIP: {
         'client offline revival attach, staging: the entry stood at the drop and the resubscribe lands offline, so the replay only attaches and declares nothing' );
     ok( $pat->{afterNamesGamma} && !$pat->{afterNamesAlpha},
         'client offline revival attach: the revival keeps the recorded spelling - a send after the attach-only rejoin names the standing spelling the connection holds the run under, never the entry own superseded spelling the server refuses' );
+    my $pcl = $obs{phaseABclosing} || {};
+    ok( $pcl->{beforeNamesGamma},
+        'client offline revival closing, premise: while the observed replacement stands a send addresses its spelling, so the recording is live when the closing-window revival comes' );
+    ok( $pcl->{attachOnly},
+        'client offline revival closing, staging: the entry holds transmission on the socket now closing and stands at its snapshot, so the replay only attaches for it' );
+    ok( $pcl->{afterNamesGamma} && !$pcl->{afterNamesAlpha},
+        'client offline revival closing: a resubscribe landing while the socket is closing keeps the recorded spelling - the unfinished stamp does not spend what the entry transmission on the closing socket proves it still needs' );
 }
 
 $server->stop;
