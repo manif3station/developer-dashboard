@@ -1503,7 +1503,37 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
         my $summary = $items->[0];
         my $current      = $summary;
         my $current_wire = $wire_items->[0];
+        # Issue 445: the poll records a heartbeat for every cycle, so
+        # a refresh that fails silently forever names itself. One
+        # small record per worker, overwritten each cycle, carrying
+        # the outcome and, on a failed cycle, the error text. The
+        # write is best effort: a heartbeat that cannot be written
+        # must never take the menu down, so its own failure is
+        # swallowed here, inside the writer, and nowhere else.
+        my $poll_cycle         = 0;
+        my $write_poll_heartbeat = sub {
+            my ( $path, $outcome, $error, %extra ) = @_;
+            my %record = (
+                outcome => $outcome,
+                cycle   => ++$poll_cycle,
+                stamp   => $extra{stamp} // time(),
+                pid     => $$,
+            );
+            $record{error} = $error if defined $error && $error ne '';
+            eval {
+                my ( $volume, $directory ) = File::Spec->splitpath($path);
+                if ( $directory ne '' && !-d $directory ) {
+                    require File::Path;
+                    File::Path::make_path($directory);
+                }
+                open my $fh, '>', $path or die "open $path: $!";
+                print {$fh} json_encode( \%record ) or die "print $path: $!";
+                close $fh or die "close $path: $!";
+            };
+            return;
+        };
         $poll = sub {
+            my $heartbeat_path = File::Spec->catfile( $paths->state_root, 'system-menu-poll-heartbeat-' . $$ . '.json' );
             if ( defined $service_pid && $service_pid != $$ && !kill 0, $service_pid ) {
                 $stopping = 1;
                 $menu->stop;
@@ -1536,7 +1566,15 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                       };
                 }
                 Developer::Dashboard::SystemMenu->refresh_summary( $current, \@sources, \@records, $merged );
-            } or return;
+            };
+            if ( !$next ) {
+                # A failed cycle records itself before it returns, so
+                # consecutive failed cycles each leave their record
+                # and the freeze stops being silent.
+                $write_poll_heartbeat->( $heartbeat_path, 'skipped-failed', $@ );
+                return;
+            }
+            $write_poll_heartbeat->( $heartbeat_path, 'advanced', undef, stamp => time() );
             my $next_wire =
               Developer::Dashboard::SystemMenu->wire_items( [$next] )->[0];
             my $spawned_names = join "\0", map { $_->{name} } @{ $current_wire->{menu} // [] };
@@ -1550,6 +1588,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 $current      = $next;
                 $current_wire = $next_wire;
                 $respawn      = [$next_wire];
+                $write_poll_heartbeat->( $heartbeat_path, 'membership-changed', undef );
                 $menu->stop;
                 return;
             }
