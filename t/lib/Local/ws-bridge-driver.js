@@ -3808,7 +3808,11 @@ async function runcmdMain() {
     lib.connect({ url });
     lib.subscribe('ws:cmd@d2.ws.status', recorder(st));
     lib.subscribe('ws:collectors', recorder(col));
-    await sleep(3500);
+    await waitFor(
+      () => st.some((f) => f.json && typeof f.json.server_uptime_seconds === 'number')
+        && st.some((f) => f.json && typeof f.json.identity === 'string')
+        && col.some((f) => f.raw.indexOf('"hash"') >= 0),
+      6000);
     const summaries = st.filter((f) => f.json && typeof f.json.server_uptime_seconds === 'number');
     const rows = st.filter((f) => f.json && typeof f.json.identity === 'string');
     obs({
@@ -3828,8 +3832,8 @@ async function runcmdMain() {
     const stBefore = st.length;
     const colBefore = col.length;
     lib.subscribe('ws:cmd@jsonfix.plain', recorder(cmdBucket));
-    await sleep(3000);
     const isPlain = (f) => f.json && f.json.note === 'plain object';
+    await waitFor(() => cmdBucket.some(isPlain), 6000);
     obs({
       check: 'plain_json_routed_by_identity',
       statusGot: st.slice(stBefore).some(isPlain),
@@ -3855,9 +3859,9 @@ async function runcmdMain() {
     lib.subscribe('ws:collector:flowA', recorder(a));
     lib.subscribe('ws:collector:flowB', recorder(b));
     lib.subscribe('ws:collectors', recorder(s));
-    await sleep(2500);
+    await waitFor(() => a.length >= 1 && b.length >= 1 && s.length >= 1, 6000);
     lib.subscribe('ws:cmd@wsfixture.echo', recorder(cmd));
-    await sleep(1500);
+    await waitFor(() => cmd.some((f) => /refused/i.test(f.raw)), 6000);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
     obs({
       check: 'refusal_attributed',
@@ -3872,7 +3876,8 @@ async function runcmdMain() {
     // answers and delivered to that identity's handler alone.
     const aBefore = a.length;
     lib.send('ws:collector:flowA', 'hello');
-    await sleep(1200);
+    await waitFor(
+      () => a.slice(aBefore).some((f) => /refused/i.test(f.raw)), 6000);
     obs({
       check: 'send_refusal_attributed',
       newRefusalAtA: a.slice(aBefore).some((f) => /refused/i.test(f.raw)),
@@ -3896,7 +3901,8 @@ async function runcmdMain() {
     const lib = loadLibrary(CountingWS, HTTP_PAGE);
     lib.connect({ port: parseInt(port, 10) });
     lib.subscribe('ws:collector:flowA', recorder(ticks));
-    await sleep(3000);
+    await waitFor(
+      () => ticks.some((f) => f.raw.indexOf('flowA tick') >= 0), 6000);
     obs({
       check: 'default_endpoint',
       httpsUrl: fakeUrls[0] || '',
