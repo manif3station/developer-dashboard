@@ -4314,10 +4314,46 @@ use Time::HiRes ();
 my ( $mode, $port, $seconds, $marker ) = @ARGV;
 $SIG{PIPE} = 'IGNORE';
 exit 0 if $mode eq 'dead';
-if ( open my $mfh, '>', $marker ) {
-    print {$mfh} "parked\n";
-    close $mfh;
+my $mark = sub {
+    if ( open my $mfh, '>', $marker ) {
+        print {$mfh} "standing\n";
+        close $mfh;
+    }
+};
+my $bind = sub {
+    my $srv = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => $port,
+        Listen    => 5,
+        Proto     => 'tcp',
+        ReuseAddr => 1,
+    ) or exit 1;
+    return $srv;
+};
+my $serve = sub {
+    my ($srv) = @_;
+    while ( my $c = $srv->accept ) {
+        my $buf;
+        sysread( $c, $buf, 4096 );
+        print {$c}
+          "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        close $c;
+    }
+};
+if ( $mode eq 'master' || $mode eq 'listen' ) {
+    $0 = 'starman master 479-settle-pin' if $mode eq 'master';
+    my $srv = $bind->();
+    $mark->();
+    $serve->($srv);
+    exit 0;
 }
+if ( $mode eq 'master-park' ) {
+    $0 = 'starman master 479-settle-pin';
+    $mark->();
+    Time::HiRes::sleep($seconds);
+    exit 0;
+}
+$mark->();
 if ( $mode =~ /\Acycle/ ) {
     my $until = Time::HiRes::time() + $seconds;
     my $x     = 0;
@@ -4326,25 +4362,13 @@ if ( $mode =~ /\Acycle/ ) {
         $x += sin($_) for 1 .. 20000;
     }
     exit 0 if $mode eq 'cycle-exit';
+    $0 = 'starman master 479-settle-pin';
 }
 else {
     Time::HiRes::sleep($seconds);
     exit 0 if $mode eq 'wedge';
 }
-my $srv = IO::Socket::INET->new(
-    LocalAddr => '127.0.0.1',
-    LocalPort => $port,
-    Listen    => 5,
-    Proto     => 'tcp',
-    ReuseAddr => 1,
-) or exit 1;
-while ( my $c = $srv->accept ) {
-    my $buf;
-    sysread( $c, $buf, 4096 );
-    print {$c}
-      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    close $c;
-}
+$serve->( $bind->() );
 TREE
     my $watch_script =
       File::Spec->catfile( $lv_home, 'wscratch', 'liveness479-watch.pl' );
@@ -4521,64 +4545,294 @@ WATCH
     # between them, ticks moving, explained-alive at
     # essentially every sample and never parked longer than
     # a second, while its wall time stretches past the
-    # settle loop's flat 20 seconds. Same misread in kind:
-    # a flat bound against a live, progressing staging.
-    # These cells pin the settle contract against the shared
-    # judgement before the loop is wired to it: a
-    # retry-cycling tree judged by the settle's own
-    # readiness shape - the port bound, or the CLI exited -
-    # must be held past the bound to its settle, in both
-    # arms. Activity stands by construction here, so no
-    # clean box is needed: the tree's own ticks move.
-    my $run_settle = sub {
-        my ( $mode, $seconds, $tag ) = @_;
-        my $lv_port = Local::WebSocketProbe::free_port();
-        my $before  = _masters();
+    # settle loop's flat 20 seconds, unsettled 64 to 67
+    # seconds after the stop's exit in the manufacture,
+    # right at the kernel's TIME_WAIT. Same misread in kind:
+    # a flat bound against a live, progressing staging. The
+    # ruling removes the mechanism and shares the judgement:
+    # each attempt clears the holders, waits out TIME_WAIT
+    # on both ports with the returns checked, snapshots the
+    # masters only after those waits, and judges the settle
+    # by the shared two clocks at a bound of 20 sampled
+    # every iteration, the numbers written as literals at
+    # the call site so these pins can judge them. The ready
+    # arms are one named helper the loop and these pins both
+    # call, _serve_settle_state($web_port, $ws_port,
+    # $before_masters, $cli_pid), returning left when a new
+    # master holds the web port or the CLI has exited with
+    # no new masters and a listener surviving on either
+    # port, clean when the CLI has exited with no new
+    # masters and both ports clear, and unsettled otherwise.
+    # Neighbour honesty: new masters are box-wide, so a
+    # reading a neighbour suite's master could have moved
+    # is judged only on an attempt seen clean of foreign
+    # masters, retried, and skipped with its reason when no
+    # attempt stands clean.
+    my $spawn_tree = sub {
+        my ( $mode, $tree_port, $seconds, $tag ) = @_;
         my $log =
           File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
         my $marker =
           File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
-        my $cli = spawn(
-            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker ],
+        my $pid = spawn(
+            [ $PERL, $tree_script, $mode, $tree_port, $seconds, $marker ],
             { env => _child_env($lv_home), stdout => $log, stderr => $log,
               process_group => 1 } );
-        _note_pid($cli);
-        my $premises = $await_marker->($marker);
-        $premises = 0 if process_exited($cli);
-        $premises = 0 if _listener_pids($lv_port);
-        my $t0      = Time::HiRes::time();
-        my $settled = _await_staging(
-            $lv_home, $log, $lv_port, $cli, $before, $bound, 1,
-            sub {
-                return 'bound'  if _listener_pids($lv_port);
-                return 'exited' if process_exited($cli);
-                return undef;
-            } );
-        my $elapsed = Time::HiRes::time() - $t0;
-        kill 'KILL', $cli;
-        eval { wait_process($cli) };
-        diag( sprintf 'issue 479 settle: %s settled=%s elapsed=%.1fs',
-            $tag, $settled // 'undef', $elapsed );
-        return {
-            settled  => $settled,
-            elapsed  => $elapsed,
-            premises => $premises,
-        };
+        _note_pid($pid);
+        my $standing = $mode eq 'dead'
+          ? _await_exit( $pid, 30 )
+          : $await_marker->($marker);
+        return ( $pid, $standing );
     };
-    my $cycle = $run_settle->( 'cycle', 24, 'cycle1' );
+    my $run_arm = sub {
+        my ( $tag, $make ) = @_;
+        my $result;
+        for my $try ( 1 .. 3 ) {
+            my $web    = Local::WebSocketProbe::free_port();
+            my $ws     = Local::WebSocketProbe::free_port();
+            my $before = _masters();
+            my $made   = $make->( $web, $ws, "$tag$try" );
+            my $state  = eval {
+                _serve_settle_state( $web, $ws, $before, $made->{cli} );
+            };
+            my $after = _masters();
+            my %known = map { $_ => 1 } @{ $made->{masters} };
+            my @foreign =
+              grep { !$before->{$_} && !$known{$_} } keys %$after;
+            $result = {
+                state    => $state,
+                premises => $made->{premises},
+                clean    => @foreign ? 0 : 1,
+            };
+            kill 'KILL', $_ for @{ $made->{children} };
+            eval { wait_process($_) } for @{ $made->{children} };
+            last if $result->{clean};
+        }
+        return $result;
+    };
+    my @arms = (
+        [ 'masterweb', 'left',
+          'a new master holding the web port is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              my ( $m,   $p2 ) = $spawn_tree->( 'master', $web, 0, "$tag-m" );
+              return { cli => $cli, children => [ $cli, $m ],
+                  masters => [$m],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+        [ 'exitws', 'left',
+          'a survivor on the realtime port after the CLI exit is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $ws, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($ws) ) ? 1 : 0 };
+          } ],
+        [ 'exitweb', 'left',
+          'a survivor on the web port after the CLI exit is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $web, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+        [ 'exitclear', 'clean',
+          'the CLI exited with no new masters and both ports clear is clean',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              return { cli => $cli, children => [$cli],
+                  masters => [],
+                  premises => ( $p1 && !_listener_pids($web)
+                      && !_listener_pids($ws) ) ? 1 : 0 };
+          } ],
+        [ 'standing', 'unsettled',
+          'the CLI standing with nothing bound is unsettled',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              return { cli => $cli, children => [$cli],
+                  masters => [],
+                  premises => ( $p1 && !process_exited($cli) ) ? 1 : 0 };
+          } ],
+        [ 'exitmaster', 'unsettled',
+          'the CLI exited while a new master stands is unsettled, never clean',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $m, $p2 ) =
+                $spawn_tree->( 'master-park', $web, 300, "$tag-m" );
+              return { cli => $cli, children => [ $cli, $m ],
+                  masters => [$m],
+                  premises => ( $p1 && $p2 ) ? 1 : 0 };
+          } ],
+        [ 'foreign', 'unsettled',
+          'a foreign listener on the web port with the CLI standing is unsettled, never left',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $web, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+    );
+    for my $arm (@arms) {
+        my ( $tag, $want, $name, $make ) = @$arm;
+        my $got = $run_arm->( $tag, $make );
+        ok( $got->{premises}, "issue 479 settle arms: the $tag tree stood as manufactured" );
+        SKIP: {
+            skip 'no attempt ran clean of neighbour masters', 1
+              if !$got->{clean};
+            ok( defined $got->{state} && $got->{state} eq $want,
+                "issue 479 settle arms: $name" );
+        }
+    }
+
+    # The cycling trees through the shared judgement and
+    # the real helper: a retry-cycling startup held past
+    # the bound to its bind and to its exit, and a wedged
+    # settle closed at the cap, so the loop's judgement is
+    # never a flat clock and never open-ended.
+    my $run_settle = sub {
+        my ( $mode, $seconds, $tag, $watched ) = @_;
+        my $result;
+        for my $try ( 1 .. 3 ) {
+            my $web    = Local::WebSocketProbe::free_port();
+            my $ws     = Local::WebSocketProbe::free_port();
+            my $before = _masters();
+            my ( $watcher, $record );
+            if ($watched) {
+                $record = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try.foreign" );
+                my $watch_marker = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try.watching" );
+                my $watch_log = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try-watch.log" );
+                $watcher = spawn(
+                    [ $PERL, $watch_script, $record, $watch_marker,
+                      join( ',', sort keys %$before ) ],
+                    { env => _child_env($lv_home), stdout => $watch_log,
+                      stderr => $watch_log, process_group => 1 } );
+                _note_pid($watcher);
+                $await_marker->($watch_marker);
+            }
+            my ( $cli, $premises ) =
+              $spawn_tree->( $mode, $web, $seconds, "$tag$try" );
+            $premises = 0 if _listener_pids($web);
+            my $log = File::Spec->catfile( $lv_home, 'wscratch',
+                "liveness479-$tag$try.log" );
+            my $t0      = Time::HiRes::time();
+            my $settled = eval {
+                _await_staging(
+                    $lv_home, $log, $web, $cli, $before, $bound, 1,
+                    sub {
+                        my $s =
+                          _serve_settle_state( $web, $ws, $before, $cli );
+                        return $s eq 'unsettled' ? undef : $s;
+                    } );
+            };
+            my $elapsed = Time::HiRes::time() - $t0;
+            my $clean = 1;
+            if ($watcher) {
+                kill 'KILL', $watcher;
+                eval { wait_process($watcher) };
+                $clean = _slurp($record) !~ /\S/ ? 1 : 0;
+            }
+            kill 'KILL', $cli;
+            eval { wait_process($cli) };
+            diag( sprintf 'issue 479 settle: %s settled=%s elapsed=%.1fs clean=%d',
+                "$tag$try", $settled // 'undef', $elapsed, $clean );
+            $result = {
+                settled  => $settled,
+                elapsed  => $elapsed,
+                premises => $premises,
+                clean    => $clean,
+            };
+            last if $clean;
+        }
+        return $result;
+    };
+    my $cycle = $run_settle->( 'cycle', 24, 'cycle', 0 );
     ok( $cycle->{premises},
         'issue 479 settle: the cycling tree stood on an unbound port' );
-    ok( defined $cycle->{settled} && $cycle->{settled} eq 'bound',
-        'issue 479 settle: a retry-cycling staging was held to its bind' );
+    ok( defined $cycle->{settled} && $cycle->{settled} eq 'left',
+        'issue 479 settle: a retry-cycling staging was held to its bind and judged left' );
     ok( $cycle->{elapsed} > 2 * $bound,
         'issue 479 settle: the cycling phase outlasted twice the bound a flat clock would have convicted at' );
-    my $cycle_exit = $run_settle->( 'cycle-exit', 14, 'cycleexit1' );
+    my $cycle_exit = $run_settle->( 'cycle-exit', 14, 'cycleexit', 1 );
     ok( $cycle_exit->{premises},
         'issue 479 settle: the cycling-then-exiting tree stood on an unbound port' );
-    ok( defined $cycle_exit->{settled} && $cycle_exit->{settled} eq 'exited',
-        'issue 479 settle: a retry-cycling staging that exits was judged settled on its exit' );
-    ok( $cycle_exit->{elapsed} > $bound,
-        'issue 479 settle: the exit landed past the bound a flat clock would have convicted at' );
+    SKIP: {
+        skip 'no attempt ran clean of neighbour masters', 2
+          if !$cycle_exit->{clean};
+        ok( defined $cycle_exit->{settled}
+              && $cycle_exit->{settled} eq 'clean',
+            'issue 479 settle: a retry-cycling staging that exits was judged clean on its exit' );
+        ok( $cycle_exit->{elapsed} > $bound,
+            'issue 479 settle: the exit landed past the bound a flat clock would have convicted at' );
+    }
+    my $wedge_settle = $run_settle->( 'wedge', 300, 'wedgesettle', 0 );
+    ok( $wedge_settle->{premises},
+        'issue 479 settle: the wedged tree stood on an unbound port' );
+    ok( !defined $wedge_settle->{settled}
+          && $wedge_settle->{elapsed} >= 3 * $bound - 2,
+        'issue 479 settle: explained liveness held the wedged settle past the bound to the cap' );
+    ok( $wedge_settle->{elapsed} < 3 * $bound + $bound,
+        'issue 479 settle: the cap closed the wedged settle, so the loop judgement is never open-ended' );
+
+    # The loop's own construction, judged from this file:
+    # the mechanism removed before each attempt, both ports,
+    # returns checked, the snapshot after the waits, the
+    # shared judgement at its literals, the named helper,
+    # and the evidenced guard on the unsettled conviction.
+    # A wiring that omits a wait, drops a port, reorders
+    # the snapshot, ignores a return, keeps a flat clock or
+    # convicts the unevidenced reds here, whatever the
+    # manufactured trees do.
+    {
+        my $src = _slurp(__FILE__);
+        # The anchors are built by concatenation so this
+        # cell's own text can never be the block it judges.
+        my $open  = '# Issue 384, third CodeRabbit round, finding 49112141' . '59:';
+        my $close = '# Issue 384, third CodeRabbit round, finding 49112141' . '93:';
+        my ($block) = $src =~ /(\Q$open\E.*?)(?=\Q$close\E)/s;
+        $block = q{} if !defined $block;
+        ok( $block =~ /_clear_port_holders\(\s*\$port,\s*\$wsport\s*\)/,
+            'issue 479 settle loop: the holders are cleared on both ports' );
+        ok( $block =~ /_await_port_timewait_clear\(\s*\$port\b/,
+            'issue 479 settle loop: TIME_WAIT is waited out on the web port' );
+        ok( $block =~ /_await_port_timewait_clear\(\s*\$wsport\b/,
+            'issue 479 settle loop: TIME_WAIT is waited out on the realtime port' );
+        ok( $block !~ /^\s*_await_port_timewait_clear\([^)]*\);\s*$/m,
+            'issue 479 settle loop: no TIME_WAIT return is ignored' );
+        my $clear_at    = index( $block, '_clear_port_holders' );
+        my $web_wait_at = $block =~ /_await_port_timewait_clear\(\s*\$port\b/
+          ? $-[0] : -1;
+        my $ws_wait_at = $block =~ /_await_port_timewait_clear\(\s*\$wsport\b/
+          ? $-[0] : -1;
+        my $snapshot_at = $block =~ /=\s*_masters\(\)/ ? $-[0] : -1;
+        my $stop_at     = $block =~ /_spawn_cli\([^)]*'stop'/ ? $-[0] : -1;
+        ok( $clear_at >= 0 && $web_wait_at > $clear_at
+              && $ws_wait_at > $clear_at
+              && $snapshot_at > $web_wait_at
+              && $snapshot_at > $ws_wait_at
+              && $stop_at > $snapshot_at,
+            'issue 479 settle loop: holders cleared, both waits, then the snapshot, then the stop' );
+        ok( $block =~ /_await_staging\([^;]*?\b20\s*,\s*1\s*,/s,
+            'issue 479 settle loop: the settle takes the shared judgement at a bound of 20 sampled every iteration' );
+        ok( $block !~ /time\(\)\s*\+\s*20\b/,
+            'issue 479 settle loop: no flat 20-second deadline stands' );
+        ok( $block =~ /_serve_settle_state\(/,
+            'issue 479 settle loop: the ready arms are the named helper' );
+        ok( $block =~ /evidenced_attempt[^;]*settled|settled[^;]*evidenced_attempt/s,
+            'issue 479 settle loop: the unsettled conviction is guarded by the attempt evidence' );
+    }
 }
 
 # Issue 384, cell four: the stop inside the staging window.
