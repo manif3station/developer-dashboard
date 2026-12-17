@@ -2489,6 +2489,14 @@ package Local::AuthHelper;    # non-admin trust tier with helper users enabled
 sub trust_tier           { return 'helper' }
 sub helper_users_enabled { return 1 }
 
+# session_stands($session)
+# The fixture account stands behind its fixture sessions (issue 573), so
+# the cells here keep judging the app defaults they were written for; the
+# real account and epoch check is pinned against the real Auth in t/1180.
+# Input: session hash reference.
+# Output: true.
+sub session_stands { return 1 }
+
 package Local::SessionsBare;    # from_cookie yields a bare session hash (no role/username)
 sub from_cookie { return { session_id => 's' } }
 

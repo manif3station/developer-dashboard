@@ -19,7 +19,7 @@ chdir $home or die "Unable to chdir to $home: $!";
 my %expected_actions = (
     action    => [qw(run)],
     api       => [qw(ls add rm)],
-    auth      => [qw(add-user list-users remove-user)],
+    auth      => [qw(add-user list-users remove-user list-sessions revoke-sessions)],
     collector => [qw(write-result status list job output inspect log run start stop restart)],
     config    => [qw(init show)],
     docker    => [qw(compose list enable disable development)],
