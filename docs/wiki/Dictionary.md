@@ -17,7 +17,7 @@ the transient URL flag. See [Pages](Pages) and [Namespacing](Namespacing).
 
 Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
-served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL. It runs
+served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless, for a skill page only, a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL, and a saved page keeps its helper-generated URL even where a root custom route targets its handler, because the helper looks routes up only where a skill name stands. It runs
 as a real process, defaulting to Perl unless the file starts with a
 shebang, and streams stdout and stderr to the browser as they happen.
 See [Namespacing](Namespacing).

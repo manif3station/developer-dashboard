@@ -207,10 +207,13 @@ Rules that bite:
   saved page gets `/ajax/name.json?type=text`, while a skill page
   is prefixed with the skill name - a skill named `foo` gets
   `/ajax/foo/name.json?type=text`, not `/ajax/name.json`. The one
-  exception is a custom ajax route that targets that handler file
-  itself: then the helper uses that route's path instead, with no
-  `type` query added. A custom page route does not change the Ajax
-  URL; only a route for the handler does. With `data => { ... }` the supplied
+  exception, for a skill page only, is a custom ajax route that
+  targets that handler file itself: then the helper uses that
+  route's path instead, with no `type` query added. A custom page
+  route does not change the Ajax URL, and a saved page is never
+  rerouted at all: the helper looks routes up only where a skill
+  name stands, so a saved page keeps `/ajax/name.json?type=text`
+  even where a root custom route targets its handler. With `data => { ... }` the supplied
   `code` is rendered as a template first. Omitting `code` only builds the
   URL for `dashboards/ajax/name`; nothing checks a handler exists there,
   so a missing one fails when the browser calls it, not when the page
