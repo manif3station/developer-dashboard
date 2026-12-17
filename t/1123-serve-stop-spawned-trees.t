@@ -1599,6 +1599,26 @@ sub _identified_master {
     return undef;
 }
 
+# Issue 479, cover 47: a staging failure names the death.
+# Two foreground serves died before listening and the
+# console held nothing but the red cell, in every cover to
+# date: the serve log and the CLI exit were never read. The
+# tail and the exit go to the console through this one
+# helper, so the next death is evidence, not a guess.
+sub _diag_staging_failure {
+    my ( $log, $cli, $tag ) = @_;
+    my $exit = 'still standing';
+    if ( $cli && process_exited($cli) ) {
+        my $status = eval { wait_process($cli) };
+        $exit = defined $status ? "exit status $status" : 'exit status unreaped';
+    }
+    my @lines = split /\n/, _slurp($log);
+    @lines = @lines > 20 ? @lines[ -20 .. -1 ] : @lines;
+    diag( "serve $tag staging failure: CLI $exit; log tail: "
+          . ( @lines ? join( ' | ', @lines ) : '(empty log)' ) );
+    return 1;
+}
+
 sub _start_serve {
     my ( $home, $port, $workers, $tag, %opts ) = @_;
     my $before = _masters();
@@ -1640,6 +1660,7 @@ sub _start_serve {
             $ready = 0;
         }
     }
+    _diag_staging_failure( $log, $cli, $tag ) if !$ready;
     return ( $ready, $master, $cli );
 }
 
@@ -2425,6 +2446,13 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # the teardown on the very path that exists for a wedged
 # teardown would defeat it.
 {
+    # The 439 precondition (issue 479, cover 47): the shared
+    # port carries the previous cell's teardown, and a
+    # foreground bind has no address-in-use retry.
+    my $pre = _clear_port_holders( $port, $wsport )
+      && _await_port_timewait_clear($port)
+      && _await_port_timewait_clear($wsport);
+    diag('fg-second: the shared-port precondition did not settle') if !$pre;
     my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'fg-second', foreground => 1 );
     ok( $ready && $master, 'second signal: the foreground serve staged' );
     if ( $ready && $master ) {
@@ -2874,6 +2902,11 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         Listen => 5, ReuseAddr => 0 );
     ok( $ear, 'companion-start failure: the companion port is occupied before the serve starts' );
     if ($ear) {
+        # Web port only: the companion port is occupied on
+        # purpose, by this cell's own ear.
+        my $pre = _clear_port_holders( $port, $port )
+          && _await_port_timewait_clear($port);
+        diag('compfail: the web-port precondition did not settle') if !$pre;
         my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
         ok( $ready && $master, 'companion-start failure: the foreground serve staged' );
         if ( $ready && $master ) {
