@@ -950,8 +950,10 @@ so C<--DOCKER> does not enable Docker mode and C<--> becomes the
 workspace name. C<d2 upgrade> accepts the exact sole token
 C<--dry-run> and dies on anything else. The query commands, C<cpan>,
 C<shell>, C<complete> and the built-in grep have no Getopt::Long at
-all, and the C<--> terminator does not exist there: C<d2 cpan -->
-dies invalid module name and a query C<--> joins the query. Help
+all. Except for the built-in grep, the C<--> terminator does not
+exist there: C<d2 cpan --> dies invalid module name and a query C<-->
+joins the query. The built-in grep parser does consume C<--> as its
+terminator, so a dash-leading pattern can follow it. Help
 routing runs before any terminator, so C<d2 ask -- help> is help.
 The native C<d2 ps1> parser is its own emulation: abbreviations,
 any case, a single dash, and C<no-> and C<no_> negation with a
@@ -999,8 +1001,12 @@ in front of the text.
 Delegated exceptions are narrower than they look. Only C<d2 of grep>
 delegates, and only the exact token C<--help> is special inside it:
 that runs the system grep's help, or the built-in usage where no
-system grep resolves. C<-h> there is grep's own no-filename flag and
-a literal C<help> word is the search pattern. C<d2 of rg --help>,
+system grep resolves. C<-h> there is grep's own no-filename flag,
+not a working search: with a system grep it suppresses the filename
+the result decoder needs, so the decoder cannot identify the file
+from an ordinary matching line and dies unable to identify the file
+in the grep output, and the built-in parser reports C<-h> as
+unsupported. A literal C<help> word is the search pattern. C<d2 of rg --help>,
 C<d2 open-file grep --help>, C<d2 open-file grep help> and C<d2
 open-file rg help> all die unknown action, so ask rg or grep
 directly for their help. Delegation triggers when the word C<grep>
@@ -1037,8 +1043,10 @@ C<--serv> alike, and exact means exact, so C<--SERVICE web --help> is
 refused here although the selector parser accepts the case; so C<d2 docker compose up --help> and C<d2 docker
 compose -f compose.yml --help> show no dashboard help. Left in the
 Compose arguments is not always run by Compose either: the dashboard
-selectors are still consumed on that path wherever they stand before
-a C<--> (as the next section states), so when the dashboard dry run
+selectors are still consumed on that path, in a normal environment,
+wherever they stand before a C<--> (as the next section states;
+C<POSIXLY_CORRECT> stops that permutation), so in that environment,
+when the dashboard dry run
 is in effect the dry-run JSON prints and Compose does not run at
 all, and C<d2 docker compose --dry-run help> and C<d2 docker compose
 up --dry-run --help> are neither dashboard help nor Compose help.

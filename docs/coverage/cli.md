@@ -364,7 +364,10 @@ or extends the question), page save, page encode with no id, page
 decode with no token, page render with no source, the query
 commands with no file, grep and rg arguments that name standard
 input for the search tool (the built-in grep form is broken, below),
-and the core-only system menu items.
+the open-file chooser when `d2 of` or `d2 open-file` finds more than
+one match without `--print` and standard input is a terminal or is
+ready to read (with neither, every match is kept and nothing is
+read), and the core-only system menu items.
 
 ## Special forms and values (24 groups)
 
@@ -398,9 +401,13 @@ and the core-only system menu items.
 5. Delegated help exceptions. Only `d2 of grep` delegates, and only
    the exact token --help is special inside it: that execs the
    system grep, or prints the built-in usage where no system grep
-   resolves. -h after of grep is grep's own no-filename flag and a
-   literal help word is the search pattern (probed: no files
-   found, not help). `d2 of rg --help`, `d2 open-file grep --help`,
+   resolves. -h after of grep is grep's own no-filename flag, not a
+   working search: with a system grep it suppresses the filename the
+   result decoder needs, so the decoder cannot identify the file
+   from an ordinary matching line and dies unable to identify the
+   file in the grep output, and the built-in parser reports -h as
+   unsupported. A literal help word is the search pattern (probed:
+   no files found, not help). `d2 of rg --help`, `d2 open-file grep --help`,
    `d2 open-file grep help` and `d2 open-file rg help` all die
    "Unknown action", because rg and open-file grep are not in the
    passthrough table. Delegation triggers when the word grep stands
@@ -446,8 +453,10 @@ and the core-only system menu items.
    compose.yml --help` and `d2 docker compose help --help` show no
    dashboard help. Left in the Compose arguments is not always run
    by Compose either: the dashboard selectors are still consumed on
-   that path wherever they stand before a `--` (below), so when the
-   dashboard dry run is in effect the dry-run JSON prints and
+   that path, in a normal environment, wherever they stand before a
+   `--` (below; POSIXLY_CORRECT stops that permutation), so in that
+   environment, when the dashboard dry run is in effect the dry-run
+   JSON prints and
    Compose does not run at all - `d2 docker compose --dry-run help`
    and `d2 docker compose up --dry-run --help` are neither dashboard
    help nor Compose help. The wrapper text itself is `d2 help docker
@@ -950,8 +959,12 @@ PERLBREW_PERL, AUTO_SHELL, SHELL_COMMANDS, SHELL_BIN,
 PREFERRED_SHELL, DEBIAN_VERSION_ID and UBUNTU_VERSION_ID, each with
 the DD_INSTALL_ prefix; the Jenkins route there reads no
 DD_INSTALL_JENKINS variable. install.ps1 takes -Jenkins
-case-insensitively anywhere in the arguments, or DD_INSTALL_JENKINS=1
-(any other value throws); stray arguments beside neither still
+case-insensitively anywhere in the arguments, and that switch is
+checked first, so DD_INSTALL_JENKINS is validated only when -Jenkins
+is absent: then unset or blank means no Jenkins route, a trimmed 1
+selects it, and any other value throws, while -Jenkins beside an
+invalid variable still selects Jenkins setup without throwing.
+Stray arguments beside neither still
 install, because only the Jenkins word is looked for. Its DD_INSTALL
 inputs are CPAN_TARGET, JENKINS, JENKINS_JAVA, JENKINS_LIST_DIR,
 JENKINS_AGENT_ROOT, PREFERRED_SHELL, PROFILE_PATH, ROOT and
