@@ -99,9 +99,15 @@ C<Makefile.PL> adds it to the C<TEST_REQUIRES> it passes to MakeMaker only
 when C<$^O> is not C<MSWin32>, and F<cpanfile> carries the same condition,
 so an ordinary Windows configure does not require it. F<dist.ini>, by
 contrast, lists C<Devel::Cover = 0> under C<[Prereqs / TestRequires]> with
-no platform condition at all. Neither declaration on its own says whether
-a given Windows test run installs or uses coverage instrumentation. It is
-not an end-user runtime dependency in any of them.
+no platform condition at all. The comments beside the C<Makefile.PL> and
+F<cpanfile> declarations say the same thing about continuous integration:
+Windows CI installs C<Devel::Cover> explicitly and fails if coverage
+instrumentation is unavailable, while ordinary Windows builds do not
+require coverage tools. Those comments are the tree's own statement; no
+job definition in the tree proves what a given live Windows run did, so
+this manual does not claim either that Windows runs without coverage
+instrumentation or that a particular run had it. It is not an end-user
+runtime dependency in any of them.
 
 On macOS ARM64, the same workflow installs Homebrew C<openssl@3>, verifies that
 its headers and C<libssl.dylib> are present for ARM64, and exports the formula

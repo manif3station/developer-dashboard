@@ -282,8 +282,11 @@ while Windows uses PowerShell and invokes `App::Prove` through the
 workflow-selected Perl. This avoids Git Bash selecting or rewriting paths for
 a different Perl installation. `Makefile.PL` always declares
 `Test::Harness` for test runs and declares `Devel::Cover` only outside
-Windows, where its supported test toolchain can install it; Windows runs the
-suite without coverage instrumentation.
+Windows, so an ordinary Windows configure does not require coverage tools;
+the comments beside that declaration and its `cpanfile` twin say Windows
+CI installs `Devel::Cover` explicitly and fails if coverage
+instrumentation is unavailable. `dist.ini` lists it with no platform
+condition. The Maintainer guide reads the sources separately.
 
 Or install from a checkout with:
 
