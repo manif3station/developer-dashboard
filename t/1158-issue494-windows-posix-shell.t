@@ -599,6 +599,35 @@ my $assert_boundary = sub {
         'launcher fall-through: the WSL launcher on the PATH does not end discovery - the ruled location is reached' );
 }
 
+# The launcher is a class, not a directory (Ryan's
+# ruling on the hostile read's observation, 17 Dec
+# 2026): the 32-bit WSL launcher stands in SysWOW64 on
+# the installs that carry it, and a PATH whose only
+# shell image is that launcher's shape must fall
+# through the same way - discovery belongs to the
+# working shell at the ruled location behind it.
+{
+    my $wow64 = File::Spec->catdir( $home, 'SysWOW64' );
+    mkdir $wow64 or die "Unable to mkdir $wow64: $!";
+    _write_file( File::Spec->catfile( $wow64, 'bash.exe' ),
+        $fake_sh_body );
+    chmod 0755, File::Spec->catfile( $wow64, 'bash.exe' )
+      or die "Unable to chmod the staged launcher: $!";
+    my $resolved;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return ($gitloc) };
+        use warnings 'redefine';
+        local $ENV{PATH} = $wow64;
+        $resolved =
+          Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    }
+    is( $resolved, File::Spec->catfile( $gitloc, 'sh.exe' ),
+        'launcher fall-through: the SysWOW64 launcher on the PATH does not end discovery either - the ruled location is reached' );
+}
+
 # The guarded preparation span (4956428555): the script
 # is created ahead of the guarded capture, and a raise
 # in the span between - staged here as the chdir to a
