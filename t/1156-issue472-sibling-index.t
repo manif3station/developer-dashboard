@@ -3552,7 +3552,9 @@ HAMMER
     )->[0];
     my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
     my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
-    ok( $r8_landed
+    my ($r8_b) = grep { $_->{name} eq 'r8b.status' }
+      $store2->list_indicators;
+    ok( $r8_landed && $r8_b->{label} eq 'R8 New'
           && $collectors->read_output('r8')->{combined} eq "R8_B_RUN\n",
         'cross-process sync, premise held: a separate '
           . 'store wrote B identity after the sync plan' );
@@ -3631,6 +3633,89 @@ HAMMER
     is( $domain, $old_domain,
         'pinned domain: the pair carries the pinned '
           . 'counter root domain, not a second resolution' );
+}
+
+# --- One root per write, counter maximum --------------
+
+{
+    my $sub = File::Spec->catdir( $home, 'r11-sub' );
+    make_path($sub);
+    chdir $sub or die "Unable to chdir $sub: $!";
+    my $old_domain = $paths->state_root_key;
+    my $old_dir    = $collectors->collector_paths('r11')->{dir};
+    my $layer = File::Spec->catdir( $sub, '.developer-dashboard' );
+    my $orig_paths = \&Developer::Dashboard::Collector::collector_paths;
+    my $armed = 1;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::collector_paths = sub {
+            my $result = $orig_paths->(@_);
+            if ($armed) { $armed = 0; make_path($layer); }
+            return $result;
+        };
+        $collectors->write_result( 'r11',
+            exit_code => 0, stdout => "R11\n", stderr => '' );
+    }
+    remove_tree($layer);
+    chdir $home or die "Unable to chdir $home: $!";
+    my $r11_status = $collectors->read_status('r11');
+    ok( !$armed,
+        'one root, premise held: layer appeared after '
+          . 'destination resolution' );
+    ok( -f File::Spec->catfile( $old_dir, 'status.json' ),
+        'one root: completion status published beside '
+          . 'the marker and sidecar' );
+    is( $r11_status->{capture_domain}, $old_domain,
+        'one root: capture sequence issued by the '
+          . 'destination root counter' );
+
+    my $sub2 = File::Spec->catdir( $home, 'r12-sub' );
+    make_path($sub2);
+    chdir $sub2 or die "Unable to chdir $sub2: $!";
+    my $r12_old = $paths->state_root_key;
+    my $layer2 = File::Spec->catdir( $sub2, '.developer-dashboard' );
+    my $orig_lock =
+      \&Developer::Dashboard::IndicatorStore::_lock_indicator_file;
+    my $armed2 = 1;
+    my $r12_rec;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::_lock_indicator_file =
+          sub {
+            my $result = $orig_lock->(@_);
+            if ($armed2) { $armed2 = 0; make_path($layer2); }
+            return $result;
+          };
+        $r12_rec = $store->set_indicator( 'r12.status',
+            status => 'ok', label => 'R12' );
+    }
+    remove_tree($layer2);
+    chdir $home or die "Unable to chdir $home: $!";
+    is( $r12_rec->{write_domain}, $r12_old,
+        'one root: indicator sequence issued by the '
+          . 'locked destination root counter' );
+
+    my $counter =
+      File::Spec->catfile( $paths->state_root, 'write-sequence' );
+    open my $in, '<:raw', $counter or die "read counter: $!";
+    my $saved = do { local $/; <$in> };
+    close $in;
+    open my $out, '>:raw', $counter or die "write counter: $!";
+    print {$out} "18446744073709551615\n";
+    close $out;
+    my $raised = eval {
+        Developer::Dashboard::WriteSequence::next_write_number($paths);
+        1;
+    } ? 0 : 1;
+    open my $again, '<:raw', $counter or die "read counter: $!";
+    my $standing = do { local $/; <$again> };
+    close $again;
+    open my $restore, '>:raw', $counter or die "write counter: $!";
+    print {$restore} $saved;
+    close $restore;
+    ok( $raised && $standing eq "18446744073709551615\n",
+        'counter maximum: allocation fails before '
+          . 'persisting a value its next call cannot read' );
 }
 
 done_testing();
