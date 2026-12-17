@@ -255,6 +255,56 @@ to a shipped dashboard-managed copy that may be refreshed automatically. With
 no seeded pages in the current release it always returns C<0>, an empty digest
 included, so no saved page is ever treated as a managed copy on this evidence.
 
+=head2 ensure_seeded_page
+
+Takes named arguments C<pages> (the page store), C<paths> (the path
+registry) and C<page>, and dies naming whichever of the three is missing.
+Unless C<page> is exactly a C<Developer::Dashboard::PageDocument>, it is
+passed to that class's C<from_hash> first, so a plain page hash works; a
+page with no id then dies. It returns one of four status strings, decided
+by comparing the md5 of the wanted page's canonical instruction against
+the saved copy, if any:
+
+=over 4
+
+=item C<created>
+
+No saved page under that id: the store's not-found death, and only that
+death, is caught, the page is saved and its md5 recorded in the seed
+manifest. Any other read failure is rethrown.
+
+=item C<current>
+
+The saved copy already has the wanted md5. Nothing is saved, but the
+manifest entry is recorded again, so a copy that matches by luck becomes
+a managed copy from here on.
+
+=item C<updated>
+
+The saved copy differs, but it is still the copy the manifest last
+recorded, or a known managed copy. The wanted page is saved over it and
+the new md5 recorded. In the current release C<is_known_managed_page_md5>
+always answers C<0>, so in practice only the manifest match can open this
+door.
+
+=item C<preserved>
+
+The saved copy differs and neither evidence claims it, so it reads as a
+user edit: nothing is saved and nothing is recorded.
+
+=back
+
+A status is only ever one of those four. A failing save, or a manifest
+that cannot be read, decoded as a hash, or written, dies instead of
+returning one.
+
+  my $status = Developer::Dashboard::CLI::SeededPages::ensure_seeded_page(
+      page  => $page,
+      pages => $page_store,
+      paths => $paths,
+  );
+  # 'preserved' means the saved page was left exactly as found.
+
 =head1 PURPOSE
 
 This module manages the manifest and refresh policy for dashboard-managed starter pages that already exist in a runtime.
