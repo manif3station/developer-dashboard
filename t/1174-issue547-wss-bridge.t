@@ -105,7 +105,6 @@ ok( $cert_made, 'premise: the dashboard certificate stands in the fixture home' 
   or diag $@;
 
 my @servers;
-END { for my $s (@servers) { eval { $s->stop } } }
 
 sub _start_on {
     my (%args) = @_;
@@ -261,7 +260,6 @@ my $collector_runner;
     ok( $pid, 'premise: the fixture collector loop starts' );
     Time::HiRes::sleep(2.4);
 }
-END { eval { $collector_runner->stop_loop('ws.issue547') } if $collector_runner }
 
 # Control: plain ws, no ssl, unchanged.
 {
@@ -604,6 +602,14 @@ SKIP: {
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
+
+# Teardown inline, unswallowed, before the plan closes: the
+# END-block eval form hung the Windows leg, where a stop
+# inside END meets an interpreter already coming down and
+# its failure is swallowed either way. Here a stop that
+# dies or hangs reds this file by name.
+$collector_runner->stop_loop('ws.issue547') if $collector_runner;
+for my $s (@servers) { $s->stop }
 
 done_testing();
 
