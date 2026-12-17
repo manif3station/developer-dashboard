@@ -4943,6 +4943,67 @@ MASTER
     ok( !process_exited($f_pid) && _listener_pids($f_port),
         'issue 515: the foreign listener was never touched' );
     _kill_pairs( [ _pair( $f_pid, 'orphan515:ear' ) ] );
+
+# Issue 515, the recycled pid (security scan L1): the
+# teardown overwrote each member's start ticks on every
+# census, killed the family by bare pid, and counted a
+# member with no ticks as standing - so a pid recycled
+# inside the teardown window was adopted under its new
+# ticks and killed, an innocent process taken by a
+# staging abort. Ticks are captured once, a pid standing
+# under different ticks is gone, every KILL is gated on
+# the captured ticks, and undefined ticks never stand.
+# The rows are scripted through a probe, because a pid
+# reuse cannot be forced; the processes are real.
+{
+    package D2Ticks515Probe;
+    use parent 'Developer::Dashboard::RuntimeManager';
+    sub _procfs_available { 1 }
+    sub _proc_tree_rows {
+        my ($self) = @_;
+        $self->{_calls}++;
+        my $kid_ticks =
+          $self->{_calls} == 1 ? $self->{_first} : $self->{_later};
+        return [
+            { pid => $self->{_master}, ppid => 1, pgid => 1,
+              state => 'T', started => 1, ticks => 100 },
+            { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
+              state => 'T', started => 1, ticks => $kid_ticks },
+        ];
+    }
+    package main;
+
+    my $run_ticks = sub {
+        my ( $first, $later ) = @_;
+        my $log = File::Spec->catfile( $o_home, 'wscratch', 'ticks515.log' );
+        my $master = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        my $kid = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        _note_pid($master);
+        _note_pid($kid);
+        my $probe = bless {
+            _master => $master, _kid => $kid,
+            _first  => $first,  _later => $later, _calls => 0,
+        }, 'D2Ticks515Probe';
+        $probe->_terminate_spawned_web_child($master);
+        kill 'CONT', $kid;
+        my $alive = !process_exited($kid);
+        kill 'KILL', $kid;
+        eval { wait_process($kid) };
+        return $alive;
+    };
+    ok( $run_ticks->( 200, 999 ),
+        'issue 515 ticks: a pid standing under different start ticks is gone, never killed' );
+    ok( !$run_ticks->( 200, 200 ),
+        'issue 515 ticks: the same member under its captured ticks is still killed (control)' );
+    my $src = _slurp( File::Spec->catfile( $REPO, 'lib', 'Developer',
+        'Dashboard', 'RuntimeManager.pm' ) );
+    my ($helper) =
+      $src =~ /(sub _terminate_spawned_web_child \{.*?^\})/ms;
+    ok( defined $helper && $helper !~ /!defined \$ticks/,
+        'issue 515 ticks: undefined ticks never count as standing' );
+}
 }
 
 # Issue 384, the residue reading (CodeRabbit finding
