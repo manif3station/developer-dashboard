@@ -54,7 +54,7 @@ use Developer::Dashboard::Web::App;
 # (exactly 3 skips on Windows, where exit cells red until a
 # native exit-code read exists); the JS cells judge wherever
 # node stands, bounded by the driver's own watchdog rather than
-# a GNU timeout binary (exactly 10 skips without node, named in
+# a GNU timeout binary (exactly 13 skips without node, named in
 # the skip line). A leg that skips a cell has not judged it.
 #
 # Missed delta: one shared collectors producer, and a new
@@ -143,6 +143,22 @@ use Developer::Dashboard::Web::App;
 # without reload. A fix owing a full broadcast when a snapshot
 # differed from the baseline, or per-subscription rows, passes
 # the same way.
+#
+# Pin debt closed at bac81a0f, the third hostile read's naming.
+# Throw on subscribe: a builder that yields nothing when a tab
+# subscribes sends that tab no snapshot, so recovery with the
+# rows unchanged must still deliver the whole truth on the
+# standing subscription - correct by read at bac81a0f (the owed
+# snapshot), unpinned until this cell, t/1057 staging the tick
+# throw alone. The wrapper gains a throw flag beside the empty
+# one, counted the same way, so ticks and the subscription are
+# proven to have met the throw; what the new tab was sent inside
+# the window is never judged, so a cached-snapshot shape passes
+# too. JS unknown breadth: a string exit_code "0", the unknown
+# line with no fields at all, and exit_code 0 under the unknown
+# line all reject 'error' with the output kept - disabling only
+# that breadth left this file 54/54 green in the hostile read,
+# which is why the cases exist.
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -173,10 +189,16 @@ Developer::Dashboard::Collector->new( paths => $paths )->write_job($_) for @jobs
 # starts so its interpreter carries the wrapper.
 my $empty_flag = File::Spec->catfile( $home, 'issue548-empty-payload' );
 my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
+my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
+my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 {
     no warnings 'redefine';
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
+        if ( -e $throw_flag ) {
+            if ( open my $cfh, '>>', $throw_calls ) { print $cfh "x\n"; close $cfh; }
+            die "issue548 flagged builder throw\n";
+        }
         if ( -e $empty_flag ) {
             if ( open my $cfh, '>>', $empty_calls ) { print $cfh "x\n"; close $cfh; }
             return { array => [], hash => {}, status => {} };
@@ -326,6 +348,13 @@ sub empty_call_count {
     my $text = <$fh>;
     return scalar( () = ( $text // '' ) =~ /x/g );
 }
+sub throw_call_count {
+    return 0 if !-e $throw_calls;
+    open my $fh, '<', $throw_calls or return 0;
+    local $/;
+    my $text = <$fh>;
+    return scalar( () = ( $text // '' ) =~ /x/g );
+}
 my %job_by = map { $_->{name} => $_ } @jobs;
 sub save_collectors {
     my (@names) = @_;
@@ -346,7 +375,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 43 if !$started;
+    skip 'server did not start', 48 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -573,6 +602,57 @@ SKIP: {
         'tab A picture stands at the reverted row' );
     close $revert_tab if $revert_tab;
 
+    # B1b. Throw on subscribe, rows unchanged end to end. Tab A
+    # holds the real set; the builder throws across proven
+    # ticks; a new tab subscribes inside that window and is sent
+    # no snapshot by the standing code; the flag lifts with no
+    # row moving. Recovery must still deliver the whole truth
+    # on the standing subscription.
+    recv_frames( $a, 0.3 );
+    my ($thrown_tab) = Local::WebSocketProbe::ws_handshake($port);
+    write_file( $throw_flag, "throw\n" );
+    my $throw_direct = !eval {
+        Developer::Dashboard::Web::App::_page_status_payload( {}, \my $tu, 0 ); 1 };
+    ok( $throw_direct && $@ =~ /issue548 flagged builder throw/,
+        'premise: the flagged builder throws' );
+    my $throw_calls_before = throw_call_count();
+    my @a_throw_window = recv_frames( $a, 2.6 );
+    my $throw_calls_ticks = throw_call_count();
+    ok( $throw_calls_ticks - $throw_calls_before >= 2,
+        'premise: collectors ticks met the throw before the new tab subscribed' )
+      or diag 'throwing builder calls in window: '
+      . ( $throw_calls_ticks - $throw_calls_before );
+    my $throw_at_subscribe = -e $throw_flag;
+    Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
+    my @thrown_window = recv_frames( $thrown_tab, 1.4 );
+    push @a_throw_window, recv_frames( $a, 0.2 );
+    ok( $throw_at_subscribe && -e $throw_flag
+          && throw_call_count() > $throw_calls_ticks,
+        'premise: the new tab subscribed while the builder stood throwing' );
+    unlink $throw_flag;
+    my $thrown_converged = sub {
+        my $rows = picture_rows( @thrown_window, @_ );
+        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
+          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
+          && defined $rows->{beta}{status};
+    };
+    my @thrown_after = $thrown_converged->()
+      ? ()
+      : wait_frames( $thrown_tab, 6, $thrown_converged );
+    ok( $thrown_converged->(@thrown_after),
+        'a tab subscribing while the builder throws converges to the full real set, rows unchanged' )
+      or diag 'frames the new tab saw: '
+      . join( ' | ', @thrown_window, @thrown_after );
+    push @a_throw_window, recv_frames( $a, 0.3 );
+    my @throw_wipes = grep {
+        ref $_->{payload} eq 'HASH' && $_->{payload}{hash}
+          && !$_->{payload}{hash}{alpha}
+    } envelopes(@a_throw_window);
+    is( scalar @throw_wipes, 0,
+        'tab A is never wiped across the throw-on-subscribe window' )
+      or diag 'wipe frames: ' . join( ' | ', @a_throw_window );
+    close $thrown_tab;
+
     # B2. A set change with a third tab inside the tick window,
     # then legitimate deletion: the empty guard must not block
     # a collector deleted, or all collectors deleted.
@@ -747,7 +827,7 @@ SKIP: {
 
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this leg: JS cells NOT judged here', 10 if !command_in_path('node');
+    skip 'node is not available on this leg: JS cells NOT judged here', 13 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
@@ -805,6 +885,27 @@ SKIP: {
     $c = $obs{fieldless} || {};
     ok( $c->{settles} == 1 && ( $c->{resolved} // '' ) eq $output && !$c->{rejected},
         'JS: a fieldless legacy closing still resolves as before' )
+      or diag $JSON->encode($c);
+    $c = $obs{stringCode0} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: a string exit_code "0" is malformed and rejects error, output kept' )
+      or diag $JSON->encode($c);
+    $c = $obs{unknownFieldless} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: the unknown line with no fields at all rejects error, output kept' )
+      or diag $JSON->encode($c);
+    $c = $obs{unknownExit0} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: exit_code 0 under the unknown line rejects error, never success' )
       or diag $JSON->encode($c);
     $c = $obs{timeout} || {};
     $r = $c->{rejected} || {};
@@ -890,6 +991,9 @@ resolved a both-null closing as success. At 3beea6b3 the
 transient-revert convergence assertion fails alone: the new tab
 was sent the fresh flipped row, the row reverted inside the tick
 second byte-identical to the baseline, and the tick sent it
-nothing.
+nothing. At bac81a0f every cell stands green, the
+throw-on-subscribe and JS unknown-breadth cells included: both
+were correct by read and unpinned, and disabling the JS breadth
+alone had left the file green before they existed.
 
 =cut
