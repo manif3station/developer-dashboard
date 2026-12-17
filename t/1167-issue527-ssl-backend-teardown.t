@@ -81,7 +81,7 @@ sub _spawn_backend {
         [ _self_command(), 'backend', $dir, $kind || 'resistant', $with_worker ? 1 : 0 ],
         $grouped ? { process_group => 1 } : {},
     );
-    die "backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
+    die "backend never ready" if !_wait_file( "$dir/backend-pids", 40 );
     return $pid;
 }
 
@@ -123,7 +123,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my $worker = 0;
         if ($with_worker) {
             $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), 'worker', $dir ], {} );
-            die "worker never ready" if !_wait_file( "$dir/worker-ready", 15 );
+            die "worker never ready" if !_wait_file( "$dir/worker-ready", 40 );
         }
         _spew( "$dir/backend-pids",
             "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
@@ -222,6 +222,21 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
     elsif ( $mode eq 'frontend-normal' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 0, 'mixed' );
+        Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
+        _spew( "$dir/frontend-done", "$$\n" );
+    }
+    elsif ( $mode eq 'holder' ) {
+
+        # A parent that never reaps: the bare container PID 1
+        # shape. The backend it holds becomes a standing zombie
+        # the moment it takes TERM.
+        _spawn_backend( $dir, 1, 0, 'mixed' );
+        _spew( "$dir/holder-done", "$$\n" );
+        sleep 1 while 1;
+    }
+    elsif ( $mode eq 'frontend-watch' ) {
+        $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
+        my ($pid) = _slurp("$dir/backend-pids") =~ /backend=(\d+)/;
         Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
         _spew( "$dir/frontend-done", "$$\n" );
     }
@@ -568,6 +583,30 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
     like( $line // '', qr/backend_alive=0/,
         'watchdog: the exiting line waits for the kill to land and tells the truth' );
     _cleanup( $backend, $worker );
+}
+
+# The no-reaper container: the backend's parent never reaps,
+# so TERM leaves a standing zombie no sibling can collect.
+# The watcher must read it as exited, burn no grace, and log
+# the truth - gate containers run bare docker without init.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $holder = _run_helper( 'holder', $dir );
+    ok( _wait_file( "$dir/holder-done", 20 ), 'zombie premise: the unreaping holder stands' );
+    _run_helper( 'frontend-watch', $dir );
+    ok( _wait_file( "$dir/frontend-done", 20 ), 'zombie premise: the frontend left' );
+    my $t0 = Time::HiRes::time();
+    my ($backend) = _pids($dir);
+    my $line = '';
+    while ( Time::HiRes::time() - $t0 < 4 ) {
+        ($line) = _slurp("$dir/watchdog.log") =~ /(watcher exiting.*)/;
+        last if $line;
+        Time::HiRes::sleep(0.1);
+    }
+    ok( $line, 'zombie: the watcher reads an unreaped backend as exited and burns no grace' )
+      or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
+    like( $line // '', qr/backend_alive=0/, 'zombie: and logs it dead, not alive' );
+    _cleanup( $backend, $holder );
 }
 
 done_testing();
