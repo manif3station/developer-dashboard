@@ -423,11 +423,13 @@ sub generated_page {
 # in the map deliberately instead of vanishing from the wiki. A table
 # entry whose POD has gone dies too.
 my %guide_excluded = (
-    # 17 Dec 2026 ruling: the wiki is user and technical documentation
-    # only. The maintainer guide is internal release and CI process, and
-    # its Jenkins claims are unverified, so it stays out. Links to it in
-    # other POD keep their MetaCPAN target.
-    Maintainer => 'internal maintainer and CI process, unverified claims',
+    # 17 Dec 2026, reversed the same day for operator reference: the
+    # maintainer and CI topic is in, as the authored Operator-Reference
+    # page, checked against the tree. This guide is still not generated
+    # verbatim, because parts claim live machinery no definition in the
+    # tree proves and parts have gone stale; that page links it and names
+    # which is which. Links to it in other POD keep their MetaCPAN target.
+    Maintainer => 'linked and tree-checked on Operator-Reference, not generated verbatim: live claims unproven, parts stale',
 );
 
 # name, section, title, one-line map note. Order here is map order.
@@ -938,6 +940,7 @@ my @authored_meta = (
     [ 'HTTP-API',                   'Reference', 'HTTP and API',               'routes and the machine API' ],
     [ 'Prompt-Modes',               'Reference', 'Prompt Modes',               'ps1 compact, extended and options' ],
     [ 'Platform-Differences',       'Reference', 'Platform Differences',       'macOS, Linux and Windows' ],
+    [ 'Operator-Reference',         'Project',   'Operator Reference',         'maintainer and operator reference, from the tree' ],
 );
 
 my $wiki_dir = "$tree/docs/wiki";
