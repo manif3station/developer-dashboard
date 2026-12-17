@@ -45,7 +45,14 @@ expired, not yet valid, unusable or mismatched certificate is
 a failed start naming it, and under an SSL serve that death
 is the serve's own - the web does not stand believing the
 bridge is up while every C<wss:> client is refused, and
-nothing ever serves plain behind an SSL construction. A
+nothing ever serves plain behind an SSL construction. The web's
+own certificate preparation holds the same line in front of
+it: an existing pair outside its validity window fails the
+start by name and is never regenerated in silence, so an
+expired dashboard certificate cannot be replaced behind the
+operator's back before the companion proves anything;
+first-time generation, and legacy regeneration of a pair
+inside its window, stand. A
 browser still judges the certificate for itself: a self-signed
 pair the browser has not been told to trust is refused by the
 browser before any page code sees a reason, which is what the
