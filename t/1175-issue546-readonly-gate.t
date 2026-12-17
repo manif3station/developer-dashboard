@@ -1431,6 +1431,152 @@ CHILD
       or diag 'contending=' . join( ',', @named );
 }
 
+# Stop must not kill the bystander (Ryan's ruling,
+# CodeRabbit PR 554 architecture): once start and
+# readiness admit a foreign listener on another specific
+# address, coexistence is recordable, and stop's three
+# port-wide sweeps become a kill of an unrelated service.
+# _listener_pids_from_state lists the recorded port with
+# no host, so the bystander takes the TERM burst and the
+# still-listening KILL; the late KILL on a recorded port
+# is unfiltered in both branches; _wait_for_port_release
+# never releases while the bystander stands, which is
+# what drives the stop into that late KILL. The
+# late-generation watch needs no cell: it is already
+# proven-serve gated. Pids are real processes and signals
+# are captured at _send_signal, so what is judged is
+# exactly who the stop signals; enumeration and the
+# address map are the established seams, and enumeration
+# follows the captured signals (our serve leaves on its
+# TERM, a late contending generation leaves on its KILL,
+# the bystander never leaves). The release wait is the
+# real helper: a stop that has killed everything of its
+# own must stop polling, not burn the whole bound against
+# the bystander. Both branches run on every leg.
+{
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    my @spawned = map {
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'while (1) { sleep 1 }' ], {} )
+    } 1 .. 3;
+    my ( $own, $late, $bystander ) = @spawned;
+    for my $branch ( [ 'posix', 0 ], [ 'windows', 1 ] ) {
+        my ( $name, $windows ) = @{$branch};
+        my @signals;
+        my ( $own_gone, $late_gone, $polls_after_late ) = ( 0, 0, 0 );
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::is_windows =
+          sub { return $windows };
+        local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::running_web =
+          sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::web_state = sub {
+            return { pid => $own, host => '127.0.0.1', port => 17926,
+                status => 'running' };
+        };
+        local *Developer::Dashboard::RuntimeManager::_recorded_web_pid_trusted =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub {
+            $polls_after_late++ if $late_gone;
+            return $late_gone ? ($bystander)
+              : $own_gone ? ( $late, $bystander )
+              :             ( $own,  $bystander );
+          };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub {
+            return { $own => ['127.0.0.1'], $late => ['127.0.0.1'],
+                $bystander => ['127.0.0.2'] };
+          };
+        local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+            my ( undef, $signal, @pids ) = @_;
+            push @signals, [ $signal, @pids ];
+            $own_gone  = 1 if $signal eq 'TERM' && grep { $_ == $own } @pids;
+            $late_gone = 1 if $signal eq 'KILL' && grep { $_ == $late } @pids;
+            return scalar @pids;
+        };
+        local *Developer::Dashboard::RuntimeManager::_pkill_perl =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_ps_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_wait_for_unix_web_shutdown =
+          sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown =
+          sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::_wait_for_web_teardown_bound =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+          sub { return 0.01 };
+        local *Developer::Dashboard::RuntimeManager::_reap_child_processes =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_stop_web_late_generations =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_cleanup_web_files =
+          sub { return 1 };
+        $manager->stop_web;
+        my $signalled = sub {
+            my ( $signal, $pid ) = @_;
+            return grep { $_->[0] eq $signal && grep { $_ == $pid } @{$_}[ 1 .. $#{$_} ] }
+              @signals;
+        };
+        ok( $signalled->( 'TERM', $own ) && $signalled->( 'KILL', $late ),
+            "stop $name guard: our contending serve and its late generation are still stopped" )
+          or diag 'signals=' . join( ';', map { join( ',', @{$_} ) } @signals );
+        ok( !$signalled->( 'TERM', $bystander ) && !$signalled->( 'KILL', $bystander ),
+            "stop $name: a bystander on another specific address is never signalled" )
+          or diag 'signals=' . join( ';', map { join( ',', @{$_} ) } @signals );
+        ok( $polls_after_late <= 3,
+            "stop $name: the port releases once our own listeners are gone, bystander standing" )
+          or diag "polls_after_late=$polls_after_late";
+    }
+    # Guards the filter must not weaken: a wildcard or
+    # unreadable listener on the recorded port is still
+    # the stop's, and a record with no host keeps the
+    # port-only judgement.
+    {
+        no warnings 'redefine';
+        my $addrs;
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return ( $own, $bystander ) };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return $addrs };
+        $addrs = { $own => ['127.0.0.1'], $bystander => ['0.0.0.0'] };
+        my @wild = $manager->_listener_pids_from_state(
+            { host => '127.0.0.1', port => 17926 } );
+        $addrs = { $own => ['127.0.0.1'] };
+        my @unread = $manager->_listener_pids_from_state(
+            { host => '127.0.0.1', port => 17926 } );
+        $addrs = { $own => ['127.0.0.1'], $bystander => ['127.0.0.2'] };
+        my @nohost = $manager->_listener_pids_from_state( { port => 17926 } );
+        ok( grep( { $_ == $bystander } @wild )
+              && grep( { $_ == $bystander } @unread )
+              && grep( { $_ == $bystander } @nohost ),
+            'stop guards: wildcard, unreadable and hostless records still contend' );
+    }
+    Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
+      for @spawned;
+    Developer::Dashboard::GoRoutine::wait_process($_) for @spawned;
+}
+
 done_testing();
 
 __END__
