@@ -91,7 +91,8 @@ READER
     my ($parent_pid) = $out =~ /parent=(\d+)/;
     my ($child_pid)  = $out =~ /child=(\d+)/;
     ok( $out =~ /final line/, "$arm: parent printed its final line" )
-      or diag "out: $out";
+      or diag "out: $out err: "
+      . do { open my $e, '<', "$result.err"; local $/; <$e> // '' };
     ok( $eof,
         "$arm: reader gets EOF promptly after parent exit, no holder" )
       or diag "no EOF in 20s; parent=" . ( $parent_pid // q{?} ) . " alive="
