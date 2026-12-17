@@ -1357,10 +1357,11 @@ for my $shape (
         'the second worker reaches its publication decision (its publish opens the claim arbiter)' );
     ok( $read_pub_lock->($pub_lock_b) eq $pub_record_b,
         'a publish with no claim behind it preserves the standing record (AC1)' );
-    if ( !$pub_decided ) {
-        terminate_process( $pub_worker_b, 'KILL' );
-        wait_process($pub_worker_b);
-    }
+    # process_exited does not reap: the ended worker is
+    # waited in both shapes, killed first only where it
+    # never decided.
+    terminate_process( $pub_worker_b, 'KILL' ) if !$pub_decided;
+    wait_process($pub_worker_b);
     terminate_process( $pub_holder, 'TERM' );
     wait_process($pub_holder);
     terminate_process( $pub_service, 'TERM' );
