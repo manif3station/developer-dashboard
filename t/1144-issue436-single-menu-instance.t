@@ -2095,8 +2095,15 @@ F5DRIVER
     my $h3_wpid = _slurp( File::Spec->catfile( $h3_dir, 'worker-pid' ) );
     ok( _slurp($h3_lock) eq $h3_record,
         'the fallback completion leaves a successor claim intact (AC1)' );
-    ok( !$h3_pid && $h3_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
-        'the start whose claim was replaced unwinds its worker and stands nothing (AC1)' );
+    # Cover 48: the correct unwind may kill the worker
+    # before its first act, so worker-pid may legitimately
+    # never be written. Judge the established state: no
+    # pid, no error (unconfirmed shutdown dies), and a
+    # written worker pid exited.
+    ok( !$h3_pid && $h3_error eq q{}
+          && ( $h3_wpid !~ /([0-9]+)/ || process_exited( $1 + 0 ) ),
+        q{the start whose claim was replaced unwinds its worker and stands nothing (AC1)} )
+      or diag qq{h3 pid=} . ($h3_pid // q{undef}) . qq{ error=[$h3_error] wpid=[$h3_wpid]};
     if ( $h3_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
     terminate_process( $h3_holder, 'TERM' ); wait_process($h3_holder);
 }

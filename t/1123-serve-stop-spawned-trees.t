@@ -5011,6 +5011,33 @@ SLOW
         }
     }
 
+
+    # Issue 479, cover 48: separate homes were never
+    # configured, so every companion bound the box-wide
+    # default 7531 and collided across the cover pool.
+    # _configure_home_ws gives each home its own free port
+    # through an explicit registry, never the singleton.
+    {
+        require Developer::Dashboard::Config;
+        require Developer::Dashboard::PathRegistry;
+        my @homes = map { Local::WebSocketProbe::make_home() } 1 .. 2;
+        my @ports = map { eval { _configure_home_ws($_) } } @homes;
+        ok( $ports[0] && $ports[1] && $ports[0] != $ports[1]
+              && $ports[0] != 7531 && $ports[1] != 7531,
+            'issue 479 ws: separate homes get different ports, neither the default' );
+        my @read = map {
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $_ );
+            Developer::Dashboard::Config->for_paths($paths)->web_settings->{websocket_port};
+        } @homes;
+        ok( $ports[0] && $read[0] == $ports[0] && $read[1] == $ports[1],
+            'issue 479 ws: each home config carries its own port read back' );
+        my $src = _slurp(__FILE__);
+        for my $home (qw(by_home tk_home es_home zn_home nl_home)) {
+            ok( $src =~ /_configure_home_ws\(\s*\$$home\s*\)/,
+                "issue 479 ws: $home is configured before its serve" );
+        }
+    }
+
     # The loop's own construction, judged from this file:
     # the mechanism removed before each attempt, both ports,
     # returns checked, the snapshot after the waits, the
