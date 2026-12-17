@@ -33,7 +33,8 @@ own.
   default and installs that, not the checkout it was run from, unless
   `DD_INSTALL_CPAN_TARGET` names the checkout or another target. It
   installs Git and Node.js where missing, and Strawberry Perl only where
-  no `perl.exe` stands at all: an existing Perl of any version is accepted
+  no `perl.exe` is found on `PATH` - `Get-Command` is the whole lookup, so a
+  Perl standing off `PATH` counts as absent: a Perl on `PATH` of any version is accepted
   unchecked, and a Node without `npm` and `npx` is a thrown error, not a
   repair.
 - On Unix-like systems the installer uses the host's package manifest for
@@ -79,18 +80,31 @@ own.
 
 Prerequisites, per platform. The streamed and CPAN routes need network
 access to the package sources, CPAN and, for the default streamed target,
-GitHub. Not every route does: a checkout or tarball whose dependencies
-already stand, or `DD_INSTALL_CPAN_TARGET` naming a local tree, needs no
-CPAN and no GitHub for the distribution itself, though a system package
-step with anything missing still needs its own sources. Every route needs
+GitHub. `install.sh` is never an offline route, whatever the target: every
+run bootstraps its user-local library with `cpanm --notest
+--local-lib-contained` for `local::lib`, `App::cpanminus` and
+`File::ShareDir::Install` before the distribution is touched, and no flag
+skips that step, so `DD_INSTALL_CPAN_TARGET` naming a local tree spares the
+GitHub clone and the CPAN distribution, not CPAN itself. An earlier version
+of this page promised that route needed no CPAN; it does. A checkout
+`make install` whose dependencies already stand is the route that can run
+with no network. A system package step with anything missing still needs its
+own sources either way. Every route needs
 a C compiler able to build the XS bundle: the prompt and GoRoutine have no
 Perl fallback, so an install that cannot compile is broken, not degraded.
-HTTPS needs two more things no manifest names outright: the `openssl`
-binary, which generates, inspects and verifies the self-signed
-certificate (the manifests carry the OpenSSL libraries and headers, not
-the command), and `IO::Socket::SSL`, which the server loads and no
-prerequisite list declares - it arrives transitively today, which is a
-packaging gap, not a promise.
+Two more things no manifest names outright. `IO::Socket::SSL` is loaded by
+the web server unconditionally, at compile time, so a Perl without it serves
+nothing at all - plain HTTP fails exactly as HTTPS does - and no prerequisite
+list declares it: it arrives transitively today, which is a packaging gap,
+not a promise. The `openssl` binary is needed only for HTTPS, to generate,
+inspect and verify the self-signed certificate, and it is called by bare
+name, so whatever `PATH` provides is what runs. No manifest names the command
+package - the Linux ones carry the libraries and headers, which may or may
+not drag the command in behind them - and macOS is its own case: Homebrew
+`openssl@3` does carry a binary, but it is keg-only and the installer points
+only the compiler, linker and pkg-config at it, never `PATH`, so the command
+that runs is ordinarily the system `openssl`, not the Homebrew one. Check
+`openssl version` before blaming a certificate.
 The distribution floor is Perl 5.40.0; the Unix bootstrap accepts an
 existing host Perl only from 5.40.5.
 
@@ -100,8 +114,8 @@ existing host Perl only from 5.40.5.
 | Alpine | `curl` (`apk add curl` first where absent); root or `sudo` | The apk manifest: `alpine-sdk`, `ca-certificates`, `curl`, `expat-dev`, `git`, `nodejs`, `npm`, `openssl-dev`, `perl`, `perl-app-cpanminus`, `perl-dev`, `pkgconf`, `tmux`, `zlib-dev`; the same perlbrew fallback |
 | Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
 | macOS | `curl`, and the Xcode Command Line Tools: a C and Objective-C compiler is required for the XS bundle and the menu helper, and the brew manifest carries no compiler. No Perl need stand first, because the manifest brings one | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux`. The Homebrew Perl is preferred; only where it is still below 5.40.5, or a custom manifest omitted it, does the installer stop naming the minimum, and there is no perlbrew fallback |
-| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. An existing `perl.exe` of any version is accepted with no version check, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` stands (the x64 build on ARM64 too, so Perl runs emulated there, and x86 for anything else), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
-| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, the `openssl` binary for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and a lookup tries `cli/dd/` before `cli/` |
+| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on ARM64 too, so Perl runs emulated there, and x86 for anything else), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
+| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, `IO::Socket::SSL`, which the server loads at compile time and no prerequisite list declares, the `openssl` binary on `PATH` for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - that long name literally, created where absent even on a `.d2/`-only machine, the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and that is the only place a helper lookup resolves to: it never falls back to the flat `cli/`. The one ordered pair in the code is narrower - finding shipped helper assets to stage from, where the last candidates are the long name's `cli/dd/` then its `cli/`, hard-coded, so a `.d2/`-only home is not a candidate there at all |
 
 A manifest file standing in the working directory replaces the embedded
 one for that host, as above, so the table is the default, not a promise
@@ -197,8 +211,10 @@ What it configures: the runtime the browser, prompt and CLI share.
 - `d2 doctor` audits runtime permissions and staged helper drift;
   `--fix` repairs managed content. Worth one run here, before anything is
   shared.
-- `d2 serve` starts the web interface on `127.0.0.1:7890` with the
-  configured collector loops. With no saved `index`, `/` opens the
+- `d2 serve` starts the web interface with the configured collector loops:
+  `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
+  SSL wherever an earlier serve saved them, because every serve saves the
+  settings it ran with. With no saved `index`, `/` opens the
   free-form bookmark editor; save an `index` and it becomes the default
   entrypoint. Pages themselves are [Pages](Pages).
 
@@ -312,7 +328,9 @@ before the dashboard is shared, forwarded or bound wider.
   revocation limit in [Access](Access) before sharing a dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under the home
   layer's `certs/` (the long or short home name, as above), by running the
-  `openssl` binary, which no manifest installs by name, covering
+  `openssl` binary found on `PATH` - no manifest names the command package,
+  and on macOS that is ordinarily the system one, not keg-only Homebrew
+  `openssl@3`, above - covering
   localhost, loopback, a concrete
   `--host` and the configured names, and redirects plain HTTP. In SSL mode
   the local-admin shortcut is disabled, so a helper login must exist first.
@@ -498,8 +516,14 @@ the browser strip and the menu all read.
   runner, with no manifest installing the GTK packages the Linux helper
   needs: an open shipping question, never a setup step. See
   [Platform-Differences](Platform-Differences).
-- Which shell a `command` runs in is a platform fact, not a constant:
-  `$SHELL` or the first of bash, zsh, sh with `-c` on POSIX, and on Windows
+- Which shell a `command` runs in is a platform fact, not a constant. On
+  POSIX a set `$SHELL` decides outright, by basename alone and with no check
+  that it stands: bash, zsh or sh runs with `-c` (a `powershell` or `pwsh`
+  basename is accepted too, and run as PowerShell), and anything else - fish,
+  say - dies as an unsupported shell rather than falling back, so the command
+  does not run at all. That is a defect, not a contract. Only with
+  `$SHELL` unset does it look: bash where `PATH` carries it, else zsh where
+  it does, else `sh` unconditionally, present or not. On Windows
   a POSIX shell where one is found - Git `sh` on an ordinary install -
   before PowerShell. The table is in
   [Platform-Differences](Platform-Differences).
@@ -531,7 +555,8 @@ outgrows `cli/`.
   Node, Python, Perl shared then local, Makefile, dockerfile, then
   dependent skills - each only where the file exists. A failed dockerfile
   build fails the install.
-- Every explicit source is registered in `~/.developer-dashboard/ddfile`, so
+- Every explicit source is registered in the home layer's `ddfile` (the long
+  or short home name, as above), so
   bare `d2 skills install` reinstalls that list, and `d2 skills install
   --ddfile` reads a directory's own lists. The home file is the registry
   of explicit installs, not a complete inventory: sources a `--ddfile`

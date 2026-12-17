@@ -52,18 +52,25 @@ is the identifier, which is why it is all written down here.
 What this catalogue covers, counted from the code at master C<cdf579729>
 by C<docs/coverage/errors-enumerate.py> in the repository, which anyone
 can re-run (the full unit list, counting rule and exclusions stand in
-C<docs/coverage/errors.md>): 1,534 product Perl sites - 1,477 C<die>, 44
-C<warn> and 13 direct prints to standard error - of which 7 are internal
-sentinels and 1,527 can reach a terminal, a log, a JSON field or an API
-caller, with 957 distinct normalised literal texts (the same text raised
-from several areas is listed once per area below), 102 literal error,
-message, detail and problem field sites in the library, the compiled
-engine (93 XS C<croak> sites, 18 C<ps1_die> and 23 C<ps1_die_errno> call sites, their two definitions excluded,
+C<docs/coverage/errors.md>): 1,548 product Perl sites, the generated Perl
+programs the product runs included - 1,491 C<die>, 44
+C<warn> and 13 direct prints to standard error, with 2 further prints in a
+quoted generated producer program named in the coverage list - of which 8
+are internal sentinels and 1,540 can reach a terminal, a log, a JSON field
+or an API caller, with 958 distinct normalised literal texts (the same text
+raised from several areas is listed once per area below), 107 literal error,
+message, detail and problem field sites (104 in the library, 3 in the
+private command core), the compiled
+engine (93 XS C<croak> sites, one of them an internal exit sentinel, 18
+C<ps1_die> call sites, one of them the forwarding call inside
+C<ps1_die_errno>, and 23 C<ps1_die_errno> call sites, their two definitions
+excluded,
 17 C<fprintf> to standard error), the 11 HTTP statuses the product
 returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
 two WebSocket refusal kinds with the handshake refusal, the protocol
 errors, the three closing lines and the silent-drop rules, the browser
-JavaScript (six C<D2WS.runCommand> rejection kinds and 12 texts in all),
+JavaScript (six C<D2WS.runCommand> rejection kinds and 11 distinct texts in
+all),
 the user install routes (the C<install.sh> failure texts and
 unknown-argument refusal, and the C<install.ps1> thrown texts; those
 classes are hand-read, so no exact total is quoted for them), and the
@@ -86,7 +93,7 @@ the coverage gate and checker beside it.
 
 The command did its work. Read the output as well as the code in three
 cases. C<d2 doctor> exits 0 whether or not the audit is clean: the report
-itself carries ok true or false and the issue count. An unrecognised
+itself carries C<ok> 1 or 0 and the issue count. An unrecognised
 sub-action under some commands, for example under C<indicator>, C<config>,
 C<auth>, C<page> or C<action>, falls through and exits 0 with no output at
 all, so a silent 0 from a mistyped action is not proof anything happened.
@@ -1189,6 +1196,8 @@ Check the page or action exists, its source parses, and the port and runtime are
   - Missing stdout handle
   - Missing web app
   - Missing worker count
+  - no input - C<stash()> in page CODE or saved-Ajax code called with no
+    defined input; pass a hash reference to merge, or a key to read back
   - Page '<value>' not found
   - Page action must be a hash
   - Page document must be a hash reference

@@ -15,10 +15,15 @@ Those totals are withdrawn, not adjusted.
 One enumerator, in the tree: `docs/coverage/errors-enumerate.py`. Re-run it
 and every Perl, field, refusal, native and gate-exit number below comes
 back; `--list product` and `--list maintainer` print the sites themselves,
-and `--self-test` plants the shapes the old count missed (`open ... or die`,
-`close ... or die`, `print {*STDERR}`, a joined list, a parenthesised
-fallback, `$1`, a sentinel, a re-die, a keyword inside a string) and fails
-if any of them stops counting or starts rendering as fixed text.
+and `--self-test` plants the shapes earlier counts missed (`open ... or die`,
+`close ... or die`, `print {*STDERR}` with and without a space, a joined
+list, a parenthesised fallback, `$1`, a sentinel with and without a carried
+message, a re-die, a keyword inside a string, `die("...")`, `die qq{...}`,
+`die q{...}`, `die sprintf` bare and parenthesised, Perl `croak`,
+`CORE::die`, `$x//die`, a trailing-comment die that must not count, a hash
+inside a quoted message, a bare-placeholder relay, and generated-Perl,
+HTML and match-only heredocs) and fails if any of them stops counting,
+starts counting, or starts rendering as fixed text.
 
 Counting rule, as the script applies it:
 
@@ -27,18 +32,34 @@ Counting rule, as the script applies it:
   `lib/**/*.pm`, `app.psgi`, `bin/d2` and `share/private-cli/*`.
   Maintainer Perl is `bin/sync-readme-from-pod`, `script/sync-wiki` and
   the embedded Perl in `script/cpan-audit-project`.
-- POD, `__END__` and `__DATA__` tails, heredoc bodies and full-line
-  comments are stripped. A keyword inside a quoted string is text, not a
-  site, which is why the two standard-error prints inside the generated
-  WebSocket producer program and the `__DD_STOP__` die inside the generated
-  CODE-block context are named below by hand instead of counted by shape.
+- POD, `__END__` and `__DATA__` tails, non-Perl heredoc bodies and comments
+  (full-line and trailing, outside quotes) are stripped. A heredoc whose tag
+  names Perl (`PERL`, `PERL_EVAL`, `WATCHER_PERL`) or is the `BLOCK` helper
+  template is generated Perl that runs, so its body is scanned like the file
+  around it, an interpolating heredoc unescaped to the code it generates.
+  That is 14 product sites an earlier count dropped whole: the collector
+  launcher (`CommandRunner.pm:694`, `:696`, `:698`), the managed helper
+  exec (`InternalCLI.pm:457`), the saved-Ajax program (`PageRuntime.pm:1678`,
+  `:1681`, `:1685`, `:1688`, `:1699`, `:1721`, `:1729`, `:1734`) and the
+  CODE-block context (`:1879`, and the `__DD_STOP__` sentinel at `:1916`).
+  The one match-only heredoc, the `$legacy_block` text at
+  `InternalCLI.pm:418` that is searched for and replaced, never run, is
+  excluded by name in the script; its die at `:422` is old text, not a site.
+  A keyword inside a quoted string is still text, not a site, which is why
+  the two standard-error prints inside the quoted generated WebSocket
+  producer program are named below by hand instead of counted by shape.
 - A literal site carries quoted text of its own. Normalised text replaces
   interpolation, `sprintf` conversions and concatenated expressions with
   `<value>` and `$!` with `<system error>`, so a join separator, a
   `(unknown)` fallback and `$1` never pose as fixed output and a list that
-  is the substance of a message never vanishes. Distinct texts are
-  distinct normalised texts.
-- Sentinels are literal sites whose whole text is one internal token.
+  is the substance of a message never vanishes. A site whose whole
+  normalised text is one placeholder has no fixed words and is non-literal,
+  however it is quoted (`OpenFileGrep.pm:128`, `FileSlurp.pm:36`,
+  `_dashboard-core:1054`); a leading concatenated value is kept, so
+  `script/sync-wiki:278`, `:1302` and `:1307` carry their `<value>`.
+  Distinct texts are distinct normalised texts.
+- Sentinels are literal sites whose text is one internal token, with a
+  carried message or not.
   Non-literal sites carry no quoted text: a bare die, a re-die of `$@` or
   an error variable, `die $!`, or helper-computed text. They are counted,
   never dropped.
@@ -51,27 +72,38 @@ Known limits, named so the numbers are not read as more than they are: this
 is a line-oriented scanner, not a Perl parser. It does not follow a message
 built in a variable across statements, it reads a trailing statement
 modifier only at bracket depth zero, and a site spelled through a helper
-that is not `die`, `warn` or a standard-error print is counted at the
-helper. The HTTP, browser JavaScript, installer and exit-code classes
+that is not `die`, `warn`, `croak` or a standard-error print is counted at
+the helper. Generated Perl counts only in a heredoc whose tag names Perl or
+is `BLOCK`, so a new tag, and program text built in quoted strings (the two
+WebSocket producer prints below), stand outside the script count until named;
+shell and PowerShell heredocs are not Perl and are not scanned. A hash inside
+a regex or a `q#..#` string truncates its line as a comment would, and a
+keyword after an odd quote on a line is read as string text. The HTTP,
+browser JavaScript, installer and exit-code classes
 below are hand-read from source, not script counts, and are labelled so;
 no exact total is quoted for a class the script does not enumerate.
 
-Guide check at this commit: every literal product site has a fixed fragment
-standing in `Errors.pod` except the test-only hook named below. That check
-found the one real gap the hostile read named, the Java source message at
-`lib/Developer/Dashboard/CLI/OpenFileJavaSource.pm:69`, now in the guide.
+Guide check at this commit, heredoc sites included: every literal product
+site has a fixed fragment standing in `Errors.pod` except the test-only hook
+named below. An earlier version of this page claimed that with the heredocs
+unscanned, and it was false: `no input`, the `stash()` die in both generated
+programs (`PageRuntime.pm:1699`, `:1879`), stood nowhere in the guide. It
+stands there now, as does the Java source message at
+`lib/Developer/Dashboard/CLI/OpenFileJavaSource.pm:69` an earlier check found.
+The other heredoc texts were already in the guide under the same normalised
+words raised directly elsewhere.
 
 ## Classes in the guide
 
 | Class | Count at cdf579729 | Where it stands |
 | --- | --- | --- |
-| Perl product, script count | 1,534 sites: die 1,477, warn 44, direct standard-error print 13. Literal 1,422, sentinel 7, non-literal 105; 957 distinct normalised literal texts. User-visible by the rule above: 1,527 sites | Warnings, computed messages, and the areas |
+| Perl product, script count, generated Perl heredocs included | 1,548 sites: die 1,491, warn 44, direct standard-error print 13. Literal 1,430, sentinel 8, non-literal 110; 958 distinct normalised literal texts. User-visible by the rule above: 1,540 sites. The 2 quoted-string producer prints in the next row stand beside this count, not in it | Warnings, computed messages, and the areas |
 | Standard-error prints | 13 direct sites by script, of which one owns literal text (`OpenFileJavaSource.pm:69`, the Maven Central line) and the rest relay text owned elsewhere; plus 2 inside the generated WebSocket producer program (`WebSocket.pm:2378`, `:2379`), 15 in all | Warnings and areas |
-| Literal error, message, detail and problem fields in lib, script count | 102 sites (error 90, message 8, problem 3, detail 1). The earlier 104 included shapes the stated rule does not reach and is withdrawn | Areas, Doctor findings |
-| C/XS, xlib and native, script count | croak 93, ps1_die 18, ps1_die_errno 23, fprintf to standard error 17, calls only, the two ps1 definitions in xlib/Ps1Engine.h excluded; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
+| Literal error, message, detail and problem fields, script count | 104 in lib (error 90, message 8, problem 3, detail 3, the two `sprintf` certificate details at `Doctor.pm:531` and `:545` included), plus 3 error fields outside lib in `share/private-cli/_dashboard-core:645`, `:648`, `:658`; 107 product field sites in all. The 102 an earlier count quoted reached quoted lib fields only | Areas, Doctor findings |
+| C/XS, xlib and native, script count | croak 93, one of them the `__GOROUTINE_EXIT__` sentinel at xlib/GoRoutineEvent.h:70 and 92 user text, ps1_die 18 call sites, one of them the forwarding call inside ps1_die_errno at xlib/Ps1Engine.h:225 and 17 direct, ps1_die_errno 23, fprintf to standard error 17, calls only, the two ps1 definitions at xlib/Ps1Engine.h:215 and :224 excluded; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
 | HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. The served stack still answers a framework 405 where the method name is outside the framework's supported set, and a framework 404 for PUT, DELETE, PATCH, OPTIONS and QUERY where no skill route claims them; those are framework answers beside the 11, stated in the guide and in the routes section's account | HTTP error responses |
 | WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal, protocol errors, Subscription refused 19 raising sites and Send refused 5, both script counts in `WebSocket.pm` - the client-side matcher in `share/public/js/websocket.js` raises nothing and is not a twentieth site - 3 closing lines, silent-drop rules, empty close frame, no close codes | WebSocket streams |
-| Browser JavaScript, hand-read | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 12 texts in all with the console errors and page-data rejections; send() false when not open | Browser and JavaScript errors |
+| Browser JavaScript, hand-read | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 11 distinct texts in all with the console errors and page-data rejections - `D2WS.runCommand: <value>` is one text at three sites (websocket.js:1665, :2112 refused, :2124 error), not two or three; send() false when not open | Browser and JavaScript errors |
 | Ask, model-visible, hand-read | 6 tool refusals, plus the attachment read error | Ask and external backends |
 | Doctor, hand-read | The finding texts, the textless permission field shape, 3 certificate severities | Doctor findings |
 | Native Windows grep, hand-read | The option errors and the 4 file errors | Paths, files and aliases |
@@ -91,15 +123,15 @@ operator material. Test-only hooks are out of the guide and named here.
 
 ### Internal, never user text
 
-- Sentinels by script, 7 Perl sites and 4 tokens: `__ACTION_TIMEOUT__`
+- Sentinels by script, 8 Perl sites and 5 tokens: `__ACTION_TIMEOUT__`
   (ActionRunner.pm:513), `__COLLECTOR_TIMEOUT__` (CollectorRunner.pm:2529,
   CommandRunner.pm:132), `__DD_AJAX_STREAM_DISCONNECTED__`
   (PageRuntime.pm:776, 793), `__STREAMING_COMMAND_TIMEOUT__`
-  (SkillManager.pm:1684, StreamDrain.pm:192). By hand, because they stand
-  in generated program text or C: `__DD_STOP__` (PageRuntime.pm:1916,
-  inside the generated CODE-block context, carrying the page code's own
-  optional message) and `__GOROUTINE_EXIT__` (xlib/GoRoutineEvent.h).
-- Non-literal, 105 product sites by script (die 92, warn 1, standard-error
+  (SkillManager.pm:1684, StreamDrain.pm:192), `__DD_STOP__`
+  (PageRuntime.pm:1916, in the generated CODE-block context, carrying the
+  page code's own optional message). In C, counted in the croak 93 above
+  and named here: `__GOROUTINE_EXIT__` (xlib/GoRoutineEvent.h:70).
+- Non-literal, 110 product sites by script (die 97, warn 1, standard-error
   print 12): bare and propagation re-dies, `die $!`, and helper-computed
   text, counted at the helper that owns the words where one exists. The
   earlier split of this class into propagation 66 and computed 20 came
@@ -204,6 +236,17 @@ die` sites and rendered eight messages mangled or truncated.
   all printed by the enumerator and documented on the operator reference.
   No product command exits 4 or 5. The audit script's variables are
   DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT and CPAN_AUDIT_FRESH_DAYS.
+- `script/cpan-audit-project` bash standard-error sites, script count 18
+  (the embedded Perl dies at :274 and :276 stand in the maintainer Perl list
+  above; these are the shell around them, maintainer-excluded like the rest
+  of the gate): :10 must be invoked through bash; :16 usage; :61 the
+  not-an-isolated-root refusal, a heredoc block; :91, :97 and :108 the three
+  invalid-exclusion guards (XSendfile, File::Temp, Dancer2 sessions); :113
+  cpan-audit not on PATH; :170, :184, :210 and :229 the advisory database
+  that cannot be established, parsed, aged or given a whole-number limit;
+  :249 the stale-database refusal with its refresh recipe at :250 to :253;
+  :283 a relay of the embedded Perl Pod::Text report, no words of its own;
+  :360 cpan-audit exited without a single advisory, a heredoc block.
 - `script/draw-*.py`, 6 files: `no usable font found for <value>; tried:
   <value>. Set D2_FONT_DIR...`
 

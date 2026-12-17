@@ -17,7 +17,7 @@ full account, with the commands, options and limits.
 | Perl floor handling | Distribution floor 5.40.0; Unix bootstrap accepts 5.40.5 and up, with an isolated perlbrew fallback on Linux only and a named error on macOS | [Installation](Installation) |
 | `d2 init` | Creates the runtime and reports where it lives; re-running keeps config and user pages and refreshes managed helpers | [First-Run](First-Run) |
 | Built-in provider pages | `system-status` and `project-context`, generated when resolved. No starter pages are seeded as files, and there is no shipped seeded-pages directory | [Pages](Pages) |
-| Docker image definition | One Dockerfile in the tree, its comment naming `linux/amd64` and `linux/arm64`, a `DIST_VERSION` build argument and port 7890. No workflow in this tree builds or publishes it, so no registry, published target or tag is claimed here | [Docker](Docker) |
+| Docker image definition | Three Dockerfiles in the tree, one of them a product image (`.github/docker/Dockerfile`), its comment naming `linux/amd64` and `linux/arm64`, with a `DIST_VERSION` build argument and port 7890; `.clusterfuzzlite/Dockerfile` and `integration/blank-env/Dockerfile` are test harnesses. No workflow in this tree builds or publishes the product image, so no registry, published target or tag is claimed here | [Docker](Docker) |
 | `d2 upgrade [--dry-run]` | Explicit self-upgrade through the canonical installer; `--dry-run` prints what would run | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | `d2 version` | Prints the version; help through `d2 version --help` | [Namespacing](Namespacing) |
 
@@ -25,7 +25,7 @@ full account, with the commands, options and limits.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Browser interface | Pages, status, editing and helper access on port 7890, loopback by default | [Features](Features) |
+| Browser interface | Pages, status, editing and helper access. A fresh runtime defaults to loopback `127.0.0.1:7890`, but the saved host and port then win, and every serve saves them, so a one-off wide bind persists; `serve workers N` on a stopped dashboard starts on `0.0.0.0:7890` by default, saved settings ignored - see Runtime lifecycle | [Features](Features) |
 | Saved pages | `page new`, `save`, `list`, `show`, `render`, `source`, `urls`; render uses the same runtime path as the browser | [Pages](Pages) |
 | Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE0 to CODE1000 | [Pages](Pages) |
 | Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
@@ -153,12 +153,12 @@ full account, with the commands, options and limits.
 | Feature | What it does | Page |
 | --- | --- | --- |
 | `d2 serve` | Web service in the background with collector loops; readiness proven on its own listener | [Runtime](Runtime) |
-| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`. Every serve saves the web settings - host, port, workers, SSL, editor and indicators - so a one-off wide bind persists, but `--foreground` is not saved: it holds for that run only, and a later plain `d2 serve` starts in the background again. Workers shape nothing on Windows, where the count is never passed to the server, and `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890` by default, saved host, port and SSL ignored - a defect; use it only while running | [Runtime](Runtime) |
+| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`. Every serve saves the web settings - host, port, workers, SSL, editor and indicators - so a one-off wide bind persists, but `--foreground` is not saved: it holds for that run only, and a later plain `d2 serve` starts in the background again. On Windows the count is never passed to the server and does not change how the listener serves, but a background start still compares it, so a count differing from the running service's means that service is not reused and a fresh start is attempted. And `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890` by default, saved host, port and SSL ignored - a defect; use it only while running | [Runtime](Runtime) |
 | `d2 stop` and `restart` | Web and collectors together, or `web` or one collector alone; task board, table or JSON summary | [Runtime](Runtime) |
-| Clean endings | On POSIX, recorded Ajax workers and stream producers are verified, then ended with the serve. On Windows no spawn record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
+| Clean endings | On POSIX spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified, then ended with the serve. WebSocket command producers carry no record; the companion ends them from its in-memory registry. On Windows no Ajax record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
 | Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
 | Duplicate detection | Environment marker or process title, not pid files alone; sibling pid namespaces rejected | [Runtime](Runtime) |
-| Cross-platform runtime | macOS, Linux and Windows; the central stop helper signals by number and other teardown paths still signal by name, PowerShell and Strawberry Perl baseline on Windows, collector commands in Git `sh` there where one is found | [Manual](Manual) |
+| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer and temp-steward paths still by name, PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
 
 ## Live streams
 

@@ -14,18 +14,31 @@ Counting rule, stated once and applied by the code below:
 * Product Perl is lib/**/*.pm, app.psgi, bin/d2 and
   share/private-cli/*. Maintainer Perl is bin/sync-readme-from-pod,
   script/sync-wiki and the embedded Perl in script/cpan-audit-project.
-* POD, __END__ and __DATA__ tails, heredoc bodies and full-line
-  comments are stripped first. A keyword inside a quoted string on
-  the same line (generated program text, a message about dying) is
+* POD, __END__ and __DATA__ tails, non-Perl heredoc bodies and
+  comments (full-line and trailing, outside quotes) are stripped
+  first. A heredoc whose tag names Perl (PERL, PERL_EVAL,
+  WATCHER_PERL) or is the BLOCK helper template is generated Perl
+  that runs, so its body is scanned like the file around it, with
+  an interpolating heredoc unescaped to the code it generates; the
+  one match-only heredoc, the $legacy_block pattern in
+  InternalCLI.pm that is searched for and replaced, never run, is
+  excluded by name below. A keyword inside a quoted string on the
+  same line (generated program text, a message about dying) is
   not a site; errors.md names the two generated standard-error
   prints separately rather than letting this script invent them.
+* die, warn, croak (counted as die) and CORE:: forms count, in
+  plain, parenthesised, q/qq, sprintf and //die shapes, and a
+  standard-error print counts with or without a space before its
+  braced handle. A site whose whole normalised text is one
+  placeholder carries no fixed words and is non-literal.
 * A literal site carries quoted text of its own. Its normalised text
   replaces interpolation, sprintf conversions and concatenated
   expressions (a join list, a parenthesised fallback such as
   ($v // "(unknown)"), a helper call) with <value>, and $! with
   <system error>. Distinct texts are distinct normalised texts.
-* Sentinel sites are literal sites whose whole text is one internal
-  __TOKEN__. Non-literal sites carry no quoted text of their own:
+* Sentinel sites are literal sites whose text is one internal
+  __TOKEN__, with a carried message or not. Non-literal sites
+  carry no quoted text of their own:
   a bare die, a re-die of $@ or an error variable, die $!, or text
   computed by a helper. They are counted, never dropped, and their
   words are counted at the site that owns them where one exists.
@@ -35,10 +48,13 @@ Counting rule, stated once and applied by the code below:
   die can still surface in a log, a JSON field or an API caller.
 
 The script also counts the surfaces errors.md quotes beside the Perl:
-literal error, message, detail and problem fields; WebSocket
+literal error, message, detail and problem fields (quoted or
+sprintf, in lib and in the rest of product Perl); WebSocket
 refusal raising sites in lib (a client-side matcher raises nothing);
 C and XS croak, ps1_die, ps1_die_errno and fprintf to standard
-error; and the maintainer gate exit constants in t/lib.
+error, with the croak sentinel and the ps1 forwarding call named;
+the bash standard-error sites in script/cpan-audit-project; and
+the maintainer gate exit constants in t/lib.
 
 This is a line-oriented scanner, not a Perl parser. Its known limits
 are in errors.md. --self-test plants the shapes an earlier
@@ -50,20 +66,35 @@ from collections import Counter
 from pathlib import Path
 
 KEYWORD = re.compile(
-    r"(?<![\w$@%>&:|/-])(die|warn)\b(?!\s*=>|\s*:|\w|\|)"
-    r"|\b(print|say|printf)\s+(?:\{\*?STDERR\}|\$?STDERR\b)"
+    r"(?<![\w$@%>&:|/-])(?:CORE::)?(die|warn|croak)\b(?!\s*=>|\s*:|\w|\|)"
+    r"|(?<=//)(die|warn)\b"
+    r"|\b(print|say|printf)(?:\s+(?:\{\*?STDERR\}|\$?STDERR\b)"
+    r"|\s*\{\*?STDERR\})"
 )
 
+# Heredocs searched for, never run: (file name, variable) -> why.
+MATCH_ONLY_HEREDOCS = {
+    ("InternalCLI.pm", "legacy_block"):
+        "the old helper text matched and replaced, not generated",
+}
 
-def strip_perl(text):
+
+def strip_perl(text, name=""):
     out, pod, heredoc = [], False, None
+    keep, interpolate = False, False
     for line in text.splitlines():
-        if re.match(r"__(END|DATA)__", line):
+        if re.match(r"__(END|DATA)__", line) and not heredoc:
             break
         if heredoc:
-            out.append("")
             if re.match(rf"\s*{re.escape(heredoc)}\s*$", line):
-                heredoc = None
+                heredoc, keep = None, False
+                out.append("")
+            elif keep:
+                body = (re.sub(r"\\([\\$@])", r"\1", line)
+                        if interpolate else line)
+                out.append("" if re.match(r"\s*#", body) else body)
+            else:
+                out.append("")
             continue
         if re.match(r"^=[a-z]", line):
             pod = True
@@ -75,8 +106,31 @@ def strip_perl(text):
         m = re.search(r"<<~?\s*(['\"])?(\w+)(['\"])?", line)
         if m and (m.group(2).isupper() or m.group(1)):
             heredoc = m.group(2)
+            var = re.search(r"\$(\w+)\s*=", line)
+            keep = ("PERL" in heredoc or heredoc == "BLOCK") and (
+                (Path(name).name, var.group(1) if var else "")
+                not in MATCH_ONLY_HEREDOCS)
+            interpolate = m.group(1) != "'"
         out.append("" if re.match(r"\s*#", line) else line)
     return out
+
+
+def strip_comment(line):
+    """Drop a trailing # comment standing outside quotes.
+
+    $#array and an escaped hash are code, not a comment. A hash
+    inside a regex or a q#..# string still truncates the line;
+    errors.md names that limit.
+    """
+    i = 0
+    while i < len(line):
+        if line[i] in "'\"":
+            i = scan_quoted(line, i)[1]
+            continue
+        if line[i] == "#" and (i == 0 or line[i - 1] not in "$\\"):
+            return line[:i]
+        i += 1
+    return line
 
 
 def scan_quoted(s, i):
@@ -155,9 +209,16 @@ def template(stmt):
     """
     s = cut_condition(stmt)
     # Drop the keyword and, for a standard-error print, the handle.
-    s = re.sub(r"^\s*(die|warn)\b", "", s)
-    s = re.sub(r"^\s*(print|say|printf)\s+(?:\{\*?STDERR\}|\$?STDERR\b)",
-               "", s)
+    s = re.sub(r"^\s*(?:CORE::)?(die|warn|croak)\b", "", s)
+    s = re.sub(r"^\s*(print|say|printf)(?:\s+(?:\{\*?STDERR\}"
+               r"|\$?STDERR\b)|\s*\{\*?STDERR\})", "", s)
+    # die("..."), die sprintf("...", $x): the brackets are shape,
+    # not an expression around the words.
+    s = re.sub(r"^(\s*sprintf)\s*\(", r"\1 ", s)
+    if s.strip().startswith("(") and s.strip().endswith(")") \
+            and re.match(r"\s*\(\s*(['\"]|qq?\W|sprintf\b)", s):
+        s = s.strip()[1:-1]
+        s = re.sub(r"^(\s*sprintf)\s*\(", r"\1 ", s)
     sprintf_form = bool(re.match(r"\s*sprintf\b", s))
     parts, i, depth, seen, leading = [], 0, 0, False, None
     while i < len(s):
@@ -177,6 +238,28 @@ def template(stmt):
             if any(ch.isalnum() or ch in "_$@%" for ch in before):
                 leading = ("<system error>" if before == "$!"
                            else "<value>")
+        qm = (re.match(r"(qq|q)([{\(\[<|/#!])", s[i:])
+              if depth == 0 and (i == 0 or not (s[i - 1].isalnum()
+                                                or s[i - 1] in "_$@%"))
+              else None)
+        if qm:
+            opening = qm.group(2)
+            closing = {"{": "}", "(": ")", "[": "]",
+                       "<": ">"}.get(opening, opening)
+            j, nest = i + len(qm.group(0)), 1
+            while j < len(s) and nest:
+                if s[j] == "\\":
+                    j += 1
+                elif s[j] == closing:
+                    nest -= 1
+                elif s[j] == opening and closing != opening:
+                    nest += 1
+                j += 1
+            parts.append(normalise_literal(
+                s[i + len(qm.group(0)):j - 1],
+                '"' if qm.group(1) == "qq" else "'"))
+            seen, i = True, j
+            continue
         if c in "'\"" and depth == 0:
             body, i = scan_quoted(s, i)
             parts.append(normalise_literal(body, c))
@@ -226,10 +309,13 @@ def template(stmt):
     out = re.sub(r"\s+", " ", "".join(parts)).strip()
     out = re.sub(r"%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?[sdfoqxXlui]",
                  "<value>", out)
-    return out or None
+    # One placeholder alone is no fixed text: die "$message\n" is
+    # a relay, however it is quoted.
+    return None if out in ("", "<value>", "<system error>") else out
 
 
 def sites_in_lines(lines, name):
+    lines = [strip_comment(l) for l in lines]
     found = []
     for i, line in enumerate(lines):
         for m in KEYWORD.finditer(line):
@@ -237,7 +323,8 @@ def sites_in_lines(lines, name):
             # A keyword inside a quoted string is text, not a site.
             if before.count("'") % 2 or before.count('"') % 2:
                 continue
-            kind = m.group(1) or "stderr"
+            kind = m.group(1) or m.group(2) or "stderr"
+            kind = "die" if kind == "croak" else kind
             stmt, j = line[m.start():], i
             while statement_end(stmt) is None and j + 1 < len(lines) \
                     and j - i < 14:
@@ -256,13 +343,14 @@ def perl_sites(tree, files):
     for f in files:
         if not f.is_file():
             continue
-        lines = strip_perl(f.read_text(errors="replace"))
+        lines = strip_perl(f.read_text(errors="replace"), f.name)
         found += sites_in_lines(lines, str(f.relative_to(tree)))
     return found
 
 
 def classify(site):
-    if site["msg"] and re.fullmatch(r"__[A-Z0-9_]+__", site["msg"]):
+    if site["msg"] and re.fullmatch(
+            r"__[A-Z0-9_]+__(?:\s*<value>)?", site["msg"]):
         return "sentinel"
     if site["msg"]:
         return "literal"
@@ -272,12 +360,12 @@ def classify(site):
 def field_sites(tree, files):
     found = []
     for f in files:
-        if not f.is_file() or f.suffix != ".pm":
+        if not f.is_file():
             continue
-        lines = strip_perl(f.read_text(errors="replace"))
+        lines = strip_perl(f.read_text(errors="replace"), f.name)
         for i, line in enumerate(lines):
             m = re.search(r"(?<![\w])(error|message|detail|problem)"
-                          r"\s*=>\s*(?=[\"'])", line)
+                          r"\s*=>\s*(?=[\"']|sprintf\b|qq?\W)", line)
             if m:
                 found.append((str(f.relative_to(tree)), i + 1, m.group(1)))
     return found
@@ -303,7 +391,7 @@ def native_counts(tree):
         for f in sorted((tree / folder).iterdir()):
             if not f.is_file():
                 continue
-            incomment = False
+            incomment, prev = False, ""
             for line in f.read_text(errors="replace").splitlines():
                 s = line
                 if incomment:
@@ -326,7 +414,14 @@ def native_counts(tree):
                     m = re.search(pat, s)
                     if m and not is_native_definition(s, m.start()):
                         counts[kind] += 1
+                        if kind == "croak" and re.search(
+                                r'"__[A-Z0-9_]+__"', s):
+                            counts["croak-sentinel"] += 1
+                        if kind == "ps1_die" and re.search(
+                                r"\bps1_die_errno\s*\([^)]*\)\s*\{", prev):
+                            counts["ps1_die-forwarding"] += 1
                         break
+                prev = s
     return counts
 
 
@@ -379,8 +474,20 @@ def main():
                       f"{c['literal']}, sentinel {c['sentinel']}, "
                       f"non-literal {c['non-literal']}")
     fields = field_sites(tree, product_files)
-    print(f"literal fields in lib: {len(fields)} "
-          f"({', '.join(f'{k} {v}' for k, v in sorted(Counter(f[2] for f in fields).items()))})")
+    for label, sub in (("in lib", [f for f in fields
+                                   if f[0].startswith("lib/")]),
+                       ("outside lib", [f for f in fields
+                                        if not f[0].startswith("lib/")])):
+        print(f"literal fields {label}: {len(sub)} "
+              f"({', '.join(f'{k} {v}' for k, v in sorted(Counter(f[2] for f in sub).items()))})"
+              + (": " + ", ".join(f"{f[0]}:{f[1]}" for f in sub)
+                 if label == "outside lib" else ""))
+    audit = (tree / "script/cpan-audit-project").read_text(
+        errors="replace").splitlines()
+    bash = [i for i, l in enumerate(audit, 1)
+            if ">&2" in l and not re.match(r"\s*#", l)]
+    print(f"cpan-audit-project bash standard-error sites: {len(bash)} "
+          f"(lines {', '.join(str(i) for i in bash)})")
     ws = (tree / "lib/Developer/Dashboard/WebSocket.pm").read_text(
         errors="replace")
     ws = "\n".join(strip_perl(ws))
@@ -442,6 +549,49 @@ def self_test():
          "a native call is a site"),
         (not is_native_definition("        if (!raw) ps1_die_errno(\"read\", f);", 19),
          "a guarded native call is a site"),
+    ]
+    shapes = {
+        'die("paren text");': "paren text",
+        "die qq{qq $x text};": "qq <value> text",
+        "die q{q text};": "q text",
+        'die sprintf("fmt %s", $x);': "fmt <value>",
+        'die sprintf "bare %s", $x;': "bare <value>",
+        'croak "croak text";': "croak text",
+        'CORE::die "core text";': "core text",
+        'my $y = $x//die "slash text";': "slash text",
+        'print{*STDERR} "nospace\\n";': "nospace",
+        'die "hash # inside";': "hash # inside",
+    }
+    for code, want in shapes.items():
+        got = sites_in_lines([code], "planted")
+        checks.append((len(got) == 1 and got[0]["msg"] == want,
+                       f"shape {code}"))
+    checks += [
+        (sites_in_lines(['foo(); # die "comment"'], "p") == [],
+         "a trailing-comment die is no site"),
+        (len(sites_in_lines(['die "real"; # die "trailing"'], "p")) == 1,
+         "only the real die before a comment counts"),
+        (classify(sites_in_lines(['die "$message\\n";'], "p")[0])
+         == "non-literal", "a bare placeholder is non-literal"),
+    ]
+    generated = sites_in_lines(strip_perl(
+        "my $p = <<\"PERL\";\n"
+        "die \"no input\" if !defined \\$input;\n"
+        "die \"__DD_STOP__\\\\n\" . \\$message;\n"
+        "PERL\n"
+        "my $h = <<'HTML';\n"
+        "perl.replace(/\\b(die)\\b/, f);\n"
+        "HTML\n", "PageRuntime.pm"), "planted")
+    legacy = sites_in_lines(strip_perl(
+        "my $legacy_block = <<'BLOCK';\n"
+        "die \"old text\";\nBLOCK\n", "InternalCLI.pm"), "planted")
+    checks += [
+        ([g["msg"] for g in generated]
+         == ["no input", "__DD_STOP__ <value>"],
+         "generated Perl heredoc dies count, HTML does not"),
+        (classify(generated[1]) == "sentinel" if len(generated) > 1
+         else False, "a sentinel carrying a message is a sentinel"),
+        (legacy == [], "the match-only legacy heredoc is excluded"),
     ]
     failed = [name for ok, name in checks if not ok]
     for ok, name in checks:

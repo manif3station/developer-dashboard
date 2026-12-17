@@ -417,15 +417,19 @@ then staged and installed, stale pages last. A failed install puts the
 previous pages back and says they stand as they were - where it can. The
 one failure mode an operator most needs is the other one: where a new page
 cannot be unlinked or an old one cannot be moved back, the sync dies naming
-the stranded files and says the previous pages are preserved in the staging
-folder's `old/` directory, which it deliberately does not clean up. That
-message overstates it. `old/` holds only the pages that could not be put
-back - and the old copy of any new page that could not be unlinked, whose
-new copy still stands in the output. Every page restored successfully, and
-every page never moved, is already in the output directory. So `old/` alone
-is not a complete backup: recovery is both locations together, the output
-as it stands plus the stranded pages in `old/`, and the message is the only
-pointer to that staging folder. The output directory is guarded: the
+the stranded files and says they are preserved in the staging folder's
+`old/` directory, which it deliberately does not clean up. That message
+overstates it, twice. `old/` holds only old copies: the pages that could
+not be moved back, and the old copy of a replaced page whose new copy could
+not be unlinked and still stands in the output. A brand-new page - or the
+sync marker - that could not be unlinked is named in the same stranded list
+and has no copy in `old/` at all, because there was no previous one; it
+stands only in the output, where it does not belong. Every page restored
+successfully, and every page never moved, is already in the output
+directory. So `old/` alone is not a complete backup, and recovery is not
+simply the two locations together: put the `old/` copies back over the
+output, and remove any named file that has no `old/` copy. The message is
+the only pointer to that staging folder. The output directory is guarded: the
 source tree or anything inside it is refused however spelled, and a
 standing directory is cleaned only where it is empty, a clone of this
 wiki by its origin, or marked sync output by an earlier run. Two runs
@@ -449,11 +453,11 @@ ones this page adds:
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
-| `DD_INSTALL_JENKINS` | `install.ps1` | `1` selects the Windows test-node route; anything else refused |
+| `DD_INSTALL_JENKINS` | `install.ps1` | `1`, padded or not, selects the Windows test-node route; unset, empty or whitespace does not; any other value is refused, unless `-Jenkins` was given, which wins before the variable is read |
 | `DD_INSTALL_JENKINS_JAVA` | `install.ps1` | Java 21 `java.exe` path, tried first |
 | `DD_INSTALL_JENKINS_LIST_DIR` | `install.ps1` | Folder holding the pinned lists |
 | `DD_INSTALL_JENKINS_AGENT_ROOT` | `install.ps1` | Agent folder to create; no default |
-| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes an unbuildable helper a configuration failure |
+| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes a Linux helper that cannot be built - `pkg-config` missing, or GTK 3 and Ayatana not found through it - or an unsupported operating system, a configuration death; without it the helper is skipped with a printed reason. It checks nothing on macOS or Windows |
 | `DD_JSDOM_NODE_MODULES` | Conformance harness | Absolute path to jsdom staged outside the checkout |
 | `DD_SUITE_LOCK` | Coverage gate | Host lock path, outside a harness |
 | `DD_NATIVE_PROVE_SCRIPT` | Coverage gate, Windows | Native prove script run through the current Perl |

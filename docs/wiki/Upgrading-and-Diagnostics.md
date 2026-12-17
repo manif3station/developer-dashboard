@@ -44,11 +44,12 @@ cpanm --no-wget --notest Developer::Dashboard
 ```
 
 Your runtime survives it. Re-running `d2 init` keeps an existing
-`~/.developer-dashboard/config/config.json` intact, preserves user-owned
-saved pages, and refreshes only dashboard-managed helpers under
-`~/.developer-dashboard/cli/dd/` - comparing content first and skipping files
-that already match. User commands and hook directories in
-`~/.developer-dashboard/cli/` and child layers are never overwritten or
+`config/config.json` in the home layer intact - `~/.developer-dashboard/`,
+or `~/.d2/` where only that name stands - preserves user-owned
+saved pages, and refreshes only dashboard-managed helpers under that layer's
+`cli/dd/` - comparing content first and skipping files
+that already match. User commands and hook directories in its
+`cli/` and child layers are never overwritten or
 deleted by init. When helper staging reruns during an upgrade, dashboard-owned
 older flat helper files are removed so the command and shell bootstrap
 converge on the current helper generation instead of silently reusing stale
@@ -476,7 +477,8 @@ zero. The field is a number, 1 or 0, not a JSON boolean, which matters to
 anything parsing it strictly.
 It checks that directories are owner-only, that files are readable only by
 the owner unless they are meant to stay owner-executable, and that staged
-dashboard-managed helpers under `~/.developer-dashboard/cli/dd/` still match
+dashboard-managed helpers under the home layer's `cli/dd/` (the long or
+short home name, as above) still match
 the currently shipped helper assets.
 
 `--fix` repairs what the audit found: it applies the expected 0700 and 0600

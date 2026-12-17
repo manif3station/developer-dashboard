@@ -181,7 +181,12 @@ listener, so the running service keeps its current worker count until a
 later start reads the saved one. The count is passed
 to the server only on POSIX, where the Starman handler uses it; on Windows
 the Standalone server takes no worker option, so the saved count does not
-change how that listener serves. Nor is C<--workers> a one-run override:
+change how that listener serves. It is not inert even there: a background
+start compares the requested count with the running service's, with no
+platform exception, and where the running state carries a count that
+differs the service is not reused as satisfying the request and a fresh
+background start is attempted instead. Nor is C<--workers> a one-run
+override:
 every C<d2 serve> saves host, port, workers, SSL, editor and indicators, so
 a wide bind or a worker count given once stands for later restarts until
 changed
@@ -539,7 +544,7 @@ C<d2 serve> reports the running app: its process, its port, and the collectors i
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok true, an issue count of zero, and one entry per runtime root it checked." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok 1 - the field is numeric, 1 where the audit is clean and 0 where issues or hook failures stand - an issue count of zero, and one entry per runtime root it checked." /></p>
 
 =end html
 

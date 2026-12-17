@@ -291,8 +291,12 @@ when a system package manager requires elevated access. It prepares the
 runtime and shell configuration for future sessions; a terminal-backed
 installation also activates the new shell setup when possible.
 
-The Linux perlbrew fallback uses a hardened Perl baseline: C<5.44>. That
-is the scope of the claim, and an earlier version of this page said more:
+The Linux perlbrew fallback is a plain perlbrew build, C<perl-5.44.0> by
+default: no hardening flags stand anywhere in the installer - an earlier
+version of this page called it a hardened baseline, and nothing in the
+source hardens it - no threads flag either, and C<DD_INSTALL_PERLBREW_PERL>
+overrides the version outright. That is the scope of the claim, and an
+earlier version of this page also said more:
 release validation as shipped in this tree is not uniformly C<5.44>, since
 the Unix test-node route builds C<perl-5.40.5> and the Windows test-node
 route still pins a Strawberry Perl below the distribution floor, a stale
@@ -302,7 +306,7 @@ The Unix bootstrap accepts an existing host Perl from C<5.40.5>
 distribution's own C<5.40.0> floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-C<perlbrew --notest install perl-5.44.0>, with no threads flag, so whether
+C<perlbrew --notest install> of that Perl, with no threads flag, so whether
 the WebSocket streams start under it depends on how that Perl was built -
 streams need interpreter threads, and a Perl without them serves pages
 with no streams. On macOS there is no perlbrew fallback, but no Perl need
@@ -323,10 +327,15 @@ The Unix-like installer prepares its user-local Perl dependencies before
 installing the checkout and initialising the runtime.
 
 On Windows, F<install.ps1> installs Git and Node.js where missing and
-Strawberry Perl only where no C<perl.exe> stands at all - an existing Perl
-of any version is accepted with no version check, and a Node present
-without C<npm> and C<npx> is a thrown error rather than a repair - then
-installs the dashboard and initialises its runtime. It installs no tmux,
+Strawberry Perl only where no C<perl.exe> is found on C<PATH> - the lookup is
+C<Get-Command> and nothing else, so a Perl standing off C<PATH> counts as
+absent and a second one is installed - while a Perl on C<PATH> of any version
+is accepted with no version check. Winget is the primary route and chooses
+the build itself; the installer's own architecture choice - the x64
+Strawberry build on ARM64 too, x86 for anything else - stands only in the
+official vendor MSI fallback, reached where winget itself is broken. A Node
+present without C<npm> and C<npx> is a thrown error rather than a repair.
+It then installs the dashboard and initialises its runtime. It installs no tmux,
 so the tmux workspace on Windows needs a C<tmux> you supplied. It configures
 the current user's PowerShell profile to load the generated environment and
 shell bootstrap files. Use C<d2 shell ps> to refresh those generated
@@ -357,9 +366,10 @@ sessions also refresh the status block at a 15-second cadence instead of a
 hot 2-second loop.
 
 When helper staging reruns during upgrades, the managed home runtime also
-removes dashboard-owned older flat helper files from
-F<~/.developer-dashboard/cli/> so the public command and shell bootstrap
-always converge on the current F<~/.developer-dashboard/cli/dd/> helper
+removes dashboard-owned older flat helper files from the home runtime's
+F<cli/> - F<~/.developer-dashboard/>, or F<~/.d2/> where only that name
+stands - so the public command and shell bootstrap
+always converge on the current F<cli/dd/> helper
 generation instead of silently reusing stale wrappers from older releases.
 
 The Windows bootstrap does not try to self-install C<App::cpanminus> while the downloaded
@@ -735,12 +745,15 @@ Audit runtime permissions:
   d2 doctor
   d2 doctor --fix
 
-The doctor command also checks staged helper drift under
-F<~/.developer-dashboard/cli/dd/> and repairs dashboard-managed helper content
-with C<--fix> when the installed helper assets are current. On Debian-family
-bash hosts it also repairs dashboard-managed shell bootstrap lines that were
+The doctor command also checks staged helper drift under the home runtime's
+F<cli/dd/> (the long or short home name, as above) and repairs
+dashboard-managed helper content with C<--fix> when the installed helper
+assets are current. It also repairs dashboard-managed shell bootstrap lines
 previously appended after the non-interactive C<return> guard in
-F<~/.bashrc>.
+F<~/.bashrc>, with no operating system, distribution or shell check: any host
+carrying that file, that guard and those lines after it gets the finding,
+Debian-family or not. A comment in the code names Debian-family bash as where
+it was met; the code does not test for it.
 
 Resolve or open files from the CLI:
 
@@ -789,8 +802,9 @@ JSON result remains on C<stdout>.
 
 The central stop helper converts a signal name to its number before
 signalling, which is what a minimal Alpine or iSH Perl that does not accept
-names such as C<TERM> needs. Other teardown paths - command, action and
-collector endings, the temp steward, parts of staging - still signal by
+names such as C<TERM> needs. The collector fleet is numeric too, signalling
+15 then 9 on POSIX. Other teardown paths - command and action endings, the
+temp steward, parts of the runtime and skill managers - still signal by
 name, and Windows ends processes with C<taskkill>. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
