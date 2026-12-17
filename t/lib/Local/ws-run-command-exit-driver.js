@@ -84,6 +84,7 @@ setTimeout(() => { obs('driverError', { message: 'driver watchdog: 30 seconds' }
   await runCase('unknownExit0', { exit_code: 0, signal: null, payload: UNKNOWN });
   await runCase('malformedExit3', { exit_code: 3, signal: 'x' });
   await runCase('unknownExit3', { exit_code: 3, signal: null, payload: UNKNOWN });
+  await runCase('failedTextFieldless', { payload: "Command 'runfix.lines' failed with exit code 3 - stream ended" });
   await runCase('fieldless', {});
   await runCase('timeout', null, { timeoutMs: 120 });
   obs('done', { ok: true });
