@@ -72,9 +72,17 @@ sub _write_file {
 my $TEMPLATE   = '[% cpu.load %] CPU';
 my $value_file = File::Spec->catfile( $home, 'value.json' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
+# Issue 551 proof, Windows leg: the collector command was
+# "cat $value_file", and cat is not on the new Windows box's
+# shell path - the run premise read exit 127, command not
+# found, before any menu shape was judged. The command is
+# this test's own Perl reading the value file beside it, so
+# it needs no shell utility and no unquoted platform path.
+_write_file( File::Spec->catfile( $home, 'read-value.pl' ),
+    "open my \$fh, '<', 'value.json' or die \$!; local \$/; print <\$fh>;\n" );
 my $cpu_job = {
     name      => 'cpu.status',
-    command   => "cat $value_file",
+    command   => "\"$^X\" read-value.pl",
     cwd       => $home,
     indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
 };
