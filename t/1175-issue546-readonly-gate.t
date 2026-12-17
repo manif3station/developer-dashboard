@@ -108,11 +108,23 @@ sub _counter_code {
 # routes, and a plain page for the read controls.
 # Command actions stand on config provider pages: saved
 # instruction pages do not persist an actions list.
+# The command is a Perl script, never shell redirection:
+# ActionRunner chdirs correctly on every platform, but on
+# Windows the command runs under PowerShell 5.1, whose >>
+# append writes UTF-16LE, so a raw read never sees the
+# bytes 'run' (proof 1016: 200, ACTION_RAN, exit 0,
+# count 0; same shape as t/1102). Perl writes the same
+# bytes everywhere. PowerShell needs the call operator
+# before a quoted path; a POSIX shell must not see it.
+my $action_script = File::Spec->catfile( $home, 'action-probe.pl' );
+_wfile( $action_script, _counter_code( 'action.runs', 'ACTION_RAN' ), 0644 );
+my $action_command = ( $^O eq 'MSWin32' ? '& ' : '' )
+  . "'$^X' '$action_script'";
 $config->save_global( { providers => [ {
     id => 'acted', title => 'Acted', body => 'acted body',
     actions => [ {
         id => 'go', kind => 'command',
-        command => 'echo run >> action.runs; echo ACTION_RAN',
+        command => $action_command,
         cwd => $home,
     } ],
 } ] } );
@@ -120,6 +132,9 @@ $store->save_page( Developer::Dashboard::PageDocument->new(
     id => 'welcome', title => 'Welcome',
     layout => { body => '<div>welcome body</div>' },
 ) );
+$store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Coded\n:--------------------------------------------------------------------------------:\nBOOKMARK: coded\n:--------------------------------------------------------------------------------:\nHTML: coded\n:--------------------------------------------------------------------------------:\nCODE1: "
+      . _counter_code( 'coded.runs', 'CODED_RAN' ) ) );
 _wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'probe.txt' ),
     _counter_code( 'ajax.runs', 'AJAX_RAN' ), 0700 );
 
@@ -188,6 +203,22 @@ for my $surface (@surfaces) {
         'transient page token, control: normal mode executes its code' )
       or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
 }
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $before = _count('token.runs');
+    my ( $code, $body ) = _req( $app, path => '/ajax', method => 'POST',
+        body => 'type=text&token=' . uri_escape($token) );
+    ok( $code == 200 && _count('token.runs') == $before + 1,
+        'legacy ajax body token, control: normal mode executes the token code' )
+      or diag "code=$code body=$body count=" . _count('token.runs');
+}
+{
+    my $before = _count('coded.runs');
+    my ( $code, $body ) = _req( $app, path => '/app/coded' );
+    ok( $code == 200 && _count('coded.runs') > $before,
+        'configured saved CODE page, control: normal rendering executes it' )
+      or diag "code=$code count=" . _count('coded.runs') . " before=$before";
+}
 is( ( _req( $app, path => '/ajax/singleton/stop', query => 'singleton=PROBE' ) )[0],
     204, 'singleton stop, control: normal mode returns no content' );
 
@@ -208,10 +239,11 @@ for my $surface (@surfaces) {
 }
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $token_before = _count('token.runs');
     my ( $code, $body ) = _req( $ro, path => '/ajax',
         query => 'type=text&token=' . uri_escape($token) );
     ok( $code == 403 && $body =~ /read-only no-editor/i
-          && _count('token.runs') == 1,
+          && _count('token.runs') == $token_before,
         'legacy ajax token: read-only refuses by name and nothing executes' )
       or diag "code=$code body=$body count=" . _count('token.runs');
     my ( $acode, $abody ) = _req( $ro, path => '/action', method => 'POST',
@@ -228,6 +260,33 @@ for my $surface (@surfaces) {
           && _count('page-token.runs') == 1,
         'transient page token: read-only refuses by name and nothing executes' )
       or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
+    # The gate stands before any decode, so the carrying
+    # shape cannot matter: body instead of query, and a
+    # double-escaped (re-encoded) token, which the query
+    # parser would hand on still escaped.
+    my @shapes = (
+        [ 'legacy ajax body token', 'token.runs', sub {
+            _req( $ro, path => '/ajax', method => 'POST',
+                body => 'type=text&token=' . uri_escape($token) ) } ],
+        [ 'legacy ajax double-escaped token', 'token.runs', sub {
+            _req( $ro, path => '/ajax',
+                query => 'type=text&token=' . uri_escape( uri_escape($token) ) ) } ],
+        [ 'root body token', 'page-token.runs', sub {
+            _req( $ro, path => '/', method => 'POST',
+                body => 'mode=render&token=' . uri_escape($page_token) ) } ],
+        [ 'root double-escaped token', 'page-token.runs', sub {
+            _req( $ro, path => '/',
+                query => 'mode=render&token=' . uri_escape( uri_escape($page_token) ) ) } ],
+    );
+    for my $shape (@shapes) {
+        my ( $name, $counter, $call ) = @{$shape};
+        my $before = _count($counter);
+        my ( $scode, $sbody ) = $call->();
+        ok( $scode == 403 && $sbody =~ /read-only no-editor/i
+              && _count($counter) == $before,
+            "$name: read-only refuses by name and nothing executes" )
+          or diag "code=$scode body=$sbody count=" . _count($counter);
+    }
 }
 {
     my ( $code, $body ) =
@@ -244,6 +303,48 @@ is( ( _req( $ro, path => '/app/welcome' ) )[0], 200,
     'read-only keeps page rendering' );
 is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
     'read-only keeps static assets' );
+{
+    # Scope A, stated as a guard: a configured saved page
+    # is not caller code, so its CODE block still renders
+    # in read-only.
+    my $before = _count('coded.runs');
+    my ( $code, $body ) = _req( $ro, path => '/app/coded' );
+    ok( $code == 200 && _count('coded.runs') > $before,
+        'configured saved CODE page: read-only rendering is unchanged' )
+      or diag "code=$code count=" . _count('coded.runs') . " before=$before";
+}
+
+# Operator precedence: d2 serve --no-editor persists
+# no_editor=1 through save_global_web_settings into the
+# writable global config (share/private-cli/_dashboard-core),
+# but Config merged() lays the repo-local
+# .developer-dashboard.json over the global layer, and
+# web_settings reads that merged view - in a request, the
+# snapshot's merged_config, where provenance is already
+# lost. A repo supplying web.no_editor=false therefore
+# silently cancels the operator's explicit flag. The
+# explicit operator choice must win.
+{
+    my $repo = File::Spec->catdir( $home, 'operator-repo' );
+    _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    my $op_config = Developer::Dashboard::Config->new(
+        files => $files, paths => $paths, repo_root => $repo );
+    $op_config->save_global_web_settings( no_editor => 1 );
+    ok( !$op_config->load_repo->{web}{no_editor}
+          && $op_config->load_global->{web}{no_editor},
+        'precedence premise: repo-local false stands under operator global true' );
+    is( $op_config->web_settings->{no_editor}, 1,
+        'operator --no-editor beats repo-local web.no_editor=false in web_settings' );
+    my $op = _app($op_config);
+    my $before = _count('action.runs');
+    my ( $code, $body ) = _req( $op,
+        path => '/app/acted/action/go', method => 'POST', body => '' );
+    ok( $code == 403 && $body =~ /read-only no-editor/i
+          && _count('action.runs') == $before,
+        'operator --no-editor beats repo-local false: the action is refused' )
+      or diag "code=$code body=$body count=" . _count('action.runs') . " before=$before";
+}
 
 # WebSocket command subscription, live server both ways.
 # The read-only server is started after no_editor is set,
@@ -251,7 +352,7 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
 # refused subscription holds nothing, so the send verb
 # has no command to reach.
 SKIP: {
-    skip 'this perl is built without interpreter threads', 5
+    skip 'this perl is built without interpreter threads', 7
       if !$Config::Config{useithreads};
     require Developer::Dashboard::WebSocket;
     my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
@@ -333,6 +434,38 @@ SKIP: {
           && _count('ws.runs') == $before_flip,
         'socket live flip: read-only turned on under a running server refuses by name' )
       or diag "frames=$flipped count=" . _count('ws.runs') . " before=$before_flip";
+    # Arguments containing spaces (Q, PR 554): subscribe
+    # in normal mode, flip read-only live, then send input.
+    # The refusal envelope must carry the full held
+    # identity, spaces included, or the client can never
+    # deliver it to the subscription it answers.
+    my $spaced = 'ws:cmd@wsfixture.probe?alpha beta';
+    my $sport = Local::WebSocketProbe::free_port();
+    my $scfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    $scfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $sport, no_editor => 0 );
+    my $sserver = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 5 );
+    $sserver->start;
+    my ( $ssock, undef ) =
+      Local::WebSocketProbe::ws_handshake( $sport, cookie => $cookie );
+    my ( $held, $answer ) = ( '', '' );
+    if ($ssock) {
+        Local::WebSocketProbe::ws_send_text( $ssock, $spaced );
+        $held = join "\n", Local::WebSocketProbe::ws_collect_text( $ssock, 3 );
+        $scfg->save_global_web_settings(
+            host => '127.0.0.1', websocket_port => $sport, no_editor => 1 );
+        Local::WebSocketProbe::ws_send_text( $ssock, "send $spaced hello" );
+        $answer = join "\n", Local::WebSocketProbe::ws_collect_text( $ssock, 3 );
+        close $ssock;
+    }
+    eval { $sserver->stop };
+    ok( $held =~ /WS_RAN/,
+        'socket spaced args, premise: the subscription is held and running' )
+      or diag "frames=$held";
+    ok( $answer =~ /read-only|no-editor/i
+          && $answer =~ /"identity"\s*:\s*"\Q$spaced\E"/,
+        'socket spaced args: the read-only send refusal is addressed to the full identity' )
+      or diag "frames=$answer";
 }
 
 done_testing();
