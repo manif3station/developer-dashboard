@@ -122,3 +122,17 @@ still showed the old sentence whole.
 The body was rendered in a headless Chromium at a 1280-wide
 window and the picture is cropped to the workspace itself at
 1280 x 884.
+
+Replaced again at master 3f0a1b81b in the 17 Dec 2026 weekly
+documentation drift sweep: issue 473 removed the Proposal 1 note
+strip again (6acf67127), and the standing picture still carried
+four rows of that strip at its bottom edge.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 38,916 bytes - no note strip anywhere in
+  the body, the HEAD card text as issue 433 left it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 880.
