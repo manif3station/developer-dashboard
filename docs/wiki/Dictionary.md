@@ -20,16 +20,18 @@ Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
 served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless, for a skill page only, a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL, and a saved page keeps its helper-generated URL even where a root custom route targets its handler, because the helper looks routes up only where a skill name stands. It runs
 as a real process and streams stdout and stderr to the browser as they
-happen. The runner is by extension and shebang: `.pl` Perl and `.py`
-Python unconditionally; `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` always
-to the platform resolver, shebang first there and their own runner with
-none; every other name, `.js`, `.go` and `.java` included, to the resolver
-only where a shebang stands and Perl with none, so a shebang-less `.js` is
-Perl, never node. On Windows an unrecognised shebang on `.js`, `.go` or
-`.java` falls through to node, Go or Java, a `sh` or `bash` shebang is
-honoured only in the `#!/usr/bin/env sh` and `#!/bin/sh` forms, and on
-POSIX a non-Perl shebang executes the file itself and needs its
-executable bit.
+happen. The runner is by extension and shebang, not extension alone:
+`.pl` Perl and `.py` Python unconditionally; `.ps1`, `.cmd`, `.bat`,
+`.sh` and `.bash` always to `command_argv_for_path`, shebang first there
+and their own runner with none, so on Unix a saved `.sh` file with a Perl
+shebang runs with Perl; every other name, `.js`, `.go` and `.java`
+included, to the resolver only where a shebang stands and Perl with none,
+so a shebang-less `.js` is Perl, never node. In that resolver, on Windows
+a recognised Perl shebang, or a `sh` or `bash` shebang in the
+`#!/usr/bin/env` or `#!/bin/` forms, is honoured, and any other shebang
+falls back to the extension rules, node, Go or Java for `.js`, `.go` or
+`.java`; on POSIX a non-Perl shebang executes the file itself and needs
+its executable bit.
 See [Namespacing](Namespacing).
 
 ## API group
