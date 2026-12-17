@@ -423,25 +423,21 @@ schedule nor its configuration. When the run completes, the
 entry updates at once, in place, presenting the fresh
 result exactly as a rebuilt menu would present it: the
 entry's text recomposed from the new capture, with the
-fresh status. Moving the pointer over
-an entry opens the entry's submenu, whose one item shows
-the hint: a summary of the last captured result for that
-collector. Moving the pointer away closes the submenu.
-Clicking the hint item opens a window with the full last
-captured detail, in a scrollable view, with a close button
-that dismisses it. Choosing the hint item closes the menu,
-as choosing any menu item does. The window stands
-modeless: while it stands, choosing another entry's hint
-item makes the standing window that entry's, showing its
-full last captured detail in place of the first, and
-opening it disturbs no running collector. Hovering and opening the detail window never run
-anything themselves: both show the last captured result,
-exactly as it stands. The hint and the detail keep pace
-with the entry: after a click-run they take the fresh
-capture at once, as the entry does, and whenever a newer
-result is captured while the menu stands they refresh to
-it - a hint already on screen updates its text where it
-stands.
+fresh status. Resting the pointer on
+an entry shows its hint as a tooltip: a summary of the last
+captured result for that collector. Option-clicking an entry
+opens a window with the full last captured detail, in a
+scrollable view, with a close button that dismisses it, and
+runs nothing. The window stands modeless: while it stands,
+Option-clicking another entry makes the standing window that
+entry's, showing its full last captured detail in place of
+the first, and opening it disturbs no running collector.
+Hovering and opening the detail window never run anything
+themselves: both show the last captured result, exactly as
+it stands. The hint and the detail keep pace with the entry:
+after a click-run they take the fresh capture at once, as
+the entry does, and whenever a newer result is captured
+while the menu stands they refresh to it.
 
 =begin html
 

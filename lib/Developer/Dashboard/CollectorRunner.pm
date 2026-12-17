@@ -236,22 +236,90 @@ sub run_once {
         $exit_code = 255;
     }
 
-    $self->{collectors}->mark_run_finished(
-        $name,
-        exit_code => $exit_code,
-        stdout    => $stdout,
-        stderr    => $stderr,
-        started_at => $started_at,
-        output_format => $job->{output_format},
-        timed_out  => $timed_out,
-    );
-    if ($indicator_payload) {
-        $indicator_payload->{status} = $exit_code ? 'error' : 'ok';
-        $self->{indicators}->set_indicator(
-            $indicator_payload->{name},
-            %{$indicator_payload},
+    # The completion path can itself fail - the capture's
+    # write-sequence allocation, say - after the job has
+    # finished executing. The failed path still writes the
+    # final indicator state before the error rethrows, so
+    # the indicator never stands at running over a finished
+    # run; the catch-up writes the indicator only, and the
+    # run's release, already counted inside the failed
+    # completion, is never decremented a second time here.
+    my $committed_status;
+    my $finished = eval {
+        $self->{collectors}->mark_run_finished(
+            $name,
+            committed_identity => \$committed_status,
+            exit_code => $exit_code,
+            stdout    => $stdout,
+            stderr    => $stderr,
+            started_at => $started_at,
+            output_format => $job->{output_format},
+            timed_out  => $timed_out,
         );
+        1;
+    };
+    my $finish_error = $@;
+    if ($indicator_payload) {
+        # A post-commit failure (the log write) does not
+        # uncommit the capture: a committed zero-exit run
+        # keeps its ok state and identity, and the error
+        # still rethrows below.
+        $indicator_payload->{status} =
+          ( ( $finished || ref($committed_status) eq 'HASH' )
+            && !$exit_code ) ? 'ok' : 'error';
+        delete @{$indicator_payload}{
+            qw(terminal_capture_seq terminal_capture_domain
+              terminal_capture_marker)
+        };
+        if ( ref($committed_status) eq 'HASH' ) {
+            # The terminal write carries the completed
+            # capture's exact identity. If its own sequence
+            # allocation fails and it keeps the running
+            # record's standing number, only this exact
+            # generation - sequence, domain and marker - is
+            # confirmed by the record; the standing number
+            # is never treated as a new write.
+            # The identity comes from the status this run's
+            # own completion committed and returned, never a
+            # later read: a successor capture can land
+            # between the commit and this terminal write,
+            # and a fresh read would write the successor's
+            # generation into this run's record.
+            my $collector_status =
+              ref($committed_status) eq 'HASH' ? $committed_status : {};
+            if ( defined $collector_status->{capture_seq}
+                && defined $collector_status->{capture_domain}
+                && defined $collector_status->{last_run} )
+            {
+                $indicator_payload->{terminal_capture_seq} =
+                  $collector_status->{capture_seq};
+                $indicator_payload->{terminal_capture_domain} =
+                  $collector_status->{capture_domain};
+                $indicator_payload->{terminal_capture_marker} =
+                  $collector_status->{last_run};
+            }
+        }
+        if ($finished) {
+            $self->{indicators}->set_indicator(
+                $indicator_payload->{name},
+                %{$indicator_payload},
+            );
+        }
+        else {
+            # The catch-up write is itself unguarded by
+            # anything else on this path: its own failure
+            # must not mask the completion error, which is
+            # the primary error the caller acts on.
+            eval {
+                $self->{indicators}->set_indicator(
+                    $indicator_payload->{name},
+                    %{$indicator_payload},
+                );
+                1;
+            };
+        }
     }
+    die $finish_error if !$finished;
 
     return {
         name      => $name,
