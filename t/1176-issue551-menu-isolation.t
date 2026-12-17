@@ -86,6 +86,21 @@ sub _entries {
     return map { $_->[0] } _entry_rows($file);
 }
 
+# The parent each worker entered under, from its own entry
+# line: an in-process watch spawns the worker from the
+# service process itself, a forked watcher from a child.
+sub _entry_parents {
+    my ($file) = @_;
+    return () if !open my $fh, '<', $file;
+    my @parents;
+    while ( my $line = <$fh> ) {
+        push @parents, $1 + 0
+          if $line =~ /\A[0-9]+ [0-9]+(?:\.[0-9]+)? ([0-9]+)/;
+    }
+    close $fh;
+    return @parents;
+}
+
 # No worker of these pids stands, inside a bounded wait. The
 # judgement is the product's own process_running, which reads
 # a zombie as ended, not a bare kill 0.
@@ -141,8 +156,14 @@ local $/;
 my $json = <STDIN>;
 open my $fh, '>>', $entries or die "entries: $!";
 require Time::HiRes;
-print {$fh} "$$ ", Time::HiRes::time(), "\n";
+print {$fh} "$$ ", Time::HiRes::time(), " ", getppid(), "\n";
 close $fh;
+if ( $mode eq 'die-once' ) {
+    open my $seen, '<', $entries or die "entries: $!";
+    my @rows = <$seen>;
+    close $seen;
+    if ( @rows == 1 ) { sleep 2; exit 1; }
+}
 if ( $mode eq 'dying' ) { sleep 2; exit 1; }
 if ( $mode eq 'instant' ) { exit 0; }
 while (1) { sleep 1; }
@@ -533,12 +554,13 @@ SKIP: {
               . 'the loss is not permanent' );
         is( $result, 'served', 'yield: the service result stands' );
     }
-    # A service that ends the instant it starts: the watcher
-    # must already own its stop signal before it reports the
-    # start, or the stop TERM can kill the watcher outright
-    # and orphan the worker. Observed live in the hostile
-    # read: shutdown unconfirmed, worker standing, record
-    # and items file left.
+    # A service that ends the instant it starts: the watch
+    # must already own its stop before it reports the start,
+    # or a stop landing in that window orphans the worker.
+    # Observed live in the hostile read of the forked shape:
+    # shutdown unconfirmed, worker standing, record and
+    # items file left. The behaviour is pinned, not the
+    # mechanism, so the in-process watch answers it too.
     {
         my @bad;
         for my $round ( 1 .. 8 ) {
@@ -559,8 +581,7 @@ SKIP: {
         }
         is( scalar(@bad), 0,
             'quick ending: eight services ending at once all stop '
-              . 'their worker clean, the watcher owns its stop '
-              . 'signal before it reports the start' )
+              . 'their worker clean, no stop window orphans it' )
           or diag 'bad rounds: ' . join( ', ', @bad );
     }
 }
@@ -813,6 +834,162 @@ SKIP: {
               && @assignments == 1 && $temp_lock,
             "$file stages its own temp lock seam before the runner "
               . 'loads, never claiming the installed menu instance' );
+    }
+}
+
+# --- The watch is in-process, no fork (Ryan, 17 Dec 2026) ---
+# t/246 forbids direct Perl fork in lib and tests, and the
+# forked watcher was its one remaining call site; t/159 found
+# the same shape reading and setting $? unguarded. The ruling:
+# a GoRoutine in-process watch, same behaviour, no fork. Every
+# behaviour above stands unchanged; these cells pin what only
+# the in-process shape can get wrong. The load-bearing fact is
+# the parent the worker itself records: in-process, the worker
+# is the service's own child; forked, it is a watcher's. And
+# the server shape matters: the foreground callback blocks in
+# a server loop that never pumps the GoRoutine engine, so a
+# triggered timer routine would never fire - the restart must
+# land while the callback simply blocks.
+SKIP: {
+    skip 'runner lifecycle cells stage POSIX processes', 15
+      if $^O eq 'MSWin32';
+
+    # In-process, and $? belongs to the caller.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $stood;
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 );
+                $? = 7 << 8;
+                return 'served';
+            } );
+        };
+        my $status_after = $?;
+        ok( $stood, 'in-process premise: the worker entered' );
+        is_deeply( [ _entry_parents($entries) ], [$$],
+            'in-process: the worker is the service process own '
+              . 'child, no forked watcher stands between them' )
+          or diag 'parents: ' . join( ', ', _entry_parents($entries) )
+          . " service $$";
+        is( $status_after, 7 << 8,
+            'in-process: the watch and its stop never leak $? '
+              . 'over the caller, t/159 in behaviour' );
+        ok( $result eq 'served' && _all_gone( _entries($entries) )
+              && _record_clear($lock),
+            'in-process cleanup: result stands, no worker, no record' );
+    }
+
+    # The callback blocks and never pumps, the server shape.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'die-once' );
+        my ( $stood, $rows_blocked );
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 );
+                sleep 15;
+                $rows_blocked = scalar( _entries($entries) );
+                return 'served';
+            } );
+        };
+        ok( $stood, 'blocked premise: the first worker entered' );
+        cmp_ok( $rows_blocked, '>=', 2,
+            'blocked server: the dead worker was restarted while '
+              . 'the callback blocked without pumping the engine, '
+              . 'never waiting for a timer nobody fires' );
+        ok( !( grep { $_ != $$ } _entry_parents($entries) ),
+            'blocked server: the restarted worker is the service '
+              . 'own child too' );
+        ok( $result eq 'served' && _all_gone( _entries($entries) ),
+            'blocked cleanup: no worker stands after the service' );
+    }
+
+    # Serving is never blocked by the watch.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $ticks, $restarted ) = ( 0, 0 );
+        eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 1, 20 );
+                my ($first) = _entries($entries);
+                kill 'KILL', $first if $first;
+                my $until = Time::HiRes::time() + 8;
+                while ( Time::HiRes::time() < $until ) {
+                    $ticks++;
+                    select undef, undef, undef, 0.05;
+                }
+                $restarted = _entries($entries) >= 2 ? 1 : 0;
+                return 'served';
+            } );
+        };
+        cmp_ok( $ticks, '>=', 60,
+            'serving: the callback kept running through the '
+              . 'death, backoff and restart, never blocked by '
+              . 'the watch' )
+          or diag "ticks: $ticks";
+        ok( $restarted,
+            'serving: and the restart landed in the same window' );
+    }
+
+    # Stop inside the backoff: bounded, and nothing late.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $killed_at;
+        eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 1, 20 );
+                my ($first) = _entries($entries);
+                kill 'KILL', $first if $first;
+                $killed_at = Time::HiRes::time();
+                return 'served';
+            } );
+        };
+        my $stop_seconds = Time::HiRes::time() - $killed_at;
+        my $rows_at_return = scalar( _entries($entries) );
+        cmp_ok( $stop_seconds, '<', 10,
+            'stop in backoff: the service ends bounded, never '
+              . 'waiting the backoff out' )
+          or diag "stop seconds: $stop_seconds";
+        sleep 6;
+        is( scalar( _entries($entries) ), $rows_at_return,
+            'stop in backoff: no leaked watch stands a worker '
+              . 'after the service ended' );
+        ok( _all_gone( _entries($entries) ) && _record_clear($lock),
+            'stop in backoff cleanup: no worker, no record' );
+    }
+
+    # A failed start's retry dies with the service.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        make_path($lock);
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $result;
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub { return 'served' } );
+            };
+        };
+        rmdir $lock or die "rmdir $lock: $!";
+        sleep 6;
+        is( $result, 'served', 'leaked retry premise: the service served' );
+        is( scalar( _entries($entries) ), 0,
+            'leaked retry: clearing the lock after the service '
+              . 'ended stands no worker, the retry routine died '
+              . 'with its service' );
     }
 }
 
