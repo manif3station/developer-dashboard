@@ -227,6 +227,20 @@ project already fixed in C<Developer::Dashboard::DirEntries> (DD-762),
 C<Developer::Dashboard::TextUtils> (DD-891), C<Developer::Dashboard::TimeUtils>
 (DD-894), and C<Developer::Dashboard::IsoTimestamp> (DD-904).
 
+C<_resolve_symlinks($path)> is also exported on request, internal and
+unstable like the pair above. Undefined and empty input is returned as given;
+a relative path is made absolute first. It then walks the components from the
+root, following each symlink it meets, a relative target against the link's
+own parent. It returns undef only where that walk itself detects the
+problem: more than forty hops through one component, a target spelling
+already seen for that component, or an unreadable link. Components that do
+not exist are kept as spelled. Its limit: a link target is taken as a whole
+and never walked component by component, so a symlinked directory inside
+that target stays as spelled, and a loop reached only through such an
+intermediate link is not detected - with C<a> pointing at C<b/x> and C<b>
+pointing back at C<a>, the defined path through C<b/x> is returned, not
+undef.
+
 =head1 FUNCTIONS
 
 =head2 current_working_directory

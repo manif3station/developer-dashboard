@@ -794,13 +794,16 @@ from a locked source by renaming the source to a probe name and straight back.
 C<_overwrite_state_file_in_place> rewrites the target in place when Windows denies
 delete-or-move replacement but permits a direct overwrite, returning a success
 flag and any failure text. C<_rename_path> and C<_unlink_path> are the two
-filesystem calls as steps of their own, so a suite can simulate a platform failure
-without mutating the real filesystem's behaviour globally.
+filesystem calls as steps of their own: each takes the invocant and its paths
+and answers exactly what the underlying C<rename> or C<unlink> answered, with
+no retry, no directory creation and no error text of their own.
 
 =item Descriptors and children
 
-C<_open_file_descriptors> lists this process's descriptor numbers from procfs or
-F</dev/fd>, sorted. C<_descriptor_is_inherited_pipe> answers whether one points at
+C<_open_file_descriptors> lists this process's descriptor numbers, sorted:
+from procfs and F</dev/fd> where they exist, and on Windows, which has
+neither, by probing descriptors 0 to 1023, so an open descriptor above that
+bound is not listed. C<_descriptor_is_inherited_pipe> answers whether one points at
 an inherited capture or IPC endpoint a detached child should close once its stdio
 is redirected. C<_close_inherited_fds> closes those, sparing a C<keep> list and
 doing nothing under an in-process test harness when asked to preserve it, so a
