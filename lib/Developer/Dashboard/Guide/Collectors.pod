@@ -381,8 +381,13 @@ C<none>. The legacy words - C<yes>, C<secure>, C<wrong>,
 C<insecure>, C<reloading>, C<down> - are settable with
 C<d2 indicator set>, not only produced by collectors; paused
 sits in the error icon family with a pause glyph. A collector
-schedule that is none of interval, cron or manual falls into
-the cron path, explicit schedule winning even where bogus.
+schedule that is none of interval, cron or manual takes the cron
+due check only, not the full cron path, explicit schedule winning
+even where bogus. Polling stays governed by the effective interval:
+C<cron> C<* * * * *> with C<interval> 120 polls every 120 seconds,
+where C<schedule: cron> polls every second. Startup validation of
+the cron expression is skipped too, so a missing or malformed
+expression does not stop the loop starting; it is simply never due.
 
 Which capture is newest is decided by sequence, not by clock.
 Collector and indicator writes take numbers from one standing

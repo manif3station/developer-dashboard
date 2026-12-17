@@ -91,8 +91,8 @@ Perl API and errors are other AC2 classes and are not double-claimed here.
 | 62 | POST | `custom routes.json -> js` | HTTP-API |  |
 | 63 | GET | `custom routes.json -> css` | HTTP-API |  |
 | 64 | POST | `custom routes.json -> css` | HTTP-API |  |
-| 65 | GET | `custom routes.json -> others` | HTTP-API | request type ignored; skill configured type, else extension; runtime type dropped |
-| 66 | POST | `custom routes.json -> others` | HTTP-API | request type ignored; skill configured type, else extension; runtime type dropped |
+| 65 | GET | `custom routes.json -> others` | HTTP-API | request type ignored; configured skill type only for a served skill asset, else extension; a missing skill asset falling back to a runtime asset drops the configured type and infers it from the extension; runtime type dropped |
+| 66 | POST | `custom routes.json -> others` | HTTP-API | request type ignored; configured skill type only for a served skill asset, else extension; a missing skill asset falling back to a runtime asset drops the configured type and infers it from the extension; runtime type dropped |
 
 Other HTTP surfaces (4, not in the 66): skill `lib/Dashboard.pm` arbitrary
 Dancer routes and hooks inserted before the catch-all; SSL plain-HTTP
@@ -208,7 +208,12 @@ master 4fa789cf4 (see Overlaps below).
 ## Collectors, indicators, providers, actions
 
 Collectors: sources (2) command, code; schedules (3) interval, cron,
-manual, an explicit bogus schedule falling into the cron path; concurrency
+manual, an explicit bogus schedule taking the cron due check only, not
+the full cron path: polling stays governed by the effective interval
+(cron `* * * * *` with interval 120 polls every 120 seconds, where
+`schedule: cron` polls every second), startup validation of the cron
+expression is skipped, and a missing or malformed expression is simply
+never due; concurrency
 (2) singleton, multiple; built-in housekeeper; disable; watchdog;
 templated icon; macmenu; capture write order by sequence in one counter
 domain (472: status, sidecar and marker consistency, mtime fallback only,

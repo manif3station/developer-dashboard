@@ -284,7 +284,11 @@ a static asset never reads a request C<type>. This flat schema refuses
 C<type> for app, js and css targets, so beside Ajax only an C</others/>
 target may declare one, and a served skill C<others> asset uses that
 configured type even where the request carries C<?type=...>, or the kind and
-extension type where none stands. A runtime-level C<routes.json> route is
+extension type where none stands. That configured type belongs to a
+served skill asset only: where the skill asset is missing and a runtime
+asset of the same name answers instead, the configured type is dropped
+and the response type is inferred from the runtime asset's kind and
+extension. A runtime-level C<routes.json> route is
 different: it is re-dispatched to its smart path without the configured
 type, so its Ajax alias to a normal saved handler answers C<text/plain>
 unless the request itself sets C<type>, while its static alias still ignores

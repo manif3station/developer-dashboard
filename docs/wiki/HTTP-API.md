@@ -154,7 +154,12 @@ request-level override is Ajax only: a static asset never reads a request
 beside Ajax only an `/others/` target may declare one, and a served skill
 `others` asset uses that configured type even where the request carries
 `?type=...` - an asset configured `text/html` stays `text/html` under
-`?type=text` - or the kind and extension type where none stands. A runtime-level route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
+`?type=text` - or the kind and extension type where none stands. That configured type
+belongs to a served skill asset only: where the skill asset is missing
+and a runtime asset of the same name answers instead, the configured
+type is dropped and the response type is inferred from the runtime
+asset's kind and extension - a `report.txt` configured `json` in the
+skill answers `text/plain` from the fallback. A runtime-level route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
 without the configured type at all: the `type` in a runtime `routes.json`,
 explicit or the `json` filled in for an Ajax entry, is dropped. So a runtime
 Ajax alias to a normal saved handler answers `text/plain; charset=utf-8`
