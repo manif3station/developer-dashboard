@@ -136,6 +136,10 @@ _wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'probe.txt' ),
         qq|{ "/v1/route-skill/bar" : "/ajax/bar" }\n|, 0644 );
 }
 
+my $page_token = $store->encode_page(
+    Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: T\n:--------------------------------------------------------------------------------:\nHTML: transient\n:--------------------------------------------------------------------------------:\nCODE1: "
+          . _counter_code( 'page-token.runs', 'PAGE_TOKEN_RAN' ) ) );
 my $token = encode_payload( _counter_code( 'token.runs', 'TOKEN_RAN' ) );
 my $atoken = $actions->encode_action_payload(
     page => Developer::Dashboard::PageDocument->new(
@@ -180,6 +184,11 @@ for my $surface (@surfaces) {
     ok( $acode == 200 && $abody =~ /dashboards/,
         'transient action, control: normal mode runs the builtin action' )
       or diag "code=$acode body=$abody";
+    my ( $pcode, $pbody ) = _req( $app, path => '/',
+        query => 'mode=render&token=' . uri_escape($page_token) );
+    ok( $pcode == 200 && _count('page-token.runs') == 1,
+        'transient page token, control: normal mode executes its code' )
+      or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
 }
 is( ( _req( $app, path => '/ajax/singleton/stop', query => 'singleton=PROBE' ) )[0],
     204, 'singleton stop, control: normal mode returns no content' );
@@ -212,6 +221,15 @@ for my $surface (@surfaces) {
     ok( $acode == 403 && $abody =~ /read-only no-editor/i,
         'transient action: read-only refuses by name' )
       or diag "code=$acode body=$abody";
+    # A transient page token is user-supplied code, not a
+    # configured page: rendering it in read-only would run
+    # whatever the caller encoded.
+    my ( $pcode, $pbody ) = _req( $ro, path => '/',
+        query => 'mode=render&token=' . uri_escape($page_token) );
+    ok( $pcode == 403 && $pbody =~ /read-only no-editor/i
+          && _count('page-token.runs') == 1,
+        'transient page token: read-only refuses by name and nothing executes' )
+      or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
 }
 {
     my ( $code, $body ) =
