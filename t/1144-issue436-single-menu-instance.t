@@ -198,12 +198,18 @@ my $runner = Developer::Dashboard::SystemMenu::Runner->new(
     store          => Local::SystemMenuTestStore->new,
     worker_command => [ $^X, $worker, $worker_dir ],
 );
-$SIG{TERM} = sub { $runner->stop; exit 0; };
 my $pid = $runner->start or die "holder could not start its menu worker";
 open my $hfh, '>', "$state_dir/holding" or die $!;
 print {$hfh} "holding $pid\n";
 close $hfh or die $!;
-while (1) { sleep 1; }
+# The release is a file, never a signal: on Windows a TERM is
+# TerminateProcess and no handler runs, so a handler release
+# leaves the worker alive and the claim correctly standing
+# (proof 991, test 14). The holder stops its own runner.
+while (1) {
+    if ( -e "$state_dir/release" ) { $runner->stop; exit 0; }
+    select undef, undef, undef, 0.05;
+}
 package Local::SystemMenuTestStore;
 sub new { bless {}, shift }
 sub list_indicators {
@@ -232,7 +238,8 @@ HOLDER
         'the cross-process yield spawns no worker that enters' );
     eval { $d->stop };    # at the defective head D holds a worker: never leave it standing
 
-    terminate_process( $child_pid, 'TERM' );
+    open my $rfh, '>', File::Spec->catfile( $child_dir, 'release' ) or die $!;
+    close $rfh or die $!;
     wait_process($child_pid);
     ok( !process_running($child_pid), 'the holding process ends and releases its instance' );
 
