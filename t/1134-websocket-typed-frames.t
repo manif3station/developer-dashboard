@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 35 if !$served;
-    skip 'node is not available on this machine', 35 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 35 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 35 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 86 if !$served;
+    skip 'node is not available on this machine', 86 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 86 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 86 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -397,12 +397,16 @@ SKIP: {
     ok( !$pi->{reassertsOriginalArgs},
         'client replay, queue full: the reconnect replay attaches to the standing run without reasserting the original arguments, so it cannot replace a newer run' );
     ok( $pi->{standingRunSurvives},
-        'client replay, queue full: the standing run under different arguments, observed on the wire before the drop, survives the replay undisplaced - the replay joins on the last observed spelling (read against a driver model of the server replacement rule in WebSocket.pm _replace_id_run, under which a bare replay carrying empty arguments also displaces)' );
+        'client replay, queue full: the standing run under different arguments, observed on the wire before the drop, survives the replay undisplaced (read against a driver model of the server replacement rule in WebSocket.pm _replace_id_run, under which a bare replay carrying empty arguments also displaces)' );
+    ok( $pi->{attachSent} && !$pi->{cmdSpellingSent},
+        'client replay, queue full: the rejoin is the attach form for the id - the observed spelling is a witness to what stood before the drop, never to what stands after it, so the replay sends no command spelling for the id (issue 437, restaged on the hostile read)' );
     my $pj = $obs{phaseJ} || {};
     ok( $pj->{sendRefusalDelivered},
         'client refusal spelling: the send refusal under the superseded spelling reaches the handler' );
-    ok( $pj->{standingSpellingSent} && !$pj->{supersededSpellingSent},
-        'client refusal spelling: a refusal under the superseded spelling does not move the recorded spelling - the reconnect replay sends the standing spelling' );
+    ok( $pj->{attachSent},
+        'client refusal spelling: the reconnect rejoins the id by the attach form - a refusal under the superseded spelling moves nothing (issue 437, restaged on the hostile read)' );
+    ok( !$pj->{standingSpellingSent} && !$pj->{supersededSpellingSent},
+        'client refusal spelling: the replay sends neither the standing nor the superseded spelling for the id' );
     my $pk = $obs{phaseK} || {};
     ok( $pk->{betaGotOrdinary} && $pk->{betaGotClosingText},
         'client declaration completion, premise: the standing replacement receives its ordinary output and its closing-text output alike, both as output' );
@@ -433,6 +437,122 @@ SKIP: {
         'client shield holders: two calls sharing one inherited shield both process a buffered refusal - the first call settlement does not skip the second call notification, and both reject as refused' );
     ok( ( $pn->{preserveFirst} // '' ) =~ /shared genuine line/ && ( $pn->{preserveSecond} // '' ) =~ /shared genuine line/,
         'client shield holders, preservation: two calls sharing the shield are both flushed - a genuine line buffered by both resolves both calls with it' );
+    my $po = $obs{phaseO} || {};
+    ok( $po->{attachSent},
+        'client attach replay: the reconnect replay sends the attach form for the id, claiming no arguments' );
+    ok( !$po->{cmdSpellingSent},
+        'client attach replay: the replay sends no command spelling for the id - no held or observed spelling is reasserted' );
+    ok( $po->{standingRunSurvives},
+        'client attach replay: the run replaced inside the window by another actor survives the replay undisplaced (read against the driver model of the server replacement rule, under which the attach form joins and only a command spelling with differing arguments displaces)' );
+    ok( $po->{betaDelivered},
+        'client attach replay: output of the run that stands reaches the handler after the attach - the subscription is carried onto the standing run' );
+    my $pp = $obs{phaseP} || {};
+    ok( $pp->{refusalDelivered},
+        'client refused attach: the typed refusal of the attach reaches the handler' );
+    ok( !$pp->{resentAfterRefusal},
+        'client refused attach: the refusal marks the subscription not live - the next reconnect sends nothing for the id' );
+    my $pq = $obs{phaseQ} || {};
+    ok( $pq->{attachSent} && $pq->{attachBeforeBeta},
+        'client in-window replacement: on reconnect the attach for the id goes first and the replacement follows as its own explicit subscribe - the replay never carries the replacement' );
+    ok( !$pq->{alphaSpellingSent},
+        'client in-window replacement: the superseded spelling is not reasserted on the reconnect' );
+    my $pr = $obs{phaseR} || {};
+    ok( $pr->{attachSent} && !$pr->{cmdSpellingSent},
+        'client observed rejoin, quiet window: a replacement observed before the drop still rejoins by the attach form - the observed spelling is never sent' );
+    ok( $pr->{standingRunSurvives},
+        'client observed rejoin, quiet window: the observed standing run survives the rejoin undisplaced' );
+    my $ps = $obs{phaseS} || {};
+    ok( $ps->{attachSent} && !$ps->{cmdSpellingSent},
+        'client observed rejoin, replaced in window: the rejoin is the attach form, not the observed spelling the window has already superseded' );
+    ok( $ps->{standingRunSurvives},
+        'client observed rejoin, replaced in window: the run that stands after the window survives the rejoin undisplaced - the hostile read staged form of the ticket harm, now pinned' );
+    my $pt = $obs{phaseT} || {};
+    ok( $pt->{rejoinAttachOnly} && $pt->{leaveWentOut},
+        'client dedup leave, premise: two spellings of one id stood at the drop, the rejoin sent the one attach, and the deduplicated entry leave goes out' );
+    ok( !$pt->{resentAfterWithdrawal},
+        'client dedup leave, ruled shape: the deduplicated entry was never transmitted on this socket, and its leave detaches the connection single hold on the id - the withdrawal ends the liveness of the id other held entries without the displaced mark, so a reconnect after it sends nothing for the id' );
+    ok( $pt->{resubSpellingOnly} && $pt->{alphaOutputDelivered},
+        'client dedup leave, ruled shape: the sibling resubscribe afterwards is a clean revival - its spelling only, no leave owed for a hold the connection no longer has, and its run output is delivered' );
+    ok( !$pt->{resentAfterRefusal},
+        'client dedup leave: no refusal count arms on the withdrawal or the revival - a refusal for the sibling reads as genuine, clears liveness, and the next reconnect sends nothing for the id' );
+    my $pu = $obs{phaseU} || {};
+    ok( $pu->{replayAttachThenBeta},
+        'client attach refusal, premise: alpha stood at the drop, beta was declared in the window, and the reconnect sent the attach then beta explicit subscribe' );
+    ok( $pu->{alphaGotRefusal} && !$pu->{betaGotRefusal},
+        'client attach refusal: the refusal settles the entry the attach covered - alpha - and is never delivered to beta, the group latest declaration the attach did not cover' );
+    ok( $pu->{betaOutputDelivered},
+        'client attach refusal: beta stays live after the refusal and its run output is delivered' );
+    my $pv = $obs{phaseV} || {};
+    ok( $pv->{spellingSent},
+        'client unsent declaration: a declaration made while connecting, the socket closing before it opened, starts its command on the next connection - standing is judged on transmitted evidence' );
+    ok( !$pv->{attachSent},
+        'client unsent declaration: no attach is sent for a declaration that was never transmitted' );
+    my $pw1 = $obs{phaseW1} || {};
+    ok( $pw1->{stoodWitness},
+        'client revived declaration, premise: the entry stood and was transmitted before the drop' );
+    ok( $pw1->{spellingSent} && !$pw1->{attachSent},
+        'client revived declaration: an unsubscribe and subscribe while down clears the standing stamp - the new declaration sends its own spelling and no attach' );
+    my $pw2 = $obs{phaseW2} || {};
+    ok( $pw2->{stoodWitness},
+        'client revived declaration by resubscribe, premise: the entry stood and was transmitted before the drop' );
+    ok( $pw2->{spellingSent} && !$pw2->{attachSent},
+        'client revived declaration by resubscribe: the resubscribe revival clears the standing stamp on the same terms' );
+    my $px = $obs{phaseX} || {};
+    ok( $px->{stoodWitness},
+        'client failed attempt, premise: the entry stood and was transmitted on the socket that dropped' );
+    ok( $px->{attachSent},
+        'client failed attempt: a connection attempt that never opens does not rewrite the standing snapshot - the next connection rejoins the entry by the attach' );
+    ok( !$px->{spellingSent},
+        'client failed attempt: the entry own spelling is not sent on the next connection - an explicit subscribe there could replace a run another client started under the id during the disconnect' );
+    my $py = $obs{phaseY} || {};
+    ok( $py->{attachSent} && $py->{betaControlDelivered},
+        'client attached routing, premise: the rejoin sent the one attach, and a frame addressed to a held spelling is delivered as ever' );
+    ok( $py->{gammaOutputReached},
+        'client attached routing: output from the run the attach selected, travelling under a spelling the page never held, reaches an entry the attach covered instead of falling to the unheld identity' );
+    ok( $py->{gammaClosingReached},
+        'client attached routing: the attached run closing frame reaches a covered entry on the same terms' );
+    my $pz = $obs{phaseZ} || {};
+    ok( $pz->{attachSent} && $pz->{gammaOutputDelivered} && $pz->{earlySendNamesAlpha},
+        'client send handle, premise: the attach rejoined the id, the replacement run output reaches the entry, and a send while the page spelling stood named that spelling' );
+    ok( $pz->{lateSendAcceptable} && !$pz->{lateSendSuperseded},
+        'client send handle: after the rejoin, a send through the page argument-qualified handle names a spelling the server accepts for the held run - the bare id or the standing spelling - never the superseded spelling it refuses' );
+    my $paa = $obs{phaseAA} || {};
+    ok( $paa->{beforeNamesGamma} && $paa->{resubPair},
+        'client resubscribe spelling, premise: while the observed replacement stands a send addresses it, and the explicit resubscribe emits the leave and the entry own spelling' );
+    ok( $paa->{afterNamesAlpha},
+        'client resubscribe spelling: after the explicit resubscribe, a send names the entry own spelling - the recorded spelling it superseded is spent, and the server refuses it now the connection holds the entry' );
+    ok( $paa->{revEmitted},
+        'client resubscribe spelling, revival premise: the resubscribe of the withdrawn entry emits its own spelling' );
+    ok( $paa->{revAfterNamesAlpha},
+        'client resubscribe spelling: after the revival resubscribe, a send names the entry own spelling on the same terms' );
+    my $pab = $obs{phaseAB} || {};
+    ok( $pab->{beforeNamesGamma},
+        'client offline revival spelling, premise: while the observed replacement stands a send addresses its spelling, so the recording the revival must spend is live' );
+    ok( $pab->{replayNamesAlpha} && !$pab->{replayNamesGamma},
+        'client offline revival spelling: a resubscribe while disconnected revives the entry under its own spelling - the replay sends the entry own spelling, never the replacement spelling recorded against it' );
+    ok( $pab->{controlNamesOwn},
+        'client offline revival spelling, control: an entry with no foreign spelling recorded rides the same drop and revival and replays its own spelling' );
+    my $pat = $obs{phaseABattach} || {};
+    ok( $pat->{beforeNamesGamma},
+        'client offline revival attach, premise: while the observed replacement stands a send addresses its spelling, so the recording is live when the revival comes' );
+    ok( $pat->{attachOnly},
+        'client offline revival attach, staging: the entry stood at the drop and the resubscribe lands offline, so the replay only attaches and declares nothing' );
+    ok( $pat->{afterNamesGamma} && !$pat->{afterNamesAlpha},
+        'client offline revival attach: the revival keeps the recorded spelling - a send after the attach-only rejoin names the standing spelling the connection holds the run under, never the entry own superseded spelling the server refuses' );
+    my $pcl = $obs{phaseABclosing} || {};
+    ok( $pcl->{beforeNamesGamma},
+        'client offline revival closing, premise: while the observed replacement stands a send addresses its spelling, so the recording is live when the closing-window revival comes' );
+    ok( $pcl->{attachOnly},
+        'client offline revival closing, staging: the entry holds transmission on the socket now closing and stands at its snapshot, so the replay only attaches for it' );
+    ok( $pcl->{afterNamesGamma} && !$pcl->{afterNamesAlpha},
+        'client offline revival closing: a resubscribe landing while the socket is closing keeps the recorded spelling - the unfinished stamp does not spend what the entry transmission on the closing socket proves it still needs' );
+    my $prj = $obs{phaseABrejoined} || {};
+    ok( $prj->{rejoinAttachOnly} && $prj->{alphaRedeclared},
+        'client offline revival rejoined, premise: the rejoin sent the one attach for the id, so the second spelling stands as the rejoined sibling, and after its leave the standing sibling re-declares on its own holding before the window opens' );
+    ok( $prj->{betaDeclared},
+        'client offline revival rejoined: the sibling lapses and is resubscribed inside the closing window, and the replay declares its own spelling - the revival clears the rejoined mark with its stamps, so the snapshot cannot name the revived entry stood' );
+    ok( $prj->{replayAttachAndBeta},
+        'client offline revival rejoined: the replay carries the standing sibling attach and then the revived entry own declaration, in that order' );
 }
 
 $server->stop;

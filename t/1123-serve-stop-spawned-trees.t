@@ -5726,12 +5726,242 @@ package main;
         _kill_pairs( [$cli_pair] ) if !$exited;
         my $settle = time() + 10;
         while ( _listener_pids($port) && time() < $settle ) { Time::HiRes::sleep(0.25); }
+        # Build 962, test 455: a survivor here must name
+        # itself, or the red cannot separate the serve's
+        # own orphaned workers from a foreign listener.
+        for my $holder ( _listener_pids($port) ) {
+            my $comm = _slurp("/proc/$holder/comm");
+            $comm =~ s/\s+\z//;
+            diag( sprintf q{realtime-held settle: holder pid=%d ppid=%s comm=[%s]},
+                $holder, _ppid_of($holder) // q{?}, $comm );
+        }
         ok( !_listener_pids($port),
             'realtime-held staging: no serve is left standing on the web port' );
         _stop_quietly($home) if _listener_pids($port);
         _kill_pairs( [ _pair( $epid, 'realtimeheld:ear' ) ] );
         _clear_port_holders($port, $wsport);
     }
+}
+
+# Issue 515: the abandoned staging's teardown orphans
+# workers forked inside its own census. Build 962 test
+# 455 red on a quiet ARM64 box, and the manufacture
+# replicated it bare: two starman workers ppid 1 in
+# accept, holding the web port through a 90-second watch.
+# _terminate_spawned_web_child censuses the family once,
+# KILLs in reverse with the master last, waits only the
+# child and verifies nothing, so a worker forked during
+# or after the census - starman still starting its
+# workers, or respawning one while the master stands -
+# is invisible to it and holds the port forever. The
+# cell manufactures that window deterministically: a
+# master holding the listen socket whose spawners start
+# workers continuously through GoRoutine spawn, each
+# binding the same port with ReusePort.
+# The teardown must leave no orphan in any attempt, must
+# not touch a foreign listener, and must return bounded.
+{
+    require Developer::Dashboard::RuntimeManager;
+    my $o_home = Local::WebSocketProbe::make_home();
+    File::Path::make_path( File::Spec->catdir( $o_home, 'wscratch' ) );
+    my $master_script =
+      File::Spec->catfile( $o_home, 'wscratch', 'orphan515-master.pl' );
+    _write( $master_script, <<'MASTER' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+use POSIX ();
+my ( $mode, $port, $marker ) = @ARGV;
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1',
+    LocalPort => $port,
+    Listen    => 5,
+    Proto     => 'tcp',
+    ReuseAddr => 1,
+    ReusePort => 1,
+) or POSIX::_exit(1);
+if ( $mode eq 'worker' ) { Time::HiRes::sleep(60); POSIX::_exit(0); }
+require Developer::Dashboard::GoRoutine;
+Developer::Dashboard::GoRoutine->import('spawn');
+my $until = Time::HiRes::time() + 60;
+if ( $mode eq 'spawner' ) {
+    while ( Time::HiRes::time() < $until ) {
+        eval { spawn( [ $^X, $0, 'worker', $port ], {} ) };
+        Time::HiRes::sleep(0.002);
+    }
+    POSIX::_exit(0);
+}
+if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
+spawn( [ $^X, $0, 'spawner', $port ], {} ) for 1 .. 8;
+Time::HiRes::sleep(60);
+POSIX::_exit(0);
+MASTER
+    # A foreign listener standing through every attempt.
+    my $f_port  = Local::WebSocketProbe::free_port();
+    my $f_count = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-count.txt' );
+    my $f_ready = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ready.txt' );
+    my $f_log   = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ear.log' );
+    my $f_pid   = _spawn_self( $o_home, $f_log,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $f_port,
+        DD1123_COUNT => $f_count,     DD1123_READY => $f_ready );
+    my $f_dl = time() + 20;
+    while ( time() < $f_dl && !-e $f_ready ) { Time::HiRes::sleep(0.25); }
+    ok( -e $f_ready && _listener_pids($f_port),
+        'issue 515: the foreign listener stood before the teardowns (premise)' );
+    my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my ( $orphaned, $premises, $slowest ) = ( 0, 0, 0 );
+    for my $try ( 1 .. 6 ) {
+        my $o_port = Local::WebSocketProbe::free_port();
+        my $marker =
+          File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.bound" );
+        my $log =
+          File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.log" );
+        # No process group of its own, the real shape:
+        # _start_web_background spawns the web child in
+        # the caller's group, so a group kill is no road
+        # the teardown has and the pin must not offer it.
+        my $master = spawn(
+            [ $PERL, $master_script, 'master', $o_port, $marker ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        _note_pid($master);
+        my $dl = time() + 20;
+        while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
+        my $stand = time() + 20;
+        my @before;
+        while ( time() < $stand ) {
+            @before = _listener_pids($o_port);
+            last if @before >= 10;
+            Time::HiRes::sleep(0.05);
+        }
+        $premises++ if @before >= 10;
+        my $t0 = Time::HiRes::time();
+        $rm->_terminate_spawned_web_child($master);
+        my $elapsed = Time::HiRes::time() - $t0;
+        $slowest = $elapsed if $elapsed > $slowest;
+        my $settle = time() + 2;
+        while ( _listener_pids($o_port) && time() < $settle ) {
+            Time::HiRes::sleep(0.1);
+        }
+        my @after = _listener_pids($o_port);
+        if (@after) {
+            $orphaned++;
+            diag( sprintf 'issue 515: attempt %d left %d orphan(s): %s',
+                $try, scalar @after,
+                join( ', ',
+                    map { "pid=$_ ppid=" . ( _ppid_of($_) // '?' ) } @after ) );
+            kill q{KILL}, grep { _cmdline_of($_) =~ /orphan515-master/ } @after;
+        }
+    }
+    ok( $premises == 6,
+        'issue 515: every manufactured family stood whole before its teardown (premise)' );
+    ok( $orphaned == 0,
+        'issue 515: no worker forked inside the census was orphaned on the port' );
+    ok( $slowest < 30,
+        'issue 515: the teardown returned bounded in every attempt' );
+    ok( !process_exited($f_pid) && _listener_pids($f_port),
+        'issue 515: the foreign listener was never touched' );
+    ok( _slurp($f_count) !~ /TERM/,
+        q{issue 515: no signal reached the foreign listener} );
+    _kill_pairs( [ _pair( $f_pid, 'orphan515:ear' ) ] );
+
+# Issue 515, the recycled pid (security scan L1): the
+# teardown overwrote each member's start ticks on every
+# census, killed the family by bare pid, and counted a
+# member with no ticks as standing - so a pid recycled
+# inside the teardown window was adopted under its new
+# ticks and killed, an innocent process taken by a
+# staging abort. Ticks are captured once, a pid standing
+# under different ticks is gone, every KILL is gated on
+# the captured ticks, and undefined ticks never stand.
+# The rows are scripted through a probe, because a pid
+# reuse cannot be forced; the processes are real.
+{
+    package D2Ticks515Probe;
+    use parent 'Developer::Dashboard::RuntimeManager';
+    sub _procfs_available { 1 }
+    sub _proc_tree_rows {
+        my ($self) = @_;
+        $self->{_calls}++;
+        my $kid_ticks =
+          $self->{_calls} == 1 ? $self->{_first} : $self->{_later};
+        return [
+            { pid => $self->{_master}, ppid => 1, pgid => 1,
+              state => 'T', started => 1, ticks => 100 },
+            { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
+              state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks },
+        ];
+    }
+    package main;
+
+    my $run_ticks = sub {
+        my ( $first, $later ) = @_;
+        my $log = File::Spec->catfile( $o_home, 'wscratch', 'ticks515.log' );
+        my $master = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        my $kid = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        _note_pid($master);
+        _note_pid($kid);
+        my $probe = bless {
+            _master => $master, _kid => $kid,
+            _first  => $first,  _later => $later, _calls => 0,
+        }, 'D2Ticks515Probe';
+        $probe->_terminate_spawned_web_child($master);
+        kill 'CONT', $kid;
+        my $alive = !process_exited($kid);
+        kill 'KILL', $kid;
+        eval { wait_process($kid) };
+        return $alive;
+    };
+    ok( $run_ticks->( 200, 999 ),
+        'issue 515 ticks: a pid standing under different start ticks is gone, never killed' );
+    ok( !$run_ticks->( 200, 200 ),
+        'issue 515 ticks: the same member under its captured ticks is still killed (control)' );
+    ok( $run_ticks->( undef, undef ),
+        'issue 515 ticks: a member with no start ticks never stands and is never killed' );
+
+    # Issue 515, census expiry (review Major): a member
+    # that never reaches stopped inside the census bound -
+    # wedged in the kernel - means the family never closed,
+    # and a worker forked after the last census would be
+    # untracked. The teardown must not treat the collected
+    # family as complete in silence: expiry warns that
+    # cleanup is incomplete, and a closed family warns
+    # nothing. Bounded either way.
+    my $run_expiry = sub {
+        my ($state) = @_;
+        my $log = File::Spec->catfile( $o_home, 'wscratch', 'expiry515.log' );
+        my $master = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        my $kid = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        _note_pid($master);
+        _note_pid($kid);
+        my $probe = bless {
+            _master => $master, _kid => $kid, _state => $state,
+            _first  => 200,     _later => 200, _calls => 0,
+        }, 'D2Ticks515Probe';
+        my @warnings;
+        my $t0 = Time::HiRes::time();
+        {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $probe->_terminate_spawned_web_child($master);
+        }
+        my $elapsed = Time::HiRes::time() - $t0;
+        kill 'KILL', $kid;
+        eval { wait_process($kid) };
+        return ( join( q{}, @warnings ), $elapsed );
+    };
+    my ( $expired, $expired_seconds ) = $run_expiry->('D');
+    ok( $expired =~ /incomplete|did not close|not closed/i,
+        'issue 515 expiry: a family that never closed warns cleanup is incomplete' );
+    ok( $expired_seconds < 30,
+        'issue 515 expiry: the expired teardown still returned bounded' );
+    my ($closed) = $run_expiry->('T');
+    ok( $closed !~ /incomplete|did not close|not closed/i,
+        'issue 515 expiry: a closed family warns nothing (control)' );
+}
 }
 
 # Issue 384, the residue reading (CodeRabbit finding

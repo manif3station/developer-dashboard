@@ -118,6 +118,200 @@ sub _capture_collector {
     );
 }
 
+# _filing_name_for($collector, $record_name)
+# The bridge for the record-name / filing-name split (issue 443):
+# a collector whose indicator carries its own name stands in the
+# menu under that record name, while its job and its captures are
+# filed under the collector's own name. Records are read under the
+# record name; jobs and captures are read under the filing name,
+# resolved at each read point - never by renaming the entry. The
+# resolution reads the persisted job store the read point already
+# works through: a job filed under the record name itself settles
+# the ordinary shape at once; otherwise the collector the
+# configuration actually carries for that record - named by the
+# record's own collector_name - settles the resolution, so a
+# renamed collector's stale predecessor file never takes its
+# place, and when the named collector's job was never persisted
+# the read points find nothing rather than a substitute; and
+# only for a record that names no configured owner are the
+# filed jobs scanned in order for the one whose own record name
+# (see _record_name_for) is the name handed in. A name nothing
+# filed resolves to itself, so an unknown entry keeps its
+# standing no-job, no-capture shape.
+# Input: the collector store and a record name string.
+# Output: the filing name string.
+# _record_for($collector, $record_name)
+# The indicator record standing under a record name, read by
+# name: the store's by-name load reads the one candidate file
+# per root, and the record counts only when its own name field
+# matches the name handed in - the load alone trusts the
+# directory name, so the match is kept on the field. This is
+# the cheap lookup the bridge and the payload read share, in
+# place of a full store listing on the menu rebuild path; a
+# caller that already holds the record threads it in instead.
+# Input: the collector store and a record name string.
+# Output: the record hash reference, or undef when none stands.
+sub _record_for {
+    my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths;
+    my $record = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->get_indicator($record_name);
+    };
+    return undef if ref($record) ne 'HASH';
+    return undef
+      if !defined $record->{name} || ref( $record->{name} )
+      || $record->{name} ne $record_name;
+    return $record;
+}
+
+# _record_file_mtime($collector, $record_name)
+# The last-write time of the indicator record file standing
+# under a record name, across the indicator roots in lookup
+# order, at sub-second precision. A run under a record name
+# rewrites that record after writing its capture, so the file
+# time is the standing evidence of when the record last stood
+# for a run.
+# Input: the collector store and a record name string.
+# Output: epoch seconds, or undef when no record file stands.
+sub _record_file_mtime {
+    my ( $collector, $record_name ) = @_;
+    return undef
+      if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('indicators_roots');
+    require Time::HiRes;
+    for my $root ( $paths->indicators_roots ) {
+        my $file = File::Spec->catfile( $root, $record_name, 'status.json' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
+# _sibling_records($collector, $filing_name)
+# Every indicator record naming a filing collector - the
+# records one collector's captures could belong to, across its
+# renames. Read on the bridged capture path only, where the
+# capture's ownership is the question.
+# Input: the collector store and a filing name string.
+# Output: list of record hash references.
+sub _sibling_records {
+    my ( $collector, $filing_name ) = @_;
+    return ()
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return () if !$paths;
+    my @records = eval {
+        require Developer::Dashboard::FileRegistry;
+        require Developer::Dashboard::IndicatorStore;
+        my $files =
+          Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $indicators = Developer::Dashboard::IndicatorStore->new(
+            files => $files,
+            paths => $paths,
+        );
+        $indicators->list_indicators;
+    };
+    return () if $@;
+    return grep {
+        ref($_) eq 'HASH'
+          && defined $_->{name}
+          && !ref( $_->{name} )
+          && $_->{name} ne ''
+          && defined $_->{collector_name}
+          && !ref( $_->{collector_name} )
+          && $_->{collector_name} eq $filing_name
+    } @records;
+}
+
+# _capture_file_mtime($collector, $filing_name)
+# The last-write time of a filing collector's capture stamp,
+# across the collector roots in lookup order, at sub-second
+# precision - the moment the standing capture was taken.
+# Input: the collector store and a filing name string.
+# Output: epoch seconds, or undef when no capture stamp stands.
+sub _capture_file_mtime {
+    my ( $collector, $filing_name ) = @_;
+    return undef
+      if !defined $filing_name || ref($filing_name) || $filing_name eq '';
+    my $paths = eval { $collector->{paths} };
+    return undef if !$paths || !$paths->can('collectors_roots');
+    require Time::HiRes;
+    for my $root ( $paths->collectors_roots ) {
+        my $file = File::Spec->catfile( $root, $filing_name, 'last_run' );
+        my @stat = Time::HiRes::stat($file);
+        return $stat[9] if @stat;
+    }
+    return undef;
+}
+
+sub _filing_name_for {
+    my ( $collector, $record_name, $record ) = @_;
+    return $record_name if !defined $record_name || ref($record_name) || $record_name eq '';
+    my $direct = eval { $collector->read_job($record_name) };
+    return $record_name
+      if ref($direct) eq 'HASH' && _record_name_for($direct) eq $record_name;
+    my $paths = eval { $collector->{paths} };
+    return $record_name if !$paths || !$paths->can('collectors_roots');
+    # The configured collector comes before the scan: the
+    # indicator record standing under the record name carries
+    # the name of the collector the configuration actually
+    # holds for that record, and a renamed collector leaves
+    # its predecessor's job file standing beside the current
+    # one, both recording under the same record name. The
+    # record's own collector settles the resolution (see
+    # below); the scan order stands only for a record that
+    # names no configured owner.
+    $record = _record_for( $collector, $record_name )
+      if ref($record) ne 'HASH'
+      || !defined $record->{name}
+      || $record->{name} ne $record_name;
+    my $configured =
+      ( ref($record) eq 'HASH'
+          && defined $record->{collector_name}
+          && !ref( $record->{collector_name} )
+          && $record->{collector_name} ne '' )
+      ? $record->{collector_name}
+      : undef;
+    if ( defined $configured ) {
+        # The record names its configured owner, and that
+        # naming settles the resolution on its own: while the
+        # owner's job stands and records under the record name
+        # it is the filing name, and when it does not - never
+        # persisted, or renamed again - the resolution still
+        # returns the owner's name, so the read points find
+        # that collector's job and capture or nothing at all.
+        # The scan may not substitute a different collector
+        # for a record that names an owner; it stands only
+        # for records that name none.
+        return $configured;
+    }
+    for my $root ( $paths->collectors_roots ) {
+        next if !defined $root || !-d $root;
+        opendir my $dh, $root or next;
+        my @candidates = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $candidate (@candidates) {
+            next if $candidate eq $record_name;
+            my $job = eval { $collector->read_job($candidate) };
+            next if ref($job) ne 'HASH';
+            return $candidate if _record_name_for($job) eq $record_name;
+        }
+    }
+    return $record_name;
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
@@ -125,12 +319,122 @@ sub _capture_collector {
 # stderr appended, the collector store's own combined shape); the
 # hint is a summary naming the entry's status and capture time
 # with the first captured line. A collector with no capture yet
-# gets one plain statement for both payloads.
+# gets one plain statement for both payloads. The capture is read
+# under the collector's filing name (see _filing_name_for): the
+# entry stands under its record name, and a separately-named
+# indicator's capture does not stand under that name at all.
+# A run that captured nothing says so in words (issue 444): the
+# composed detail, stdout with stderr appended, is judged after
+# composition, and a detail that is empty or whitespace-only is
+# handed to the window as the statement "The last run captured
+# no output.", so the window always opens on text. A stderr-only
+# capture stands verbatim, because the judgement is on the
+# composed detail, never on stdout alone; the hint's composition
+# does not change.
 # Input: one summary menu entry and the collector store.
 # Output: (hint, detail) strings.
 sub _entry_payloads {
-    my ( $entry, $collector ) = @_;
-    my $output = eval { $collector->read_output( $entry->{name} ) } // {};
+    my ( $entry, $collector, $record ) = @_;
+    # A direct read under the entry's name settles only when
+    # the job filed under that name records under that same
+    # name - the test _filing_name_for applies to its own
+    # direct hit. A job standing under the record name whose
+    # indicator renames it elsewhere is truthy but wrong: its
+    # capture is not this entry's, and the read bridges to
+    # the filing name instead.
+    my $standing = eval { $collector->read_job( $entry->{name} ) };
+    my $direct_settles =
+      ref($standing) ne 'HASH' || _record_name_for($standing) eq $entry->{name};
+    my $output =
+      $direct_settles
+      ? ( eval { $collector->read_output( $entry->{name} ) } // {} )
+      : {};
+    if ( !defined $output->{last_run} || $output->{last_run} eq '' ) {
+        $record = _record_for( $collector, $entry->{name} )
+          if ref($record) ne 'HASH'
+          || !defined $record->{name}
+          || $record->{name} ne $entry->{name};
+        my $filing = _filing_name_for( $collector, $entry->{name}, $record );
+        if ( $filing ne $entry->{name} ) {
+            # The bridged capture settles only while the filing
+            # job still records under the entry's name - the
+            # same re-test the click path applies to the bridged
+            # job. An owner renamed again leaves its latest
+            # capture under the filing name belonging to the
+            # moved record; that capture is not this entry's,
+            # and the payload reads as no capture instead.
+            my $fjob = eval { $collector->read_job($filing) };
+            if ( ref($fjob) eq 'HASH' && _record_name_for($fjob) eq $entry->{name} ) {
+                # And the capture itself must be the output of
+                # the run the entry's own record stands for,
+                # judged by the run stamps themselves. When the
+                # record standing under the entry's name names
+                # this filing collector, two shapes fail that
+                # tie: the record still shows no run (a renamed
+                # collector whose standing capture predates the
+                # rename - the capture is the old name's), and
+                # the capture's run wrote a different record:
+                # one run writes both its capture and, right
+                # after it, the record it records under, so the
+                # record a capture belongs to is the one among
+                # the records naming this collector whose write
+                # first follows the capture's stamp - a later
+                # content-preserving rewrite of the entry's own
+                # record also follows the stamp, but it is not
+                # the first write after it, and it does not
+                # move the capture's ownership. Either failing
+                # shape reads as no capture until a run under
+                # the entry's name completes. The click side
+                # needs no such test: it runs the current job,
+                # which is already correct.
+                my $filed = eval { $collector->read_output($filing) } // {};
+                my $capture_is_own = 1;
+                if ( ref($record) eq 'HASH'
+                    && defined $record->{collector_name}
+                    && $record->{collector_name} eq $filing )
+                {
+                    $capture_is_own = 0
+                      if !defined $record->{status}
+                      || ref( $record->{status} )
+                      || $record->{status} eq ''
+                      || $record->{status} eq 'missing';
+                    if ( $capture_is_own
+                        && defined $filed->{last_run}
+                        && $filed->{last_run} ne '' )
+                    {
+                        my $capture_mtime =
+                          _capture_file_mtime( $collector, $filing );
+                        if ( defined $capture_mtime ) {
+                            my @timed =
+                              grep { defined $_->[0] }
+                              map {
+                                [ _record_file_mtime( $collector, $_->{name} ),
+                                  $_->{name} ]
+                              } _sibling_records( $collector, $filing );
+                            if (@timed) {
+                                my @after = sort { $a->[0] <=> $b->[0] }
+                                  grep { $_->[0] >= $capture_mtime } @timed;
+                                # The tie requires the following
+                                # write it names as its evidence:
+                                # where no sibling write follows
+                                # the capture's stamp - the owner
+                                # record removed, say - ownership
+                                # is unproven, no sibling may be
+                                # guessed into the owner's place,
+                                # and the capture settles nowhere.
+                                $capture_is_own = 0
+                                  if !@after
+                                  || $after[0][1] ne $entry->{name};
+                            }
+                        }
+                    }
+                }
+                if ($capture_is_own) {
+                    $output = $filed if defined $filed->{last_run} && $filed->{last_run} ne '';
+                }
+            }
+        }
+    }
     my $last_run = $output->{last_run};
     if ( !defined $last_run || $last_run eq '' ) {
         my $statement = 'No captured result yet.';
@@ -139,6 +443,7 @@ sub _entry_payloads {
     my $stdout = defined $output->{stdout} ? $output->{stdout} : '';
     my $stderr = defined $output->{stderr} ? $output->{stderr} : '';
     my $detail = $stdout . $stderr;
+    $detail = 'The last run captured no output.' if $detail !~ /\S/;
     my $first = '';
     for my $line ( split /\n/, $stdout ne '' ? $stdout : $stderr ) {
         next if $line !~ /\S/;
@@ -174,6 +479,10 @@ sub _entry_payloads {
 # same pass, recomposed from the fresh capture by the same
 # _entry_payloads the wire build uses, so the live entry's
 # hover and detail are as fresh as its text.
+# The job is read under the collector's filing name, resolved
+# from the entry's record name at this read point (see
+# _filing_name_for); the indicator state the handler recomposes
+# from is a record, and stays read under the record name.
 # The run changes nothing about the collector's schedule or
 # configuration, and a collector with no persisted job has
 # nothing to run. System::Menu's dispatch already guards the
@@ -192,7 +501,27 @@ sub _entry_click {
             paths => $paths,
         );
         my $job = $collectors->read_job($name);
+        if ( !$job
+            || ( ref($job) eq 'HASH' && _record_name_for($job) ne $name ) )
+        {
+            # The entry stands under its record name; the job is
+            # filed under the collector's filing name (see
+            # _filing_name_for). A separately-named indicator's
+            # entry resolves across that bridge, or its click
+            # would read an empty store and return silently. A
+            # job standing under the record name whose indicator
+            # renames it elsewhere is truthy but wrong - it is
+            # another collector's job, and the bridge is
+            # consulted just the same, so the click runs this
+            # entry's collector and never the wrong one.
+            my $filing = _filing_name_for( $collectors, $name );
+            my $filed =
+              $filing ne $name ? $collectors->read_job($filing) : undef;
+            $job = $filed if $filed;
+        }
         return if !$job;
+        return
+          if ref($job) eq 'HASH' && _record_name_for($job) ne $name;
         my $indicators = Developer::Dashboard::IndicatorStore->new(
             files => $files,
             paths => $paths,
@@ -221,7 +550,7 @@ sub _entry_click {
               && $state->{status} ne '' ? $state->{status} : 'missing',
         };
         $item->icon( _wire_entry_text($entry) );
-        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors );
+        my ( $hint, $detail ) = _entry_payloads( $entry, $collectors, $state );
         $item->payloads( $hint, $detail );
         return;
     };
@@ -615,10 +944,17 @@ sub _source_is_stopped {
 
 # _job_paused_by_window($job, $source)
 # Reports whether a collector is timer-paused at this moment: it is
-# cron-scheduled and either outside its window now, by the pure
-# matcher, or inside its window with no run yet on its source record
-# - the store's own paused rule (item 57), computed at refresh time
-# rather than trusted from any record. No other schedule mode pauses.
+# cron-scheduled and outside its window now, by the schedule's
+# window question, computed at refresh time rather than trusted
+# from any record. The window question is membership, not due-ness:
+# inside the window the entry's status is its run state at every
+# minute, not only at firing minutes - and for every record,
+# including one that carries no run stamps yet: a collector that
+# has not had its first run shows its own not-started state inside
+# the window, the derived status, never the pause (issue 446
+# clause 2, Michael's ruling of 16 Dec 2026). The pause treatment
+# stands for a collector outside its window, unchanged. No other
+# schedule mode pauses.
 # Input: collector configuration hash reference and its source record.
 # Output: 1 when the collector is timer-paused, otherwise 0.
 sub _job_paused_by_window {
@@ -628,10 +964,7 @@ sub _job_paused_by_window {
       || ( $job->{cron} ? 'cron' : $job->{interval} ? 'interval' : 'manual' );
     return 0 if $mode ne 'cron' || !$job->{cron};
     return 1
-      if !Developer::Dashboard::CronSchedule::cron_expression_matches_now( $job->{cron} );
-    return 1
-      if ref($source) ne 'HASH'
-      || ( !defined $source->{last_started_at} && !defined $source->{last_completed_at} );
+      if !Developer::Dashboard::CronSchedule::cron_expression_within_window_now( $job->{cron} );
     return 0;
 }
 
@@ -723,67 +1056,102 @@ framework during ordinary command startup.
 =head1 WHY IT EXISTS
 
 The Dashboard already records named indicators and their current display
-icons. The foreground web service can show the enabled indicators in a native
-operating-system menu while leaving the existing terminal prompt indicator
-path unchanged. Separating this configuration projection from the native
-adapter keeps Linux tests able to validate selection without pretending to
-display a desktop menu.
+icons. On macOS, the one supported system menu, the foreground web service
+can show the collectors that opted in in the native menu bar item. That
+opt-in is a move, not a copy, so the terminal prompt indicator path does not
+stay unchanged: a collector with C<macmenu> true leaves the C<d2 ps1> line
+and leaves the page status strip too, except a
+user-stopped collector, which stays in the strip as it does without the
+opt-in. Neither surface checks that a menu is actually running, so with no
+menu standing the collector is still suppressed on both, apart from that
+strip exception; on any other platform the opt-in changes nothing. Separating this configuration
+projection from the native adapter keeps Linux tests able to validate
+selection without pretending to display a desktop menu.
 
 =head1 WHEN TO USE
 
 Use C<items_for_platform> from C<Developer::Dashboard::SystemMenu::Runner>
 after loading merged Dashboard configuration and current indicator records.
-The runner supports C<macos>, C<windows>, and C<ubuntu> selectors and owns the
-native menu's blocking event loop on a controlled GoRoutine worker. The
-foreground service must stop and join that worker during shutdown. Ordinary
-commands must not start a blocking menu loop.
+The supported system menu is macOS only at this time. The C<windows> and
+C<ubuntu> selectors and their native helpers still ship in the code and the
+runner still accepts those platform keys, so this module describes their
+code shape below, but neither is a supported menu and no user guide should
+tell a Windows or Ubuntu reader to configure one. The runner owns the native
+menu's blocking event loop in a plain separate process, explicitly out of
+the GoRoutine engine. The foreground
+service must terminate that process and wait for it during shutdown. Ordinary commands
+must not start a blocking menu loop.
 
 =head1 HOW TO USE
 
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => $config,
         indicators => \@indicator_states,
-        platform   => 'windows',
+        platform   => 'macos',
     );
 
-The method returns an ordered array reference containing C<name> and C<icon>
-for each configured indicator whose selector for the requested C<windows> or
-C<ubuntu> platform is enabled and has a current state. A missing or false
-selector disables that item. Other platform names return an empty array
-reference. Invalid configuration types and non-boolean values for any
-supported platform selector are errors, even when the current host is not that
-platform.
-
-For C<macos> the projection is the collectors' own summary instead: the
-collectors that opted in through a true C<macmenu> key inside their own
+For C<macos>, the supported platform, the projection is the collectors' own
+summary: the collectors that opted in through a true C<macmenu> key inside
+their own
 indicator hash, joined with their current states. The top-level indicators
 array plays no part on macOS in either direction. The result is an empty
-array when no collector opted in, and otherwise exactly one summary item,
-C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
-[...] }>, whose menu lists the opted-in collectors in configuration order
-with their icon, label and status. The counts bucket the listed collectors
+array when no collector opted in or every collector that opted in is
+disabled, and otherwise exactly one summary item,
+C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> $title, menu =E<gt>
+[...] }>, whose menu lists the opted-in collectors that are not disabled in
+configuration order
+with their name, icon, label and status. The counts bucket the listed
+collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
-collecting, and C<missing> is not started. The summary's title carries the
-four bucket symbols in the same order, each with its count beside it.
+collecting, and anything else, C<missing> included, is not started. The
+summary's title is not the four bucket symbols and carries no C<D2> text:
+a face chosen by the bucket state leads it, and only the buckets whose
+count is non-zero follow, in good, done, collecting, not started order,
+each as its symbol with its count beside it, so a zero-count bucket does
+not show at all. The face is the see-no-evil monkey where at least one
+collector is done, otherwise the monkey where at least one is collecting,
+otherwise the hear-no-evil monkey where at least one is not started,
+otherwise the plain monkey face where at least one is good, and the
+speak-no-evil monkey alone where all four counts are zero.
 C<refresh_summary> recomputes such
 a summary against the listed collectors' live source records - their own
-status records' running flags and last completed exit codes - with its
-membership unchanged, which is how the running menu worker follows state
+status records' running flags and last completed exit codes. Handed no
+configuration it keeps the summary's membership; handed the current
+configuration, as the running menu worker hands it, membership itself is
+rebuilt on the cycle, which is how the worker follows state and membership
 changes between service starts. C<wire_items> translates projected items
 into the native helper's wire form: a summary item becomes the root D2 item
-carrying the symbol title, with one live entry per listed collector whose
-text renders that collector the way C<d2 ps1> renders it.
+carrying the face and non-zero bucket title above, with one live entry per
+listed collector whose text is the status glyph, the icon and the real
+label in full - the extended prompt's composition, not the default compact
+C<d2 ps1> line's - beside that entry's click, hint and detail.
+
+The unsupported C<windows> and C<ubuntu> selectors still stand in the code,
+and their shape is this: the method returns an ordered array reference
+containing C<name> and C<icon> for each top-level configured indicator whose
+selector for the requested platform is enabled and has a current state. A
+missing or false selector disables that item. On those calls, invalid
+configuration types and non-boolean values for any of the C<macos>,
+C<windows> or C<ubuntu> selectors are errors, even when the requested
+platform is another one; other platform names return an empty array
+reference after that configuration validation. None of this makes a Windows
+or Ubuntu menu supported.
 
 Pass the already merged configuration, current indicator records from
-C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
-array preserves declaration order and contains only currently available,
-enabled indicators. To run a native menu, pass the merged configuration and
+C<Developer::Dashboard::IndicatorStore>, and the platform key. The
+projection preserves configuration order: on macOS an opted-in collector is
+listed even before it has a current state, reading as not started, while the
+unsupported selectors list only enabled indicators that have one. To run the
+native menu, pass the merged configuration and
 indicator store to C<Developer::Dashboard::SystemMenu::Runner> and use
 C<run_with> around the foreground service callback.
 
 =head1 EXAMPLES
 
     {
+        collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+        ],
         indicators => [
             { name => 'build', indicator => { macos => 1, windows => 1 } },
             { name => 'tests', indicator => { ubuntu => 1 } },
@@ -791,11 +1159,18 @@ C<run_with> around the foreground service callback.
     }
 
 Given current states C<{ name =E<gt> 'build', icon =E<gt> 'OK' }> and
-C<{ name =E<gt> 'tests', icon =E<gt> 'FAIL' }>, a C<macos> or C<windows> call
-contains the C<build> entry, while an C<ubuntu> call contains C<tests>. This is
-configuration projection only; it does not assert that any native menu is
-started or visible. Native integration is opt-in per platform; Ubuntu requires
-Ayatana AppIndicator3 and GTK3 development packages to build its helper.
+C<{ name =E<gt> 'tests', icon =E<gt> 'FAIL' }>, a C<macos> call contains
+exactly one item, the C<D2> summary, whose menu lists the C<build> collector
+because that collector opted in through C<macmenu>. The top-level indicators
+array plays no part in it: the C<macos> selector on the C<build> indicator
+adds nothing, and without the collector opt-in the same call returns an empty
+array, top-level entries and all. For the code shape only, the unsupported
+C<windows> call contains the top-level C<build> entry and the unsupported
+C<ubuntu> call contains C<tests>. This is configuration projection only; it
+does not assert that any native menu is started or visible. The supported
+native integration is macOS only; the Linux helper source that still ships
+needs the Ayatana AppIndicator3 and GTK3 development packages to build, which
+does not make an Ubuntu menu supported.
 
 =head1 WHAT USES IT
 

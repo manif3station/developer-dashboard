@@ -3210,6 +3210,24 @@ validates against), and C<table_absent>, true when no table
 could be read - the platform offers no table reader, or the
 read failed.
 
+=head2 process_row
+
+Not exported. The per-pid companion to L</process_table>:
+one process's row from the native layer's per-pid read -
+through sysctl by pid on macOS, from the process's own
+procfs stat on Linux - for a caller the whole table cannot
+serve. The row's C<start_token> is the table's own token
+for that process, in the same token space on both routes:
+the sysctl start time at microsecond granularity on
+macOS, the start ticks on Linux.
+
+Takes: a process id.
+
+Returns: a hash reference with C<pid>, C<ppid>, C<state>
+and C<start_token>, as a L</process_table> row carries
+them, or undef when the process is not there to read or
+the platform offers no table reader.
+
 =head2 descendants_of
 
 Not exported. The descendants walk over a supplied table (issue

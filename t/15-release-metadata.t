@@ -954,8 +954,8 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/install\.sh/, 'manual documents the repo bootstrap installer' );
     like( $doc, qr/cpanm --no-wget --notest Developer::Dashboard/, 'manual documents the repo bootstrap installer cpanm contract' );
     like( $doc, qr/aptfile.*apkfile.*brewfile|aptfile.*brewfile.*apkfile|apkfile.*aptfile.*brewfile|apkfile.*brewfile.*aptfile|brewfile.*aptfile.*apkfile|brewfile.*apkfile.*aptfile/is, 'manual documents the repo bootstrap package manifests' );
-    like( $doc, qr/checkout-only.*install\.sh|install\.sh.*checkout-only/is, 'manual documents install.sh as a checkout-only bootstrap script instead of an installed CPAN command' );
-    like( $doc, qr/checkout-only.*install\.ps|install\.ps.*checkout-only/is, 'manual documents install.ps1 as a checkout-only bootstrap script instead of an installed CPAN command' );
+    like( $doc, qr/F<install\.sh>\s+and\s+F<install\.ps1>\s+are\s+bootstrap\s+helpers\s+whose\s+primary\s+route\s+is\s+the\s+streamed\s+form\s+above;\s+running\s+them\s+from\s+a\s+checkout\s+or\s+an\s+extracted\s+tarball\s+also\s+works\.\s+They\s+ship\s+in\s+the\s+source\s+tree\s+and\s+release\s+tarball\s+for\s+that\s+checkout\s+route\.\s+CPAN\s+and\s+C<cpanm>\s+do\s+not\s+install\s+them\s+as\s+global\s+commands\./, 'manual documents install.sh and install.ps1 in one sentence as streamed primary with checkout working, not installed CPAN commands' );
+    unlike( $doc, qr/checkout-only/i, 'manual no longer calls the bootstrap helpers checkout-only' );
     like( $doc, qr/PowerShell.*install\.ps|install\.ps.*PowerShell/is, 'manual documents install.ps1 as the Windows bootstrap entrypoint' );
     like( $doc, qr/d2 skills install/, 'manual documents skill installation' );
     like( $doc, qr/d2 skills install browser foo\/bar git\@github\.com:user\/example-skill\.git/, 'manual documents multi-source skill installation' );
@@ -1058,8 +1058,6 @@ my @STOCK_ABSTRACT_PATTERNS = (
 # the file's abstract is unchanged and still shared, so the register can
 # only shrink as each helper gets its own abstract.
 my %KNOWN_NON_DISTINCT_ABSTRACT = (
-    'share/private-cli/of' => 'private open-file helper for Developer Dashboard',
-    'share/private-cli/open-file' => 'private open-file helper for Developer Dashboard',
 );
 
 my %abstract_owner;

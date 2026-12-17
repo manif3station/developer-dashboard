@@ -419,43 +419,32 @@ Persistent skill state and data
 
 Skill output logs
 
-=item B<ddfile>
-
-Optional dependent skill list installed after package managers run
-
-=item B<ddfile.local>
-
-Optional skill-private dependent skill list installed after C<ddfile> into the
-owning skill's C<skills/E<lt>repo-nameE<gt>/> tree, separate from the runtime-wide
-skill inventory
-
 =item B<aptfile>
 
 Optional Debian-family system packages installed through
-C<sudo apt-get install -y> after Dashboard checks each listed package and
+C<apt-get install -y> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root) after Dashboard checks each listed package and
 keeps only the missing packages in the install request
 
-=item B<brewfile>
+=item B<apkfile>
 
-Optional macOS Homebrew packages installed through C<brew install>
+Optional Alpine system packages installed through
+C<apk add --no-cache> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root) after Dashboard checks each listed package and
+keeps only the missing packages in the install request
+
+=item B<dnfile>
+
+Optional Fedora system packages installed through
+C<dnf install -y> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root) after Dashboard checks each listed package and keeps
+only the missing packages in the install request
 
 =item B<wingetfile>
 
 Optional Windows packages installed through C<winget install --id ... --exact
 --accept-package-agreements --accept-source-agreements --disable-interactivity>
 
-=item B<Makefile>
+=item B<brewfile>
 
-Optional skill install workflow run before C<ddfile>, using C<make>,
-C<make test> when a C<test> or C<tests> target exists unless
-C<d2 skills install --notest> is used, C<make install>, and
-C<make clean> when a C<clean> target exists
-
-=item B<dnfile>
-
-Optional Fedora system packages installed through
-C<sudo dnf install -y> after Dashboard checks each listed package and keeps
-only the missing packages in the install request
+Optional macOS Homebrew packages installed through C<brew install>
 
 =item B<package.json>
 
@@ -477,6 +466,34 @@ Optional shared Perl dependencies installed into C<~/perl5>
 
 Optional skill-local Perl dependencies installed into
 C<E<lt>skill-rootE<gt>/perl5>
+
+=item B<Makefile>
+
+Optional skill install workflow run before C<dockerfile>, using C<make>,
+then one test step unless C<d2 skills install --notest> is used -
+C<make test> where a C<test> target exists, otherwise C<make tests>
+where only a C<tests> target exists, and no test step where neither
+exists - then C<make install>, and
+C<make clean> when a C<clean> target exists
+
+=item B<dockerfile>
+
+Optional Docker image definition, spelt in lower case exactly as here,
+built after C<Makefile> and before C<ddfile> through C<docker build>
+with the skill root as both the file's home and the build context, the
+image tagged with the lower-cased name of the skill root directory. A
+failed build fails the install; where no C<dockerfile> stands the step
+is skipped
+
+=item B<ddfile>
+
+Optional dependent skill list installed after package managers run
+
+=item B<ddfile.local>
+
+Optional skill-private dependent skill list installed after C<ddfile> into the
+owning skill's C<skills/E<lt>repo-nameE<gt>/> tree, separate from the runtime-wide
+skill inventory
 
 =back
 
@@ -702,21 +719,21 @@ F<skills/E<lt>repo-nameE<gt>/> tree after the global F<ddfile> pass completes
 
 if an C<aptfile> exists on a Debian-family host, Dashboard checks each listed
 package first and only prints and installs the packages that are still missing
-through C<sudo apt-get install -y>; interactive progress output only shows this
+through C<apt-get install -y> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root); interactive progress output only shows this
 row when both the manifest exists and the host is Debian-family
 
 =item *
 
 if an C<apkfile> exists on an Alpine host, Dashboard checks each listed
 package first and only prints and installs the packages that are still missing
-through C<sudo apk add --no-cache>; interactive progress output only shows this
+through C<apk add --no-cache> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root); interactive progress output only shows this
 row when both the manifest exists and the host is Alpine
 
 =item *
 
 if a C<dnfile> exists on a Fedora host, Dashboard checks each listed package
 first and only prints and installs the packages that are still missing through
-C<sudo dnf install -y>; interactive progress output only shows this row when
+C<dnf install -y> (prefixed with C<sudo> for a non-root user, and with no prefix at all where the install already runs as root); interactive progress output only shows this row when
 both the manifest exists and the host is Fedora
 
 =item *
@@ -736,11 +753,22 @@ row when both the manifest exists and the host is macOS
 =item *
 
 if a C<Makefile> exists, Dashboard runs it after the Perl dependency
-manifests and before any deferred C<ddfile> processing, using C<make>,
-C<make test> when a C<test> or C<tests> target exists unless
-C<d2 skills install --notest> was requested, C<make install>, and
-C<make clean> when a C<clean> target exists; interactive progress output only
-shows this row when the file exists
+manifests and before the C<dockerfile> step and any deferred C<ddfile>
+processing, using C<make>, then one test step unless
+C<d2 skills install --notest> was requested - C<make test> where a
+C<test> target exists, otherwise C<make tests> where only a C<tests>
+target exists, and no test step where neither exists - then
+C<make install>, and C<make clean> when a C<clean> target exists;
+interactive progress output only shows this row when the file exists
+
+=item *
+
+if a C<dockerfile> exists, spelt in lower case exactly as here, Dashboard
+builds it after the C<Makefile> step and before any deferred C<ddfile>
+processing, through C<docker build> with the skill root as the build
+context and the image tagged with the lower-cased name of the skill root
+directory, and a failed build fails the install; interactive progress
+output only shows this row when the file exists
 
 =item *
 
@@ -786,10 +814,10 @@ re-enabled
 
 To build a new skill, start with a Git repository that contains C<cli/>,
 C<config/config.json>, optional C<config/api.json>, and optional C<dashboards/>, C<dashboards/nav/>,
-C<state/>, C<logs/>, C<ddfile>, C<ddfile.local>, C<aptfile>, C<apkfile>,
-C<dnfile>,
-C<brewfile>, C<Makefile>, C<package.json>, C<requirements.txt>, C<cpanfile>, and C<cpanfile.local> files under the skill
-root.
+C<state/>, C<logs/>, C<aptfile>, C<apkfile>, C<dnfile>, C<wingetfile>,
+C<brewfile>, C<package.json>, C<requirements.txt>, C<cpanfile>,
+C<cpanfile.local>, C<Makefile>, C<dockerfile>, C<ddfile>, and C<ddfile.local> files under the
+skill root.
 
 Skill commands are file-based
 commands run through the dotted
@@ -819,7 +847,7 @@ C<CODE1:>, browser helpers such as C<fetch_value()> and C<stream_data()>, and
 configuration merge keys such as C<_example-skill>.
 
 The guide describes automatic dependency installation order:
-C<aptfile -> apkfile -> dnfile -> wingetfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> ddfile -> ddfile.local>.
+C<aptfile -> apkfile -> dnfile -> wingetfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local>.
 The explicit C<d2 skills install --ddfile> option handles the deferred
 C<ddfile -> ddfile.local> pass separately.
 

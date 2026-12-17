@@ -268,11 +268,28 @@ HOLDER
         open my $hfh, '<', File::Spec->catfile( $child2_dir, 'holding' ) or die $!;
         <$hfh>;
     };
-    if ( $holding_text && $holding_text =~ /holding ([0-9]+)/ ) {
-        terminate_process( $1, 'TERM' );
-    }
+    my $recorded_worker
+      = $holding_text && $holding_text =~ /holding ([0-9]+)/ ? $1 : undef;
     my $dir_f = tempdir( CLEANUP => 1 );
     my $f = _new_runner($dir_f);
+    if ($recorded_worker) {
+        my $worker_token = _standing_token($recorded_worker);
+        terminate_process( $recorded_worker, 'TERM' );
+        # The fresh start judges the recorded worker, and a
+        # worker still exiting is standing - the yield would
+        # be the design working, not a latch. Establish the
+        # worker's death before the start, so the cell below
+        # asserts the latch question and not the race
+        # (issue 493, proof 938: the TERM-to-judgement
+        # window measured at 2.5 to 4.6 ms, read standing
+        # in ten of ten probes).
+        for ( 1 .. 200 ) {
+            last
+              if !$f->_standing_instance_alive( $recorded_worker, $worker_token )
+              && !process_running($recorded_worker);
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_f = $f->start;
     ok( $pid_f && _wait_for_file( File::Spec->catfile( $dir_f, 'entered.json' ), 10 ),
         'a start succeeds after the holding process is killed outright' );
@@ -316,9 +333,23 @@ HOLDER
     ok( !_wait_for_file( File::Spec->catfile( $dir_k, 'entered.json' ), 3 ),
         'the orphan-window yield spawns no worker that enters' );
     eval { $k->stop };
+    my $orphan_token = $orphan_pid ? _standing_token($orphan_pid) : undef;
     terminate_process( $orphan_pid, 'TERM' );
     my $dir_l = tempdir( CLEANUP => 1 );
     my $l = _new_runner($dir_l);
+    # TERM delivered is not death established: a worker
+    # still exiting reads live, token and all, and a start
+    # that yields to it is judging rightly. Wait for the
+    # identity-aware not-standing judgement and the
+    # process's absence before the fresh start (issue 505).
+    if ($orphan_pid) {
+        for ( 1 .. 200 ) {
+            last
+              if !$l->_standing_instance_alive( $orphan_pid, $orphan_token )
+              && !process_running($orphan_pid);
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_l = $l->start;
     ok( $pid_l && _wait_for_file( File::Spec->catfile( $dir_l, 'entered.json' ), 10 ),
         'a start succeeds once the orphaned worker ends' );
@@ -359,6 +390,7 @@ HOLDER
     my $pid_g = $g->start;
     ok( $pid_g && _wait_for_file( File::Spec->catfile( $dir_g, 'entered.json' ), 10 ),
         'an instance stands before its worker is killed (premise)' );
+    my $worker_token = $pid_g ? _standing_token($pid_g) : undef;
     kill 9, $pid_g;
     # The dead worker is deliberately NOT reaped: a service
     # that never waits for its menu worker leaves it standing
@@ -366,6 +398,22 @@ HOLDER
     # yield must judge that row as no instance, not as one.
     my $dir_h = tempdir( CLEANUP => 1 );
     my $h = _new_runner($dir_h);
+    # The kill is delivered, but the worker becomes the
+    # zombie this case judges only when it has finished
+    # exiting - until then its row reads live, token and
+    # all, and a start that yields to it is judging
+    # rightly. Establish the zombie state before the
+    # fresh start, so the cell asserts the zombie gate
+    # and not the race (issue 493, proof 945: the
+    # kill-to-judgement window measured at 1.6 to 7.0 ms,
+    # read standing in eighteen of twenty probes).
+    if ($pid_g) {
+        for ( 1 .. 200 ) {
+            my $verdict = $h->_standing_instance_alive( $pid_g, $worker_token );
+            last if defined $verdict && !$verdict;
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_h = eval { $h->start };
     ok( $pid_h && _wait_for_file( File::Spec->catfile( $dir_h, 'entered.json' ), 10 ),
         'a start stands a new instance when the standing worker has died' );
@@ -1134,14 +1182,23 @@ my $runner2 = Developer::Dashboard::SystemMenu::Runner->new(
     worker_command => [ $^X, $entered_worker, $state_dir ],
 );
 my $pid2 = eval { $runner2->start };
+my $error2 = $@ || '';
+$error2 =~ s/\s+/ /g;
 $runner2->stop if $pid2;
-open my $rfh, '>', $result_path or die "result: $!";
+# Publish the result by rename: the parent polls for the
+# path, so existence must mean the whole result, never an
+# empty file whose missing fields pass negations vacuously
+# (issue 505).
+my $result_tmp = "$result_path.tmp-$$";
+open my $rfh, '>', $result_tmp or die "result: $!";
 print {$rfh} "pid1=", ( defined $pid ? $pid : '' ), "
 error1=$error
 record=$record
 pid2=", ( defined $pid2 ? $pid2 : '' ), "
+error2=$error2
 ";
 close $rfh or die "result close: $!";
+rename $result_tmp, $result_path or die "result rename: $!";
 package Local::ZombieTestStore;
 sub new { bless {}, shift }
 sub list_indicators { return ( { name => 'build', icon => "B", status => 'ok' } ); }
@@ -1165,12 +1222,14 @@ ZCHILD
 /, _slurp($zb_result) ) {
         $zb_out{$1} = $2 if $line =~ /\A([a-z0-9]+)=(.*)\z/;
     }
-    ok( $zb_real_z, 'the zombie pin establishes the worker as an actual unreaped zombie during the completion window (fixture)' );
+    my $zb_complete = !grep { !exists $zb_out{$_} } qw(pid1 error1 record pid2 error2);
+    ok( $zb_real_z && $zb_complete, 'the zombie pin establishes the worker as an actual unreaped zombie during the completion window, with a complete result (fixture)' );
     ok( !$zb_out{pid1} && !$zb_out{error1},
         'a start whose worker dies at its first act reports none standing, without an exception (AC1)' );
     ok( $zb_dead && ( $zb_out{record} // '' ) !~ /\A$zb_dead \S+/,
         'the record does not stand completed in the dead worker name (AC1)' );
-    ok( $zb_out{pid2}, 'the dead claim does not latch: the next start stands (AC1)' );
+    ok( $zb_complete && $zb_out{pid2} && !$zb_out{error2},
+        'the dead claim does not latch: the next start stands (AC1)' );
     if ( process_running($zb_child) ) { terminate_process( $zb_child, 'KILL' ); wait_process($zb_child); }
 }
 
@@ -1283,12 +1342,25 @@ for my $shape (
     close $blf or die "Unable to close publish lock '$pub_lock_b': $!";
     unlink "$pub_lock_b-arbiter";
     my $pub_worker_b = $spawn_branch->($pub_lock_b);
-    select undef, undef, undef, 3;
-    ok( -e "$pub_lock_b-arbiter",
+    # Issue 505: wait for the decision itself, never a
+    # fixed sleep core startup can outlast under load. The
+    # arbiter file names the publish opening; the
+    # superseded worker then ends, so its exit establishes
+    # the decision is complete before the record is judged.
+    my $pub_arbiter = _wait_for_file( "$pub_lock_b-arbiter", 30 );
+    my $pub_decided = 0;
+    for ( 1 .. 200 ) {
+        if ( process_exited($pub_worker_b) ) { $pub_decided = 1; last; }
+        select undef, undef, undef, 0.05;
+    }
+    ok( $pub_arbiter && $pub_decided,
         'the second worker reaches its publication decision (its publish opens the claim arbiter)' );
     ok( $read_pub_lock->($pub_lock_b) eq $pub_record_b,
         'a publish with no claim behind it preserves the standing record (AC1)' );
-    terminate_process( $pub_worker_b, 'KILL' );
+    # process_exited does not reap: the ended worker is
+    # waited in both shapes, killed first only where it
+    # never decided.
+    terminate_process( $pub_worker_b, 'KILL' ) if !$pub_decided;
     wait_process($pub_worker_b);
     terminate_process( $pub_holder, 'TERM' );
     wait_process($pub_holder);
@@ -1519,66 +1591,135 @@ F1CHILD
 }
 
 # F5 (4934000172): the worker's own publish lands the
-# record - a live claim driving the real branch: the
-# record must complete well inside the claim's grace,
-# by the worker's first act, not at the grace's end by
-# the claim's fallback.
+# record - a live claim driving the real branch. Issue
+# 505: the judgement is causal, never elapsed time. The
+# claim grace is an iteration count whose wall duration
+# expands under load, and an inode change alone cannot
+# name the writer, because the fallback also renames.
+# The driver therefore stands in the completion seam:
+# it snapshots the spawning marker, waits until the real
+# worker's record stands completed or the worker ends,
+# snapshots that record, and records whether the claim
+# fallback ever ran. A safety bound ends the wait; no
+# assertion reads a clock.
 {
     my $f5_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $f5_result = File::Spec->catfile( $f5_dir, 'result' );
     my $f5_driver = File::Spec->catfile( $f5_dir, 'drive.pl' );
     open my $dfh, '>', $f5_driver or die "Unable to write F5 driver '$f5_driver': $!";
-    print {$dfh} "use lib '$d_repo/lib'; use lib '$d_repo/blib/lib'; use lib '$d_repo/blib/arch';\n"
-      . "use JSON::XS ();\nrequire Developer::Dashboard::SystemMenu::Runner;\n"
-      . "{ package Local::F5; sub new { bless {}, shift } sub list_indicators { return () } }\n"
-      . "my \$r = Developer::Dashboard::SystemMenu::Runner->new(\n"
-      . "  config => { collectors => [ { name => 'build', indicator => { macmenu => JSON::XS::true, icon => 'B' } } ] },\n"
-      . "  platform => 'macos', store => Local::F5->new,\n"
-      . "  worker_command => [ \$^X, '-I$d_repo/lib', '-I$d_repo/blib/lib', '-I$d_repo/blib/arch', '$core_path', 'system-menu-foreground' ] );\n"
-      . "my \$pid = eval { \$r->start };\nprint STDERR 'driver err ', (\$@ || 'none'), \"\\n\" if \$@;\n"
-      . "sleep 2;\n\$r->stop if \$pid;\n"
-      or die "Unable to write F5 driver '$f5_driver': $!";
+    print {$dfh} <<'F5DRIVER' or die "Unable to write F5 driver '$f5_driver': $!";
+use strict;
+use warnings;
+use JSON::XS ();
+use Time::HiRes ();
+my ( $repo, $core_path, $result_path ) = @ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+require Developer::Dashboard::GoRoutine;
+{ package Local::F5; sub new { bless {}, shift } sub list_indicators { return () } }
+my %event = ( fallback => 0 );
+my $slurp = sub {
+    my ($path) = @_;
+    open my $fh, '<', $path or return '';
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    $text = defined $text ? $text : '';
+    $text =~ s/\s+\z//;
+    return $text;
+};
+my $orig_complete
+  = Developer::Dashboard::SystemMenu::Runner->can('_complete_instance_record');
+my $orig_write
+  = Developer::Dashboard::SystemMenu::Runner->can('_write_instance_record');
+{
+    no warnings 'redefine';
+    # The marker is captured where it is written, under the
+    # arbiter and before the spawn: a fast worker, or a
+    # driver starved after spawning, can publish before the
+    # completion seam is reached, and a snapshot taken there
+    # would read the completed record as the marker and
+    # reject a valid publication.
+    *Developer::Dashboard::SystemMenu::Runner::_write_instance_record = sub {
+        my ( $self, $record ) = @_;
+        my $ok = $orig_write->(@_);
+        if ( $ok && $record =~ /\Aspawning / ) {
+            my $lock_path = $self->_instance_lock_path;
+            $event{marker}       = $slurp->($lock_path);
+            $event{marker_inode} = ( stat $lock_path )[1] // '';
+        }
+        return $ok;
+    };
+    *Developer::Dashboard::SystemMenu::Runner::_complete_instance_record = sub {
+        $event{fallback}++;
+        return $orig_complete->(@_);
+    };
+    *Developer::Dashboard::SystemMenu::Runner::_record_completed_by_worker = sub {
+        my ( $self, $pid, $mode ) = @_;
+        my $lock_path = $self->_instance_lock_path;
+        $event{worker_pid} = $pid;
+        for ( 1 .. 600 ) {
+            if ( $self->_record_completed_now( $pid, $mode ) ) {
+                $event{record}          = $slurp->($lock_path);
+                $event{publish_inode}   = ( stat $lock_path )[1] // '';
+                $event{fallback_before} = $event{fallback};
+                return 1;
+            }
+            return 0 if $self->_spawned_child_exited($pid);
+            Time::HiRes::sleep(0.05);
+        }
+        return 0;
+    };
+}
+my $caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
+$event{token_required}
+  = ( !defined $caps->{token_source} || $caps->{token_source} ne 'none' ) ? 1 : 0;
+my $r = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [ { name => 'build', indicator => { macmenu => JSON::XS::true, icon => 'B' } } ] },
+    platform => 'macos', store => Local::F5->new,
+    worker_command => [ $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch", $core_path, 'system-menu-foreground' ] );
+my $pid = eval { $r->start };
+my $error = $@ || '';
+$error =~ s/\s+/ /g;
+$r->stop if $pid;
+$event{start_pid}      = defined $pid ? $pid : '';
+$event{error}          = $error;
+$event{fallback_total} = $event{fallback};
+my $tmp = "$result_path.tmp-$$";
+open my $ofh, '>', $tmp or die "F5 result: $!";
+for my $key (qw(worker_pid marker marker_inode record publish_inode
+                fallback_before fallback_total token_required start_pid error)) {
+    print {$ofh} "$key=", ( defined $event{$key} ? $event{$key} : '' ), "\n";
+}
+close $ofh or die "F5 result close: $!";
+rename $tmp, $result_path or die "F5 result rename: $!";
+F5DRIVER
     close $dfh or die "Unable to close F5 driver '$f5_driver': $!";
     _write_lock('');
-    my $f5 = spawn( [ $^X, $f5_driver ],
+    my $f5 = spawn(
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $f5_driver, $d_repo, $core_path, $f5_result ],
         { stdin => '/dev/null',
           env => { HOME => $f5_dir, DEVELOPER_DASHBOARD_CONFIGS => $f5_dir, PATH => $ENV{PATH},
                    DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK => $d_lock } } );
-    # The events are read off a single stat stream, never
-    # a content read paired with a separate stat: the
-    # marker's write moves the size in place (inode
-    # unchanged), the worker's publish renames (the inode
-    # changes), and the claim's fallback completes in
-    # place at the grace's end (the size moves again,
-    # the inode unchanged). No observation depends on
-    # catching a transient content within a poll.
-    my $f5_base_inode = ( stat $d_lock )[1];
-    my $f5_marker_at;
-    my $f5_publish_delta = -1;
-    my $f5_inode_changed = 0;
-    my $f5_last_size = 0;
-    my $f5_t0 = Time::HiRes::time();
-    while ( Time::HiRes::time() - $f5_t0 < 6 ) {
-        my @st = stat $d_lock;
-        if (@st) {
-            if ( $st[1] != $f5_base_inode ) {
-                $f5_inode_changed = 1;
-                $f5_publish_delta = defined $f5_marker_at ? Time::HiRes::time() - $f5_marker_at : -1;
-                last;
-            }
-            if ( !defined $f5_marker_at && $st[7] > 0 ) {
-                $f5_marker_at = Time::HiRes::time();
-            }
-            elsif ( defined $f5_marker_at && $st[7] != $f5_last_size && $st[7] > 0 ) {
-                last;   # the fallback completed in place
-            }
-            $f5_last_size = $st[7];
-        }
-        select undef, undef, undef, 0.02;
+    _wait_for_file( $f5_result, 60 );
+    my %f5_out;
+    for my $line ( split /\n/, _slurp($f5_result) ) {
+        $f5_out{$1} = $2 if $line =~ /\A([a-z0-9_]+)=(.*)\z/;
     }
-    ok( $f5_publish_delta >= 0 && $f5_publish_delta < 0.8,
-        'the worker own publish completes the record well inside the claim grace (AC1)' );
-    ok( $f5_inode_changed,
-        'the completed record is the worker own publish, renamed over the marker, not the claim fallback written in place (AC1)' );
+    my $f5_complete = !grep { !exists $f5_out{$_} }
+      qw(worker_pid marker marker_inode record publish_inode
+         fallback_before fallback_total token_required start_pid error);
+    my ( $f5_record_pid, $f5_record_token ) = split /\s+/, ( $f5_out{record} // '' );
+    ok( $f5_complete && $f5_out{worker_pid}
+          && ( $f5_out{marker} // '' ) =~ /\Aspawning [0-9]+(?: \S+)?\z/
+          && $f5_record_pid && $f5_record_pid == $f5_out{worker_pid}
+          && ( !$f5_out{token_required} || $f5_record_token )
+          && !$f5_out{fallback_before},
+        'the worker own publish completes the record before the claim fallback can run (AC1)' );
+    ok( $f5_complete && $f5_out{marker_inode} && $f5_out{publish_inode}
+          && $f5_out{publish_inode} != $f5_out{marker_inode}
+          && !$f5_out{fallback_total},
+        'the completed record is the worker own publish, renamed over the marker, not the claim fallback (AC1)' );
     my $f5_waited = 0;
     for ( 1 .. 20 ) { if ( !process_running($f5) ) { $f5_waited = 1; last; } select undef, undef, undef, 0.25; }
     if ( !$f5_waited && process_running($f5) ) { terminate_process( $f5, 'KILL' ); }
@@ -1752,6 +1893,18 @@ F1CHILD
           = sub { return { table_absent => 0, rows => [] } };
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix
           = sub { return undef };
+        # The degraded token read also routes through the
+        # native per-pid read where procfs is absent; close
+        # that route for every pid but this process's own,
+        # in H4's selective shape, so the identity staged
+        # here is unreadable on macOS as on Linux (493
+        # follow-up, the G1/H1 correction).
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
+            return undef;
+        };
         my $g1_contender = _new_runner($g1_dir);
         $g1_contender_pid = eval { $g1_contender->start };
         eval { $g1_contender->stop } if $g1_contender_pid;
@@ -1842,6 +1995,17 @@ F1CHILD
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
             my ( $class, $pid ) = @_;
             return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        # As in G1: the native per-pid route stands open
+        # where procfs is absent, so close it selectively
+        # too, or the spawner identity staged as
+        # undecidable is read through it on macOS (493
+        # follow-up, the G1/H1 correction).
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
             return undef;
         };
         my $h1 = _new_runner($d_lock_dir);
@@ -1975,6 +2139,12 @@ F1CHILD
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
             my ( $class, $pid ) = @_;
             return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
             return undef;
         };
         my $h4 = _new_runner( $h4_dir, [ $^X, $h4_worker, $h4_dir ] );

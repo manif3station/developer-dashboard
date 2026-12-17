@@ -236,7 +236,12 @@ subtest 'the foreground poll builds its sources from the unified collector set' 
     my $source = <$fh>;
     close $fh;
 
-    my ($poll) = $source =~ /(\$poll = sub \{.*?refresh_summary\( \$current, \\\@sources, \\\@records, \$merged \);.*?\} or return;)/s;
+    # Issue 445 retarget: the extraction used to end on the
+    # poll's bare "} or return;", the silent-failure shape 445
+    # removed. It now ends on the poll closure's own closing,
+    # the same extraction t/1149 reads; the three judgements
+    # below are unchanged.
+    my ($poll) = $source =~ /(\$poll = sub \{.*?refresh_summary\( \$current, \\\@sources, \\\@records, \$merged \);.*?\n        \};)/s;
     ok( $poll, 'source pin: the foreground poll block is found' );
     SKIP: {
         skip 'poll block not found', 3 if !$poll;

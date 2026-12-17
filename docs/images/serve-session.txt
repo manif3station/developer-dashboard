@@ -3,19 +3,19 @@ $ d2 serve --no-editor --no-endit
    "collectors" : [
       {
          "name" : "housekeeper",
-         "pid" : "38731"
+         "pid" : 59581
       },
       {
          "name" : "demo.clock",
-         "pid" : "38732"
+         "pid" : 59582
       },
       {
          "name" : "demo.disk",
-         "pid" : "38733"
+         "pid" : 59594
       }
    ],
    "host" : "0.0.0.0",
-   "pid" : 38724,
+   "pid" : 59522,
    "port" : 7890,
    "ssl" : 0,
    "workers" : 1

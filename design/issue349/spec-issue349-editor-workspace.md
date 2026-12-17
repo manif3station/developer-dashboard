@@ -4,7 +4,7 @@ Designer's half of the design conformance harness: the checkable properties of t
 
 Design of record: Proposal 1, Editor Workspace (proposal-1-editor-workspace.html), as published on branch design/issue303-editor-workspace at commit 7326657d6e9beaab56c82eeee0cc2bd76c4f9afa, path design/issue303/proposal-1-editor-workspace.html. Every value below was read from that mock, with two recorded exceptions: the rail tag texts, corrected under the issue 303 state-word ruling as noted in Region 1, and the block field colour, updated for the dark editor overlay as noted in Region 3. The machine-readable form of the rail specification is spec-issue349-rail.json in this folder.
 
-This document now covers the whole page, in page order: top bar, left rail, centre column, right guidance panel, and note strip. The machine-readable form of the whole-page specification is spec-issue349-editor-workspace.json in this folder (the earlier rail-only file, spec-issue349-rail.json, is the same rail section on its own). Both forms are published on branch design/issue349-conformance-spec, under design/issue349/, so Faye reads them from origin.
+This document now covers the whole page, in page order: top bar, left rail, centre column, and right guidance panel. The machine-readable form of the whole-page specification is spec-issue349-editor-workspace.json in this folder (the earlier rail-only file, spec-issue349-rail.json, is the same rail section on its own). Both forms are published on branch design/issue349-conformance-spec, under design/issue349/, so Faye reads them from origin.
 
 ## Region 1: left rail
 
@@ -45,13 +45,17 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | Order | Name | Tag | Description |
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
+| 1 | TITLE | missing | The title of the page. |
 | 2 | ICON | missing | An icon for the page. |
 | 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
 | 4 | BOOKMARK | missing | A saved link that appears on the page. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
+| 6 | STASH | missing | Data the page keeps for its code to read. |
 | 7 | HTML | missing | Not on this page yet - the visible page content |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
+
+Update, issue 403 (16 December 2026) - the entry table also carries the missing-state lines for TITLE and STASH, the two entries the mock scene shows present. A missing TITLE serves "The title of the page." and a missing STASH serves "Data the page keeps for its code to read.", so the spec's table matches the served rail for those states as it already did for the other six.
 
 Correction, 13 December 2026 - the tag texts above are corrected, and this is the one place where the specification departs from the mock's literal text. As ruled on issue 303 and recorded in the header of t/1107-editor-workspace-restyle.t, a chip's word is the state word. The mock's rail tags mixed state with requirement - Optional, Needed, Hidden today - which was my specification transcribing the mock without carrying that standing ruling; it was not the design's intent, and the built page's state words are right. The corrected tags are the state words: present (TITLE), present and empty (STASH), and missing for the other six entries. Whether a section is optional or needed stays where the design already carries it, in each entry's description line. Every other value in this specification stands as read from the mock.
 
@@ -104,24 +108,16 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
-
-## Region 5: note strip
-
-Role: the design note under the layout - what the design changes, what it keeps, and its cost or risk. Mock selector: section.note. Full width, below the layout.
-
-- Box: background #fffbe8, top border 3px solid #c9a227, padding 16px 20px, font size 14px, line height 1.6.
-- Heading (h2, 15px, margin 0 0 6px): "Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)".
-- Three paragraphs, labelled in order "What it changes:", "What it keeps:", "Cost or risk:", with the texts as written in the mock (they are carried word for word in the JSON form).
+  7. A paragraph: "Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it."
 
 ## Page-level properties
 
 - Body: no margin, font Arial, Helvetica, sans-serif, background #eef1f4, text colour #1c2733.
-- Region order on the page: top bar, then the three-column layout (left rail, centre column, right guidance panel), then the note strip.
+- Region order on the page: top bar, then the three-column layout (left rail, centre column, right guidance panel).
 
 ## Status
 
-Whole-page specification complete: all five regions, in both forms, checked against the mock (see the report to Ryan for the check). Published on branch design/issue349-conformance-spec under design/issue349/, for Faye to read from origin.
+Whole-page specification complete: all four regions, in both forms, checked against the mock (see the report to Ryan for the check). Published on branch design/issue349-conformance-spec under design/issue349/, for Faye to read from origin.
 
 Update, issue 368 (13 Dec 2026): updated to the approved after mock of the design loop pass 1 (design/issue368/after.html, branch design/issue368-after-mock) and carried on branch test/issue368-proposal-commentary-removal under design/issue349/, where the harness reads it in-tree. The note strip region is removed, the Self-contained section is removed from the guidance panel, and the HEAD alert and the Tab paragraph carry the after design's user-voice texts.
 
@@ -142,3 +138,7 @@ Update, issue 375 (14 Dec 2026): updated to the approved after mock of the desig
 Update, composition (14 Dec 2026): this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top bar, left rail and right guidance panel take the master form, while the region order, the note strip and the centre column keep the branch form. This specification therefore retains the note strip region (Region 5 above): the issue 368 update above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it.
 
 Update, issue 380 (15 Dec 2026): updated to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock). The guidance panel gains its existing-page form: the heading reads "This page" and the summary reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands. The fresh-install form's heading and summary stand untouched.
+
+Update, issue 473 (16 Dec 2026): the note strip region (Region 5) and the note_strip entry in the page-level region order are removed from both forms of this specification, restoring the issue 368 position the issue 374 correction established. Ada's autopilot pass 14 established that the strip's return to the shipped page was merge residue from the issue 349 harness merge, whose result carried the section neither parent had; Ryan ruled the return residue, not a retention, so the removal re-applies and the records align to it. This update supersedes the composition update above, which retained the strip in this specification. The conformance checker follows the specification as it stands (issue 374): with the region gone from the specification it reports nothing for the strip, and its note-strip machinery stands gated on a specification carrying the region.
+
+Update, issue 510 (17 Dec 2026): updated to the approved after design of the design autopilot pass 15. The guidance panel's Tab paragraph closing sentence reads "Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it." - the issue 393 sentence claimed a purpose line for every section, and present sections say only "Already on this page", so the claim now names only the sections not on the page yet. Both views carry the one sentence; nothing else in the panel or the specification changes.

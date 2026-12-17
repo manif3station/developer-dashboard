@@ -239,9 +239,16 @@ sub _spawn_background_action {
 # (round 58: t/121 printed 1..13, then the Windows leg sat silent until the
 # 180s watchdog killed it). CommandRunner::terminate_command_process
 # kills the whole tree (taskkill /T) - the discipline CollectorRunner already
-# follows - so the supervisor uses it on Windows. POSIX commands exec the
-# script directly, so there is no grandchild and the single-pid TERM, grace
-# wait, then KILL sequence stands.
+# follows - so the supervisor uses it on Windows. POSIX commands run as
+# shell -c, and any compound command, pipeline, background job or spawning
+# script makes grandchildren, so the command child is spawned in its own
+# process group and teardown signals that group: group TERM, the standing
+# grace wait, then group KILL where the group still stands (issue 520; a
+# single-pid sequence orphaned grandchildren at ppid 1 on timeout and on
+# stop). The group is signalled only while the child verifiably leads it and
+# it is not the supervisor's own group, so no foreign process is touched. A
+# grandchild that deliberately detaches into a new session has left
+# supervision on purpose and is out of scope.
 # Input: direct command child pid integer.
 # Output: true value.
 sub _terminate_background_child {
@@ -251,17 +258,23 @@ sub _terminate_background_child {
         Developer::Dashboard::CommandRunner::terminate_command_process($pid);
         return 1;
     }
+    my $owns_group = $pid > 1 && ( getpgrp($pid) || 0 ) == $pid && $pid != getpgrp(0);
+    kill 'TERM', -$pid if $owns_group;
     Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
     _wait_background_child_exit($pid, 0.2);
     Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
       if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    # The unreaped child keeps the group id from being reissued, so a group
+    # that still answers here is still this command's: a TERM-resistant
+    # grandchild escalates, a zombie alone shrugs the KILL off.
+    kill 'KILL', -$pid if $owns_group && kill 0, -$pid;
     return 1;
 }
 
 # run_background_supervisor($payload_json)
 # Runs the detached command child, enforcing its timeout and forwarding stop signals.
 # Input: JSON scalar containing the trusted command, cwd, timeout, and log path; environment is inherited.
-# Output: child exit status, 124 on timeout, or 128+signal after a stop request.
+# Output: child exit status, 124 on timeout, or 0 after a stop request.
 sub run_background_supervisor {
     my ( $class, $payload_json ) = @_;
     my $payload = Developer::Dashboard::JSON::json_decode($payload_json);
@@ -287,6 +300,9 @@ sub run_background_supervisor {
             cwd    => $payload->{cwd},
             stdout => $payload->{log},
             stderr => $payload->{log},
+            # POSIX teardown signals the command's own group (issue 520);
+            # Windows tree-kills and its spawn stands unchanged.
+            ( is_windows() ? () : ( process_group => 1 ) ),
         },
     );
     my $timeout_ms = $payload->{timeout_ms};

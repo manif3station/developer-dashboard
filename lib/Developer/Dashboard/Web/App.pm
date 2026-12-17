@@ -2100,22 +2100,6 @@ sub _edit_html {
       font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
       color: #66788d;
     }
-    .editor-note {
-      background: #fffbe8;
-      border-top: 3px solid #c9a227;
-      padding: 16px 20px;
-      font-size: 14px;
-      line-height: 1.6;
-      color: #435468;
-    }
-    .editor-note h2 {
-      font-size: 15px;
-      margin: 0 0 6px;
-      color: #1c2733;
-    }
-    .editor-note p {
-      margin: 0 0 6px;
-    }
     .editor-topbar-logout {
       color: #b9c7d6;
       font-size: 13px;
@@ -2346,7 +2330,6 @@ sub _edit_html {
   </form>
   __GUIDE_HTML__
   </div>
-  <section class="editor-note"><h2>Note - Proposal 1: Editor Workspace (final draft, aligned to the investigation)</h2><p><strong>What it changes:</strong> Adds a permanent section rail in true emit order and a guidance panel, shows the real fresh-install starting point (TITLE and STASH only), presents HEAD and HTML as addable missing blocks rather than pretending they are already there, and names HEAD explicitly because Tab never seeds it.</p><p><strong>What it keeps:</strong> Block editing, blocks labelled from the first line directive, the full section model, and a single save action.</p><p><strong>Cost or risk:</strong> The widest change of the three. The real build needs responsive work so the rail and side panel fold away on narrow screens, and a decision on which sections beyond TITLE, HEAD, HTML and CODE1 are shown as addable in the centre rather than only in the rail.</p></section>
 </main>
 <script>
 const ddForm = document.getElementById('instruction-form');
@@ -3082,6 +3065,10 @@ sub _editor_rail_state_line {
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
+    return 'The title of the page.'
+      if $name eq 'TITLE';
+    return 'Data the page keeps for its code to read.'
+      if $name eq 'STASH';
     return 'Not on this page yet';
 }
 
@@ -3286,7 +3273,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.</p>'
       . '</aside>';
 }
 

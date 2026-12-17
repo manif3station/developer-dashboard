@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Capture::Tiny qw(capture);
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -17,7 +18,7 @@ use Developer::Dashboard::GoRoutine qw(
   terminate_process
   wait_process
 );
-use Developer::Dashboard::Platform qw(passwd_home_directory);
+use Developer::Dashboard::Platform qw(passwd_home_directory system_menu_instance_lock_path);
 use Developer::Dashboard::SystemMenu;
 
 # new(%args)
@@ -403,25 +404,18 @@ sub _complete_instance_record {
 }
 
 # _instance_lock_path()
-# The instance lock's home: one fixed place per machine and user -
-# the account's home directory as the passwd entry records it, so
-# the path follows neither the caller's temp directory nor any
-# other part of its environment (a start under a different TMPDIR
-# must still find the standing instance). A fixed system path is
-# the last resort, when no home can be resolved at all - never
-# the caller's TMPDIR, which two starts may differ in. The
-# DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK seam stands ahead of the
-# home: a test suite sets it per run so its starts contend on its
-# own lock file and never the account's; production never sets
-# it.
+# The instance lock's home, resolved by the one resolver both
+# ends of the claim share - the platform's
+# system_menu_instance_lock_path: the seam, then the account's
+# passwd home, then the uid-keyed fallback where no passwd
+# home stands. The runner and the foreground worker resolve
+# through the same function, so they can never resolve
+# different locks for one account.
 # Input: runner object.
 # Output: the lock file's path.
 sub _instance_lock_path {
     my ($self) = @_;
-    my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
-    return $seam if defined $seam && $seam ne '';
-    my $home = passwd_home_directory($>) || '/tmp';
-    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' );
+    return system_menu_instance_lock_path($>);
 }
 
 # _instance_arbiter_path()
@@ -717,42 +711,91 @@ sub _table_row {
 }
 
 # _start_ticks($pid)
-# One process's start ticks from the platform's token
-# source read per process - the collector's portable read,
-# whose values are the table's own start tokens on POSIX -
-# or undef when they cannot be read.
+# One process's start token from the platform's token
+# source read per process. On a platform with procfs the
+# read is the collector's portable one - the procfs start
+# ticks, whose values are the table's own start tokens
+# there - and its undef stands as the source's verdict:
+# a token unreadable on a platform that has one is an
+# undecided lookup, never decided by a value from
+# another space. Where the platform has no procfs - the
+# seam's root itself absent, the macOS shape - the read
+# routes through the native layer's per-pid read, which
+# answers in the table's own token space on that
+# platform (the sysctl start time at microsecond
+# granularity), so a record the table wrote and a record
+# this mode writes are judged in the one space. A
+# coarser substitute is no substitute: a whole-second
+# start string can never match the table's token for the
+# same process, and judging by it would decide a standing
+# worker another process and take its record over.
 # Input: runner object and a process id.
-# Output: the start ticks, or undef.
+# Output: the start token, or undef.
 sub _start_ticks {
     my ( $self, $pid ) = @_;
     require Developer::Dashboard::CollectorRunner;
-    return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    return $ticks if defined $ticks;
+    return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
+    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row ? $row->{start_token} : undef;
 }
 
 # _start_state($pid)
 # One process's state letter from the same per-process
 # source the start ticks ride on - the procfs stat read's
-# state field - so the degraded mode's identity judgement
-# reads the state with the token: a process at state Z has
-# ended and stands unreaped, and is not a standing instance
-# whatever its token says, in this mode as in the table's.
-# An empty string where the state cannot be read (no
-# procfs on the platform), where the token comparison
-# alone judges, as it did before the state rode along.
+# state field, taken through the collector's procfs root
+# seam so the read stands where every other procfs read in
+# the collector stands - so the degraded mode's identity
+# judgement reads the state with the token: a process at
+# state Z has ended and stands unreaped, and is not a
+# standing instance whatever its token says, in this mode
+# as in the table's. Where the seam's stat cannot be read
+# (no procfs on the platform), the state falls back to the
+# platform's own per-process state read, ps, whose first
+# state letter is the table's one letter. An empty string
+# only where neither read can answer, where the token
+# comparison alone judges, as it did before the state rode
+# along.
 # Input: runner object and a process id.
 # Output: the state letter, or an empty string.
 sub _start_state {
     my ( $self, $pid ) = @_;
     return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
-    open my $fh, '<', "/proc/$pid/stat" or return '';
-    local $/;
-    my $stat = <$fh>;
-    close $fh;
-    return '' if !defined $stat;
-    my $rp = rindex( $stat, ')' );
-    return '' if $rp < 0;
-    my @fields = split /\s+/, substr( $stat, $rp + 2 );
-    return $fields[0] || '';
+    require Developer::Dashboard::CollectorRunner;
+    my $stat = Developer::Dashboard::CollectorRunner->_read_proc_file(
+        "$Developer::Dashboard::CollectorRunner::PROCFS_ROOT/$pid/stat" );
+    if ( defined $stat ) {
+        my $rp = rindex( $stat, ')' );
+        return '' if $rp < 0;
+        my @fields = split /\s+/, substr( $stat, $rp + 2 );
+        return $fields[0] || '';
+    }
+    return $self->_platform_state($pid);
+}
+
+# _platform_state($pid)
+# One process's state letter from the platform's own
+# per-process read, ps, for the platforms procfs does not
+# reach: the first letter of the state ps reports, the
+# same one letter the process table carries (Z for a
+# zombie). An empty string where ps cannot answer - the
+# process is gone, or ps itself failed.
+# Input: runner object and a process id.
+# Output: the state letter, or an empty string.
+sub _platform_state {
+    my ( $self, $pid ) = @_;
+    return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    local $?;
+    my ( $state, undef, $exit_code ) = capture {
+        system 'ps', '-o', 'state=', '-p', $pid;
+        return $? >> 8;
+    };
+    return '' if defined $exit_code && $exit_code != 0;
+    return '' if !defined $state;
+    $state =~ s/\s+//g;
+    return substr( $state, 0, 1 );
 }
 
 # _own_start_token($mode)
@@ -1135,8 +1178,14 @@ indicator, and it retains one explicit stop-and-wait lifecycle for enabled
 menus. The worker is a separate process because the foreground callback blocks
 in the web server (Starman for plain HTTP, the SSL frontend for HTTPS), and
 neither server loop pumps the GoRoutine engine: a timer routine driving the
-menu would never fire. The menu items are plain data (name and icon only, no
-code references), so they travel to the worker as JSON on its stdin.
+menu would never fire. The projected menu items are plain data, with no
+code references, so they travel to the worker as JSON on its stdin. On
+macOS that projection is the one C<D2> summary item - its C<name>,
+C<counts>, C<title> and C<menu>, each listed collector carrying its
+C<name>, C<icon>, C<label> and C<status> - and the click, hint and detail
+the helper needs are built in the worker when it turns the summary into
+wire items, never carried across. Name and icon alone is only the shape
+the unsupported C<windows> and C<ubuntu> selectors project.
 
 =head1 WHEN TO USE
 
@@ -1175,15 +1224,25 @@ error).
 
 =head1 EXAMPLES
 
-An opt-in macOS configuration can select the build indicator:
+An opt-in macOS configuration selects the build collector through the
+collector's own indicator hash, the sole route in on that platform:
 
     {
-        indicators => [
-            { name => 'build', indicator => { macos => 1 } },
+        collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
         ],
     }
 
-The same runner accepts C<windows> or C<ubuntu> as its platform key. Tests may
+That projects the one C<D2> summary item listing C<build>, reading as not
+started until it has a current state. The top-level C<indicators> array
+plays no part on macOS: a top-level C<{ name =E<gt> 'build', indicator =E<gt>
+{ macos =E<gt> 1 } }> entry there selects nothing and projects an empty
+array, and a collector whose configuration disables it is no menu member
+either, whatever its indicator says.
+
+The supported system menu is macOS only at this time. The same runner still
+accepts C<windows> or C<ubuntu> as its platform key in code, but those keys
+are not a supported configuration route. Tests may
 pass a C<worker_command> array reference to substitute a fake worker process
 instead of the private helper; production callers omit it. A disabled
 configuration returns no worker and does not spawn a process.

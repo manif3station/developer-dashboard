@@ -26,6 +26,7 @@ our @EXPORT_OK = qw(
   shell_quote_for
   passwd_user_name
   passwd_home_directory
+  system_menu_instance_lock_path
   is_real_windows
   effective_mode_octal
   windows_acl_is_owner_only
@@ -186,6 +187,38 @@ sub passwd_home_directory {
     my ($uid) = @_;
     my @entry = _passwd_entry($uid);
     return @entry ? $entry[7] : undef;
+}
+
+# system_menu_instance_lock_path($uid)
+# The one resolver for the system menu's single-instance lock
+# path, shared by both ends of the claim - the runner that
+# opens the claim and the foreground worker that completes
+# its record - so the two can never resolve different locks
+# for one account. The DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK
+# seam stands first: a test suite sets it per run so its
+# starts contend on its own lock file and never the
+# account's; production never sets it. Then the account's
+# passwd home, where one stands (an entry whose home field
+# is empty is no home: it would resolve the lock relative
+# to the caller's working directory). Where no passwd home
+# stands, the fallback is a fixed system path keyed by the
+# account's uid - per-account in fact as well as in intent,
+# so two passwd-less accounts on one machine resolve
+# different locks and different arbiters (the arbiter
+# derives from the lock path at both ends), while the same
+# account resolves the one lock under any environment. The
+# fallback never derives from the caller's temp directory,
+# which two starts may differ in.
+# Input: numeric user id.
+# Output: the lock file's path.
+sub system_menu_instance_lock_path {
+    my ($uid) = @_;
+    my $seam = $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK};
+    return $seam if defined $seam && $seam ne '';
+    my $home = passwd_home_directory($uid);
+    return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' )
+      if defined $home && $home ne '';
+    return File::Spec->catfile( '/tmp', ".developer-dashboard-system-menu-$uid.lock" );
 }
 
 # _capture($code)
@@ -1175,6 +1208,58 @@ Guarded passwd database accessors. Windows perl leaves the passwd functions
 unimplemented and dies when one is called, so both accessors report undef
 instead of a fatal error whenever the current runtime cannot answer the lookup.
 Callers use them as one step of an environment-first fallback chain.
+
+=head2 system_menu_instance_lock_path
+
+Takes a numeric user id and returns the system menu's single-instance lock
+path for that account. It is the one resolver shared by both ends of the
+claim - the runner that opens the claim and the foreground worker that
+completes its record - so the two can never resolve different locks for one
+account. A non-empty C<DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK> stands first: a
+test seam a suite sets per run so its starts contend on its own lock file and
+never the account's, and production never sets it. Then the account's passwd
+home, where a non-empty one stands, carrying
+C<.developer-dashboard-system-menu.lock>. Where no passwd home stands, the
+fallback is a fixed system path keyed by the account's uid, built from
+C</tmp> and C<.developer-dashboard-system-menu-UID.lock> through
+C<File::Spec>, so two passwd-less
+accounts on one machine resolve different locks where their uids differ.
+That spelling is literal only on a Unix-style system: on Windows
+C<File::Spec> returns the rooted C<\tmp\.developer-dashboard-system-menu-UID.lock>,
+with no drive letter, so it names the C<tmp> folder at the root of the
+caller's current drive and two starts standing on different drives resolve
+different files. Nor does the same account resolve the one lock under any
+environment: a non-empty C<DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK> stands
+first and wins over the passwd home and the fallback alike, so two starts
+handed different seam values, or one handed a seam and one not, contend on
+different locks. Apart from that seam, the fallback never derives from
+the caller's temp directory, which two starts may differ in.
+
+=head2 serve_fork_safety_guard, guard_serve_entry
+
+The macOS serve fork-safety guard. The Objective-C runtime reads
+C<OBJC_DISABLE_INITIALIZE_FORK_SAFETY> when it initialises in a process, so
+the variable establishes the protection only when it stands from the
+process's exec; setting it partway through a serving process's life cannot.
+Neither function is exported; callers use the fully qualified name.
+
+C<serve_fork_safety_guard> takes no arguments. On darwin it sets the variable
+to C<YES> when it is unset and leaves an operator's explicit value standing
+exactly as set; off darwin it does nothing. It returns a verdict hash
+reference: C<value>, the value standing after the step (undef when none
+stands), and C<set_by_guard>, true only when this call set the value.
+
+C<guard_serve_entry> takes the command word the core shifted and is consulted
+immediately after that shift. Only the three serve entries - C<serve>,
+C<web-foreground> and C<web-ssl-backend-foreground> - are serving processes:
+for any other command nothing is set and nothing re-execs. A serve entry
+whose guard step had to set the variable re-execs the core with the same
+command and arguments, so it is born under the protection; the re-execed
+process finds the variable standing and proceeds, so the re-exec happens at
+most once, and a missing C<DEVELOPER_DASHBOARD_RUNNING_HELPER> or a failed
+exec dies naming the problem rather than serving unguarded in silence. Where
+it returns, it returns the value standing after the step, or undef when none
+stands.
 
 =head2 effective_mode_octal, windows_acl_is_owner_only, windows_acl_set_owner_only
 

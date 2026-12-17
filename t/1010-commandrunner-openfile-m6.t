@@ -210,6 +210,15 @@ sub _read_file {
     local $ENV{TMP}    = $tmp;
     my $before = scalar @SPAWN_ARGV_SEEN;
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    # Issue 494: the staged Windows machine is on the PowerShell
+    # route, so it carries no POSIX shell - the well-known
+    # locations doubled empty and the PATH staged shell-free,
+    # or the run path's resolution finds this host's /bin/sh.
+    local $ENV{PATH} = $tmp;
+    no warnings 'redefine';
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+      sub { return () };
+    use warnings 'redefine';
     my ( $out, $err, $exit, $timed_out ) = Developer::Dashboard::CommandRunner::run_command(
         source     => 'perl -e "print 42"',
         cwd        => $tmp,
@@ -250,6 +259,15 @@ sub _read_file {
     local $ENV{TMP}    = $tmp;
     my $before = scalar @SPAWN_ARGV_SEEN;
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    # Issue 494: the staged Windows machine is on the PowerShell
+    # route, so it carries no POSIX shell - the well-known
+    # locations doubled empty and the PATH staged shell-free,
+    # or the run path's resolution finds this host's /bin/sh.
+    local $ENV{PATH} = $tmp;
+    no warnings 'redefine';
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+      sub { return () };
+    use warnings 'redefine';
     my ( $out, $err, $exit, $timed_out ) = Developer::Dashboard::CommandRunner::run_command(
         source     => 'echo hello',
         cwd        => $tmp,
