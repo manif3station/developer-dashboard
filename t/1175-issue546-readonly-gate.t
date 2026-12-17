@@ -1281,6 +1281,73 @@ CHILD
     Developer::Dashboard::GoRoutine::wait_process($other);
 }
 
+# A garbled home config is never silently replaced by the
+# explicit choice: with a project layer active the layered
+# save succeeds, and the operator save must then die naming
+# the home file, leaving it byte-identical, rather than
+# treating unreadable JSON as an empty config and losing
+# everything it held. A valid home config keeps its other
+# keys beside the choice.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes // '';
+    };
+    my $stage = sub {
+        my ($home_bytes) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $repo  = File::Spec->catdir( $fresh, 'repo' );
+        my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+        make_path($layer);
+        my $gpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $gfiles = Developer::Dashboard::FileRegistry->new( paths => $gpaths );
+        my $gcfg   = Developer::Dashboard::Config->new(
+            files => $gfiles, paths => $gpaths, repo_root => $repo );
+        my $file = File::Spec->catfile(
+            $gpaths->home_runtime_path, 'config', 'config.json' );
+        _wfile( $file, $home_bytes, 0644 );
+        return ( $fresh, $repo, $layer, $gpaths, $gcfg, $file );
+    };
+
+    for my $case (
+        [ 'garbled',  "{\"collectors\":[{\"name\":\"keep-me\"}],\"web\":{\n" ],
+        [ 'non-hash', "[\"keep-me\"]\n" ],
+      )
+    {
+        my ( $name, $bytes ) = @{$case};
+        my ( $fresh, $repo, $layer, $gpaths, $gcfg, $file ) = $stage->($bytes);
+        chdir $repo or die "chdir $repo: $!";
+        ok( $gpaths->runtime_root eq $layer && $slurp->($file) eq $bytes,
+            "$name home premise: project layer active, home config stands as written" )
+          or diag 'runtime_root=' . $gpaths->runtime_root;
+        my $saved = eval { $gcfg->save_global_web_settings( no_editor => 1 ); 1 };
+        my $error = $@ // '';
+        chdir $home or die "chdir $home: $!";
+        ok( !$saved && index( $error, $file ) >= 0,
+            "explicit --no-editor over a $name home config dies naming the file" )
+          or diag "saved=" . ( $saved // 'undef' ) . " error=$error file=$file";
+        is( $slurp->($file), $bytes,
+            "$name home config is byte-identical after the refused explicit save" );
+    }
+
+    my ( $fresh, $repo, $layer, $gpaths, $gcfg, $file ) =
+      $stage->(qq|{"custom":"keep-me","web":{"port":12345}}\n|);
+    chdir $repo or die "chdir $repo: $!";
+    $gcfg->save_global_web_settings( no_editor => 1 );
+    chdir $home or die "chdir $home: $!";
+    my $after = $slurp->($file);
+    ok( $after =~ /keep-me/ && $after =~ /12345/
+          && $after =~ /no_editor_explicit/ && $after =~ /"no_editor"\s*:\s*1/,
+        'valid home config: other keys preserved beside the explicit choice' )
+      or diag "after=$after";
+}
+
 done_testing();
 
 __END__
