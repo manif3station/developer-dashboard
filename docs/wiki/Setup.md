@@ -204,10 +204,12 @@ before the dashboard is shared, forwarded or bound wider.
 - `d2 auth add-user <username> <password>` creates the first helper login,
   and until one exists outsiders get `401` with no login page at all.
   Passwords are at least 8 characters. `d2 auth remove-user` removes the
-  account record only, blocking new password logins; it does not revoke
-  sessions already issued. Logging out ends that one session and deletes
-  the account record named by it, not any other session. See the session
-  revocation limit in [Access](Access) before sharing a dashboard.
+  account and cuts its issued sessions on their next request, as rotation
+  and username reuse do; `d2 auth revoke-sessions <username>` or `--all`
+  cuts sessions with the password unchanged, and `d2 auth list-sessions`
+  lists them by an 8-character id prefix only. Logging out ends that one
+  session and keeps the account. See session revocation in
+  [Access](Access) before sharing a dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under
   `~/.developer-dashboard/certs/`, covering localhost, loopback, a concrete
   `--host` and the configured names, and redirects plain HTTP. In SSL mode
@@ -223,9 +225,9 @@ before the dashboard is shared, forwarded or bound wider.
   [WebSocket](WebSocket).
 
 Rotating a helper password is `d2 auth add-user` again under the same
-username, which rewrites the record with a fresh salt; no issued session is
-ended by rotation or by removing the user, and there is no in-product
-command that revokes every session. Putting the dashboard behind another proxy, and trusting the
+username, which rewrites the record with a fresh salt and revokes its issued
+sessions; removing the user cuts them too, and `d2 auth revoke-sessions
+--all` revokes every session standing. Putting the dashboard behind another proxy, and trusting the
 generated self-signed certificate in an operating system trust store, are not
 supported paths the product configures: trust is decided from the request
 origin and Host header, so a proxy in front changes what the dashboard sees,

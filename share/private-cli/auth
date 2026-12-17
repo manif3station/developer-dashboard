@@ -33,7 +33,7 @@ public C<d2> entrypoint can stay a thin switchboard.
 
 =head1 PURPOSE
 
-This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, and C<remove-user>. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
+This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, C<remove-user>, C<list-sessions> and C<revoke-sessions> (C<revoke> the same command). Auth output carries username and role only, and a session id only ever as its first 8 characters. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
 
 =head1 WHY IT EXISTS
 

@@ -37,12 +37,14 @@ my %COMMANDS = (
         ],
     },
     auth => {
-        usage => 'd2 auth <add-user|list-users|remove-user> [arguments]',
+        usage => 'd2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions> [arguments]',
         description => 'Manage browser dashboard helper users.',
         actions => {
-            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login.' ],
+            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login; adding an existing username again rotates its password and revokes its issued sessions.' ],
             'list-users'  => [ 'd2 auth list-users', 'List configured helper usernames.' ],
-            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login.' ],
+            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login; its sessions are refused from the next request.' ],
+            'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions by username, expiry and an 8-character session id prefix, never a whole session id.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, password unchanged; revoke is accepted as a spelling of this action. An unknown user is an error, and --all cuts every session it can and still exits non-zero naming any account it could not.' ],
         },
     },
     collector => {
@@ -239,7 +241,7 @@ my %COMMANDS = (
 my %ACTION_ORDER = (
     action              => [qw(run)],
     api                 => [qw(ls add rm)],
-    auth                => [qw(add-user list-users remove-user)],
+    auth                => [qw(add-user list-users remove-user list-sessions revoke-sessions)],
     collector           => [qw(write-result status list job output inspect log run start stop restart)],
     config              => [qw(init show)],
     docker              => [qw(compose list enable disable development)],
