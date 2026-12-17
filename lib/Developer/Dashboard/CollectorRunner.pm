@@ -772,8 +772,25 @@ sub _run_loop_child {
 
             # Count every due time the skip passes, not one per
             # cycle: ticks_due names the beats the schedule owed,
-            # however many a long stall swallowed at once.
-            while ( $next_due <= $cycle_now ) { $ticks_due++; $next_due += $interval }
+            # however many a long stall swallowed at once. The
+            # count is arithmetic, never a loop over the beats
+            # (issue 479): a tiny interval after a stall owes
+            # beats by the million, and a non-positive interval
+            # - the direct entry tests drive, real starts floor
+            # it - never advances a due time at all, so the loop
+            # form spun forever before the first state write. A
+            # non-positive interval counts the one beat standing
+            # and re-anchors to now, so a single tick ticks once
+            # and returns, with no sleep invented for it.
+            if ( $interval > 0 ) {
+                my $beats = int( ( $cycle_now - $next_due ) / $interval ) + 1;
+                $ticks_due += $beats;
+                $next_due  += $beats * $interval;
+            }
+            else {
+                $ticks_due++;
+                $next_due = $cycle_now;
+            }
         }
         $self->_write_loop_state(
             $name,
