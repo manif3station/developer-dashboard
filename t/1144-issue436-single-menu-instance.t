@@ -11,6 +11,16 @@ use lib 'lib';
 
 use Developer::Dashboard::GoRoutine qw(process_exited process_running spawn terminate_process wait_process);
 
+# The system menu is macOS only (Michael, 16 Dec 2026), and
+# this suite stages POSIX shapes throughout: start tokens
+# where Windows stands token mode none, unreaped zombie rows,
+# signals Windows cannot deliver, fifos and /proc. Proof 1005
+# showed the first two; the shape is the whole file, not the
+# cells, so Windows stands down here by name and the POSIX
+# legs carry it.
+plan skip_all => 'system menu is macOS only; this suite stages POSIX tokens, zombies and signals'
+  if $^O eq 'MSWin32';
+
 # Issue 436 pins: the system menu is a singleton per machine.
 #
 # Maya's mapping (the ticket's evidence): the only production
