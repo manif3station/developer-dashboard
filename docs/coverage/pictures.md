@@ -23,7 +23,9 @@ pictures. This file is the list. 100 percent is not claimed.
 
 ## The count
 
-44 units. After PR 570 (false hint removal), this pass and the Linux
+44 units. After PR 570 merged at master 143c6e3a (false hint
+removal, already counted in this list, so no figure moves), this pass
+and the Linux
 pictures finish (all eleven queued Linux captures taken for real, and
 serve recaptured on the loopback default): 38 current, 0 stale,
 6 missing. PR 565 pending would close the workspace session
@@ -74,8 +76,9 @@ Hardware or service blocked (5):
 
 1. Mac menu tooltip - the replacement for the false
    mac-system-menu-hint picture, which showed the submenu issue 550
-   removed. PR 570 removes the reference, the file and its session
-   note. Capture gated on a Mac rig running the current helper.
+   removed. PR 570 removed the reference, the file and its session
+   note, merged at master 143c6e3a. Capture gated on a Mac rig running
+   the current helper.
 2. Mac Option-click detail window - same Mac rig gate.
 3. Mac menu collecting and not-started buckets - same Mac rig gate,
    with collectors staged in those states.

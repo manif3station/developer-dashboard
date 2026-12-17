@@ -189,10 +189,19 @@ completion for d2 and those functions in bash and zsh, none in sh.
 Menu (macOS only supported): one D2 item; per-collector entries; buckets
 (4) good, done, collecting, not_started; faces (5 in code, the all-zero
 face unreachable because no entries means no item - excluded as a live
-state below); interactions (3) click runs once, hint as tooltip,
-Option-click detail window running nothing, plus detail Close and live
-membership. The 550 text fixes and false hint picture removal stand in
-PR 570; this list assumes it merges first.
+state below); interactions (3), all on a collector entry inside the
+menu: click runs it once where a persisted job stands for it (a
+never-run manual collector does nothing when clicked), hint as its
+tooltip, Option-click detail window running nothing, plus detail Close
+and live membership. The D2 menu bar item itself carries no hint or
+detail and clicking it only lists the collectors. At the helper level
+the same line holds: hint and detail show only on a leaf inside a menu,
+while a top-level leaf gets no tooltip, its hint shows nowhere and
+Option is never checked on its button, so Option-clicking it runs the
+click only where a click stands and opens no detail window. The 550
+text fixes and false hint picture removal merged in PR 570 at master
+143c6e3a; this list stands recomposed on that master, the menu wording
+taken from the merged text entire.
 
 ## Collectors, indicators, providers, actions
 
@@ -258,8 +267,13 @@ Internal: `__dashboardAjaxSingletons`.
 
 ## Overlaps and restamp rule
 
-PR 570 carries the 550 menu text and picture removal and should merge
-first. PR 565 (lifecycle pictures) and PR 568 (diagrams) touch picture
+PR 570 carried the 550 menu text and picture removal and merged first,
+at master 143c6e3a; the All-Functionality menu row here is that merged
+row entire, not a blend of the two wordings. The merges between the
+413db3b9 enumeration and that master - CLI examples and exit notes, the
+error catalogue, and the menu docs - changed documentation and help
+text, no route or feature behaviour, so the denominators stand.
+PR 565 (lifecycle pictures) and PR 568 (diagrams) touch picture
 files and Prompt-Modes, Runtime and diagnostics pages; this branch does not
 redraw diagrams or claim their pictures. Re-enumerate at the final master
 after pending code branches land; verified-at lines on HTTP-API and
