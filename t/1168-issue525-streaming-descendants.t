@@ -49,23 +49,30 @@ if ( $mode eq 'ordinary' ) {
     print STDERR "err-line\n";
     exit 3;
 }
-my $kid = fork;
-die "fork: $!" if !defined $kid;
-if ( !$kid ) {
-    POSIX::setsid() if $mode eq 'setsid';
-    if ( $mode eq 'early' ) { close STDOUT; close STDERR; }
+if ( $mode =~ /\Adescendant-(.+)\z/ ) {
+    my $kind = $1;
+    POSIX::setsid() if $kind eq 'setsid';
+    $SIG{TERM} = 'IGNORE' if $kind eq 'resistant';
+    if ( $kind eq 'early' ) { close STDOUT; close STDERR; }
     open my $fh, '>', $pidfile or POSIX::_exit(1);
     print {$fh} "$$\n";
     close $fh;
-    if ( $mode eq 'writing' ) {
+    if ( $kind eq 'hold' ) {
+        select undef, undef, undef, 1;
+        print "grace-line\n";
+    }
+    if ( $kind eq 'writing' ) {
         $SIG{PIPE} = 'IGNORE';
         while (1) { print "tick\n"; select undef, undef, undef, 0.05; }
     }
     sleep 60;
     POSIX::_exit(0);
 }
+require Developer::Dashboard::GoRoutine;
+Developer::Dashboard::GoRoutine::spawn( [ $^X, $0, "descendant-$mode", $pidfile ], {} );
 for ( 1 .. 200 ) { last if -e $pidfile; select undef, undef, undef, 0.05; }
 print "direct-line\n";
+if ( $mode eq 'signal' ) { kill 'TERM', $$; sleep 60; }
 exit 0 if $mode ne 'stall';
 sleep 60;
 exit 0;
@@ -79,6 +86,8 @@ use warnings;
 use Developer::Dashboard::SkillManager;
 my ( $command, $mode, $pidfile, $timeout_ms, $result ) = @ARGV;
 my $sm = Developer::Dashboard::SkillManager->new;
+use Time::HiRes ();
+my $t0 = Time::HiRes::time();
 my $run = $sm->_run_streaming_command(
     command    => [ $^X, $command, $mode, $pidfile ],
     timeout_ms => $timeout_ms,
@@ -86,6 +95,8 @@ my $run = $sm->_run_streaming_command(
 my $tmp = "$result.tmp-$$";
 open my $fh, '>', $tmp or die "result: $!";
 print {$fh} "exit=$run->{exit}\ntimed_out=$run->{timed_out}\n";
+print {$fh} "call_elapsed=", ( Time::HiRes::time() - $t0 ), "\n";
+print {$fh} "stdout_has_grace=", ( $run->{stdout} =~ /grace-line/ ? 1 : 0 ), "\n";
 print {$fh} "stdout_has_direct=", ( $run->{stdout} =~ /direct-line/ ? 1 : 0 ), "\n";
 print {$fh} "stdout_has_out=",    ( $run->{stdout} =~ /out-line/    ? 1 : 0 ), "\n";
 print {$fh} "stderr_has_err=",    ( $run->{stderr} =~ /err-line/    ? 1 : 0 ), "\n";
@@ -104,9 +115,10 @@ sub _run_case {
           $driver, $command, $mode, $pidfile, $timeout_ms, $result ],
         { cwd => $home, stdin => File::Spec->devnull(),
           stdout => $log, stderr => $log,
-          env => { %ENV, HOME => $home } } );
+          env => { %ENV, HOME => $home, PERL5LIB => join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch", ( $ENV{PERL5LIB} // () ) ) } } );
     push @tracked, $pid;
     my $descendant;
+    my $alive_at_publish = 0;
     my $until = Time::HiRes::time() + $bound;
     while ( Time::HiRes::time() < $until ) {
         if ( !$descendant && open my $fh, '<', $pidfile ) {
@@ -115,6 +127,7 @@ sub _run_case {
             if ( defined $line && $line =~ /\A(\d+)/ ) {
                 $descendant = $1;
                 push @tracked, $descendant;
+                $alive_at_publish = kill( 0, $descendant ) ? 1 : 0;
             }
         }
         last if Developer::Dashboard::GoRoutine::process_exited($pid);
@@ -130,7 +143,7 @@ sub _run_case {
     }
     return {
         returned => $returned, elapsed => Time::HiRes::time() - $t0,
-        descendant => $descendant, %out,
+        descendant => $descendant, alive_at_publish => $alive_at_publish, %out,
     };
 }
 
@@ -152,41 +165,55 @@ sub _gone {
 }
 {
     my $r = _run_case( 'early', 'early', 0, 20 );
-    ok( $r->{descendant}, 'early-close premise: descendant published' );
-    ok( $r->{returned} && $r->{exit} == 0 && $r->{elapsed} < 4,
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'early-close premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0 && $r->{call_elapsed} < 4,
         'early-close control: no grace waited out for nothing' );
     ok( _gone( $r->{descendant} ), 'early-close: no descendant survives' );
 }
 {
     my $r = _run_case( 'timeout', 'stall', 2000, 20 );
-    ok( $r->{descendant}, 'timeout premise: descendant published' );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'timeout premise: descendant published' );
     ok( $r->{returned} && $r->{timed_out}, 'timeout: reported as a timeout' );
     ok( _gone( $r->{descendant} ), 'timeout: no descendant survives' );
 }
 {
     my $r = _run_case( 'hang', 'hold', 0, 15 );
-    ok( $r->{descendant}, 'hang premise: descendant published' );
-    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct},
-        'unbounded: true exit inside the grace bound, transcript kept' );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'hang premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct} && $r->{stdout_has_grace} && $r->{call_elapsed} < 12,
+        'unbounded: true exit inside the grace bound, grace output kept' );
     ok( _gone( $r->{descendant} ), 'unbounded: no descendant survives' );
 }
 {
     my $r = _run_case( 'misreport', 'hold', 9000, 20 );
-    ok( $r->{descendant}, 'misreport premise: descendant published' );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'misreport premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
         'finished command is never reported timed out' );
     ok( _gone( $r->{descendant} ), 'misreport: no descendant survives' );
 }
 {
     my $r = _run_case( 'writing', 'writing', 0, 15 );
-    ok( $r->{descendant}, 'writing premise: descendant published' );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'writing premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0,
         'writing forever: closed at the grace, true exit' );
     ok( _gone( $r->{descendant} ), 'writing: no descendant survives' );
 }
 {
+    my $r = _run_case( 'resistant', 'resistant', 0, 20 );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'resistant premise: descendant published alive' );
+    ok( $r->{returned} && $r->{exit} == 0,
+        'TERM-resistant descendant: true exit still returned' );
+    ok( _gone( $r->{descendant} ), 'TERM-resistant descendant escalates and is gone' );
+}
+{
+    my $r = _run_case( 'signal', 'signal', 0, 20 );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'signal premise: descendant published alive' );
+    ok( $r->{returned} && !$r->{timed_out} && $r->{stdout_has_direct},
+        'signal death: call returns as it stands, transcript kept' );
+    ok( _gone( $r->{descendant} ), 'signal death: no descendant survives' );
+}
+{
     my $r = _run_case( 'setsid', 'setsid', 0, 15 );
-    ok( $r->{descendant}, 'setsid premise: escapee published' );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'setsid premise: escapee published' );
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
         'setsid named limit: the call still returns the true exit inside the bound' );
     kill 'KILL', $r->{descendant} if $r->{descendant};
