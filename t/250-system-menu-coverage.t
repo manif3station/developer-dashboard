@@ -104,7 +104,7 @@ my $state = { running => 0, events => [] };
         $state->{running} = 0;
         return '';
     };
-    local *Developer::Dashboard::System::Menu::_stop = sub { $state->{stopped}++; $state->{running} = 0 };
+    local *Developer::Dashboard::System::Menu::_stop = sub { $state->{stopped}++; $state->{running} = 0; return 1 };
 
     my $callback_count = 0;
     my $run_menu = bless { id => 'event-menu' }, 'Developer::Dashboard::System::Menu';
@@ -190,6 +190,7 @@ my $state = { running => 0, events => [] };
         local *Developer::Dashboard::System::Menu::_stop = sub {
             $state->{event_stop_count}++;
             $state->{running} = 0;
+            return 1;
         };
         is( $event_stop_menu->run([]), $event_stop_menu,
             'stop from the active event loop returns its menu object' );
@@ -449,6 +450,20 @@ my $dispatch_rt = {
         'callback exceptions are reported visibly' );
     like( join( '', @warnings ), qr/click 'text-click' update failed: icon update failed/s,
         'plain-text click update errors are reported visibly' );
+}
+
+# Issue 521: an unconfirmed native stop is reported by
+# behaviour, not source spelling.
+{
+    no warnings 'redefine';
+    my $menu = bless { id => 'pending-menu' }, 'Developer::Dashboard::System::Menu';
+    local *Developer::Dashboard::System::Menu::_stop = sub { return 0 };
+    my $ok = eval { $menu->stop; 1 };
+    ok( !$ok && $@ =~ /unconfirmed/,
+        'issue 521: public stop dies when the native stop is unconfirmed' );
+    local *Developer::Dashboard::System::Menu::_stop = sub { return 1 };
+    is( $menu->stop, $menu,
+        'issue 521: public stop returns the menu when confirmed' );
 }
 
 done_testing;
