@@ -981,6 +981,29 @@ sub stop_web {
     $self->_stop_websocket_companion;
     my $saved_state = $self->web_state || {};
     my $running = $self->running_web;
+    # Issue 479: a stop ends its own serve only. The sweeps
+    # below used to run box-wide - every titled web and
+    # every legacy starter of the same user, any home, any
+    # port - so a neighbouring runtime's stop or restart
+    # TERMd fresh serves inside their first seconds (cover
+    # 49, four starters dead 143). The stop's own serve is
+    # the one on the port its record names, or the port it
+    # is configured for; a scanned serve standing on any
+    # other port is another runtime's, and is neither
+    # adopted here nor signalled by the sweeps. A foreground
+    # serve started on an unrecorded, unconfigured port is
+    # indistinguishable from a neighbour's, so this stop
+    # leaves it standing rather than guess.
+    my $own_port = defined $saved_state->{port}
+      && $saved_state->{port} =~ /^\d+$/ && $saved_state->{port} >= 1
+      ? $saved_state->{port} + 0
+      : $self->_configured_web_port;
+    if ( $running && $own_port
+        && defined $running->{port} && $running->{port} =~ /^\d+$/
+        && $running->{port} != $own_port )
+    {
+        $running = undef;
+    }
     my $state = $running ? { %{$saved_state}, %{$running} } : $saved_state;
     my $pid = $saved_state->{pid};
     my $pid_from_state = defined $pid;
@@ -1061,6 +1084,14 @@ sub stop_web {
         }
     }
 
+    # Issue 479: the port the name sweeps are scoped to. A
+    # stop that can name no port at all - no record, no
+    # readable configuration - signals the recorded routes
+    # only and sweeps nothing by name.
+    my $sweep_port = defined $port && $port =~ /^\d+$/ && $port >= 1
+      ? $port + 0
+      : $own_port;
+
     if (is_windows()) {
         # The TERM burst is deduplicated, as in the POSIX
         # branch below (issue 343, finding 4903465772): the
@@ -1090,7 +1121,7 @@ sub stop_web {
         # stops legacy d2 serve processes, the Windows branch never
         # did, so a stubborn legacy child survived stop_web (build
         # #246 failed t/09 test 186 on Windows). Mirror it the same way.
-        my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( \@stop_scan );
+        my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( \@stop_scan, $sweep_port );
         $self->_send_signal( 'TERM', @legacy_web_pids ) if @legacy_web_pids;
         # Issue 343, arm one: the shutdown wait is the web
         # pid's teardown bound - it polls until the shutdown
@@ -1194,7 +1225,21 @@ sub stop_web {
       grep { !$term_sent{$_}++ } @listener_pids;
     $self->_send_signal( 'TERM', @listener_terms )
       if @listener_terms;
-    $self->_pkill_perl( '^d2 web:', \%term_sent );
+    # Issue 479: the titled sweep is enumerated from the
+    # process table and scoped to this stop's port, never a
+    # box-wide pkill by title prefix. Enumeration also sees
+    # the adopted title a qemu guest carries in its argv,
+    # which the anchored pkill pattern never matched. The
+    # burst dedup above binds it: a master already TERMd by
+    # pid or listener route takes no second TERM here.
+    if ($sweep_port) {
+        for my $proc ( $self->_find_web_processes ) {
+            next if $proc->{args} !~ /^d2 web:/;
+            next if $term_sent{ $proc->{pid} }++;
+            next if !$self->_web_process_for_port( $proc, $sweep_port );
+            $self->_send_signal( 'TERM', $proc->{pid} );
+        }
+    }
     # Issue 343, CodeRabbit finding 4903789167: the recorded
     # census is taken here, before the sweeps below can
     # signal a recorded worker, so each record's tree is
@@ -1206,7 +1251,7 @@ sub stop_web {
     my @ajax_workers = $self->_managed_ajax_processes;
     my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
     $self->_send_signal( 'TERM', @ajax_worker_pids );
-    my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes;
+    my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( undef, $sweep_port );
     $self->_send_signal( 'TERM', @legacy_web_pids );
     my $watch_ajax_workers = @ajax_worker_pids ? 1 : 0;
     for ( 1 .. 5 ) {
@@ -4198,9 +4243,10 @@ sub _recorded_web_pid_for_lifetime_owner {
 
 # _stop_recorded_web_for_lifetime_owner()
 # Stops the one web process this runtime itself recorded, and nothing
-# else. stop_web is deliberately not used here: it also ends every
-# 'd2 web:' process on the machine by name, which is right for a user
-# running `d2 stop` but wrong for a supervisor acting on its own some
+# else. stop_web is deliberately not used here: even scoped to its
+# own port since issue 479, it sweeps by name and watches for late
+# generations, which is right for a user running `d2 stop` but
+# wrong for a supervisor acting on its own some
 # seconds after its owner died, when a different runtime (the next test
 # run, for one) may already be up. The recorded pid is only signalled
 # while it still proves to be a managed dashboard web process, so a pid
@@ -5902,15 +5948,50 @@ sub _proc_owned_by_current_user {
     return ( $proc->{uid} + 0 ) == ( $< + 0 ) ? 1 : 0;
 }
 
-# _find_legacy_web_processes($rows)
-# Returns older-style d2 serve processes.
+# _web_process_for_port($proc, $port)
+# Issue 479: decides whether one scanned web process is the
+# serve for one port, the ownership test a stop's name
+# sweeps apply. A titled web names its port in its title. A
+# starter names it in its --port token, space or equals
+# form, the last token winning as the CLI reads it (the
+# issue 384 discipline). A starter with no token started on
+# its own home's configured port, which this runtime can
+# only claim when the port asked for is its configured one;
+# a tokenless neighbour is the residual that discipline
+# already carries, and no token at all never claims a
+# recorded port the configuration does not name.
+# Input: process hash reference and port number.
+# Output: boolean true when the process is that port's serve.
+sub _web_process_for_port {
+    my ( $self, $proc, $port ) = @_;
+    return 0 if !$proc || !defined $proc->{args};
+    return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    my $args = $proc->{args};
+    if ( $args =~ /^d2 web:\s+\S+:(\d+)$/ ) {
+        return $1 == $port ? 1 : 0;
+    }
+    return 0 if $args =~ /^d2 web:/;
+    my @named = $args =~ /(?:^|\s)"?--port(?:"?\s+"?|=)(\d+)(?="?(?:\s|$))/g;
+    if (@named) {
+        return $named[-1] == $port ? 1 : 0;
+    }
+    my $configured = $self->_configured_web_port;
+    return defined $configured && $configured == $port ? 1 : 0;
+}
+
+# _find_legacy_web_processes($rows, $port)
+# Returns older-style d2 serve processes for one port
+# (issue 479: a stop sweeps its own serve only, so the
+# port is required and no port finds nothing).
 # Input: optional process-table rows (array reference as returned by
 # _ps_processes) to search instead of scanning the table again; callers
-# that already hold a scan pass its rows in.
+# that already hold a scan pass its rows in. Port number.
 # Output: list of process hash references.
 sub _find_legacy_web_processes {
-    my ( $self, $rows ) = @_;
-    return grep { $_->{args} !~ /^d2 web:/ } $self->_find_web_processes($rows);
+    my ( $self, $rows, $port ) = @_;
+    return () if !defined $port;
+    return grep { $_->{args} !~ /^d2 web:/ && $self->_web_process_for_port( $_, $port ) }
+      $self->_find_web_processes($rows);
 }
 
 # _looks_like_web_process($proc)
