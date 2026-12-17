@@ -289,11 +289,15 @@ sub _teardown_command_session {
         my @members = _session_pids($pid);
         return 1 if !@members;
         kill 'TERM', @members;
+        my $before = @members;
         for ( 1 .. 50 ) {
             @members = grep { kill 0, $_ } @members;
             last if !@members;
             sleep 0.01;
         }
+        # Nothing moved: the standing members resist TERM, and
+        # further TERM rounds only delay the KILL.
+        last if @members == $before;
     }
     my @standing = _session_pids($pid);
     kill 'KILL', @standing if @standing;
@@ -716,6 +720,12 @@ sub await_command_pid {
 # Output: never returns.
 sub forward_command_signal {
     my ( $pidfile, $signal, $number, @more_files ) = @_;
+    # Issue 552: a stop stays a stop. The run's timeout alarm is
+    # disarmed before the teardown, so an alarm landing inside a
+    # resistant descendant's cleanup can never swallow the stop
+    # into a timeout 124.
+    alarm(0);
+    $SIG{ALRM} = 'IGNORE';
     terminate_command_process( await_command_pid($pidfile) );
     unlink $pidfile if defined $pidfile && $pidfile ne '';
     # The stop path takes the run's own temp files with it -
