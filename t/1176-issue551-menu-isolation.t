@@ -343,7 +343,7 @@ __END__
 
 =head1 NAME
 
-t/1173-issue551-menu-isolation.t - issue 551 pins: menu failure isolated, worker restarted with bounded backoff, reserved root identity, hint and detail capped
+t/1176-issue551-menu-isolation.t - issue 551 pins: menu failure isolated, worker restarted with bounded backoff, reserved root identity, hint and detail capped
 
 =head1 PURPOSE
 
@@ -371,7 +371,7 @@ item validation.
 
 =head1 HOW TO USE
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1173-issue551-menu-isolation.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1176-issue551-menu-isolation.t
 
 The runner cells stage a real fake worker on the lock-path seam
 in their own temp directories: a directory at the lock record
