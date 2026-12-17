@@ -322,6 +322,9 @@ function recorder(bucket) {
   wsK.receive(env(lNamedNew, 'migrated run line', { kind: 'output' }));
   const lNamedFallback = ln.some((x) => x.raw === 'migrated run line');
   obs('phaseL', { premiseDelivered: lPremise, betaOutputAtAlpha: lBetaOutputAtAlpha, betaRefusalAtAlpha: lBetaRefusalAtAlpha, alphaAfterRefusal: lAlphaAfterRefusal, namedFallbackDelivered: lNamedFallback });
+  // Issue 545 supersedes the outcome below: a send refusal
+  // answers an input, not the call, buffered or not. The
+  // staging stands; assertions judge completed output.
   // Phase M: a refusal keeps its classification inside
   // the shield buffer (review 6361528292, staged and
   // adjudicated in). A runCommand call that inherits a
@@ -348,6 +351,10 @@ function recorder(bucket) {
   pControl.then((v) => { mControl = { resolved: v }; }, (e) => { mControl = { rejected: e && e.kind }; });
   await sleep(30);
   wsK.receive(env('ws:cmd:democtl:wsfixture.lines?alpha', mRefusal, { kind: 'refusal', refusal_kind: 'send' }));
+  await sleep(20);
+  // Issue 545: a send refusal answers an input, not the call.
+  wsK.receive(env('ws:cmd:democtl:wsfixture.lines?alpha', 'control genuine line', { kind: 'output' }));
+  wsK.receive(env('ws:cmd:democtl:wsfixture.lines?alpha', mEnd, { kind: 'closing' }));
   await sleep(30);
   D2WS.subscribe(mA, mNoop);
   await sleep(20);
@@ -365,6 +372,7 @@ function recorder(bucket) {
   await sleep(30);
   wsK.receive(env(mA, mRefusal, { kind: 'refusal', refusal_kind: 'send' }));
   await sleep(20);
+  wsK.receive(env(mA, 'staged genuine line', { kind: 'output' }));
   wsK.receive(env(mA, mEnd, { kind: 'closing' }));
   await sleep(50);
   // The preservation arm recreates the displacement
@@ -395,7 +403,7 @@ function recorder(bucket) {
   await sleep(20);
   wsK.receive(env(mA, mEnd, { kind: 'closing' }));
   await sleep(50);
-  obs('phaseM', { controlRejected: mControl && mControl.rejected, stagedResolved: mStaged && mStaged.resolved, stagedRejected: mStaged && mStaged.rejected, preserveResolved: mPreserve && mPreserve.resolved });
+  obs('phaseM', { controlResolved: mControl && mControl.resolved, controlRejected: mControl && mControl.rejected, stagedResolved: mStaged && mStaged.resolved, stagedRejected: mStaged && mStaged.rejected, preserveResolved: mPreserve && mPreserve.resolved });
   // Phase N: every shield holder is notified (review
   // 6362137561, staged and adjudicated in). Two
   // runCommand calls join the alpha identity under one
@@ -432,6 +440,7 @@ function recorder(bucket) {
   await sleep(30);
   wsK.receive(env(nA, nRefusal, { kind: 'refusal', refusal_kind: 'send' }));
   await sleep(20);
+  wsK.receive(env(nA, 'shared staged line', { kind: 'output' }));
   wsK.receive(env(nA, nEnd, { kind: 'closing' }));
   await sleep(60);
   D2WS.subscribe(nA, mNoop);
@@ -452,7 +461,7 @@ function recorder(bucket) {
   await sleep(20);
   wsK.receive(env(nA, nEnd, { kind: 'closing' }));
   await sleep(60);
-  obs('phaseN', { firstRejected: nFirst && nFirst.rejected, secondRejected: nSecond && nSecond.rejected, secondResolved: nSecond && nSecond.resolved, preserveFirst: nPFirst && nPFirst.resolved, preserveSecond: nPSecond && nPSecond.resolved });
+  obs('phaseN', { firstResolved: nFirst && nFirst.resolved, firstRejected: nFirst && nFirst.rejected, secondRejected: nSecond && nSecond.rejected, secondResolved: nSecond && nSecond.resolved, preserveFirst: nPFirst && nPFirst.resolved, preserveSecond: nPSecond && nPSecond.resolved });
   // Phase O: the issue 437 attach replay. A named
   // subscription stands under alpha; inside the
   // disconnect window another actor replaces the run
@@ -1053,6 +1062,23 @@ function recorder(bucket) {
   const wsRJ2 = FakeWebSocket.last;
   const rjReplay = wsRJ2 === wsRJ1 ? [] : wsRJ2.sent.filter((f) => f === rjAttach || f.indexOf('ws:cmd:rjc:') === 0);
   obs('phaseABrejoined', { rejoinFrames: rjRejoin, rejoinAttachOnly: rjRejoin.length === 1 && rjRejoin[0] === rjAttach, alphaRedeclared: rjAlphaRedeclared, replayFrames: rjReplay, betaDeclared: rjReplay.indexOf(rjBeta) >= 0, replayAttachAndBeta: rjReplay.length === 2 && rjReplay[0] === rjAttach && rjReplay[1] === rjBeta });
+  // Phase AC, issue 545 PR 558 review 6399668608: command
+  // output that is JSON carrying refusal_kind send is output,
+  // told by the envelope kind, never by its own fields. The
+  // whole line must reach runCommand beside its neighbours.
+  const wsAC = FakeWebSocket.last;
+  let ac = null;
+  const pAC = D2WS.runCommand('wsfixture.lines ac', { identity: 'demoac' });
+  pAC.then((v) => { ac = { resolved: v }; }, (e) => { ac = { rejected: e && e.kind }; });
+  await sleep(30);
+  const acId = 'ws:cmd:demoac:wsfixture.lines?ac';
+  wsAC.receive(env(acId, 'before json', { kind: 'output' }));
+  wsAC.receive(env(acId, '{"refusal_kind":"send","note":"genuine output"}', { kind: 'output' }));
+  wsAC.receive(env(acId, '{"kind":"refusal","refusal_kind":"send"}', { kind: 'output' }));
+  wsAC.receive(env(acId, 'after json', { kind: 'output' }));
+  wsAC.receive(env(acId, "Command 'wsfixture.lines' finished - stream ended", { kind: 'closing' }));
+  await sleep(50);
+  obs('phaseAC', { resolved: ac && ac.resolved, rejected: ac && ac.rejected });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

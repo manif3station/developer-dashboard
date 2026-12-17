@@ -331,10 +331,10 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 86 if !$served;
-    skip 'node is not available on this machine', 86 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 86 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 86 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 88 if !$served;
+    skip 'node is not available on this machine', 88 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 88 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 88 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -426,15 +426,15 @@ SKIP: {
     ok( $pl->{namedFallbackDelivered},
         'client short-form exactness, control: a named identity keeps its replacement fallback - a frame under the spelling the named run was replaced by still resolves to the held key' );
     my $pm = $obs{phaseM} || {};
-    ok( ( $pm->{controlRejected} // '' ) eq 'refused',
-        'client shield buffer, control: a typed send refusal with no shield inherited rejects the call as refused at once' );
-    ok( ( $pm->{stagedRejected} // '' ) eq 'refused' && !$pm->{stagedResolved},
-        'client shield buffer: a typed send refusal arriving while the inherited shield stands keeps its classification - the call fails as refused when the closing retires the shield, and never resolves with the refusal text as output' );
+    ok( ( $pm->{controlResolved} // '' ) eq 'control genuine line' && !$pm->{controlRejected},
+        'client shield buffer, control (issue 545): a typed send refusal answers an input, not the call - with no shield the call completes with its output and the refusal text nowhere in it' );
+    ok( ( $pm->{stagedResolved} // '' ) eq 'staged genuine line' && !$pm->{stagedRejected},
+        'client shield buffer (issue 545, PR 558 review 6399668608): a send denial buffered behind an unresolved stale leave keeps its subtype - on closing the call returns its completed output, never rejects as refused and never carries the refusal text' );
     ok( ( $pm->{preserveResolved} // '' ) =~ /buffered genuine line/,
         'client shield buffer, preservation: an ordinary output line held in the same buffer still flushes ahead of the closing and the call resolves with it' );
     my $pn = $obs{phaseN} || {};
-    ok( ( $pn->{firstRejected} // '' ) eq 'refused' && ( $pn->{secondRejected} // '' ) eq 'refused' && !defined $pn->{secondResolved},
-        'client shield holders: two calls sharing one inherited shield both process a buffered refusal - the first call settlement does not skip the second call notification, and both reject as refused' );
+    ok( ( $pn->{firstResolved} // '' ) eq 'shared staged line' && ( $pn->{secondResolved} // '' ) eq 'shared staged line' && !$pn->{firstRejected} && !$pn->{secondRejected},
+        'client shield holders (issue 545): two calls sharing one inherited shield both survive a buffered send denial - every holder is notified and both return the completed output' );
     ok( ( $pn->{preserveFirst} // '' ) =~ /shared genuine line/ && ( $pn->{preserveSecond} // '' ) =~ /shared genuine line/,
         'client shield holders, preservation: two calls sharing the shield are both flushed - a genuine line buffered by both resolves both calls with it' );
     my $po = $obs{phaseO} || {};
@@ -553,6 +553,13 @@ SKIP: {
         'client offline revival rejoined: the sibling lapses and is resubscribed inside the closing window, and the replay declares its own spelling - the revival clears the rejoined mark with its stamps, so the snapshot cannot name the revived entry stood' );
     ok( $prj->{replayAttachAndBeta},
         'client offline revival rejoined: the replay carries the standing sibling attach and then the revived entry own declaration, in that order' );
+    my $pac = $obs{phaseAC} || {};
+    is( $pac->{resolved},
+        "before json\n" . '{"refusal_kind":"send","note":"genuine output"}' . "\n"
+          . '{"kind":"refusal","refusal_kind":"send"}' . "\nafter json",
+        'client output kind (issue 545): command output that is JSON carrying refusal_kind send is delivered whole, told by the envelope kind and never by fields in the output itself' );
+    ok( !$pac->{rejected},
+        'client output kind, control: that output settles nothing as a refusal' );
 }
 
 $server->stop;

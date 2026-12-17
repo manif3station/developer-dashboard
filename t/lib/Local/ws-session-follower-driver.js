@@ -321,6 +321,31 @@ async function main() {
     lib.close();
   }
 
+  // PR 558 trivial: the invalid-session send branch must
+  // address the held identity whole, spaces included, as
+  // the normal held-send resolver does - not its first token.
+  {
+    const sc = cfg.scenarios.spaced;
+    const frames = [];
+    const lib = freshLib(sc, frames);
+    const full = 'ws:cmd:spaced1:wsfixture.hold?spacestag extra words';
+    settle(lib.runCommand('wsfixture.hold spacestag extra words', { identity: 'spaced1' }));
+    const stood = await waitFor(() => fs.existsSync(marker('started-spacestag')), 10000);
+    await sleep(300);
+    const ended = endSession(sc);
+    const sent = lib.send(full, 'hello');
+    await sleep(1500);
+    const envelopes = frames.map((f) => {
+      try { return JSON.parse(f); } catch (err) { return null; }
+    }).filter(Boolean);
+    const refusal = envelopes.find(
+      (e) => e.kind === 'refusal' && e.refusal_kind === 'send');
+    obs({ check: 'spaced_identity', stood, ended, sent, full,
+      refusalIdentity: refusal ? refusal.identity : null,
+      refusalPayload: refusal ? refusal.payload : null });
+    lib.close();
+  }
+
   obs({ check: 'done' });
 }
 

@@ -539,11 +539,11 @@ sub judge_stream_revocation {
     }
     SKIP: {
         my $node = $find_runnable_node->();
-        skip 'node is not available: the replacement follower cells are not judged here', 14
+        skip 'node is not available: the replacement follower cells are not judged here', 16
           if !$node;
         my %scenarios;
         for my $name (qw(silent promoted declaration timeout
-                         rollback1 rollback2 rollback3 rollback4 rollback5)) {
+                         rollback1 rollback2 rollback3 rollback4 rollback5 spaced)) {
             my $session = $sessions->create(
                 username => 'ws-helper', remote_addr => '127.0.0.1' );
             $scenarios{$name} = {
@@ -620,6 +620,13 @@ sub judge_stream_revocation {
               && ( $rollback->{aRejected}{kind} // '' ) ne 'timeout',
             'issue 545: a send refusal does not roll back an accepted replacement or leave its follower pending' )
           or diag explain $rollback;
+        my $spaced = $obs{spaced_identity} || {};
+        ok( $spaced->{stood} && $spaced->{ended} && $spaced->{sent}
+              && defined $spaced->{refusalIdentity},
+            'premise: a held command whose identity carries spaces drew an invalid-session send refusal' )
+          or diag explain $spaced;
+        is( $spaced->{refusalIdentity}, $spaced->{full},
+            'issue 545: the invalid-session send refusal is addressed to the held identity whole, spaces included, never its first token' );
         my $timeout = $obs{timeout_call} || {};
         is( ( $timeout->{aRejected} || {} )->{kind}, 'timeout',
             'control: a call carrying its own timeout still settles on it' )
