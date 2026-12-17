@@ -344,6 +344,26 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
           && _count('action.runs') == $before,
         'operator --no-editor beats repo-local false: the action is refused' )
       or diag "code=$code body=$body count=" . _count('action.runs') . " before=$before";
+    # The symmetric explicit choice: --editor beats a
+    # repo-local true. An OR or fail-safe fix would pass
+    # the cells above and make repo true unturnoffable.
+    # Provenance note: this seam is the CLI persistence
+    # call; if explicit-flag provenance is recorded by a
+    # new argument or field, these cells move to it.
+    # WebSocket _no_editor_now builds Config for_paths with
+    # no repo_root, so the socket repo layer follows the
+    # process cwd, not necessarily the serving project.
+    _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    $op_config->save_global_web_settings( no_editor => 0 );
+    is( $op_config->web_settings->{no_editor}, 0,
+        'operator --editor beats repo-local web.no_editor=true in web_settings' );
+    my $before_editor = _count('action.runs');
+    my ( $ecode, $ebody ) = _req( _app($op_config),
+        path => '/app/acted/action/go', method => 'POST', body => '' );
+    ok( $ecode == 200 && _count('action.runs') == $before_editor + 1,
+        'operator --editor beats repo-local true: the action executes' )
+      or diag "code=$ecode body=$ebody count=" . _count('action.runs');
 }
 
 # WebSocket command subscription, live server both ways.
