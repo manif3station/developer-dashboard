@@ -118,6 +118,14 @@ files do, the enabled files seed the first config pass to preserve
 ecosystem-wide auto-discovery; Compose's resulting service map still controls
 the final stack.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/docker-dry-run.png" alt="The whole d2 docker compose --dry-run config document for a two-service stack: the base compose file, the db and web service files layered after it, the command that would run, layers, precedence and the services db and web. Docker was not invoked." /></p>
+
+=end html
+
+A dry run in full: every layered file and the command that would run, with Docker never invoked.
+
 For operational actions such as C<build>, C<up>, and C<down>, layered files are
 first materialised into a temporary Compose file. The final Compose invocation
 also receives the original project directory explicitly, so relative build and
@@ -193,6 +201,22 @@ as C<d2 docker compose up foo> and C<d2 docker compose up bar> scoped to the
 matching skill env while preserving all-service operations. When C<--dry-run> is omitted, the dashboard hands off with C<exec> so the
 terminal sees the normal streaming output from C<docker compose> itself
 instead of a dashboard JSON wrapper.
+
+One rewrite stands inside the wrapper: C<d2 docker compose
+exec E<lt>serviceE<gt> dashboard ...> is rewritten to run C<d2>
+inside the container, so C<dashboard> there names this product,
+not a binary the image must carry. Service names are also
+inferred from the compose arguments where they stand there,
+which is how a plain C<up foo> scopes its environment. The
+inference is by value, not position: every non-flag argument
+that names a known service counts, wherever it stands, with no
+check on what part of the command it is. So in a stack carrying
+services named C<up> and C<foo>, a plain C<up foo> selects both
+for environment resolution and can load the unrelated C<up>
+skill environment too, and a service name standing as a flag value or
+a container command word counts the same way. Naming the
+services outright with C<--service> is what stops the inference
+for environment resolution where that matters.
 
 =head2 Addons, modes and configured files
 

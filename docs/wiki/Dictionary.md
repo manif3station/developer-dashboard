@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- routes and features claims re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because the rest of this page was not re-verified in that pass and a stamp names the tree actually checked. -->
 # Dictionary
 
 The documented domain terms the guides use, in alphabetical order. Each definition
@@ -18,8 +19,17 @@ the transient URL flag. See [Pages](Pages) and [Namespacing](Namespacing).
 Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
 served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless, for a skill page only, a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL, and a saved page keeps its helper-generated URL even where a root custom route targets its handler, because the helper looks routes up only where a skill name stands. It runs
-as a real process, defaulting to Perl unless the file starts with a
-shebang, and streams stdout and stderr to the browser as they happen.
+as a real process and streams stdout and stderr to the browser as they
+happen. The runner is by extension and shebang: `.pl` Perl and `.py`
+Python unconditionally; `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` always
+to the platform resolver, shebang first there and their own runner with
+none; every other name, `.js`, `.go` and `.java` included, to the resolver
+only where a shebang stands and Perl with none, so a shebang-less `.js` is
+Perl, never node. On Windows an unrecognised shebang on `.js`, `.go` or
+`.java` falls through to node, Go or Java, a `sh` or `bash` shebang is
+honoured only in the `#!/usr/bin/env sh` and `#!/bin/sh` forms, and on
+POSIX a non-Perl shebang executes the file itself and needs its
+executable bit.
 See [Namespacing](Namespacing).
 
 ## API group
@@ -78,7 +88,9 @@ skill or sub-skill. See [Skills](Skills).
 
 ## CODE block
 
-A numbered Perl section of a page, `CODE` followed by any digits, with no cap at 1000 in either parser. Earlier CODE
+A numbered Perl section of a page, `CODE` followed by any digits,
+`CODE9999:` included, with no cap at 1000 in either parser. `CODE0` to
+`CODE1000` is a declared legacy key list, not the limit. Earlier CODE
 blocks run before Template Toolkit rendering, so they can feed the stash
 the page body reads; returned hashes and arrays are also dumped into the
 runtime output area. See [Pages](Pages).
@@ -122,8 +134,11 @@ PowerShell forms. Project layers are searched before home. See
 ## Custom route
 
 A canonical public path declared in `config/routes.json`, pointing at a
-saved app page, skill page, Ajax handler or public asset. Smart routes
-are checked first; a custom path only after the smart route misses. See
+saved app page, skill page, Ajax handler or public asset. A custom path
+is reached only where no dispatcher pattern matches at all, which is
+stricter than after a miss: a missing smart-route target returns its
+handler result, 404 included, and never falls through, so a custom path
+under a matching pattern is silently dead. See
 [Namespacing](Namespacing).
 
 ## d2
@@ -515,8 +530,9 @@ See [Skills](Skills).
 
 The longest-prefix dispatcher for `/app`, `/ajax`, `/js`, `/css` and
 `/others`, which resolves skill and nested-skill pages, handlers and
-assets without copying them into the shared roots. Custom paths are
-fallback only. See [Namespacing](Namespacing) and [Skills](Skills).
+assets without copying them into the shared roots. Custom paths stand
+behind the patterns, not behind the results: only a path no dispatcher
+pattern matches reaches one, a handler 404 never falling through. See [Namespacing](Namespacing) and [Skills](Skills).
 
 ## Stash
 

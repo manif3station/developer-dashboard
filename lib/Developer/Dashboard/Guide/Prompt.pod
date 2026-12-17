@@ -148,6 +148,14 @@ come from the live runtime instead of a hardcoded shell list, so built-in
 commands, layered custom CLI commands, and installed dotted skill commands
 all show up in suggestions.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/shell-completion.png" alt="Interactive bash completion: d2 collector and Tab offers inspect, job, list, log, output, restart, run, start, status, stop and write-result from the live runtime." /></p>
+
+=end html
+
+Tab completion in bash, candidates coming from the live runtime.
+
 For bash, the generated helper captures
 completion payloads first instead of relying on process substitution, which
 keeps completion responsive on macOS and inside packaged install-test shells.

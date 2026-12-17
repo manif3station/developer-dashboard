@@ -5503,8 +5503,9 @@ reference containing status, content type, body, and optional response headers.
 
 Loads a saved C</app/E<lt>idE<gt>> bookmark. Structured bookmark documents
 render normally; raw local route bookmarks are forwarded internally with
-bookmark and request parameters merged, including legacy
-C<E<lt>nameE<gt>.selected.pos> array selection. Raw HTTP(S) URL bookmarks
+bookmark and request parameters merged. The legacy
+C<E<lt>nameE<gt>.selected.pos> array selection is dead in the shipped
+stack, because the query parser only ever produces strings. Raw HTTP(S) URL bookmarks
 return a C<302> redirect with the request query appended. Unsupported URL
 schemes and malformed targets are rejected.
 
