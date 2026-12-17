@@ -189,6 +189,13 @@ sub run_command {
         $exit_code = 255;
     }
 
+    # Issue 552: the complete stdout travels its own channel
+    # where the caller asks for it. A JSON icon template must
+    # judge the whole document - the cap's marker inside a
+    # large string is invalid JSON and marked a good run error
+    # 255 - while diagnostic and persisted output stay capped.
+    ${ $args{complete_stdout_ref} } = $stdout
+      if ref( $args{complete_stdout_ref} ) eq 'SCALAR';
     # Issue 552: kept output is capped per stream, head and
     # tail behind a named marker, so a runaway command cannot
     # persist megabytes into the status JSON. Exit and status
@@ -218,6 +225,13 @@ sub _teardown_command_group {
     kill 'KILL', -$pid if kill 0, -$pid;
     return 1;
 }
+
+# capped_output($text)
+# The one cap discipline, for callers whose own capture stands outside
+# run_command (the collector code mode): see _capped_output.
+# Input: captured stream string or undef.
+# Output: the string to keep.
+sub capped_output { return _capped_output( $_[0] ) }
 
 # _capped_output($text)
 # Keeps one stream to 1,000,000 bytes: head and tail with the middle
@@ -753,7 +767,9 @@ Call C<run_command(source =E<gt> $shell_cmd, cwd =E<gt> $dir, env =E<gt>
 flow. Every POSIX ending tears the command's own process group down,
 normal included, so no descendant is orphaned; kept output is capped
 at 1,000,000 bytes per stream, head and tail behind an elided marker
-carrying the true byte count; and the timeout is millisecond true,
+carrying the true byte count, with the complete stdout on its own
+C<complete_stdout_ref> channel where a JSON template must judge the
+whole document; and the timeout is millisecond true,
 never rounded up to whole seconds (issue 552). The other nine
 functions are its own internal building blocks,
 exposed individually because CollectorRunner's forwarders and this
