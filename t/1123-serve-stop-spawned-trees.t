@@ -5059,6 +5059,57 @@ SLOW
         }
     }
 
+
+    # Issue 479, cover 49: a stop swept box-wide - every
+    # titled web and every legacy starter, any home, any
+    # port - and four fresh serves died 143 inside seconds.
+    # A stop ends its own serve only: another home's titled
+    # web and starter stand, its own titled web ends.
+    {
+        my $b_home = Local::WebSocketProbe::make_home();
+        make_path( File::Spec->catdir( $b_home, 'wscratch' ) );
+        _configure_home_ws($b_home);
+        my $a_port = Local::WebSocketProbe::free_port();
+        my $b_port = Local::WebSocketProbe::free_port();
+        {
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $b_home );
+            Local::WebSocketProbe::set_web_config(
+                Developer::Dashboard::Config->for_paths($paths),
+                { port => $b_port } );
+        }
+        my $log = File::Spec->catfile( $b_home, 'wscratch', 'sweep479.log' );
+        my $titled = sub {
+            my ($p) = @_;
+            my $pid = spawn(
+                [ $PERL, '-e', "\$0 = 'd2 web: 127.0.0.1:$p'; sleep 120" ],
+                { env => _child_env($b_home), stdout => $log, stderr => $log } );
+            _note_pid($pid);
+            return $pid;
+        };
+        my $core = File::Spec->catfile( $b_home, 'wscratch', '_dashboard-core' );
+        _write( $core, "sleep 120;\n" );
+        my $a_titled  = $titled->($a_port);
+        my $b_titled  = $titled->($b_port);
+        my $a_starter = spawn(
+            [ $PERL, $core, 'serve', '--host', '127.0.0.1', '--port', $a_port ],
+            { env => _child_env($b_home), stdout => $log, stderr => $log } );
+        _note_pid($a_starter);
+        Time::HiRes::sleep(1);
+        ok( !process_exited($a_titled) && !process_exited($a_starter)
+              && !process_exited($b_titled),
+            'issue 479 sweep: both homes shapes stand before the stop (premise)' );
+        _run_form( $b_home, 'sweep479-stop', 'stop', 'web' );
+        Time::HiRes::sleep(1);
+        ok( !process_exited($a_titled),
+            'issue 479 sweep: another home titled web survives a stop' );
+        ok( !process_exited($a_starter),
+            'issue 479 sweep: another home starter survives a stop' );
+        ok( process_exited($b_titled),
+            'issue 479 sweep: the own titled web still ends' );
+        kill 'KILL', $_ for $a_titled, $a_starter, $b_titled;
+        eval { wait_process($_) } for $a_titled, $a_starter, $b_titled;
+    }
+
     # The loop's own construction, judged from this file:
     # the mechanism removed before each attempt, both ports,
     # returns checked, the snapshot after the waits, the
