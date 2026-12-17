@@ -12,6 +12,7 @@ use MIME::Base64 qw(encode_base64);
 use Time::HiRes qw(sleep time);
 use Developer::Dashboard::PerlEnv ();
 use File::Spec ();
+use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
 
 # DD-947: extracted from CollectorRunner.pm's command-execution cluster
@@ -84,16 +85,25 @@ sub run_command {
     my $timeout_ms = $args{timeout_ms} || 30_000;
 
     my $old = current_working_directory();
-    chdir $cwd or die "Unable to chdir to $cwd: $!";
-    local @ENV{ keys %$env } = values %$env if %$env;
-    my %dashboard_env = %{ Developer::Dashboard::PerlEnv->dashboard_child_env() };
-    local @ENV{ keys %dashboard_env } = values %dashboard_env;
     my $timed_out = 0;
-    my ( $pid_fh, $pidfile ) = tempfile( 'dashboard-collector-command-XXXXXX', TMPDIR => 1, UNLINK => 0 );
-    CORE::close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
     my ( $stdout, $stderr, $exit_code );
-    my $captured = eval {
-        ( $stdout, $stderr, $exit_code ) = capture {
+    my $pidfile;
+    my ( $captured, $capture_error );
+    # The preparation span is guarded: the run's temp files
+    # exist from the Windows preparation above, so a raise
+    # anywhere in this span - the chdir, the pid file, the
+    # capture itself - reaches the one cleanup below, which
+    # removes them all before the error propagates.
+    my $prepared = eval {
+        chdir $cwd or die "Unable to chdir to $cwd: $!";
+        local @ENV{ keys %$env } = values %$env if %$env;
+        my %dashboard_env = %{ Developer::Dashboard::PerlEnv->dashboard_child_env() };
+        local @ENV{ keys %dashboard_env } = values %dashboard_env;
+        my ( $pid_fh, $pf ) = tempfile( 'dashboard-collector-command-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+        $pidfile = $pf;
+        CORE::close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
+        $captured = eval {
+            ( $stdout, $stderr, $exit_code ) = capture {
         # On Windows the command goes through _windows_powershell_argv, not
         # shell_command_argv: see that sub for why -Command loses quotes.
         # Issue 494: where the presence resolution found a POSIX-capable
@@ -105,9 +115,9 @@ sub run_command {
             ? ( $windows_posix_shell, $posix_script_file )
             : _windows_powershell_argv($cmd);
 
-        local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15 ) };
-        local $SIG{INT}  = sub { forward_command_signal( $pidfile, 'INT',  2 ) };
-        local $SIG{HUP}  = sub { forward_command_signal( $pidfile, 'HUP',  1 ) };
+        local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15, $posix_script_file, $inline_perl_file ) };
+        local $SIG{INT}  = sub { forward_command_signal( $pidfile, 'INT',  2, $posix_script_file, $inline_perl_file ) };
+        local $SIG{HUP}  = sub { forward_command_signal( $pidfile, 'HUP',  1, $posix_script_file, $inline_perl_file ) };
         local $ENV{PERL5OPT} = $ENV{PERL5OPT};
         local $ENV{HARNESS_PERL_SWITCHES} = $ENV{HARNESS_PERL_SWITCHES};
         delete @ENV{qw(PERL5OPT HARNESS_PERL_SWITCHES)};
@@ -134,15 +144,19 @@ sub run_command {
         }
         alarm(0);
         return $ok;
+            };
+            1;
         };
+        $capture_error = $@;
         1;
     };
-    my $capture_error = $@;
+    my $prepare_error = $prepared ? undef : $@;
     alarm(0);
-    unlink $pidfile;
+    unlink $pidfile if defined $pidfile && $pidfile ne '';
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
     unlink $posix_script_file if defined $posix_script_file && $posix_script_file ne '';
     chdir $old or die "Unable to restore cwd to $old: $!";
+    die $prepare_error if defined $prepare_error;
     die $capture_error if !$captured;
 
     # Issue 468: the Windows exit plumbing masquerade. A command
@@ -213,6 +227,9 @@ sub _windows_posix_script_file {
     };
     if ( !$written ) {
         my $error = $@;
+        # Close before unlinking: on Windows an open file
+        # cannot be unlinked, so the order is the correction.
+        close $fh;
         unlink $file;
         die $error;
     }
@@ -261,9 +278,22 @@ sub _windows_posix_shell {
     # records, so this branch reads Platform::is_windows
     # directly rather than the run branch's dispatch.
     if ( Developer::Dashboard::Platform::is_windows() ) {
-        for my $name ( 'sh', 'bash' ) {
-            my $found = command_in_path("$name.exe");
-            if ( defined $found && $found ne '' ) { $resolved = $found; last; }
+        my $sep = $Config{path_sep} || ';';
+        DIR: for my $dir ( split( /\Q$sep\E/, $ENV{PATH} // '' ) ) {
+            next if $dir eq '';
+            # The WSL launcher is not a candidate: the bash.exe
+            # standing in the Windows system directory opens a
+            # different environment and cannot read the
+            # Windows-format script path the run delivers, so a
+            # PATH whose only shell image is the launcher's does
+            # not end discovery - the ruled locations behind it
+            # are still reached.
+            my @parts = grep { $_ ne '' } File::Spec->splitdir($dir);
+            next DIR if @parts && lc( $parts[-1] ) eq 'system32';
+            for my $program ( 'sh.exe', 'bash.exe' ) {
+                my $candidate = File::Spec->catfile( $dir, $program );
+                if ( -f $candidate ) { $resolved = $candidate; last DIR; }
+            }
         }
     }
     else {
@@ -510,15 +540,22 @@ sub await_command_pid {
     return;
 }
 
-# forward_command_signal($pidfile, $signal, $number)
+# forward_command_signal($pidfile, $signal, $number, @more_files)
 # Cleans up an executing command subtree before preserving the signal semantics
 # of the CollectorRunner process that received the external stop request.
 # Input: command pid-file path, signal name, and numeric POSIX signal value.
 # Output: never returns.
 sub forward_command_signal {
-    my ( $pidfile, $signal, $number ) = @_;
+    my ( $pidfile, $signal, $number, @more_files ) = @_;
     terminate_command_process( await_command_pid($pidfile) );
     unlink $pidfile if defined $pidfile && $pidfile ne '';
+    # The stop path takes the run's own temp files with it -
+    # the POSIX script, and the perl-inline file on the
+    # PowerShell route - not only the pid file: a stopped run
+    # leaves nothing of its run behind.
+    for my $file (@more_files) {
+        unlink $file if defined $file && $file ne '';
+    }
     if ( !is_windows() ) {
         $SIG{$signal} = 'DEFAULT';
         kill $signal, $$;
