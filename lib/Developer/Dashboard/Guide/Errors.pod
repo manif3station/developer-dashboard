@@ -52,12 +52,13 @@ is the identifier, which is why it is all written down here.
 What this catalogue covers, as enumerated from the code at master
 C<cdf579729>. The instrument that counted it is not in the tree, so the
 numbers are a dated enumeration at that commit rather than a re-runnable
-claim; a maintained coverage gate is issue 596 (the full unit list,
-counting rule, limits and exclusions stand in
+claim; a maintained coverage gate is issue 596 (the classes and counts,
+counting rule, what the scan did and did not cover, limits and exclusions
+stand in
 C<docs/coverage/errors.md>): 1,548 product Perl sites, the generated Perl
 programs the product runs included - 1,491 C<die>, 44
 C<warn> and 13 direct prints to standard error, with 2 further prints in a
-quoted generated producer program named in the coverage list - of which 8
+quoted generated producer program named in the coverage record - of which 8
 are internal sentinels and 1,540 can reach a terminal, a log, a JSON field
 or an API caller, with 958 distinct normalised literal texts (the same text
 raised from several areas is listed once per area below), 107 literal error,

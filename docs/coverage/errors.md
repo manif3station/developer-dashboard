@@ -2,9 +2,13 @@
 
 Verified at master `cdf579729e1ebc447b4efce60ac4f194222feaa3`, 17 Dec 2026.
 The user-facing catalogue is `lib/Developer/Dashboard/Guide/Errors.pod`;
-this file is the unit list behind it: every class, its count, the counting
-rule, and every exclusion named. A number without its list is not a
-denominator. The earlier version of this page named three enumerators that
+this file is the record behind it: every class and its count, the counting
+rule, the exclusions named, and the maintainer sites listed in full. It is
+not a site-by-site product list, and does not claim to be one: the literal
+product texts stand in the guide, apart from the test-only hook named
+below, the sentinels are named here, and the 110 non-literal product sites
+are counted as a class, not listed one by one. A number without its method
+and limits is not a denominator. The earlier version of this page named three enumerators that
 stood nowhere in the tree, and its Perl totals were undercounted because the
 count behind them missed `open ... or die` and `print {*STDERR}`. Those
 totals are withdrawn, not adjusted. The counts below stand as enumerated at
@@ -17,7 +21,11 @@ are a dated enumeration at a named commit, with their limits named below.
 
 The Perl, field, refusal, native and gate-exit numbers below were enumerated
 mechanically from the source at `cdf579729`, sites and all, in the issue 588
-correction pass. No enumerator stands in the tree: a documentation change
+correction pass, together with the bash standard-error lines of one
+maintainer file (`script/cpan-audit-project`, 18 of them, below). That scan
+covered no other shell and no PowerShell: the installer routes, HTTP,
+browser JavaScript, Ask, Doctor, native Windows grep, the drawing scripts
+and the product exit codes are hand-read and labelled so. No enumerator stands in the tree: a documentation change
 carries no code, and the coverage gate that will own this counting, with
 tests, is issue 596. The enumeration was checked against planted shapes
 earlier counts missed (`open ... or die`,
@@ -73,6 +81,19 @@ Counting rule, as applied in that enumeration:
   about the shape - the text can reach a terminal, a log, a JSON field or
   an API caller, uncaught or caught and surfaced - not a proof that a
   person has seen each one.
+- Beside the Perl sites, the same scan counted these surfaces, and only
+  these. Literal fields: an `error`, `message`, `detail` or `problem` key
+  whose value opens with a quote, `sprintf`, `q` or `qq`, in product Perl
+  after the same stripping. WebSocket refusals: `Subscription refused:`
+  and `Send refused:` in `WebSocket.pm` after the same stripping. Native:
+  the files directly under `xlib/` and `native/`, comments and preprocessor
+  lines set aside, calls to `croak`, `ps1_die`, `ps1_die_errno` and
+  `fprintf` to standard error, a definition or declaration never counted as
+  a call, and at most one of those kinds counted on any one line. Bash:
+  `script/cpan-audit-project` alone, its non-comment lines carrying a
+  standard-error redirection, 18 in all. Gate exits: the `EXIT_` constants
+  in `t/lib/**/*.pm`. No installer shell, no PowerShell and no other shell
+  file was scanned.
 
 Known limits, named so the numbers are not read as more than they are: the
 enumeration was a line-oriented scan, not a Perl parser. It does not follow a message
@@ -82,7 +103,8 @@ that is not `die`, `warn`, `croak` or a standard-error print is counted at
 the helper. Generated Perl counts only in a heredoc whose tag names Perl or
 is `BLOCK`, so a new tag, and program text built in quoted strings (the two
 WebSocket producer prints below), stand outside the mechanical count until
-named; shell and PowerShell heredocs are not Perl and are not scanned. A hash
+named; shell and PowerShell heredocs inside the Perl are not Perl and were
+not scanned as Perl. A hash
 inside a regex or a `q#..#` string truncates its line as a comment would, and
 a keyword after an odd quote on a line is read as string text. The q/qq limit
 is wider than that: statements and comments were cut before q/qq literals
@@ -93,8 +115,9 @@ would. A site spelled either way can therefore stand below with shortened
 words; fixing that in a parser, with tests, is part of issue 596, not
 something this page can claim away. The HTTP, browser JavaScript, installer
 and exit-code classes below are hand-read from source, not mechanical counts,
-and are labelled so; no exact total is quoted for a class the enumeration
-did not cover.
+and are labelled so: where one of them carries a number, it is a hand-read
+count, not a mechanical one, and for the installer routes no exact total is
+quoted at all.
 
 Guide check, heredoc sites included: every literal product site enumerated
 at `cdf579729` has a fixed fragment standing in `Errors.pod` as changed by
@@ -118,16 +141,16 @@ words raised directly elsewhere.
 | Literal error, message, detail and problem fields, enumerated | 104 in lib (error 90, message 8, problem 3, detail 3, the two `sprintf` certificate details at `Doctor.pm:531` and `:545` included), plus 3 error fields outside lib in `share/private-cli/_dashboard-core:645`, `:648`, `:658`; 107 product field sites in all. The 102 an earlier count quoted reached quoted lib fields only | Areas, Doctor findings |
 | C/XS, xlib and native, enumerated | croak 93, one of them the `__GOROUTINE_EXIT__` sentinel at xlib/GoRoutineEvent.h:70 and 92 user text, ps1_die 18 call sites, one of them the forwarding call inside ps1_die_errno at xlib/Ps1Engine.h:225 and 17 direct, ps1_die_errno 23, fprintf to standard error 17, calls only, the two ps1 definitions at xlib/Ps1Engine.h:215 and :224 excluded; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
 | HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. The served stack still answers a framework 405 where the method name is outside the framework's supported set, and a framework 404 for PUT, DELETE, PATCH, OPTIONS and QUERY where no skill route claims them; those are framework answers beside the 11, stated in the guide and in the routes section's account | HTTP error responses |
-| WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal, protocol errors, Subscription refused 19 raising sites and Send refused 5, both enumerated in `WebSocket.pm` - the client-side matcher in `share/public/js/websocket.js` raises nothing and is not a twentieth site - 3 closing lines, silent-drop rules, empty close frame, no close codes | WebSocket streams |
+| WebSocket, refusal counts enumerated, the rest hand-read | 2 envelope refusal kinds (subscription, send), handshake refusal, protocol errors, Subscription refused 19 raising sites and Send refused 5, both enumerated in `WebSocket.pm` - the client-side matcher in `share/public/js/websocket.js` raises nothing and is not a twentieth site - 3 closing lines, silent-drop rules, empty close frame, no close codes | WebSocket streams |
 | Browser JavaScript, hand-read | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 11 distinct texts in all with the console errors and page-data rejections - `D2WS.runCommand: <value>` is one text at three sites (websocket.js:1665, :2112 refused, :2124 error), not two or three; send() false when not open | Browser and JavaScript errors |
 | Ask, model-visible, hand-read | 6 tool refusals, plus the attachment read error | Ask and external backends |
 | Doctor, hand-read | The finding texts, the textless permission field shape, 3 certificate severities | Doctor findings |
 | Native Windows grep, hand-read | The option errors and the 4 file errors | Paths, files and aliases |
-| Installers, user route, hand-read | The `install.sh` failure texts and unknown-argument refusal (exit 2), the `install.ps1` thrown texts (no exit statement; PowerShell's code) and notices. No exact total is quoted: the enumeration did not cover shell or PowerShell, and the earlier totals cannot be re-run | Upgrade and installers |
-| Exit codes | 0, 1, 2, 3, 111, 124, 127, 128 + signal, 255, -1 in a result field, the child's own, PowerShell's own. No product 4 or 5; maintainer gates do use them, below | Exit codes |
+| Installers, user route, hand-read | The `install.sh` failure texts and unknown-argument refusal (exit 2), the `install.ps1` thrown texts (no exit statement; PowerShell's code) and notices. No exact total is quoted: the scan covered no installer shell and no PowerShell - its one bash file is the maintainer audit gate below - and the earlier totals are withdrawn | Upgrade and installers |
+| Exit codes, hand-read, beside the enumerated gate constants below | 0, 1, 2, 3, 111, 124, 127, 128 + signal, 255, -1 in a result field, the child's own, PowerShell's own. No product 4 or 5; maintainer gates do use them, below | Exit codes |
 
-This page is a current list at the commit named at the top, not a pinned
-record: line citations move when the source moves, and the fix is to
+This page is a current record at the commit named at the top, not a pinned
+one: line citations move when the source moves, and the fix is to
 re-enumerate and restamp - by hand-checked enumeration until the issue 596
 gate lands, and through that gate after it. A citation that
 has drifted from its commit is a defect in this page, not a convention.
@@ -153,7 +176,8 @@ operator material. Test-only hooks are out of the guide and named here.
   text, counted at the helper that owns the words where one exists. The
   earlier split of this class into propagation 66 and computed 20 came
   from a count that is not in the tree and is withdrawn; no split is quoted
-  here, because the enumeration behind this page did not classify one.
+  here, because the enumeration behind this page did not classify one, and
+  those 110 sites are not listed one by one on this page.
 - Test-only hook: `websocket serving setup failed: the ws-setup-fail seam
   is present in the sessions root` (WebSocket.pm:921). It is the one
   literal product site deliberately absent from the guide.
@@ -244,7 +268,7 @@ die` sites and rendered eight messages mangled or truncated.
 
 ### Maintainer gates and drawing scripts
 
-- `script/cpan-audit-project` has its own exit table: 0 clean, 1 a
+- `script/cpan-audit-project` has its own exit table, hand-read: 0 clean, 1 a
   disposition guard fired, 2 usage, 3 the gate was pointed at the wrong
   subject, 4 the gate could not run at all, 5 advisories were found. It is
   not the only 4 and 5 in the tree, as an earlier version of this page
@@ -264,13 +288,13 @@ die` sites and rendered eight messages mangled or truncated.
   :249 the stale-database refusal with its refresh recipe at :250 to :253;
   :283 a relay of the embedded Perl Pod::Text report, no words of its own;
   :360 cpan-audit exited without a single advisory, a heredoc block.
-- `script/draw-*.py`, 6 files: `no usable font found for <value>; tried:
+- `script/draw-*.py`, 6 files, hand-read: `no usable font found for <value>; tried:
   <value>. Set D2_FONT_DIR...`
 
 ### Jenkins test-node installer routes
 
 `install.sh --jenkins` and `install.ps1 -Jenkins`, hand-read: the
-enumeration did not count shell or PowerShell, so no exact total stands
+scan counted no installer shell and no PowerShell, so no exact total stands
 here and the earlier ones are withdrawn. Texts shared
 with the user route (perlbrew init and build failures) stand in the guide
 for the user route; the Jenkins-only texts that had leaked into the draft
