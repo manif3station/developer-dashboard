@@ -756,7 +756,7 @@ Read C<d2 collector status> and C<d2 collector log> for the collector named; a s
   - GetProcessId import failed
   - Indicator directory inventory is not an array reference
   - Indicator roots must be an array reference
-  - lifetime owner pid <value> is gone; loop pid $$ is stopping
+  - lifetime owner pid <value> is gone; loop pid <value> is stopping
   - macOS FSEvents read bound expired
   - Missing collector job
   - Missing collector mode
@@ -955,7 +955,7 @@ Check the page or action exists, its source parses, and the port and runtime are
   - Unable to inspect config snapshot directory '<value>': <system error>
   - Unable to inspect config snapshot file '<value>': <system error>
   - Unable to inspect saved navigation directory '<value>': <system error>
-  - Unable to isolate saved ajax process $$: <system error>
+  - Unable to isolate saved ajax process <value>: <system error>
   - Unable to launch background action supervisor: <value>
   - Unable to launch dashboard web service process
   - Unable to launch detached collector supervisor process
@@ -1287,7 +1287,7 @@ A refusal frame names the grammar, login or subscription problem and the connect
   - Subscription refused: this connection is not subscribed to '<value>'
   - Subscription refused: unknown collector '<value>'
   - Subscription refused: unknown command '<value>'
-  - Subscription refused: unknown subscription kind '$1'
+  - Subscription refused: unknown subscription kind '<value>'
   - Unable to adopt the websocket listener: <system error>
   - Unable to bind the websocket listener on <value>:<value>: <system
     error>
