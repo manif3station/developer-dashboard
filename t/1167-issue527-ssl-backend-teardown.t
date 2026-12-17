@@ -200,6 +200,25 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
         _spew( "$dir/frontend-done", "$$\n" );
     }
+    elsif ( $mode eq 'stop-ticks-turn' ) {
+
+        # Identity matched at TERM, turned stranger inside the
+        # grace: exactly what a recycled leader leaves by the
+        # time KILL is due. The alarm turns the record; the
+        # standing leader must take no KILL.
+        my $pid = _spawn_backend( $dir, 1, 1 );
+        _seed_identity( $dir, $pid, 0 );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        local $SIG{ALRM} = sub {
+            no warnings 'once';
+            $Developer::Dashboard::Web::Server::SSL_BACKEND_IDENTITY{$pid} = 'turned-stranger';
+        };
+        alarm 1;
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        alarm 0;
+        _spew( "$dir/result", "returned\n" );
+    }
     elsif ( $mode eq 'frontend-normal' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 0, 'mixed' );
@@ -519,6 +538,36 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
       or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
     ok( $backend && _wait_dead( $backend, 5 ), 'watchdog normal: the backend is down' );
     _cleanup($backend);
+}
+
+# Identity rechecked before KILL, and the watchdog log
+# telling the truth after it.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-ticks-turn', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 20 ), 'ticks turn premise: the leader stands' );
+    my ( $backend, $worker ) = _pids($dir);
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'ticks turn: the teardown returns' );
+    ok( $backend && _alive($backend),
+        'ticks: identity is rechecked before KILL, a leader turned stranger in the grace takes none' );
+    _cleanup( $backend, $worker, $stopper );
+}
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    _run_helper( 'frontend', $dir );
+    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog log premise: the frontend left' );
+    my ( $backend, $worker ) = _pids($dir);
+    my $line = '';
+    my $deadline = Time::HiRes::time() + 25;
+    while ( Time::HiRes::time() < $deadline ) {
+        ($line) = _slurp("$dir/watchdog.log") =~ /(watcher exiting.*)/;
+        last if $line;
+        Time::HiRes::sleep(0.1);
+    }
+    like( $line // '', qr/backend_alive=0/,
+        'watchdog: the exiting line waits for the kill to land and tells the truth' );
+    _cleanup( $backend, $worker );
 }
 
 done_testing();

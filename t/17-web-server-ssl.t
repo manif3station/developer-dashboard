@@ -986,6 +986,12 @@ SIGNAL_PERL
             return 1;
         };
         local *Developer::Dashboard::Web::Server::_wait_for_ssl_backend_ready = sub { return 1 };
+
+        # Issue 527: the fixture pid is a mock, but the group
+        # check reads the host process table - a real same-user
+        # group at that id would take real signals past the
+        # mocked terminate. Stubbed to no group, as in t/88.
+        local *Developer::Dashboard::Web::Server::_ssl_backend_group = sub { return 0 };
         local *IO::Socket::INET::new = sub {
             return Local::FrontendListener->new;
         };
