@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 45 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 46 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4406,6 +4406,10 @@ K521DEAF
     ok( $k_code !~ /#endif\s*RETVAL\s*=\s*1\s*;/s
           || $k_tail =~ /helper_pid\s*=\s*pid/,
         'issue 521: a reap that times out is never normal success with the pid forgotten' );
+    my ($k_start) = $k_xs =~ /\n_start\(\)\n(.*?)\nOUTPUT:/s;
+    ok( defined $k_start
+          && $k_start !~ /if\s*\(\s*helper_is_running_unlocked\(\)\s*\)\s*\{\s*ok\s*=\s*1\s*;\s*\}/s,
+        'issue 521: a remembered pid with closed fds never reads as a started menu' );
 }
 
 done_testing;
