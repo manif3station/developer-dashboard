@@ -1,0 +1,160 @@
+use strict;
+use warnings;
+
+use Encode qw(encode_utf8 decode_utf8);
+use File::Path qw(make_path);
+use File::Spec;
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::Collector;
+use JSON::PP ();
+
+my $JSON = JSON::PP->new->utf8->allow_nonref;
+
+# Issue 549, ruled 17 Dec 2026: decode once at the boundary with
+# invalid sequences replaced by U+FFFD; a server ping rides the
+# liveness beat, any received frame stamps last-received, and 45
+# seconds of received silence drops and reclaims the socket and
+# its producers. The constructor seam liveness_seconds carries
+# the drop bound for tests, 45 in production, the ping at a third
+# of it, as idle_seconds already does for the idle window.
+
+my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $store = Developer::Dashboard::Collector->new( paths => $paths );
+
+my $unicode_line = "pound \x{00A3} tick \x{2713} cjk \x{4E2D}\x{6587} emoji \x{1F600}";
+my $cjk_name     = "ws.\x{4E2D}\x{6587}";
+
+for my $name ( 'ws.unicode', $cjk_name ) {
+    my $bytes_name = encode_utf8($name);
+    $store->write_job( $bytes_name,
+        { name => $bytes_name, command => 'true', cwd => 'home', interval => 60 } );
+    my $dir = $paths->collector_dir($bytes_name);
+    make_path($dir);
+    open my $fh, '>', File::Spec->catfile( $dir, 'combined' ) or die $!;
+    binmode $fh;
+    print {$fh} encode_utf8($unicode_line) . "\n";
+    print {$fh} "invalid \xFF\xFE here\n" if $name eq 'ws.unicode';
+    close $fh;
+}
+
+my $port = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+my $server = $LOADED
+  ? Developer::Dashboard::WebSocket->new(
+    paths => $paths, idle_seconds => 2, liveness_seconds => 6 )
+  : undef;
+my $started = $server && eval { $server->start; 1 };
+ok( $started, 'server starts' ) or diag $@;
+
+sub _payloads {
+    my (@frames) = @_;
+    return map {
+        my $env = eval { $JSON->decode($_) };
+        $env && ref $env eq 'HASH' ? $env : ()
+    } @frames;
+}
+
+SKIP: {
+    skip 'server did not start', 6 if !$started;
+
+    my ($sock) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
+    my @envs = _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 4 ) );
+    my @payloads = map { $_->{payload} } grep { defined $_->{payload} && !ref $_->{payload} } @envs;
+    ok( ( grep { $_ eq $unicode_line } @payloads ),
+        'valid Unicode roundtrips byte-exact, no mojibake' )
+      or diag 'payloads: ' . join( ' | ', map { encode_utf8($_) } @payloads );
+    ok( ( grep { /\Ainvalid \x{FFFD}+ here\z/ } @payloads ),
+        'invalid UTF-8 is replaced by U+FFFD by named rule' );
+    close $sock;
+
+    my ($named) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $named,
+        encode_utf8("ws:collector:$cjk_name") );
+    my @named_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $named, 4 ) );
+    ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:$cjk_name"
+              && ( $_->{payload} // '' ) eq $unicode_line } @named_envs ),
+        'a non-ASCII collector name routes and answers under its own identity' )
+      or diag 'identities: ' . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @named_envs );
+    close $named;
+
+    # Half-open: subscribe, then go silent without closing. The
+    # socket must be dropped inside the liveness bound and its
+    # producer reclaimed, never held for ever.
+    my ($dead) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $dead, 'ws:collector:ws.unicode' );
+    Local::WebSocketProbe::ws_collect_text( $dead, 2 );
+    my $silence_at = Time::HiRes::time();
+    Time::HiRes::sleep(9);
+    ok( Local::WebSocketProbe::ws_socket_closed( $dead, 5 ),
+        'a half-open socket is dropped inside the liveness bound' );
+    my $freed = 0;
+    for ( 1 .. 20 ) {
+        if ( $server->producer_count('ws:collector:ws.unicode') == 0 ) { $freed = 1; last }
+        Time::HiRes::sleep(0.5);
+    }
+    ok( $freed, 'its producer is reclaimed with it' );
+    close $dead;
+
+    # Healthy idle: pong through two bounds and stay connected.
+    my ($idle) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $idle, 'ws:collector:ws.unicode' );
+    Local::WebSocketProbe::ws_collect_text( $idle, 2 );
+    for ( 1 .. 13 ) {
+        Local::WebSocketProbe::ws_send_frame( $idle, opcode => 10, payload => '' );
+        Time::HiRes::sleep(1);
+    }
+    Local::WebSocketProbe::ws_send_text( $idle, 'ws:collector:no-such-one' );
+    my @after = _payloads( Local::WebSocketProbe::ws_collect_text( $idle, 4 ) );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @after ),
+        'a ponging idle socket is never dropped and still answers after two bounds' );
+    close $idle;
+}
+
+$server->stop if $server && $started;
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1171-issue549-websocket-unicode-liveness.t - Unicode and liveness pins
+
+=head1 PURPOSE
+
+Pins issue 549: byte-exact Unicode in data and names, invalid
+UTF-8 replaced by U+FFFD, half-open sockets reclaimed inside the
+liveness bound, ponging idle sockets kept.
+
+=head1 WHY IT EXISTS
+
+Raw bytes double-encoded through the utf8 JSON encoder, and no
+last-received clock made a dead socket permanent.
+
+=head1 WHEN TO USE IT
+
+When changing WebSocket text handling or liveness.
+
+=head1 HOW TO USE IT
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1171-issue549-websocket-unicode-liveness.t
+
+=head1 WHAT USES IT
+
+The issue 549 TDD cycle and its branch proof.
+
+=head1 EXAMPLES
+
+A collector line with a pound sign and CJK arrives as itself.
+Expected at master: mojibake, unrouted name, half-open held.
+
+=cut
