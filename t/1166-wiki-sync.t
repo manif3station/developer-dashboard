@@ -583,27 +583,22 @@ is( eval { _slurp( File::Spec->catfile( $out, 'Archive.md', 'notes.txt' ) ) } //
 # rollbacks cannot mix pages. Holding the lock here must hold the
 # whole run; releasing it lets the same run finish.
 SKIP: {
-    skip 'a lock probe needs fork', 3 if $^O eq 'MSWin32';
+    skip 'a lock probe needs a Unix child process', 3 if $^O eq 'MSWin32';
     require Cwd;
     require Fcntl;
     require POSIX;
     my $dir = Cwd::abs_path( tempdir( CLEANUP => 1 ) );
     open my $lock_fh, '>>', "$dir.sync-wiki.lock" or die $!;
     flock $lock_fh, Fcntl::LOCK_EX() or die $!;
-    my $pid = fork();
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        open STDOUT, '>', File::Spec->devnull;
-        open STDERR, '>', File::Spec->devnull;
-        exec $^X, $script, '--src', $repo, '--out', $dir,
-          '--allow-dirty', '--allow-unpublished';
-        exit 127;
-    }
+    my $pid = open my $child_fh, '-|', $^X, $script, '--src', $repo,
+      '--out', $dir, '--allow-dirty', '--allow-unpublished';
+    die "spawn: $!" if !$pid;
     sleep 7;
     my $waited = waitpid( $pid, POSIX::WNOHANG() );
     is( $waited, 0, 'a sync waits while another holds the output lock' );
     close $lock_fh;
-    if ( $waited == 0 ) { waitpid( $pid, 0 ); }
+    my $child_out = do { local $/; <$child_fh> };
+    close $child_fh;
     is( $?, 0, 'and the same run completes once the lock is released' );
     ok( -f File::Spec->catfile( $dir, 'Home.md' ), 'with its pages installed whole' );
 }
