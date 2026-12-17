@@ -494,7 +494,7 @@ saying what the frame is:
 
 =item * C<refusal> - a named refusal, its payload naming the cause. A refusal, and only a refusal, also carries C<refusal_kind>: C<subscription> for a refused subscription, an attach that finds no standing run included, and for an unsubscribe naming an identity the connection does not hold; C<send> for a refused send of input.
 
-=item * C<closing> - the frame that ends a run: a command's final line, clean or output-could-not-be-read, after which the server detaches that run's subscribers and frees that run's record - the identity's slot with it only where the record still holds the slot, never evicting a fresh record that has taken it, as the terminating window below describes; or a collector's stopped line, which ends only that run of the stream, the subscription itself staying attached and following the collector when it starts again, as described above.
+=item * C<closing> - the frame that ends a run: a command's final line - exit 0, a non-zero exit, a signal death, an exit status that could not be read, or output that could not be read - carrying the structural C<exit_code> and C<signal> fields, numeric or null, described above, the output-could-not-be-read line keeping precedence in the words while any known fields still ride; after it the server detaches that run's subscribers and frees that run's record - the identity's slot with it only where the record still holds the slot, never evicting a fresh record that has taken it, as the terminating window below describes; or a collector's stopped line, which ends only that run of the stream, the subscription itself staying attached and following the collector when it starts again, as described above.
 
 =back
 
@@ -503,9 +503,14 @@ reading its payload text. Output whose text begins like a
 refusal, or reads exactly like the closing line, is ordinary
 output and is delivered as output: it refuses nothing, ends
 nothing and settles nothing. The payload of a frame already
-known by its C<kind> to be a closing still says which closing
-it is - a clean end or output that could not be read - but
-that reading classifies no output. One more read of an
+known by its C<kind> to be a command closing is read with its
+structural C<exit_code> and C<signal> fields to say which
+closing it is: the output-could-not-be-read line keeps
+precedence, a numeric signal or non-zero code is a failure,
+an unknown or malformed status is an error and never a
+success, and only C<exit_code> 0 - or a fieldless closing
+under the ordinary finished line, the older protocol - is a
+clean end. That reading classifies no output. One more read of an
 already typed frame's payload stands beside it, and it
 classifies no output either: a frame already known by its
 C<kind> to be a subscription refusal may have its text read
