@@ -1433,8 +1433,12 @@ sub _web_start_processes_for_port {
             # configured port. An explicit port override
             # always carries its token and is judged by it
             # above, never by the configuration.
-            my $configured = $self->_configured_web_port;
-            next if !defined $configured || $configured != $port;
+            # Issue 479: the late watch claims only the
+            # marked own starter, the same tokenless
+            # judgement the name sweeps apply - a neighbour
+            # on the configured port alone is never torn
+            # down in a stop's watch window.
+            next if !$self->_tokenless_own_starter( $proc, $port );
             next if $rest !~ /\A(?:\s*--?(?:host|port|workers)(?:\s+|=)\S+|\s*--?(?:ssl|no-ssl|editor|no-editor|endit|no-endit|indicator|no-indicator|indicators|no-indicators|foreground|no-foreground))*\s*\z/;
         }
         else {
@@ -5992,18 +5996,29 @@ sub _web_process_for_port {
     if (@named) {
         return $named[-1] == $port ? 1 : 0;
     }
-    # Tokenless (issue 479, CodeRabbit 4968508243, Ryan's
-    # ruling): positive candidate evidence only, never the
-    # configured port alone. The launcher marks a serve's
-    # initial environ with its runtime state root; matching
-    # marker at the configured port is claimed, another
-    # runtime's marker never, and no readable marker fails
-    # safe - no neighbour-kill path stands. Where environ
-    # cannot be read (Windows, macOS) tokenless starters are
-    # simply not swept by name; recorded routes still stop.
+    return $self->_tokenless_own_starter( $proc, $port );
+}
+
+# _tokenless_own_starter($proc, $port)
+# Issue 479, CodeRabbit 4968508243, Ryan's ruling: a
+# starter with no port token is claimed on positive
+# candidate evidence only, never the configured port
+# alone. The launcher marks a serve's initial environ
+# with its runtime state root; a matching marker at the
+# configured port is claimed, another runtime's marker
+# never, and no readable marker fails safe - no
+# neighbour-kill path stands. Where environ cannot be
+# read (Windows, macOS) tokenless starters are simply
+# not claimed by name; recorded routes still stop. One
+# judgement for the name sweeps and the late watch alike.
+# Input: process hash reference and port number.
+# Output: boolean true when the starter is this
+# runtime's own for that port.
+sub _tokenless_own_starter {
+    my ( $self, $proc, $port ) = @_;
     my $configured = $self->_configured_web_port;
     return 0 if !defined $configured || $configured != $port;
-    return 0 if !$self->{paths} || !$proc->{pid};
+    return 0 if !$self->{paths} || !$proc || !$proc->{pid};
     my $marker = $self->_read_process_env_marker( $proc->{pid},
         'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
     return defined $marker && $marker ne ''
