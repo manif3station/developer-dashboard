@@ -26,6 +26,7 @@ use Developer::Dashboard::Web::Server::Daemon;
 
 our $SSL_BACKEND_PID;
 our %SSL_BACKEND_REAPED;
+our %SSL_BACKEND_IDENTITY;
 our $SSL_SHUTDOWN_REQUESTED;
 our %SSL_PREVIOUS_SIGNAL;
 
@@ -322,6 +323,7 @@ sub _serve_ssl_frontend {
         $backend_command,
         { process_group => 1 },
     );
+    _record_ssl_backend_identity($backend_pid);
     _start_ssl_backend_watchdog($backend_pid);
 
     my $previous_term = $SIG{TERM};
@@ -948,6 +950,7 @@ sub _stop_ssl_backend {
       && ( is_windows()
         || Developer::Dashboard::GoRoutine::process_running($pid)
         || !_ssl_backend_group($pid) );
+    return 1 if !is_windows() && _ssl_backend_stranger($pid);
     if ( is_windows() ) {
 
         # Windows unchanged: TERM is native termination over the
@@ -964,6 +967,57 @@ sub _stop_ssl_backend {
     }
     $SSL_BACKEND_REAPED{$pid} = 1;
     return 1;
+}
+
+# _ssl_backend_start_ticks($pid)
+# One process's start token, in the same token space as
+# SystemMenu::Runner::_start_ticks: the procfs start ticks
+# where procfs stands, the native layer's per-pid start token
+# where it does not (macOS), undef when unreadable - an
+# undecided lookup, never decided by a value from another
+# space.
+# Input: process id integer.
+# Output: the start token, or undef.
+sub _ssl_backend_start_ticks {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    require Developer::Dashboard::CollectorRunner;
+    my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    return $ticks if defined $ticks;
+    return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row ? $row->{start_token} : undef;
+}
+
+# _record_ssl_backend_identity($pid)
+# Records the backend's start ticks at spawn or watchdog
+# start, first record standing: a later road never overwrites
+# the identity an earlier one took from the standing backend.
+# Input: backend pid integer.
+# Output: true value.
+sub _record_ssl_backend_identity {
+    my ($pid) = @_;
+    return 1 if is_windows() || exists $SSL_BACKEND_IDENTITY{$pid};
+    my $ticks = _ssl_backend_start_ticks($pid);
+    $SSL_BACKEND_IDENTITY{$pid} = $ticks if defined $ticks && length $ticks;
+    return 1;
+}
+
+# _ssl_backend_stranger($pid)
+# True only on a proven identity mismatch: ticks on record, a
+# live process at the id, and its live token read and
+# different. No record or an unreadable token is no identity
+# verdict, and a leaderless group has no leader left to judge,
+# so the verified-group rules stand alone there.
+# Input: backend pid integer.
+# Output: boolean.
+sub _ssl_backend_stranger {
+    my ($pid) = @_;
+    my $record = $SSL_BACKEND_IDENTITY{$pid};
+    return 0 if !defined $record || !length $record;
+    return 0 if !Developer::Dashboard::GoRoutine::process_running($pid);
+    my $live = _ssl_backend_start_ticks($pid);
+    return defined $live && length $live && $live ne $record ? 1 : 0;
 }
 
 # _ssl_backend_group($pid)
@@ -1047,12 +1101,14 @@ sub _escalate_ssl_backend {
 sub _start_ssl_backend_watchdog {
     my ($backend_pid) = @_;
     return 0 if !defined $backend_pid || $backend_pid !~ /^\d+$/ || $backend_pid < 1;
+    _record_ssl_backend_identity($backend_pid);
     my $watcher_program = <<'WATCHER_PERL';
 use strict;
 use warnings;
 use Developer::Dashboard::GoRoutine ();
 use Time::HiRes ();
-my ( $frontend_pid, $backend_pid ) = @ARGV;
+my ( $frontend_pid, $backend_pid, $recorded_ticks ) = @ARGV;
+$recorded_ticks = '' if !defined $recorded_ticks;
 my $log = $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} // '';
 my $_watchdog_log = sub {
     my ($line) = @_;
@@ -1074,13 +1130,40 @@ while (1) {
     {
         $_watchdog_log->("watcher: frontend gone, killing backend=$backend_pid " . time());
 
+        # Identity first, standing alone: ticks on record and
+        # a live leader whose token differs is a recycled
+        # stranger, never signalled on this road either.
+        my $stranger = 0;
+        if ( $^O ne 'MSWin32' && length $recorded_ticks
+            && Developer::Dashboard::GoRoutine::process_running($backend_pid) )
+        {
+            my $live;
+            if ( open my $fh, '<', "/proc/$backend_pid/stat" ) {
+                my $stat = <$fh>;
+                close $fh;
+                my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+                if ( $rp >= 0 ) {
+                    my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                    $live = $fields[19];
+                }
+            }
+            elsif ( !-d '/proc' ) {
+                my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
+                $live = $row ? $row->{start_token} : undef;
+            }
+            $stranger = 1 if defined $live && length $live && $live ne $recorded_ticks;
+        }
+
         # The same bounded escalation as _escalate_ssl_backend,
         # standing alone because this watcher loads no server:
         # TERM, five seconds of grace, then KILL. The group is
         # signalled only when verified as the backend's own, so
         # its workers come down with it and no other group is
         # ever touched. Windows keeps native termination.
-        if ( $^O eq 'MSWin32' ) {
+        if ($stranger) {
+            $_watchdog_log->("watcher: backend id recycled, signalling nothing " . time());
+        }
+        elsif ( $^O eq 'MSWin32' ) {
             eval { Developer::Dashboard::GoRoutine::terminate_process($backend_pid); };
             for ( 1 .. 40 ) {
                 last if !Developer::Dashboard::GoRoutine::process_running($backend_pid);
@@ -1124,7 +1207,8 @@ while (1) {
 WATCHER_PERL
     my @library_args = map { ( '-I', $_ ) } grep { defined && -d $_ } @INC;
     return Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, @library_args, '-e', $watcher_program, $$, $backend_pid ],
+        [ $^X, @library_args, '-e', $watcher_program, $$, $backend_pid,
+          $SSL_BACKEND_IDENTITY{$backend_pid} // '' ],
         {},
     );
 }
