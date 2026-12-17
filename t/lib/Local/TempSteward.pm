@@ -282,9 +282,11 @@ sub _owner_alive {
     return _owner_alive_windows($pid) if $^O eq 'MSWin32';
     if ( !kill( 0, $pid ) ) {
 
-        # A living process this uid may not signal is alive,
-        # never a death to release directories on.
-        return $! == EPERM ? 1 : 0;
+        # EPERM proves a process stands, not that it is the
+        # owner: a recycled pid under another uid must meet
+        # the start-time comparison below, or its directory
+        # is retained in every sweep. Anything else is death.
+        return 0 if $! != EPERM;
     }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
