@@ -2673,6 +2673,427 @@ HAMMER
           . 'holds it' );
 }
 
+# --- A terminal allocation failure keeps its capture ---
+#
+# Recheck Minor on PR 483 (comment 4959935677), staged
+# as holding. The running indicator takes sequence N,
+# the capture commits at a later sequence, and a
+# terminal allocation failure leaves the ok record
+# carrying N. Same-domain sequence evidence therefore
+# rejects the record and the completed split-name
+# capture stays invisible after the counter reopens.
+# Ryan's ruling: the terminal write carries the
+# completed capture's exact identity - sequence,
+# domain and marker - and only that exact generation
+# is confirmed by it. The standing write sequence is
+# never treated as a new write.
+
+{
+    my $job_n1_first = {
+        name    => 'n1',
+        command => 'echo N1_FIRST',
+        cwd     => $home,
+        indicator =>
+          { name => 'n1.status', macmenu => 1, icon => 'N', label => 'N1' },
+    };
+    my $job_n1_second = {
+        %{$job_n1_first},
+        command => 'echo N1_SECOND',
+    };
+    $store->sync_collectors( [$job_n1_first] );
+    $collectors->write_job( 'n1', $job_n1_first );
+    $runner->run_once($job_n1_first);
+    my $n1_detail = sub {
+        my ($job) = @_;
+        my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+            config     => { collectors => [$job] },
+            indicators => [ $store->list_indicators ],
+            platform   => 'macos',
+        )->[0];
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+        return $entry{'n1.status'}{detail};
+    };
+    is( $n1_detail->($job_n1_first), "N1_FIRST\n",
+        'terminal identity, control: the clean split-name '
+          . 'capture displays before the counter failure' );
+    $collectors->write_job( 'n1', $job_n1_second );
+    my $n1_lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    my $orig_wr_n1 = \&Developer::Dashboard::Collector::write_result;
+    my $n1_raised;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::write_result = sub {
+            my $result = $orig_wr_n1->(@_);
+            unlink $n1_lock;
+            make_path($n1_lock);
+            return $result;
+        };
+        $n1_raised = eval { $runner->run_once($job_n1_second); 1 } ? 0 : 1;
+    }
+    remove_tree($n1_lock);
+    my ($n1_rec) =
+      grep { $_->{name} eq 'n1.status' } $store->list_indicators;
+    my $n1_status = $collectors->read_status('n1');
+    ok( !$n1_raised
+          && $n1_rec->{status} eq 'ok'
+          && $n1_rec->{write_seq} < $n1_status->{capture_seq}
+          && $n1_rec->{write_domain} eq $n1_status->{capture_domain},
+        'terminal identity, premise held: the run '
+          . 'completed and the ok record retains a '
+          . 'same-domain sequence below the capture' );
+    is( $n1_detail->($job_n1_second), "N1_SECOND\n",
+        'terminal identity: the completed capture '
+          . 'displays after the counter reopens, '
+          . 'confirmed by its exact terminal identity' );
+
+    my $n1_dir =
+      File::Spec->catdir( ( $paths->collectors_roots )[0], 'n1' );
+    my $n1_put = sub {
+        my ( $file, $text ) = @_;
+        open my $fh, '>:raw', $file or die "Unable to stage $file: $!";
+        print {$fh} $text;
+        close $fh or die "Unable to close $file: $!";
+    };
+    my $n1_seq    = $n1_status->{capture_seq};
+    my $n1_domain = $n1_status->{capture_domain};
+    my $n1_marker = $n1_status->{last_run};
+    my $n1_mtime  = int(
+        Developer::Dashboard::SystemMenu::_capture_file_mtime(
+            $collectors, 'n1' ) );
+    my $n1_stage_capture = sub {
+        my (%value) = @_;
+        my $status = $collectors->read_status('n1');
+        $status->{capture_seq}    = $value{seq};
+        $status->{capture_domain} = $value{domain};
+        $status->{last_run}       = $value{marker};
+        $n1_put->( File::Spec->catfile( $n1_dir, 'status.json' ),
+            JSON::XS->new->canonical->encode($status) );
+        $n1_put->( File::Spec->catfile( $n1_dir, 'last_run' ),
+            $value{marker} . "\n" );
+        $n1_put->( File::Spec->catfile( $n1_dir, 'last_run.seq' ),
+            $value{domain} . ':' . $value{seq} . "\n" );
+        $n1_put->( File::Spec->catfile( $n1_dir, 'combined' ),
+            $value{output} );
+        $n1_put->( File::Spec->catfile( $n1_dir, 'stdout' ),
+            $value{output} );
+        utime $n1_mtime, $n1_mtime,
+          File::Spec->catfile( $n1_dir, 'last_run' );
+    };
+    $n1_stage_capture->(
+        seq    => $n1_seq,
+        domain => $n1_domain,
+        marker => '2000-01-01T00:00:01+0000',
+        output => "N1_MARKER_MISMATCH\n",
+    );
+    is( $n1_detail->($job_n1_second), 'No captured result yet.',
+        'terminal identity: the same sequence and '
+          . 'domain with a different marker is not '
+          . 'the identified capture' );
+    $n1_stage_capture->(
+        seq    => $n1_seq + 10,
+        domain => $n1_domain,
+        marker => $n1_marker,
+        output => "N1_SEQUENCE_MISMATCH\n",
+    );
+    is( $n1_detail->($job_n1_second), 'No captured result yet.',
+        'terminal identity: the same domain and '
+          . 'marker with a different sequence is not '
+          . 'the identified capture' );
+    my $n1_record_file = File::Spec->catfile(
+        ( $paths->indicators_roots )[0], 'n1.status', 'status.json' );
+    utime $n1_mtime - 10, $n1_mtime - 10, $n1_record_file;
+    $n1_stage_capture->(
+        seq    => $n1_seq,
+        domain => 'other-domain',
+        marker => $n1_marker,
+        output => "N1_DOMAIN_MISMATCH\n",
+    );
+    is( $n1_detail->($job_n1_second), 'No captured result yet.',
+        'terminal identity: the same sequence and '
+          . 'marker in a different domain is not the '
+          . 'identified capture' );
+}
+
+# --- Empty cached evidence takes a live lookup --------
+#
+# Recheck Minor on PR 483 (comment 4959935688), staged
+# as holding. After the shared refresh is spent, a
+# cached candidate disappearing before revalidation
+# leaves no writes and returns not judged. An old
+# capture blocks the freshness fallback, so ownership
+# is skipped and a sibling capture can display. Empty
+# listed evidence must consult live membership: live
+# evidence may reject or confirm the entry, and no
+# live evidence withholds.
+
+{
+    my $job_n2 = {
+        name    => 'n2',
+        command => 'echo N2_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'n2.status', macmenu => 1, icon => 'N', label => 'N2' },
+    };
+    my $job_n3a = {
+        name    => 'n3',
+        command => 'echo N3_A_RUN',
+        cwd     => $home,
+        indicator => {
+            name => 'n3a.status', macmenu => 1, icon => 'N', label => 'N3'
+        },
+    };
+    my $job_n3b = {
+        %{$job_n3a},
+        command   => 'echo N3_B_RUN',
+        indicator => {
+            name => 'n3b.status', macmenu => 1, icon => 'N', label => 'N3'
+        },
+    };
+    my $job_n6 = {
+        name    => 'n6',
+        command => 'echo N6_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'n6.status', macmenu => 1, icon => 'N', label => 'N6' },
+    };
+    $store->sync_collectors( [ $job_n2, $job_n3a, $job_n3b, $job_n6 ] );
+    $collectors->write_job( 'n2', $job_n2 );
+    $runner->run_once($job_n2);
+    $collectors->write_job( 'n3', $job_n3a );
+    $runner->run_once($job_n3a);
+    $collectors->write_job( 'n3', $job_n3b );
+    $runner->run_once($job_n3b);
+    $collectors->write_job( 'n3', $job_n3a );
+    $collectors->write_job( 'n6', $job_n6 );
+    $runner->run_once($job_n6);
+    my $n3_ind = ( $paths->indicators_roots )[0];
+    my %n3_file = map {
+        $_ => File::Spec->catfile( $n3_ind, $_, 'status.json' )
+    } ( 'n3a.status', 'n3b.status', 'n6.status' );
+    my $n3_slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes;
+    };
+    my $n3_put = sub {
+        my ( $file, $bytes ) = @_;
+        open my $fh, '>:raw', $file or die "Unable to stage $file: $!";
+        print {$fh} $bytes;
+        close $fh or die "Unable to close $file: $!";
+    };
+    my %n3_bytes =
+      map { $_ => $n3_slurp->( $n3_file{$_} ) } keys %n3_file;
+    my ($n3_a_rec) =
+      grep { $_->{name} eq 'n3a.status' } $store->list_indicators;
+    my ($n3_b_rec) =
+      grep { $_->{name} eq 'n3b.status' } $store->list_indicators;
+    my $n3_status = $collectors->read_status('n3');
+    my $n3_col    = ( $paths->collectors_roots )[0];
+    my $n3_now    = time();
+    utime $n3_now + 3600, $n3_now + 3600,
+      File::Spec->catfile( $n3_col, 'n2', 'last_run' );
+    utime $n3_now - 1000, $n3_now - 1000,
+      File::Spec->catfile( $n3_col, 'n3', 'last_run' );
+    utime $n3_now - 1000, $n3_now - 1000,
+      File::Spec->catfile( $n3_col, 'n6', 'last_run' );
+    my $n3_wire = sub {
+        my ( $jobs, $on_refresh, $on_generation ) = @_;
+        my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+            config     => { collectors => $jobs },
+            indicators => [ $store->list_indicators ],
+            platform   => 'macos',
+        )->[0];
+        my $builds = 0;
+        my $orig_build =
+          \&Developer::Dashboard::SystemMenu::_index_build;
+        my $orig_gen =
+          \&Developer::Dashboard::SystemMenu::_capture_generation;
+        my $wire;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::_index_build = sub {
+                my $result = $orig_build->(@_);
+                $builds++;
+                $on_refresh->() if $builds == 2 && $on_refresh;
+                return $result;
+            };
+            local *Developer::Dashboard::SystemMenu::_capture_generation =
+              sub {
+                $on_generation->( $_[1] ) if $on_generation;
+                return $orig_gen->(@_);
+              };
+            $wire =
+              Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        }
+        my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+        return ( \%entry, $builds );
+    };
+
+    unlink $n3_file{'n3b.status'};
+    my $n3_restored = 0;
+    my $n3_deleted  = 0;
+    my ( $n3_entry, $n3_builds ) = $n3_wire->(
+        [ $job_n2, $job_n3a ],
+        sub {
+            $n3_put->( $n3_file{'n3b.status'},
+                $n3_bytes{'n3b.status'} );
+            $n3_restored = 1;
+        },
+        sub {
+            my ($filing) = @_;
+            if ( $filing eq 'n3' && !$n3_deleted ) {
+                unlink $n3_file{'n3a.status'};
+                $n3_deleted = 1;
+            }
+        },
+    );
+    ok( $n3_builds == 2
+          && $n3_restored
+          && $n3_deleted
+          && $n3_a_rec->{write_seq} < $n3_status->{capture_seq}
+          && $n3_status->{capture_seq} < $n3_b_rec->{write_seq},
+        'empty evidence, premise held: the refresh '
+          . 'was spent, B landed after it, A vanished '
+          . 'before revalidation, and B owns the capture' );
+    is( $n3_entry->{'n3a.status'}{detail}, 'No captured result yet.',
+        'empty evidence: the live lookup finds B '
+          . 'and A does not display the sibling capture' );
+
+    $n3_put->( $n3_file{'n3a.status'}, $n3_bytes{'n3a.status'} );
+    unlink $n3_file{'n3b.status'};
+    my $n3_deleted_again = 0;
+    my ( $n3_entry2, $n3_builds2 ) = $n3_wire->(
+        [ $job_n2, $job_n3a ],
+        undef,
+        sub {
+            my ($filing) = @_;
+            if ( $filing eq 'n3' && !$n3_deleted_again ) {
+                unlink $n3_file{'n3a.status'};
+                $n3_deleted_again = 1;
+            }
+        },
+    );
+    ok( $n3_builds2 == 2 && $n3_deleted_again,
+        'empty evidence, premise held: the second '
+          . 'rebuild also spends its refresh before '
+          . 'the only cached candidate vanishes' );
+    is( $n3_entry2->{'n3a.status'}{detail}, 'No captured result yet.',
+        'empty evidence: no live ownership evidence '
+          . 'withholds instead of settling unjudged' );
+
+    unlink $n3_file{'n6.status'};
+    my $n6_restored = 0;
+    my ( $n6_entry, $n6_builds ) = $n3_wire->(
+        [ $job_n2, $job_n6 ],
+        sub {
+            $n3_put->( $n3_file{'n6.status'},
+                $n3_bytes{'n6.status'} );
+            $n6_restored = 1;
+        },
+        undef,
+    );
+    ok( $n6_builds == 2 && $n6_restored && $n6_entry->{'n6.status'},
+        'empty evidence, premise held: the owner '
+          . 'record lands after the spent refresh and '
+          . 'its entry stands for the live lookup' );
+    is( $n6_entry->{'n6.status'}{detail}, "N6_RUN\n",
+        'empty evidence, control: live evidence '
+          . 'confirming the entry displays its own capture' );
+}
+
+# --- Publication failure releases the run mark once ----
+#
+# Outside-diff Minor on PR 483 review 6388439207,
+# staged as holding. A last_run.seq rename failure
+# raises after output and marker publication but
+# before the status callback, leaving a stale active
+# run through a repaired clean run. A pre-commit
+# publication failure releases exactly once and keeps
+# the original error; a log failure after the status
+# commits must not release again.
+
+{
+    my $job_n4_first = {
+        name    => 'n4',
+        command => 'echo N4_FIRST',
+        cwd     => $home,
+        indicator =>
+          { name => 'n4.status', macmenu => 1, icon => 'N', label => 'N4' },
+    };
+    my $job_n4_second = { %{$job_n4_first}, command => 'echo N4_SECOND' };
+    my $job_n4_third  = { %{$job_n4_first}, command => 'echo N4_THIRD' };
+    $store->sync_collectors( [$job_n4_first] );
+    $collectors->write_job( 'n4', $job_n4_first );
+    $runner->run_once($job_n4_first);
+    $collectors->mark_run_started('n4');
+    my $n4_sidecar = File::Spec->catfile(
+        ( $paths->collectors_roots )[0], 'n4', 'last_run.seq' );
+    unlink $n4_sidecar;
+    make_path($n4_sidecar);
+    $collectors->write_job( 'n4', $job_n4_second );
+    my $n4_error = do {
+        my $completed = eval { $runner->run_once($job_n4_second); 1 };
+        $completed ? '' : "$@";
+    };
+    my $n4_status = $collectors->read_status('n4');
+    like( $n4_error, qr/last_run\.seq/,
+        'publication failure, premise held: the '
+          . 'original sidecar publication error reaches '
+          . 'the caller' );
+    ok( $n4_status->{active_runs} == 1 && $n4_status->{running} == 1,
+        'publication failure: of two standing runs, '
+          . 'exactly the failed run is released and '
+          . 'the other remains counted' );
+    remove_tree($n4_sidecar);
+    $collectors->write_job( 'n4', $job_n4_third );
+    $runner->run_once($job_n4_third);
+    my $n4_status2 = $collectors->read_status('n4');
+    ok( $n4_status2->{active_runs} == 1 && $n4_status2->{running} == 1,
+        'publication failure: a repaired clean run '
+          . 'leaves only the genuinely standing run, '
+          . 'with no stale mark beside it' );
+
+    my $job_n5_first = {
+        name    => 'n5',
+        command => 'echo N5_FIRST',
+        cwd     => $home,
+        indicator =>
+          { name => 'n5.status', macmenu => 1, icon => 'N', label => 'N5' },
+    };
+    my $job_n5_second = { %{$job_n5_first}, command => 'echo N5_SECOND' };
+    $store->sync_collectors( [$job_n5_first] );
+    $collectors->write_job( 'n5', $job_n5_first );
+    $runner->run_once($job_n5_first);
+    $collectors->mark_run_started('n5');
+    $collectors->write_job( 'n5', $job_n5_second );
+    my $n5_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::append_log_entry = sub {
+            die "staged log failure\n";
+        };
+        $n5_error = do {
+            my $completed = eval { $runner->run_once($job_n5_second); 1 };
+            $completed ? '' : "$@";
+        };
+    }
+    my $n5_status = $collectors->read_status('n5');
+    like( $n5_error, qr/staged log failure/,
+        'publication failure, premise held: the log '
+          . 'write fails after the completion status '
+          . 'has committed' );
+    ok( $n5_status->{active_runs} == 1 && $n5_status->{running} == 1,
+        'publication failure, control: the committed '
+          . 'release is not decremented a second time '
+          . 'when the log write fails' );
+}
+
 done_testing();
 
 __END__
