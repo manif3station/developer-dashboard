@@ -1731,8 +1731,12 @@ my $STREAMING_EXIT_GRACE_SECONDS = 5;
 # binary dies at the launch, as it did through open3, because
 # the native spawn reports the operating system error instead
 # of returning a manufactured exit code. The command runs as
-# an argv list, never through a shell, as every caller passes
-# it. The FIFO directory outlives the spawn and is the
+# an argv list, as every caller passes it, with the one shell
+# road open3 always carried kept: an executable shim with no
+# shebang answers the spawn with ENOEXEC, and that error alone
+# retries the same argv once through /bin/sh, so a shim a
+# caller could run before still runs, its arguments its own.
+# The FIFO directory outlives the spawn and is the
 # caller's to remove once the call is decided, so no platform
 # is asked to have opened the paths by any particular instant.
 # Input: command array reference.
@@ -1755,15 +1759,56 @@ sub _spawn_streaming_child_posix {
               or die "Cannot open a streaming $name pipe: $!\n";
             push @handles, $handle;
         }
-        Developer::Dashboard::GoRoutine::spawn(
-            $command,
-            {
-                process_group => 1,
-                stdin         => File::Spec->devnull(),
-                stdout        => File::Spec->catfile( $dir, 'stdout' ),
-                stderr        => File::Spec->catfile( $dir, 'stderr' ),
-            },
-        );
+        my $launch = sub {
+            Developer::Dashboard::GoRoutine::spawn(
+                $_[0],
+                {
+                    process_group => 1,
+                    stdin         => File::Spec->devnull(),
+                    stdout        => File::Spec->catfile( $dir, 'stdout' ),
+                    stderr        => File::Spec->catfile( $dir, 'stderr' ),
+                },
+            );
+        };
+        $! = 0;
+        my $child = eval { $launch->($command) };
+        if ( !$child ) {
+
+            # ENOEXEC alone retries, through /bin/sh, as execvp
+            # and open3 always did for a shebang-less shim: the
+            # script stands as the shell's $0 and every argument
+            # carries after it, in the same group and onto the
+            # same pipes, whose read ends no failed launch has
+            # read. The native spawn croaks with the operating
+            # system error text and promises no errno, so the
+            # error is read both ways - $! where the platform
+            # sets it, the strerror text inside that one croak
+            # where it does not. Every other launch error, a
+            # missing binary first, dies exactly as it stood.
+            my ( $error, $errno ) = ( $@, $! + 0 );
+            die $error
+              if $errno != POSIX::ENOEXEC()
+              && !( $error =~ /unable to spawn GoRoutine child process: /
+                && index( $error, POSIX::strerror( POSIX::ENOEXEC() ) ) >= 0 );
+
+            # A bare name reached ENOEXEC through the spawn's
+            # PATH search, and /bin/sh makes no such search for
+            # a script, so the retry names the file the search
+            # found - a shim standing in PATH is the caller
+            # shape this road exists for.
+            my ( $program, @arguments ) = @{$command};
+            if ( $program !~ m{/} ) {
+                for my $directory ( split /:/, $ENV{PATH} // '' ) {
+                    my $candidate = File::Spec->catfile( $directory eq '' ? '.' : $directory, $program );
+                    if ( -f $candidate && -x $candidate ) {
+                        $program = $candidate;
+                        last;
+                    }
+                }
+            }
+            $child = $launch->( [ '/bin/sh', '--', $program, @arguments ] );
+        }
+        $child;
     };
     if ( !$pid ) {
         my $error = $@ || "the streaming child could not be spawned\n";
@@ -1812,35 +1857,49 @@ sub _drain_streaming_command_posix {
     local $?;
     my $deadline = $timeout_ms ? Time::HiRes::time() + $timeout_ms / 1000 : undef;
     my ( $status, $exited_at, $timed_out );
+    my $poll_exit = sub {
+        return if defined $status;
+        my $waited = waitpid( $pid, 1 );
+        if ( $waited == $pid ) {
+            $status    = $?;
+            $exited_at = Time::HiRes::time();
+        }
+        elsif ( $waited == -1 && $!{ECHILD} ) {
+            # SIGCHLD ignored: the child has ended and been
+            # auto-reaped, so no status exists to collect.
+            # Decide the call from this instant exactly as
+            # an ordinary exit is decided - grace, then the
+            # group teardown below, and never a timeout
+            # over a child that is already gone - with the
+            # exit named 255, the one honest answer for a
+            # status that cannot be read. Any other waitpid
+            # error, an interrupted call included, simply
+            # polls again on the next turn of the loop.
+            $status    = 255 << 8;
+            $exited_at = Time::HiRes::time();
+        }
+        return;
+    };
     my $drained = eval {
         while (1) {
-            if ( !defined $status ) {
-                my $waited = waitpid( $pid, 1 );
-                if ( $waited == $pid ) {
-                    $status    = $?;
-                    $exited_at = Time::HiRes::time();
-                }
-                elsif ( $waited == -1 && $!{ECHILD} ) {
-                    # SIGCHLD ignored: the child has ended and been
-                    # auto-reaped, so no status exists to collect.
-                    # Decide the call from this instant exactly as
-                    # an ordinary exit is decided - grace, then the
-                    # group teardown below, and never a timeout
-                    # over a child that is already gone - with the
-                    # exit named 255, the one honest answer for a
-                    # status that cannot be read. Any other waitpid
-                    # error, an interrupted call included, simply
-                    # polls again on the next turn of the loop.
-                    $status    = 255 << 8;
-                    $exited_at = Time::HiRes::time();
-                }
-            }
+            $poll_exit->();
             last if defined $status && !$selector->count;
             last if defined $exited_at
               && Time::HiRes::time() >= $exited_at + $STREAMING_EXIT_GRACE_SECONDS;
             if ( !defined $status && defined $deadline && Time::HiRes::time() >= $deadline ) {
-                $timed_out = 1;
-                last;
+                # The deadline rechecks the child before it
+                # decides anything: a child that ended between
+                # the poll above and this instant, ECHILD ending
+                # included, answers with its true exit through
+                # the ordinary grace and teardown, and timed_out
+                # is only ever reported over a child rechecked
+                # as still standing.
+                $poll_exit->();
+                if ( !defined $status ) {
+                    $timed_out = 1;
+                    last;
+                }
+                next;
             }
             my @ready = $selector->count ? $selector->can_read(0.05) : ();
             select( undef, undef, undef, 0.05 ) if !$selector->count;
