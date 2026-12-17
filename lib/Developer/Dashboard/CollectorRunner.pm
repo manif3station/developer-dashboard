@@ -260,10 +260,25 @@ sub run_once {
     if ($indicator_payload) {
         $indicator_payload->{status} =
           ( $finished && !$exit_code ) ? 'ok' : 'error';
-        $self->{indicators}->set_indicator(
-            $indicator_payload->{name},
-            %{$indicator_payload},
-        );
+        if ($finished) {
+            $self->{indicators}->set_indicator(
+                $indicator_payload->{name},
+                %{$indicator_payload},
+            );
+        }
+        else {
+            # The catch-up write is itself unguarded by
+            # anything else on this path: its own failure
+            # must not mask the completion error, which is
+            # the primary error the caller acts on.
+            eval {
+                $self->{indicators}->set_indicator(
+                    $indicator_payload->{name},
+                    %{$indicator_payload},
+                );
+                1;
+            };
+        }
     }
     die $finish_error if !$finished;
 

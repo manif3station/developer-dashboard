@@ -753,8 +753,24 @@ sub _entry_payloads {
                             # and no evidence is taken for it.
                             $capture_is_own = 0
                               if $capture_state eq 'unjudgeable';
-                            my $evidence;
-                            $evidence = sub {
+
+                            # The evidence judges against the
+                            # judged generation's own stamp:
+                            # the stamp read before the check
+                            # can be a predecessor capture's,
+                            # when a run landed between the
+                            # filed read and the check, and
+                            # the cross-domain comparisons
+                            # would qualify records against
+                            # the wrong capture.
+                            if ( $capture_state ne 'unjudgeable' ) {
+                                my $judged_mtime =
+                                  _capture_file_mtime( $collector,
+                                    $filing );
+                                $capture_mtime = $judged_mtime
+                                  if defined $judged_mtime;
+                            }
+                            my $evidence_once = sub {
                                 my ($list) = @_;
                                 my @writes;
                                 my $position = 0;
@@ -830,9 +846,9 @@ sub _entry_payloads {
                                         mtime  => $mtime,
                                         pos    => $position++ };
                                 }
-                                return $evidence->(undef)
+                                return (1)
                                   if $membership_moved && defined $list;
-                                return ( 0, () ) if !@writes;
+                                return ( 0, 0, () ) if !@writes;
                                 my @after =
                                   grep {
                                     _write_follows(
@@ -871,13 +887,31 @@ sub _entry_payloads {
                                       || _write_order( $write, $held )
                                       < 0;
                                 }
-                                return ( 1,
+                                return ( 0, 1,
                                     map { $_->{name} }
                                       sort {
                                         $a->{mtime} <=> $b->{mtime}
                                           || $a->{pos} <=> $b->{pos}
                                       }
                                       values %winner_for );
+                            };
+                            # The membership restart runs as
+                            # a loop over the one-pass evidence
+                            # above, not as the closure calling
+                            # itself: a self-holding closure is
+                            # never reclaimed while the process
+                            # lives, and everything it captured
+                            # - the collector included - would
+                            # be held with it past the call.
+                            my $evidence = sub {
+                                my ($list) = @_;
+                                while (1) {
+                                    my ( $moved, @result ) =
+                                      $evidence_once->($list);
+                                    return @result
+                                      if !$moved || !defined $list;
+                                    $list = undef;
+                                }
                             };
                             my ( $judged, @after );
                             if ( !$index ) {
