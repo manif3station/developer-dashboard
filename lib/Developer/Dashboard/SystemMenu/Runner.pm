@@ -13,9 +13,6 @@ use Fcntl qw(:flock);
 use JSON::XS ();
 
 use Developer::Dashboard::GoRoutine qw(
-  channel
-  choose
-  go
   process_running
   spawn
   terminate_process
@@ -167,6 +164,12 @@ sub start {
     }
     $self->{menu_pid}   = $pid;
     $self->{items_file} = $items_file;
+    # Under the spawned watcher the pid is noted the instant
+    # it spawns (issue 551): a watcher killed inside the
+    # publish grace below still leaves its worker named, so
+    # restoration ends the orphan, never leaves it double.
+    _watch_state_write( $self->{_watch_worker_file}, "$pid\n" )
+      if $self->{_watch_worker_file};
 
     # The claim's second phase: the record completed. The
     # worker completes it with its own identity as its first
@@ -1099,95 +1102,232 @@ sub stop {
     return 1;
 }
 
+# The spawned menu watcher (issue 551, Michael 17 Dec 2026).
+# t/246 forbids direct Perl fork and the product Perl on the
+# Mac is threadless, so the watch is a process spawned through
+# GoRoutine spawn: no fork, no threads. The watcher owns the
+# worker from the first spawn, restarts it on bounded backoff,
+# ends it when the service dies, and the service restores a
+# killed watcher under a new one from its SIGCHLD handler, so
+# restoration needs no serving pump.
+
+package Developer::Dashboard::SystemMenu::Runner::SnapshotStore;
+sub new { my ( $class, $rows ) = @_; return bless { rows => $rows }, $class }
+sub list_indicators { return @{ $_[0]->{rows} } }
+
+package Developer::Dashboard::SystemMenu::Runner;
+
+# _watch_state_write($path, $text) / _watch_state_read($path)
+# One small state file each way between service and watcher,
+# written whole by rename so a reader never reads a torn line.
+sub _watch_state_write {
+    my ( $path, $text ) = @_;
+    open my $fh, '>', "$path.tmp-$$" or return;
+    print {$fh} $text;
+    close $fh;
+    rename "$path.tmp-$$", $path;
+    return;
+}
+sub _watch_state_read {
+    my ($path) = @_;
+    open my $fh, '<', $path or return;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text;
+}
+
+# _end_own_orphan($self, $worker_file)
+# Ends the worker a dead watcher left, read from the run's own
+# worker file. A watcher killed inside its start, after the
+# worker entered and before it could note the pid, leaves the
+# file saying starting: the instance record then names that
+# worker, and it is ours exactly because our watcher was the
+# one starting - a yielded watcher notes none, never starting
+# standing.
+sub _end_own_orphan {
+    my ( $self, $file ) = @_;
+    require Time::HiRes;
+    my $note = _watch_state_read($file);
+    my $pid;
+    if ( defined $note && $note =~ /\A([0-9]+)/ ) { $pid = $1 + 0 }
+    elsif ( defined $note && $note =~ /\Astarting/ ) {
+        my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
+        $pid = $record;
+    }
+    return if !$pid || $pid == $$ || !process_running($pid);
+    kill 'TERM', $pid;
+    my $until = Time::HiRes::time() + 3;
+    Time::HiRes::sleep(0.05)
+      while process_running($pid) && Time::HiRes::time() < $until;
+    kill 'KILL', $pid if process_running($pid);
+    my $gone = Time::HiRes::time() + 3;
+    Time::HiRes::sleep(0.05)
+      while process_running($pid) && Time::HiRes::time() < $gone;
+    return;
+}
+
+# _spawn_watcher(\%watch)
+# Spawns one watcher process over the run's state file.
+# Output: the watcher process id.
+sub _spawn_watcher {
+    my ( $self, $watch ) = @_;
+    my @inc = map { "-I$_" } grep { !ref && length } @INC;
+    return spawn(
+        [ $^X, @inc, '-MDeveloper::Dashboard::SystemMenu::Runner',
+          '-e', 'Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0])',
+          $watch->{state} ],
+        {},
+    );
+}
+
 # _start_watched()
-# Starts the menu and stands its in-process watch for one
-# run_with service (issue 551), POSIX only: the Windows menu
-# routes carry their own lifecycle. The watch is a plain
-# GoRoutine on an engine thread, never a forked child (t/246)
-# and never a triggered timer: the foreground callback blocks
-# in a server loop that never pumps the engine, so the watch
-# must run while the callback simply blocks. The worker is the
-# service process's own child either way, so death, reap and
-# shutdown confirmation stay the runner's standing judgements.
-# The first start runs here, isolated: a failure is named
-# loudly on stderr and the service serves without the menu,
-# the watch retrying on bounded backoff; a yield keeps its
-# watch for the takeover. Stop and its verdict travel over
-# named channels, the one state an engine thread shares.
-# Input: runner object.
-# Output: (watch channels, worker pid, attempted); no attempt
-#         where the platform gives no watch.
-my $_WATCH_COUNT = 0;
+# Stands the spawned watcher for one run_with service, POSIX
+# only, and waits its first verdict: a failure is named loudly
+# by the watcher and the service serves without the menu, the
+# watcher retrying; a yield keeps its watcher for the
+# takeover. The SIGCHLD handler that restores a killed watcher
+# stands before the first spawn.
+# Output: (watch state, worker pid, attempted).
 sub _start_watched {
     my ($self) = @_;
     return if $^O eq 'MSWin32';
-    my $started = eval { $self->start };
-    if ( my $error = $@ ) {
-        print STDERR
-          "system menu could not start and the dashboard serves without it: $error";
-        $started = undef;
-    }
-    if ( !$started && $self->{_worker_ended_early} ) {
-        $self->{_worker_ended_early} = 0;
-        print STDERR
-          "system menu worker ended during startup; "
-          . "restarting it with bounded backoff\n";
-    }
-    my $base = 'menu-watch-' . $$ . '-' . ++$_WATCH_COUNT;
-    my $watch = { stop => "$base-stop", done => "$base-done" };
-    channel( slot => $watch->{stop}, 1 );
-    channel( slot => $watch->{done}, 1 );
-    my $ok = eval {
-        go( sub { $self->_watch_worker($watch) } );
-        1;
+    require File::Temp;
+    require Time::HiRes;
+    my $dir = File::Temp::tempdir( 'd2-menu-watch-XXXXXX', TMPDIR => 1, CLEANUP => 0 );
+    my $watch = {
+        dir     => $dir,
+        state   => File::Spec->catfile( $dir, 'state.json' ),
+        verdict => File::Spec->catfile( $dir, 'verdict' ),
+        worker  => File::Spec->catfile( $dir, 'worker' ),
+        pid     => undef,
+        stopping => 0,
     };
-    if ( !$ok ) {
-        print STDERR "system menu watch could not start: $@";
-        return ( undef, $started, 1 );
+    my $snapshot = {
+        config         => $self->{config},
+        platform       => $self->{platform},
+        worker_command => $self->{worker_command},
+        indicators     => [ $self->{store}->list_indicators ],
+        service        => $$,
+        verdict        => $watch->{verdict},
+        worker         => $watch->{worker},
+    };
+    _watch_state_write( $watch->{state},
+        JSON::XS->new->utf8->canonical->encode($snapshot) );
+    $watch->{previous_chld} = $SIG{CHLD};
+    $SIG{CHLD} = sub { $self->_restore_watcher($watch) };
+    $watch->{pid} = eval { $self->_spawn_watcher($watch) };
+    if ( !$watch->{pid} ) {
+        print STDERR "system menu watcher could not start: $@";
+        $SIG{CHLD} = $watch->{previous_chld};
+        return ( undef, undef, 1 );
+    }
+    my $until = Time::HiRes::time() + 60;
+    my $line;
+    while ( Time::HiRes::time() < $until ) {
+        $line = _watch_state_read( $watch->{verdict} );
+        last if defined $line && length $line;
+        Time::HiRes::sleep(0.05);
+    }
+    my $started;
+    if ( defined $line && $line =~ /\Astarted\t([0-9]+)\t([^\n]*)/ ) {
+        $started = $1 + 0;
+        $self->{menu_pid}   = $started;
+        $self->{items_file} = $2;
     }
     return ( $watch, $started, 1 );
 }
 
-# _watch_worker(\%watch)
-# The watch routine's whole life (issue 551): while the
-# service stands, a worker that dies under it named loudly on
-# stderr and restarted with growing, bounded backoff - one
-# second, doubling to a thirty second cap, reset only by a
-# worker that stood a minute - so the loss is never silent or
-# permanent and a worker that ends every time cannot spin a
-# process every few seconds. A restart that yields to a
-# standing instance or fails is waited out on the same
-# backoff. The stop channel ends the watch: the current
-# worker is stopped through the runner's own stop and the
-# verdict sent back, so no retry outlives its service.
-# Input: runner object and the watch channel names.
-# Output: none; the done channel carries 0 confirmed or 2
-#         unconfirmed.
-sub _watch_worker {
+# _restore_watcher(\%watch)
+# The service's SIGCHLD handler: a watcher that died under a
+# live service is named loudly, its orphaned worker ended
+# never left double, and a new watcher spawned over the same
+# state, so the menu is restored without the serving code
+# pumping anything. Any other child's death is not this
+# handler's business.
+sub _restore_watcher {
     my ( $self, $watch ) = @_;
+    local $?;
+    return if $watch->{stopping} || $watch->{restoring} || !$watch->{pid};
+    my $dead = !process_running( $watch->{pid} )
+      || eval { Developer::Dashboard::GoRoutine::process_exited( $watch->{pid} ) };
+    return if !$dead;
+    $watch->{restoring} = 1;
+    eval { wait_process( $watch->{pid} ) };
+    print STDERR
+      "system menu watcher $watch->{pid} ended under the live service; "
+      . "restoring the menu under a new watcher\n";
+    $self->_end_own_orphan( $watch->{worker} );
+    unlink $watch->{verdict};
+    $watch->{pid} = eval { $self->_spawn_watcher($watch) };
+    print STDERR "system menu watcher could not be restored: $@"
+      if !$watch->{pid};
+    $watch->{restoring} = 0;
+    return;
+}
+
+# watcher_main($state_path)
+# The watcher process's whole life: the first start and its
+# verdict, then a worker that dies named loudly and restarted
+# with growing, bounded backoff - one second, doubling to a
+# thirty second cap, reset only by a worker that stood a
+# minute. A yield or a failure is waited out on the same
+# backoff. TERM from the service, or the service itself gone,
+# stops the current worker through the runner's own stop; the
+# exit code is the shutdown verdict.
+sub watcher_main {
+    my ( $class, $state_path ) = @_;
     require Time::HiRes;
+    my $state = JSON::XS->new->utf8->decode( _watch_state_read($state_path) );
+    my $self  = $class->new(
+        config         => $state->{config},
+        platform       => $state->{platform},
+        worker_command => $state->{worker_command},
+        store          => Developer::Dashboard::SystemMenu::Runner::SnapshotStore->new(
+            $state->{indicators} ),
+    );
+    $self->{_watch_worker_file} = $state->{worker};
     my $stopping = 0;
-    my $poll_stop = sub {
-        return 1 if $stopping;
-        my $value;
-        my $index = choose(
-            { receive => $watch->{stop}, into => \$value },
-            { default => 1 },
-        );
-        $stopping = 1 if $index == 0;
-        return $stopping;
+    $SIG{TERM} = sub { $stopping = 1 };
+    $SIG{INT}  = sub { $stopping = 1 };
+    my $service_gone = sub { getppid() != $state->{service} || !process_running( $state->{service} ) };
+    my $note_worker = sub {
+            _watch_state_write( $state->{worker},
+            ( $self->{menu_pid} || '' ) . "\n" );
     };
+    my $named_early = sub {
+        return if !$self->{_worker_ended_early};
+        $self->{_worker_ended_early} = 0;
+        print STDERR
+          "system menu worker ended during startup; "
+          . "restarting it with bounded backoff\n";
+    };
+    # A restored watcher ends its predecessor's orphaned
+    # worker first, read from the run's own worker file, never
+    # the instance record: a standing record may be another
+    # service's menu, this file only ever names our own.
+    $self->_end_own_orphan( $state->{worker} );
+    _watch_state_write( $state->{worker}, "starting
+" );
+    my $started = eval { $self->start };
+    if ( my $error = $@ ) {
+        print STDERR
+          "system menu could not start and the dashboard serves without it: $error";
+    }
+    $named_early->() if !$started;
+    $note_worker->();
+    _watch_state_write( $state->{verdict},
+        $started ? "started\t$started\t$self->{items_file}\n" : "none\n" );
     my $wait = sub {
         my ($seconds) = @_;
         my $until = Time::HiRes::time() + $seconds;
-        while ( !$poll_stop->() && Time::HiRes::time() < $until ) {
+        while ( !$stopping && !$service_gone->() && Time::HiRes::time() < $until ) {
             Time::HiRes::sleep(0.05);
         }
-        return;
     };
     my $backoff = 1;
     my $since   = Time::HiRes::time();
-    while ( !$poll_stop->() ) {
+    while ( !$stopping && !$service_gone->() ) {
         my $pid = $self->{menu_pid};
         if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
@@ -1198,18 +1338,8 @@ sub _watch_worker {
             print STDERR
               "system menu worker $pid ended under the live service; "
               . "restarting it with bounded backoff\n";
-            # The runner's own stop, not a bare shutdown: it
-            # collects the dead worker and clears the claim
-            # record it stood behind, so a service ending
-            # inside the backoff leaves no record claiming a
-            # worker that is gone.
             my $stopped = eval { $self->stop };
             if ( !$stopped && $self->{menu_pid} ) {
-                # Unconfirmed: the state stands exactly as
-                # stop left it, never cleared over a worker
-                # that may still stand, and no restart runs
-                # over it - the backoff waits and the stop
-                # is tried again.
                 print STDERR
                   "system menu worker $pid shutdown could not be "
                   . "confirmed; holding the claim and retrying\n";
@@ -1218,54 +1348,60 @@ sub _watch_worker {
                 next;
             }
             $self->{_instance_record} = undef;
+            $note_worker->();
         }
         $wait->($backoff);
         $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
-        last if $poll_stop->();
+        last if $stopping || $service_gone->();
+        _watch_state_write( $state->{worker}, "starting\n" );
         my $restarted = eval { $self->start };
         if ( my $error = $@ ) {
             print STDERR "system menu restart failed: $error";
         }
-        if ( !$restarted && $self->{_worker_ended_early} ) {
-            $self->{_worker_ended_early} = 0;
-            print STDERR
-              "system menu worker ended during startup; "
-              . "restarting it with bounded backoff\n";
-        }
+        $named_early->() if !$restarted;
+        $note_worker->();
         $since = Time::HiRes::time() if $restarted;
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
     my $stopped    = eval { $self->stop };
-    channel( send => $watch->{done}, $had_worker && !$stopped ? 2 : 0 );
-    return;
+    exit( $had_worker && !$stopped ? 2 : 0 );
 }
 
 # _stop_watcher(\%watch)
-# Ends one run's watch and reads its shutdown verdict: the
-# stop channel asks the watch to stop the current worker
-# through the runner's own stop, and the done channel says
-# whether that shutdown confirmed. A watch that does not
-# answer inside the bound stands unconfirmed, never reported
-# clean on a silence. The caller's $? is the caller's (t/159).
-# Input: runner object and the watch channel names.
+# Ends one run's watcher and reads its shutdown verdict: TERM
+# asks the watcher to stop the current worker through the
+# runner's own stop, and its exit code says whether that
+# confirmed. Restoration stands down first, so the stop never
+# respawns what it ends. The caller's $? is the caller's.
 # Output: true when the worker shutdown confirmed.
 sub _stop_watcher {
     my ( $self, $watch ) = @_;
     local $?;
     require Time::HiRes;
-    channel( send => $watch->{stop}, 1 );
-    my $until = Time::HiRes::time() + 40;
+    $watch->{stopping} = 1;
+    $SIG{CHLD} = $watch->{previous_chld};
+    my $pid = $watch->{pid};
     my $verdict;
-    while ( Time::HiRes::time() < $until ) {
-        my $value;
-        my $index = choose(
-            { receive => $watch->{done}, into => \$value },
-            { default => 1 },
-        );
-        if ( $index == 0 ) { $verdict = $value; last; }
-        Time::HiRes::sleep(0.05);
+    if ($pid) {
+        kill 'TERM', $pid;
+        my $until = Time::HiRes::time() + 40;
+        while ( Time::HiRes::time() < $until ) {
+            if ( !process_running($pid)
+                || eval { Developer::Dashboard::GoRoutine::process_exited($pid) } )
+            {
+                $verdict = eval { wait_process($pid) };
+                last;
+            }
+            Time::HiRes::sleep(0.05);
+        }
+        if ( !defined $verdict ) {
+            kill 'KILL', $pid;
+            eval { wait_process($pid) };
+        }
     }
-    return 0 if !defined $verdict || $verdict != 0;
+    unlink $watch->{state}, $watch->{verdict}, $watch->{worker};
+    rmdir $watch->{dir};
+    return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
     return 1;
