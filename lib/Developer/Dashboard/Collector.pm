@@ -17,6 +17,7 @@ use Developer::Dashboard::IsoTimestamp ();
 use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
+use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 
 # readfile($alias)
 # Plain-function convenience wrapper around new_from_all_folders()->read_output($alias),
@@ -104,7 +105,12 @@ sub read_job {
 sub write_result {
     my ( $self, $name, %result ) = @_;
     my $paths = $self->collector_paths($name);
-    my $status_callback = delete $result{status_callback};
+    # One root per write: counter, status and log all use
+    # the destination resolved here, whatever layer appears
+    # afterwards.
+    my $destination_root = destination_state_root( $paths->{dir} );
+    my $status_callback  = delete $result{status_callback};
+    my $identity_ref    = delete $result{committed_identity};
     die 'Collector status callback must be a code reference'
       if defined $status_callback && ref($status_callback) ne 'CODE';
     # DD-609: last_success/last_success_at/last_failure_at below are derived
@@ -117,14 +123,73 @@ sub write_result {
       . ( defined $result{exit_code} ? "'$result{exit_code}'" : 'undef' ) . "\n"
       if !defined $result{exit_code} || $result{exit_code} !~ /\A-?\d+\z/;
 
+    # Issue 472, limb 2: the capture's number is allocated
+    # FIRST, before any output is replaced. A failed
+    # allocation then leaves the previous result standing
+    # entire - no new output bytes beside the previous
+    # generation's marker, sidecar and status, and no
+    # completion recorded - and the failed path still
+    # releases the run mark exactly once through the
+    # caller's status callback, so the collector does not
+    # stay marked running over a run that never completed.
+    my $released = 0;
+    my $release_once = sub {
+        return if $released || !defined $status_callback;
+        $released = 1;
+        $self->update_status(
+            $name,
+            sub {
+                my ($previous) = @_;
+                my %extra =
+                  %{ $status_callback->($previous) || {} };
+                return { %{$previous}, %extra };
+            },
+            $paths
+        );
+    };
+    my ( $capture_seq, $domain );
+    eval {
+        ( $capture_seq, $domain ) =
+          next_write_number( $self->{paths}, $destination_root );
+        1;
+    };
+    if ( !defined $capture_seq ) {
+        my $allocation_error = $@;
+        eval { $release_once->(); 1 };
+        die $allocation_error;
+    }
+    my ( $timestamp, $written );
+
+    # Any publication failure before the completion status
+    # commits - output, marker or sidecar - releases the
+    # run mark exactly once and preserves the original
+    # error. The log write after the commit stands outside
+    # this guard, so its failure cannot release again.
+    my $committed = eval {
+
     $self->_atomic_write_text( $paths->{stdout}, defined $result{stdout} ? $result{stdout} : '' );
     $self->_atomic_write_text( $paths->{stderr}, defined $result{stderr} ? $result{stderr} : '' );
     $self->_atomic_write_text( $paths->{combined}, ( defined $result{stdout} ? $result{stdout} : '' ) . ( defined $result{stderr} ? $result{stderr} : '' ) );
 
-    my $timestamp = _now_iso8601( tz => "local" );
+    # The allocated number, with its counter domain, is
+    # published in the status write below alongside the
+    # marker's own value (last_run), and in the last_run.seq
+    # sidecar beside the marker. The binding between marker
+    # and number rests on three-way consistency - status,
+    # sidecar and marker agreeing - never on the timestamp
+    # string alone; a pair that fails validation where a
+    # numbered generation stands reads as unjudgeable at the
+    # tie, and unnumbered is reserved for a collector with
+    # no numbered generation standing at all. The tie orders
+    # by this sequence instead of by filesystem clock. The
+    # marker file itself stays a bare timestamp.
+    $timestamp = _now_iso8601( tz => "local" );
     $self->_atomic_write_text( $paths->{last_run}, $timestamp . "\n" );
+    $self->_atomic_write_text(
+        File::Spec->catfile( $paths->{dir}, 'last_run.seq' ),
+        $domain . ':' . $capture_seq . "\n" );
 
-    my $written = $self->update_status(
+    $written = $self->update_status(
         $name,
         sub {
             my ($previous) = @_;
@@ -147,6 +212,8 @@ sub write_result {
                 running          => exists $result{running} ? $result{running} : ( exists $extra{running} ? $extra{running} : ( defined $status_callback ? 0 : ( $active_runs > 0 ? 1 : 0 ) ) ),
                 active_runs      => $active_runs,
                 last_run         => $timestamp,
+                capture_seq      => $capture_seq,
+                capture_domain   => $domain,
                 last_completed_at=> $timestamp,
                 last_exit_code   => $result{exit_code},
                 last_success     => $result{exit_code} ? 0 : 1,
@@ -156,8 +223,29 @@ sub write_result {
                 output_format    => $result{output_format},
                 timed_out        => $result{timed_out} ? 1 : 0,
             };
-        }
+        },
+        $paths
     );
+    1;
+    };
+    if ( !$committed ) {
+        my $publication_error = $@;
+        eval { $release_once->(); 1 };
+        die $publication_error;
+    }
+    # Identity delivery stands after the commit and
+    # outside the release guard: a reused scalar (now a
+    # REF) is refreshed, and a read-only delivery failure
+    # raises without releasing the run a second time.
+    if ( ref($identity_ref) eq 'SCALAR'
+        || ref($identity_ref) eq 'REF' )
+    {
+        ${$identity_ref} = {
+            capture_seq    => $capture_seq,
+            capture_domain => $domain,
+            last_run       => $timestamp,
+        };
+    }
     $self->append_log_entry(
         $name,
         happened_at => $timestamp,
@@ -165,6 +253,7 @@ sub write_result {
         timed_out   => $result{timed_out},
         stdout      => $result{stdout},
         stderr      => $result{stderr},
+        _pinned_paths => $paths,
     );
     return $written;
 }
@@ -194,10 +283,10 @@ sub write_status {
 # hash reference and returns a replacement hash reference.
 # Output: written status file path.
 sub update_status {
-    my ( $self, $name, $callback ) = @_;
+    my ( $self, $name, $callback, $pinned_paths ) = @_;
     die 'Missing collector name' if !defined $name || $name eq '';
     die 'Missing collector status callback' if ref($callback) ne 'CODE';
-    my $paths = $self->collector_paths($name);
+    my $paths = $pinned_paths || $self->collector_paths($name);
     my $lock = File::Spec->catfile( $paths->{dir}, '.status.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
@@ -348,7 +437,7 @@ sub collector_exists {
 sub append_log_entry {
     my ( $self, $name, %entry ) = @_;
     die 'Missing collector name' if !defined $name || $name eq '';
-    my $paths = $self->collector_paths($name);
+    my $paths = delete $entry{_pinned_paths} || $self->collector_paths($name);
     my $text = $self->_format_log_entry(
         name        => $name,
         happened_at => $entry{happened_at},
