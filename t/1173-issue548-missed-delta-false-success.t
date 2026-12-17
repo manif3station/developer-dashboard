@@ -370,7 +370,7 @@ sub save_collectors {
 }
 sub align_tick {
     my $now = Time::HiRes::time();
-    Time::HiRes::sleep( int($now) + 1.15 - $now );
+    Time::HiRes::sleep( int($now) + ( $_[0] // 1.15 ) - $now );
     return;
 }
 
@@ -543,14 +543,14 @@ SKIP: {
     my @revert_attempt_log;
     for my $attempt ( 1 .. 12 ) {
         my ($r) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick();
-        my @drained = recv_frames( $a, 0.05 );
+        align_tick(1.04);
+        my @drained = recv_frames( $a, 0.02 );
         $a_standing = alpha_status_in(@drained) // $a_standing;
         $revert_not_target = $a_standing eq $ICON{$recovery}
           && $a_standing ne $ICON{$flip_target};
         my $flip_at = Time::HiRes::time();
         flip_alpha($flip_target);
-        my @pre = recv_frames( $a, 0.08 );
+        my @pre = recv_frames( $a, 0.02 );
         $revert_a_clean = !carries_alpha( $ICON{$flip_target}, @pre );
         if ( !$revert_not_target || !$revert_a_clean
             || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.60
