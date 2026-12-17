@@ -590,32 +590,44 @@ sub _filing_name_for {
 # purpose: a capture can predate any runner cap or arrive
 # by another writer, and an unbounded payload was recomposed
 # every poll.
-# Input: payload text and its cap in characters.
+# Input: payload text and its cap in bytes.
 # Output: the payload, capped where it stood over.
 sub _cap_payload {
     my ( $text, $cap ) = @_;
-    my $total = length $text;
+    # The ruling is bytes, marker included (issue 551
+    # reviewer round): a decoded status can make the hint a
+    # character string standing under 500 characters and
+    # well over 500 bytes, so the judgement and the cut run
+    # on the UTF-8 bytes, and a character payload is handed
+    # back as characters.
+    my $was_utf8 = utf8::is_utf8($text);
+    my $bytes    = $text;
+    if ($was_utf8) {
+        require Encode;
+        $bytes = Encode::encode( 'UTF-8', $text );
+    }
+    my $total = length $bytes;
     return $text if $total <= $cap;
     my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
     my $keep = $cap - length $marker;
-    my $head = int( $keep / 2 );
-    my $head_text = substr( $text, 0, $head );
-    my $tail_text = substr( $text, $total - ( $keep - $head ) );
-    if ( !utf8::is_utf8($text) ) {
-        # Byte text: the cut never splits a UTF-8 sequence
-        # (issue 551 hostile read). A head ending inside a
-        # sequence drops that sequence whole, and a tail
-        # opening on continuation bytes skips them, so a
-        # payload that decoded whole before the cap decodes
-        # whole after it, never as mojibake.
-        if ( $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
-            my $want = ord($1) >= 0xF0 ? 4 : ord($1) >= 0xE0 ? 3 : 2;
-            $head_text = substr( $head_text, 0, length($head_text) - 1 - length($2) )
-              if 1 + length($2) < $want;
-        }
-        $tail_text =~ s/\A[\x80-\xBF]+//;
+    $keep = 0 if $keep < 0;
+    my $head      = int( $keep / 2 );
+    my $head_text = substr( $bytes, 0, $head );
+    my $tail_text = $keep ? substr( $bytes, $total - ( $keep - $head ) ) : '';
+    # The cut never splits a UTF-8 sequence (issue 551
+    # hostile read). A head ending inside a sequence drops
+    # that sequence whole, and a tail opening on
+    # continuation bytes skips them, so a payload that
+    # decoded whole before the cap decodes whole after it,
+    # never as mojibake.
+    if ( $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
+        my $want = ord($1) >= 0xF0 ? 4 : ord($1) >= 0xE0 ? 3 : 2;
+        $head_text = substr( $head_text, 0, length($head_text) - 1 - length($2) )
+          if 1 + length($2) < $want;
     }
-    return $head_text . $marker . $tail_text;
+    $tail_text =~ s/\A[\x80-\xBF]+//;
+    my $capped = $head_text . $marker . $tail_text;
+    return $was_utf8 ? Encode::decode( 'UTF-8', $capped ) : $capped;
 }
 
 # _root_identity(@entries)

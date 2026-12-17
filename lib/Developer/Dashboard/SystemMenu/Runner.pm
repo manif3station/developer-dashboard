@@ -81,6 +81,7 @@ sub new {
 sub start {
     my ($self) = @_;
     die "system menu runner is already active\n" if $self->{menu_pid};
+    $self->{_worker_ended_early} = 0;
 
     my $states = [ $self->{store}->list_indicators ];
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
@@ -224,6 +225,7 @@ sub start {
             return;
         }
         if ( defined $alive && !$alive ) {
+            $self->{_worker_ended_early} = 1;
             my $gone = $self->_shutdown_worker;
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
@@ -264,6 +266,7 @@ sub start {
         }
         close $validate_fh;
         if ( defined $status && $status eq 'dead' ) {
+            $self->{_worker_ended_early} = 1;
             my $gone = $self->_shutdown_worker;
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
@@ -1143,7 +1146,8 @@ sub _start_watched {
     # watcher stands the menu itself then, on the same
     # bounded backoff - the loss is not permanent for a
     # service that yielded (issue 551 hostile read).
-    return ( $pid, undef, 1 ) if defined $line && $line eq "none\n";
+    return ( $pid, undef, 1 )
+      if defined $line && ( $line eq "none\n" || $line eq "failed\n" );
     waitpid( $pid, 0 );
     print STDERR "system menu watcher ended without a verdict; the dashboard serves without it\n"
       if !defined $line;
@@ -1180,15 +1184,28 @@ sub _watch_worker {
     my $stopping = 0;
     local $SIG{TERM} = sub { $stopping = 1 };
     local $SIG{INT}  = sub { $stopping = 1 };
-    my $started = eval { $self->start };
-    if ( my $error = $@ ) {
+    my $named_early_death = sub {
+        return if !$self->{_worker_ended_early};
+        $self->{_worker_ended_early} = 0;
         print STDERR
-          "system menu could not start and the dashboard serves without it: $error";
+          "system menu worker ended during startup; "
+          . "restarting it with bounded backoff\n";
+        return;
+    };
+    my $started = eval { $self->start };
+    my $first_error = $@;
+    $named_early_death->() if !$started;
+    if ($first_error) {
+        # A recoverable first failure keeps its watcher
+        # (issue 551 reviewer round): later failures already
+        # retry on the bounded backoff, and ending the watch
+        # here made a temporary block a menu loss for the
+        # service's whole life.
+        print STDERR
+          "system menu could not start and the dashboard serves without it: $first_error";
         print {$writer} "failed\n";
-        close $writer;
-        return 0;
     }
-    if ($started) {
+    elsif ($started) {
         print {$writer} "started\t$started\t$self->{items_file}\n";
     }
     else {
@@ -1228,9 +1245,20 @@ sub _watch_worker {
             # record it stood behind, so a service ending
             # inside the backoff leaves no record claiming a
             # worker that is gone.
-            eval { $self->stop };
-            $self->{menu_pid}         = undef;
-            $self->{items_file}       = undef;
+            my $stopped = eval { $self->stop };
+            if ( !$stopped && $self->{menu_pid} ) {
+                # Unconfirmed: the state stands exactly as
+                # stop left it, never cleared over a worker
+                # that may still stand, and no restart runs
+                # over it - the backoff waits and the stop
+                # is tried again.
+                print STDERR
+                  "system menu worker $pid shutdown could not be "
+                  . "confirmed; holding the claim and retrying\n";
+                $wait->($backoff);
+                $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
+                next;
+            }
             $self->{_instance_record} = undef;
         }
         $wait->($backoff);
@@ -1240,6 +1268,7 @@ sub _watch_worker {
         if ( my $error = $@ ) {
             print STDERR "system menu restart failed: $error";
         }
+        $named_early_death->() if !$restarted;
         $since = Time::HiRes::time() if $restarted;
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
