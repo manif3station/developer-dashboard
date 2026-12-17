@@ -389,6 +389,21 @@ Toolkit before either storing a saved handler or encoding a transient token.
 This ordering ensures the encoded payload contains executable Perl rather than
 unrendered C<[% ... %]> directives.
 
+The three underscore names are exported by default, as compatibility helpers
+for older bookmark code, and none of them executes anything:
+
+C<__cmdx($type, $code)> ignores C<$type> and returns a shell pipeline string
+that prints the encoded code and pipes it through C<base64 -d> and C<gunzip>.
+Empty or undefined code encodes to an empty token in that same pipeline. It
+needs a shell with those two commands, and the encoding is compression and
+base64 only: no encryption and no signature, so the string is not a secret
+and proves nothing about who made it.
+
+C<_cmdx($type, $code)> returns the three values C<$type>, a switch and that
+pipeline: C<-e> when the type is exactly C<perl>, C<-c> for every other
+string. C<_cmdp($type, $code)> returns the pipeline and then C<$type>. Both
+expect a string type and leave running anything to the caller.
+
 =for comment FULL-POD-DOC START
 
 =head2 saved_ajax_file_path

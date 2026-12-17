@@ -630,6 +630,12 @@ the standalone open-file commands, with the existing F<projects>, F<src> and
 F<work> directories under C<$ENV{HOME}> as both its workspace and its project
 search roots. Directories that do not exist are left out.
 
+=head2 _unique_matches, _unique_existing_dirs
+
+Re-exported unchanged from L<Developer::Dashboard::CLI::OpenFileUtil>, where
+both are documented, so a caller of this module can import them here. They
+are internal and unstable in either place.
+
 =head2 run_open_file_command
 
   run_open_file_command( args => \@argv, paths => $paths );
