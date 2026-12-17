@@ -91,7 +91,9 @@ sub run_command {
     my $timed_out = 0;
     my ( $pid_fh, $pidfile ) = tempfile( 'dashboard-collector-command-XXXXXX', TMPDIR => 1, UNLINK => 0 );
     CORE::close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
-    my ( $stdout, $stderr, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code );
+    my $captured = eval {
+        ( $stdout, $stderr, $exit_code ) = capture {
         # On Windows the command goes through _windows_powershell_argv, not
         # shell_command_argv: see that sub for why -Command loses quotes.
         # Issue 494: where the presence resolution found a POSIX-capable
@@ -132,12 +134,16 @@ sub run_command {
         }
         alarm(0);
         return $ok;
+        };
+        1;
     };
+    my $capture_error = $@;
     alarm(0);
     unlink $pidfile;
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
     unlink $posix_script_file if defined $posix_script_file && $posix_script_file ne '';
     chdir $old or die "Unable to restore cwd to $old: $!";
+    die $capture_error if !$captured;
 
     # Issue 468: the Windows exit plumbing masquerade. A command
     # PowerShell cannot resolve fails there as a statement error, not a
@@ -196,10 +202,20 @@ sub _windows_perl_inline_command {
 # Output: the script file's path.
 sub _windows_posix_script_file {
     my ($command) = @_;
+    die "Unable to write the POSIX command script: no command given"
+      if !defined $command;
     my ( $fh, $file ) = tempfile( 'dashboard-posix-command-XXXXXX', SUFFIX => '.sh', TMPDIR => 1, UNLINK => 0 );
-    binmode $fh or die "Unable to set binmode on $file: $!";
-    print {$fh} $command or die "Unable to write $file: $!";
-    close $fh or die "Unable to close $file: $!";
+    my $written = eval {
+        binmode $fh or die "Unable to set binmode on $file: $!";
+        print {$fh} $command or die "Unable to write $file: $!";
+        close $fh or die "Unable to close $file: $!";
+        1;
+    };
+    if ( !$written ) {
+        my $error = $@;
+        unlink $file;
+        die $error;
+    }
     return $file;
 }
 
@@ -233,17 +249,28 @@ sub _windows_posix_shell_locations {
 # Input: none.
 # Output: the resolved shell path, or undef.
 sub _windows_posix_shell {
+    my $resolved;
     for my $name ( 'sh', 'bash' ) {
         my $found = command_in_path($name);
-        return $found if defined $found && $found ne '';
+        if ( defined $found && $found ne '' ) { $resolved = $found; last; }
     }
-    for my $dir ( _windows_posix_shell_locations() ) {
-        for my $program ( 'sh.exe', 'bash.exe' ) {
-            my $candidate = File::Spec->catfile( $dir, $program );
-            return $candidate if -f $candidate;
+    if ( !defined $resolved ) {
+        for my $dir ( _windows_posix_shell_locations() ) {
+            for my $program ( 'sh.exe', 'bash.exe' ) {
+                my $candidate = File::Spec->catfile( $dir, $program );
+                if ( -f $candidate ) { $resolved = $candidate; last; }
+            }
+            last if defined $resolved;
         }
     }
-    return;
+    return if !defined $resolved;
+    # The run changes into the job's directory before it spawns,
+    # so a shell discovered through a relative PATH entry would
+    # resolve a second time, against the wrong directory - a
+    # namesake planted there is what would run. Make the path
+    # absolute here, against the directory discovery ran in,
+    # so the shell that was discovered is the shell that runs.
+    return File::Spec->rel2abs($resolved);
 }
 
 # _windows_powershell_argv($command)
