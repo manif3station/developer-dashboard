@@ -333,12 +333,19 @@ sub _holders_darwin {
     return () if !-d $real;
     my $lsof = -x '/usr/sbin/lsof' ? '/usr/sbin/lsof' : 'lsof';
     my $fh;
-    return () if !open $fh, '-|', $lsof, '-nP', '-Fpn', '+D', $real;
-    my ( %holders, $pid );
+    return () if !open $fh, '-|', $lsof, '-nP', '-Fpfn', '+D', $real;
+    my ( %holders, $pid, $fd );
     while ( my $line = <$fh> ) {
         chomp $line;
-        if ( $line =~ /\Ap(\d+)\z/ ) { $pid = $1; next }
-        next if !defined $pid || $line !~ /\An(.+)\z/;
+        if ( $line =~ /\Ap(\d+)\z/ ) { $pid = $1; $fd = undef; next }
+        if ( $line =~ /\Af(.+)\z/ )  { $fd  = $1; next }
+
+        # A holder holds a descriptor. cwd, txt and the other
+        # named entries are not descriptors: the Linux fd scan
+        # never sees them, and a bystander merely chdir'd into
+        # the tree must not be ended for it (Hugo L1).
+        next if !defined $pid || !defined $fd || $fd !~ /\A\d/;
+        next if $line !~ /\An(.+)\z/;
         my $name = $1;
         $holders{$pid} = undef
           if $name eq $real || $name =~ /^\Q$real\E\//;
