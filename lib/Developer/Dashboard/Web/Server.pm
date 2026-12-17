@@ -1047,6 +1047,28 @@ sub _ssl_backend_exited {
 sub _ssl_backend_group_running {
     my ($group) = @_;
     return 0 if !$group || !kill 0, -$group;
+    if ( $^O eq 'linux' && -d '/proc' ) {
+
+        # Procfs read here, after the last closing bracket of
+        # the name: the census skips a row it cannot parse,
+        # and a worker named with a newline is one, but the
+        # group is not stopped while it stands.
+        opendir my $dh, '/proc' or return 1;
+        for my $id ( readdir $dh ) {
+            next if $id !~ /\A[0-9]+\z/;
+            open my $fh, '<', "/proc/$id/stat" or next;
+            local $/;
+            my $stat = <$fh>;
+            close $fh;
+            next if !defined $stat;
+            my $close = rindex $stat, ')';
+            next if $close < 0;
+            my @f = split ' ', substr $stat, $close + 2;
+            return 1 if @f >= 3 && $f[0] ne 'Z' && $f[2] == $group;
+        }
+        closedir $dh;
+        return 0;
+    }
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
     return 1 if !$table || $table->{table_absent};
     for my $row ( @{ $table->{rows} || [] } ) {
@@ -1181,6 +1203,28 @@ while (1) {
         my $group_running = sub {
             my ($group) = @_;
             return 0 if !$group || !kill 0, -$group;
+            if ( $^O eq 'linux' && -d '/proc' ) {
+
+                # Procfs read here, after the last closing bracket of
+                # the name: the census skips a row it cannot parse,
+                # and a worker named with a newline is one, but the
+                # group is not stopped while it stands.
+                opendir my $dh, '/proc' or return 1;
+                for my $id ( readdir $dh ) {
+                    next if $id !~ /\A[0-9]+\z/;
+                    open my $fh, '<', "/proc/$id/stat" or next;
+                    local $/;
+                    my $stat = <$fh>;
+                    close $fh;
+                    next if !defined $stat;
+                    my $close = rindex $stat, ')';
+                    next if $close < 0;
+                    my @f = split ' ', substr $stat, $close + 2;
+                    return 1 if @f >= 3 && $f[0] ne 'Z' && $f[2] == $group;
+                }
+                closedir $dh;
+                return 0;
+            }
             my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
             return 1 if !$table || $table->{table_absent};
             for my $row ( @{ $table->{rows} || [] } ) {
