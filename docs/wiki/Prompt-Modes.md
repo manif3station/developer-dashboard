@@ -44,6 +44,8 @@ indicator's icon stands in that place. A collector with no indicator hash shows 
 platform it stays exactly as if it had not opted in. See
 [Collectors](Collectors) and [Platform Differences](Platform-Differences).
 
+![A terminal session: d2 ps1 --mode extended shows the timestamp, the alarm glyph with D Backups in full, green checks with B Builds and T Test suite in full, and the home directory; plain d2 ps1 below shows the same indicators compact, glyph and icon only.](https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/ps1-extended.png)
+
 ## Options
 
 The options that take a value are `--jobs`, `--cwd`, `--mode`, `--max-age`

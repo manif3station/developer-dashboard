@@ -165,7 +165,17 @@ and process exit, on a monotonic clock - `clock_gettime` with
 `CLOCK_MONOTONIC` on Unix, `GetTickCount64` on Windows, so a clock
 change cannot fire your timers early. Readiness is `poll` on Unix
 and `select` through Perl's own Windows redirection, which is what
-lets a socket trigger work there at all. Due routines are collected
+lets a socket trigger work there at all. Past `FD_SETSIZE` entries on
+Windows - 64, where Winsock silently drops the extras from an `fd_set` -
+the loop stops building one set and checks each socket on its own with a
+zero-timeout select, sampling readiness once and reusing it in the
+cancellation pass. That is the event loop. The WebSocket server has its
+own `IO::Select`, the listener plus every client, with 64 open clients
+allowed and accepts uncapped before upgrade, so its read set can pass 64
+sockets on Windows and nothing in that path chunks it. Parity past 64
+stream sockets on Windows is therefore not claimed here: it is an open
+defect at this commit, and this paragraph should be rewritten from the
+landed fix, not before it. Due routines are collected
 before any callback runs, so a callback that registers or cancels
 other routines cannot corrupt the lists. Even `exit` inside a
 routine is caught where it actually lives: the engine intercepts
@@ -262,18 +272,21 @@ over `Digest::SHA` serves, at the same iteration count. Speed never
 buys a weaker derivation, and a failure inside an available native
 call dies visibly instead of hiding as a fallback.
 
-**File watching** is the operating system's own notification, not a
-stat loop. Linux gets `inotify_init1` with `IN_NONBLOCK` and
+**File watching** is the operating system's own notification where a
+backend stands, and portable validation where none does. Linux gets
+`inotify_init1` with `IN_NONBLOCK` and
 `IN_CLOEXEC` and real watches; Windows gets wide-character
 `FindFirstChangeNotificationW`, with paths converted from UTF-8
 under `MB_ERR_INVALID_CHARS` so a path that cannot be represented
 fails instead of being mangled. An event-free watch set can safely
 skip re-reading directory inventories; any event at all invalidates
 conservatively. macOS uses `Mac::FSEvents` when installed - a
-borrowed XS module, named as such below - and every backend falls
-back to the caller's portable metadata and content validation. The
-watcher is an optimisation hint around a validated snapshot, never
-a source of truth.
+borrowed XS module, named as such below, and one no dependency list
+declares, so an ordinary macOS install has no FSEvents backend at all and
+the caller validates metadata and content instead. Every backend falls
+back to that same validation. The watcher is an optimisation hint around
+a validated snapshot, never a source of truth, and on macOS by default it
+is an absent hint.
 
 ## 5. HTML escaping: small, hot, native
 
