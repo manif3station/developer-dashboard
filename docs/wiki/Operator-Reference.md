@@ -186,16 +186,28 @@ directory by absolute path. As built there is a fallback: where that
 variable is unset, the harness also accepts `node_modules/jsdom` at
 the repository root. In Node's eyes that root copy is not merely a
 fallback, though. The harness passes the selected directory as
-`NODE_PATH`, and Node resolves `node_modules` in the ancestors of
-the render driver before `NODE_PATH`. The driver lives in
-`t/lib/Local/`, so that chain is longer than the checkout: a
-resolvable `node_modules/jsdom` in `t/lib/Local/`, `t/lib/`, `t/`,
-the repository root, or any directory above the checkout, right up
-to the filesystem root, can win even where `DD_JSDOM_NODE_MODULES`
-is set, nearest first. The renders can then use a different jsdom
-from the one the operator selected. Removing a root installation
-alone therefore does not settle it: where the external staging must
-be the one used, check every ancestor of the driver for
+`NODE_PATH`, and by default Node resolves `node_modules` in the
+ancestors of the render driver's real path before `NODE_PATH`. The
+driver lives in `t/lib/Local/`, so where no symlink intervenes that
+chain is longer than the checkout: a resolvable
+`node_modules/jsdom` in `t/lib/Local/`, `t/lib/`, `t/`, the
+repository root, or any directory above the checkout, right up to
+the filesystem root, can win even where `DD_JSDOM_NODE_MODULES` is
+set, nearest first. The renders can then use a different jsdom from
+the one the operator selected. Removing a root installation alone
+therefore does not settle it. Resolve the driver's real path first
+- `t/lib/Local/conformance-render-driver.js` with every symlink in
+it resolved, for example by `realpath` where that tool stands - and
+check the ancestors of that path, not the ancestors of the path you
+typed. A checkout reached through a symlink can sit in reality
+under different directories, and by default Node loads its main
+module from the real path, so a copy above the real checkout can
+win while every visible ancestor looks clean, and a copy above the
+symlink alone does not. The harness does not clear `NODE_OPTIONS`,
+so where that variable carries `--preserve-symlinks-main` Node
+keeps the path it was given instead: drop that flag for the run, or
+check both chains. Where the external staging must be the one
+used, check every ancestor in the chain that applies for
 `node_modules/jsdom` and clear or move the checkout away from any
 copy found, since an ancestor above the checkout may not be yours
 to delete. The shadowing is not wholly silent where the deadline
