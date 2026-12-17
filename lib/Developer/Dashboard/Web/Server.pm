@@ -1073,6 +1073,10 @@ sub _escalate_ssl_backend {
         last if time() >= $deadline;
         select undef, undef, undef, 0.05;
     }
+    # Identity again before KILL: a leader recycled inside
+    # the grace is a stranger by now and takes none, and no
+    # wait stands on a process that is not ours.
+    return 1 if _ssl_backend_stranger($pid);
     if ( !$reaped || ( $group && kill 0, -$group ) ) {
         $signal->('KILL');
         Developer::Dashboard::GoRoutine::wait_process($pid) if !$reaped;
@@ -1134,6 +1138,8 @@ while (1) {
         # a live leader whose token differs is a recycled
         # stranger, never signalled on this road either.
         my $stranger = 0;
+        my $check_stranger = sub {
+        $stranger = 0;
         if ( $^O ne 'MSWin32' && length $recorded_ticks
             && Developer::Dashboard::GoRoutine::process_running($backend_pid) )
         {
@@ -1153,6 +1159,9 @@ while (1) {
             }
             $stranger = 1 if defined $live && length $live && $live ne $recorded_ticks;
         }
+        return $stranger;
+        };
+        $check_stranger->();
 
         # The same bounded escalation as _escalate_ssl_backend,
         # standing alone because this watcher loads no server:
@@ -1191,9 +1200,22 @@ while (1) {
                 last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.05;
             }
-            $signal->('KILL')
-              if !Developer::Dashboard::GoRoutine::process_exited($backend_pid)
-              || ( $group && kill 0, -$group );
+            if ( !$check_stranger->()
+                && ( !Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                    || ( $group && kill 0, -$group ) ) )
+            {
+                $signal->('KILL');
+
+                # The exiting line tells the truth: wait,
+                # bounded, for the kill to land before it is
+                # written.
+                my $landed = Time::HiRes::time() + 5;
+                while ( Time::HiRes::time() < $landed ) {
+                    last if Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                      && ( !$group || !kill 0, -$group );
+                    select undef, undef, undef, 0.05;
+                }
+            }
         }
         $_watchdog_log->(
             "watcher exiting backend_alive="
