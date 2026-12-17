@@ -127,7 +127,7 @@ __END__
 
 =head1 NAME
 
-t/1171-issue549-websocket-unicode-liveness.t - Unicode and liveness pins
+t/1177-issue549-websocket-unicode-liveness.t - Unicode and liveness pins
 
 =head1 PURPOSE
 
@@ -146,7 +146,7 @@ When changing WebSocket text handling or liveness.
 
 =head1 HOW TO USE IT
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1171-issue549-websocket-unicode-liveness.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1177-issue549-websocket-unicode-liveness.t
 
 =head1 WHAT USES IT
 
