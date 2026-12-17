@@ -34,7 +34,12 @@ where PR 568 had redrawn the six diagrams (no count change) and
 PR 565 had landed the workspace session, closing that missing unit,
 and a restart task board that was not in the 44. Counting the task
 board honestly makes 45, named here rather than quietly absorbed:
-40 current, 0 stale, 5 missing.
+40 current, 0 stale, 5 missing. Recomposed again onto cdf57972, the
+issue 552 collector commit: no picture was taken, faked or recaptured in
+that pass, no count moves, and the five hardware and service blocks below
+stand exactly as named. Whether capped collector output is a distinct
+visual state a guide describes is for the pictures section at the final
+re-enumeration, not absorbed here.
 
 ## Diagrams (6, present; redrawn in PR 568, merged)
 

@@ -1,4 +1,4 @@
-<!-- verified-at: 4fa789cf4dea08daf6d8e41728c5dfb502e1b958 -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # HTTP and API Routes
 
 The web service binds `127.0.0.1:7890` by default; a wider bind can be
@@ -98,7 +98,7 @@ and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 | GET, POST, HEAD | `/app/<id>/source` | The raw bookmark text, saved or skill. Denied in read-only mode. |
 | POST | `/app/<id>/action/<action>` | Runs a named action on a saved or provider page. A skill or missing page dies as a 500, a missing action is 404, a runner refusal 403, and no configured runner 501. |
 | POST | `/action` | Transient action route. `atoken` is query-only and an encoded command action is always refused. A non-empty token is 403 while transient URLs are disabled; current defect: no `atoken` and an empty token skips that deny and dies as a 500. |
-| GET, POST | `/skill/<name>/<tail>` | The older skill compatibility routes. The name is one segment, so nested skills are not addressable here. `/skill/<name>/` renders the index; `bookmarks` lists JSON `{skill, bookmarks}`, 404 for an unknown skill, no dashboards, or no entries; `bookmarks/<id>` and any other tail render a page, a raw-URL bookmark 302ing. Bare `/skill/<name>` matches no pattern and can be claimed by a custom route. See [Skills](Skills). |
+| GET, POST | `/skill/<name>/<tail>` | The older skill compatibility routes. The name is one segment, so nested skills are not addressable here. `/skill/<name>/index` renders the index, as does a slashes-only tail, which reaches the resolver with no parts; a single trailing slash matches no pattern, because the tail must be non-empty, so a custom route or the plain 404 answers it; `bookmarks` lists JSON `{skill, bookmarks}`, 404 for an unknown skill, no dashboards, or no entries; `bookmarks/<id>` and any other tail render a page, a raw-URL bookmark 302ing. Bare `/skill/<name>` matches no pattern and can be claimed by a custom route. See [Skills](Skills). |
 
 Provider pages are the two built-ins, `system-status` and
 `project-context`, plus configured providers. They render and their actions
@@ -132,8 +132,12 @@ only. `type` is case-sensitive: `html`, `text`, `json`, `js`, `xml`, `yml`,
 verbatim as the mime type, and anything else is `text/plain`. Errors: an
 invalid `/app` id is 400 inside dispatch, after cross-site and auth, judged
 on the whole tail; a missing Ajax handler 404; an invalid Ajax file 400; a
-bad Ajax token 403 while transient URLs are disabled and 400 with the decoder
-error where they are enabled; a bad root or action token dies as a 500.
+bad Ajax token 403 while transient URLs are disabled, and where they are
+enabled no 400 at all: the decoder returns nothing for a token that fails
+to inflate rather than throwing, the caller checks only for a thrown
+error, and a 200 stream is built with any error riding in the body, so the
+status does not tell you the token was malformed - a current defect, not a
+contract; a bad root or action token dies as a 500.
 
 ## Status, assets and login
 
@@ -172,9 +176,13 @@ matching pattern is silently dead; `/` is unreachable as a custom path.
 Two schemas stand, and one file must not mix them. Flat: public paths as
 keys, one smart route string or `{to, type}` as the value. Typed:
 `{version: 1, app|ajax|js|css|others: {target: {path, aliases, type}}}`,
-with aliases. An invalid file, a mixed file, an unknown key, a duplicate
-target in a flat file, or a duplicate path or alias within one skill and
-kind dies rather than being skipped. Precedence is runtime before skills
+with aliases. An invalid file, a mixed file, an unknown typed top-level
+key, an unknown field in a flat object entry, a duplicate target in a flat
+file, or a duplicate path or alias within one skill and kind dies rather
+than being skipped. An extra field inside a typed entry is not checked at
+all: it is silently ignored, so a misspelt `tyep` does not fail and simply
+leaves the configured type unset. Do not rely on rejection to catch a
+typo there. Precedence is runtime before skills
 (deepest runtime layer first), then skill name order, then kind order app,
 ajax, js, css, others; across skills the first match wins.
 
@@ -237,7 +245,7 @@ route identically.
 | Subscription | Stream |
 | --- | --- |
 | `ws:collector:<name>` | That collector's log. The first subscriber only gets up to 50 recent lines; a joiner gets none, only new lines. |
-| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. Arguments are optional, and a trailing `?` with empty arguments is a distinct identity from no `?`. |
+| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. Arguments are optional. The identity spells a trailing `?` where one was supplied, but the named lookup treats empty and absent arguments as equal: subscribing with the other spelling joins the standing run under its original identity, output included, and never starts a second named run. Only the short `@` form keeps the two as separate runs. |
 | `ws:cmd@<dotted.command>?<args>` | The short form; different arguments run side by side, except `d2.ws.status`, which collapses. |
 | `ws:collectors` | A snapshot in the `/system/status` shape, checked once a second: a changed row is pushed, a changed collector set pushes a full snapshot. |
 | `ws:cmd@d2.ws.status` | The stream server's own status: a snapshot at once, then every 2 seconds, the first tick able to land almost immediately after the initial snapshot. Every cmd spelling, named or with arguments, collapses to this one producer; an attach to it is refused, no standing run. |

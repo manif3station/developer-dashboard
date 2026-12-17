@@ -285,9 +285,13 @@ target, an exact route and C<POST /action> return their handler result,
 matching pattern is silently dead and C</> is unreachable as one. Two
 schemas stand and one file must not mix them: the flat public-path schema
 above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
-schema with aliases. An invalid or mixed file, an unknown key, or a
-duplicate target, path or alias within one skill and kind dies rather
-than being skipped. Precedence is runtime before skills, then skill name,
+schema with aliases. An invalid or mixed file, an unknown typed
+top-level key, an unknown field in a flat object entry, or a duplicate
+target, path or alias within one skill and kind dies rather than being
+skipped. An extra field inside a typed entry is not checked at all: it
+is silently ignored, so a misspelt C<tyep> does not fail and simply
+leaves the configured type unset. Precedence is runtime before
+skills, then skill name,
 then kind order app, ajax, js, css, others; across skills the first match
 wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
 such default; flat refuses C<type> for app, js and css, typed for app only,

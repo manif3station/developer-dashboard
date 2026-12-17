@@ -583,8 +583,11 @@ kinds are gated on every bind and a loopback peer needs no session.
 Grammar and stream edges: a collector name may contain colons, taken whole;
 an attach name may be empty, but it can then never match a colon run and is
 always refused with no standing run; C<ws:collectors> with anything
-appended is refused by name; arguments are optional and a trailing C<?> is
-a distinct identity from none; and every cmd spelling of C<d2.ws.status> -
+appended is refused by name; arguments are optional, the identity spells
+a trailing C<?> where one was supplied and the short C<@> form keeps empty
+and absent arguments as separate runs, but the named lookup treats them
+as equal, so the other spelling joins the standing named run under its
+original identity; and every cmd spelling of C<d2.ws.status> -
 named, or with arguments - canonicalises to the one status producer,
 arguments discarded, while an attach to it is refused, no standing run.
 The first collector subscriber only gets up to 50 recent lines, a joiner
