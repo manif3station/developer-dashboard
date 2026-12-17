@@ -3718,6 +3718,27 @@ HAMMER
           . 'persisting a value its next call cannot read' );
 }
 
+# --- Destination root prefixes ------------------------
+
+{
+    my @cases = (
+        [ '\\\\server\\share\\state\\abc\\collectors\\job',
+          '\\\\server\\share\\state\\abc', 'UNC share' ],
+        [ '\\\\?\\C:\\state\\abc\\indicators\\x.status',
+          '\\\\?\\C:\\state\\abc', 'extended length' ],
+        [ 'C:\\state\\abc\\collectors\\job', 'C:\\state\\abc', 'drive' ],
+        [ '/state/abc/collectors/job', '/state/abc', 'POSIX' ],
+        [ '/state/abc/collectors/job/', '/state/abc', 'trailing slash' ],
+        [ 'state/abc/indicators/x.status', 'state/abc', 'relative' ],
+    );
+    for my $case (@cases) {
+        is( Developer::Dashboard::WriteSequence::destination_state_root(
+                $case->[0] ),
+            $case->[1],
+            "destination root: $case->[2] prefix stands exactly" );
+    }
+}
+
 done_testing();
 
 __END__
