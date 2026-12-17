@@ -92,6 +92,13 @@ sub dropped_uid_child_guard {
         my ( $drop_at, $assert_at, $call_at );
         my @skip;
         my $dead = 0;
+        # Hugo L1: text order is not execution. A drop in a
+        # sub or conditional may never run, so only a drop at
+        # the child's top level - or in the one conditional
+        # that is the guard itself, if the effective uid is
+        # 0 - counts. Block depths of sub/conditional openers.
+        my $depth = 0;
+        my @blocks;
         for my $j ( $i + 1 .. $#$lines ) {
             my $line = $lines->[$j];
             if (@skip) {
@@ -114,7 +121,16 @@ sub dropped_uid_child_guard {
                 }
             }
             if ( $line =~ /\bif\s*\(\s*(?:0|''|"")\s*\)\s*\{/ ) { $dead = ( $line =~ tr/{// ) - ( $line =~ tr/}// ); next; }
-            if ( !defined $drop_at
+            @blocks = grep { $_ <= $depth } @blocks;
+            my $in_block = @blocks ? 1 : 0;
+            my $uid0_guard = $line =~ /\bif\s*\(\s*(?:\$>\s*==\s*0|!\s*\$>|0\s*==\s*\$>)\s*\)\s*\{/;
+            if ( !$uid0_guard
+                && $line =~ /\b(?:sub\s+\w+|sub|if|unless|while|until|for|foreach|elsif|else)\b[^{;]*\{/ ) {
+                $in_block = 1 if $line =~ /\{.*\bsetuid\b/;
+                push @blocks, $depth + 1;
+            }
+            my $line_depth = $depth + ( $line =~ tr/{// ) - ( $line =~ tr/}// );
+            if ( !defined $drop_at && !$in_block
                 && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
                 $drop_at = $j;
                 my $uid = $1;
@@ -132,6 +148,7 @@ sub dropped_uid_child_guard {
                 # line itself opens is skipped from the
                 # start, in opener order.
                 my @askip = $line =~ /<<\s*'(\w+)'/g;
+                my $ablock = 0;
                 for my $k ( $j + 1 .. $#$lines ) {
                     my $later = $lines->[$k];
                     if (@askip) {
@@ -139,6 +156,16 @@ sub dropped_uid_child_guard {
                         next;
                     }
                     last if $later =~ /\A\Q$tag\E\s*\z/;
+                    if ( $ablock > 0 ) {
+                        $ablock += ( $later =~ tr/{// ) - ( $later =~ tr/}// );
+                        $ablock = 0 if $ablock < 0;
+                        next;
+                    }
+                    if ( $later =~ /\b(?:sub\s+\w+|sub|if|unless|while|until|for|foreach|elsif|else)\b[^{;]*\{/
+                        && $later !~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
+                        $ablock = ( $later =~ tr/{// ) - ( $later =~ tr/}// );
+                        next if $ablock > 0;
+                    }
                     if ( $later =~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
                         $assert_at = $k;
                         last;
@@ -146,7 +173,18 @@ sub dropped_uid_child_guard {
                     push @askip, $later =~ /<<\s*'(\w+)'/g;
                 }
             }
-            $call_at //= $j if $line =~ /->\s*\w+\s*\(/;
+            # First operation: method call OR direct filesystem
+            # op (Hugo L1) - an open/unlink before the drop is
+            # the denial exercised privileged. Sole exception:
+            # writing a fixture heredoc through the handle on
+            # the next line, which is setup, not the operation.
+            my $fixture_open = $line =~ /\bopen\s+my\s+\$(\w+)\s*,\s*['"]>['"]/
+              && ( $lines->[ $j + 1 ] // '' ) =~ /print\s*\{\s*\$\Q$1\E\s*\}\s*<</;
+            $call_at //= $j
+              if $line =~ /->\s*\w+\s*\(/
+              || ( !$fixture_open
+                && $line =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ );
+            $depth = $line_depth;
             # The line is read for what it does first; only
             # then do the heredocs it opens take the lines
             # that follow - the opener line is code, its
