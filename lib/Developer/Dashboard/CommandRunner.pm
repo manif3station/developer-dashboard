@@ -282,14 +282,18 @@ sub _windows_posix_shell {
         DIR: for my $dir ( split( /\Q$sep\E/, $ENV{PATH} // '' ) ) {
             next if $dir eq '';
             # The WSL launcher is not a candidate: the bash.exe
-            # standing in the Windows system directory opens a
+            # standing in a Windows system directory - System32,
+            # or SysWOW64 for the 32-bit launcher - opens a
             # different environment and cannot read the
             # Windows-format script path the run delivers, so a
-            # PATH whose only shell image is the launcher's does
+            # PATH whose only shell image is a launcher's does
             # not end discovery - the ruled locations behind it
             # are still reached.
             my @parts = grep { $_ ne '' } File::Spec->splitdir($dir);
-            next DIR if @parts && lc( $parts[-1] ) eq 'system32';
+            next DIR
+              if @parts
+              && ( lc( $parts[-1] ) eq 'system32'
+                || lc( $parts[-1] ) eq 'syswow64' );
             for my $program ( 'sh.exe', 'bash.exe' ) {
                 my $candidate = File::Spec->catfile( $dir, $program );
                 if ( -f $candidate ) { $resolved = $candidate; last DIR; }
