@@ -19,11 +19,11 @@
 - (void)setMenuTitle:(NSString *)title;
 @end
 
-// The hint surface: a plain menu item inside the hovered
-// entry's submenu - the hint as its title, the detail held on
-// the item itself, no custom view anywhere in it. Why no view
-// is recorded at the controller's hintItemClicked: and at the
-// submenu build: the view was the block, proven on the rig.
+// Issue 550, shape B: the entry click runs, the hint is the
+// item's tooltip, and Option-click opens the detail recorded
+// by name. No submenu stands on a leaf entry: AppKit does not
+// fire a submenu item's own action, which is how the click
+// was swallowed.
 
 @interface DDSystemMenuController : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSMutableData *inputBuffer;
@@ -35,13 +35,13 @@
 @property(nonatomic, strong) NSString *presentedDetailName;
 @property(nonatomic, strong) NSDictionary *pendingDeferredDetail;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *detailsByName;
+@property(nonatomic, strong) NSMutableSet<NSString *> *clickNames;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *commandQueue;
 @property(nonatomic, assign) BOOL drainDeferred;
 - (void)emitEvent:(NSDictionary *)event;
 - (void)emitClick:(NSString *)name;
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail;
 - (void)presentDeferredDetail:(NSDictionary *)held;
-- (void)hintItemClicked:(NSMenuItem *)sender;
 @end
 
 static const void *DDSystemMenuNameKey = &DDSystemMenuNameKey;
@@ -102,6 +102,10 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     if (!NSPointInRect(p, self.bounds)) return;
+    if ((event.modifierFlags & NSEventModifierFlagOption) && self.controller.detailsByName[self.itemName]) {
+        [self.controller openDetailForName:self.itemName detail:(self.controller.detailsByName[self.itemName] ?: @"")];
+        return;
+    }
     if (!self.hasClick) return;
     [self.controller emitClick:self.itemName];
     if (!self.clickStay) {
@@ -162,6 +166,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     _objectsByName = [NSMutableDictionary dictionary];
     _topLevelNames = [NSMutableSet set];
     _detailsByName = [NSMutableDictionary dictionary];
+    _clickNames = [NSMutableSet set];
     _commandQueue = [NSMutableArray array];
     return self;
 }
@@ -181,39 +186,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     if (!name.length) return;
 
     [self emitEvent:@{ @"event": @"click", @"name": name }];
-}
-
-// Why the hint lives in a submenu, as a plain item with no
-// view: three rig findings shape this, each one closing a road.
-// First (at 841e1661): a separate panel window beside the menu
-// is outside the menu window's frame, so a click aimed at it
-// is taken by the tracking menu as an outside dismissal, and a
-// local event monitor does not see the click either - five
-// attempts, the menu closed every time. A submenu window IS a
-// menu window, and its display side is proven. Second
-// (diagnostic builds 2bc5b789 to bf1369e8): with a custom view
-// inside the hint item, the view was hit-tested on hover but
-// never sent the press, and with the item's action wired -
-// target the live controller, selector correct, responding,
-// read at build, at open and at highlight - the dispatch still
-// died between selection and delivery: the handler was never
-// entered and the chain simply closed. The plain entry item,
-// carrying no view, performs its action on this rig every
-// time. Third (test shape at 4351a600): the hint item with no
-// view at all - hint as title, detail on the item - fired the
-// handler on a human-speed click, and the window was created,
-// centred and stood in the window list.
-// So the hint item is a standard item: title, representedObject,
-// target, action. Choosing it closes the menu chain as any
-// selection does; the presentation stands modeless as the chain
-// closes, and its Close button ends it.
-- (void)hintItemClicked:(NSMenuItem *)sender
-{
-    NSDictionary *held = [sender.representedObject isKindOfClass:[NSDictionary class]]
-        ? sender.representedObject : nil;
-    NSString *name = [held[@"name"] isKindOfClass:[NSString class]] ? held[@"name"] : @"";
-    NSString *detail = [held[@"detail"] isKindOfClass:[NSString class]] ? held[@"detail"] : @"";
-    [self openDetailForName:name detail:detail];
 }
 
 - (void)openDetailForName:(NSString *)name detail:(NSString *)detail
@@ -504,7 +476,12 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 {
     NSString *name = [sender.representedObject isKindOfClass:[NSString class]]
         ? sender.representedObject : nil;
-    [self emitClick:name];
+    if (!name.length) return;
+    if (([NSApp currentEvent].modifierFlags & NSEventModifierFlagOption) && self.detailsByName[name]) {
+        [self openDetailForName:name detail:(self.detailsByName[name] ?: @"")];
+        return;
+    }
+    if ([self.clickNames containsObject:name]) [self emitClick:name];
 }
 
 - (void)removeAllStatusItems
@@ -518,6 +495,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     [self.objectsByName removeAllObjects];
     [self.topLevelNames removeAllObjects];
     [self.detailsByName removeAllObjects];
+    [self.clickNames removeAllObjects];
 }
 
 - (NSMenu *)buildMenu:(NSArray *)specs
@@ -538,11 +516,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // Every named item's detail is recorded as the
         // run states it, whatever surface the item
         // carries - an item with a real submenu included,
-        // whose detail no hint item holds.
+        // whose detail is recorded here.
         if (detail) self.detailsByName[name] = detail;
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
+        item.toolTip = hint.length ? hint : [[detail componentsSeparatedByString:@"\n"] firstObject];
+        if ([spec[@"click"] isKindOfClass:[NSString class]]) [self.clickNames addObject:name];
+        else [self.clickNames removeObject:name];
 
         NSArray *children = [spec[@"menu"] isKindOfClass:[NSArray class]] ? spec[@"menu"] : nil;
         if (children) {
@@ -551,13 +532,12 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         else if ([spec[@"click"] isKindOfClass:[NSString class]] || hint.length || detail.length) {
             item.enabled = YES;
-            if ([spec[@"click"] isKindOfClass:[NSString class]] && !clickStay) {
+            if (!clickStay) {
                 // The entry's activation rides the item's standard
                 // target and action, with the entry name held on
                 // the item itself - the path proven to fire for
-                // payload-carrying items (the hint item below is
-                // built exactly this way, and the plain entry item
-                // performs its action on the rig every time). A
+                // payload-carrying items; the plain entry item
+                // performs its action on the rig every time. A
                 // click-stay entry is gated out of this path on
                 // purpose: its view's forwarding is its single
                 // emission path, and wiring the standard action
@@ -571,8 +551,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // title text, so a click on the row beyond the text
                 // reached nothing and the menu simply closed
                 // (issue 443). Payloads do not change this: the
-                // hint and detail ride the submenu built below,
-                // not the view.
+                // hint is the tooltip and the detail is recorded
+                // by name for Option-click (issue 550).
                 item.target = self;
                 item.action = @selector(menuItemClicked:);
                 item.representedObject = name;
@@ -591,39 +571,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 view.clickStay = clickStay;
                 view.hasClick = [spec[@"click"] isKindOfClass:[NSString class]];
                 item.view = view;
-            }
-            if (hint.length || detail.length) {
-                // The hint surface: a one-item submenu whose
-                // item is a plain menu item - the hint as its
-                // title, the detail held on the item itself in
-                // its representedObject beside the entry name,
-                // and the standard target and action the entry's
-                // own click travels (see hintItemClicked: and
-                // the controller's note there on why the item
-                // carries no view). Hovering the entry opens the
-                // submenu beside the menu at the entry's height,
-                // as a submenu does. An entry that already has a
-                // real submenu never reaches this branch.
-                NSMenu *submenu = [[NSMenu alloc] initWithTitle:@""];
-                submenu.autoenablesItems = NO;
-                NSString *hintTitle = hint.length ? hint
-                    : [[detail componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-                NSMenuItem *hintItem = [[NSMenuItem alloc]
-                    initWithTitle:hintTitle action:nil keyEquivalent:@""];
-                // The pair coalesces on both sides, as the
-                // payload update path already does: an entry
-                // carrying a hint but no detail is a legitimate
-                // wire shape, and a dictionary literal throws on
-                // a nil insertion - the build must not crash on
-                // the shape the update path accepts.
-                hintItem.representedObject =
-                    @{ @"name" : (name ?: @""), @"detail" : (detail ?: @"") };
-                self.detailsByName[name] = detail ?: @"";
-                hintItem.target = self;
-                hintItem.action = @selector(hintItemClicked:);
-                hintItem.enabled = YES;
-                [submenu addItem:hintItem];
-                item.submenu = submenu;
             }
         }
         else {
@@ -700,28 +647,14 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     // The payloads command is the authority on the item's
     // current detail: record it by name first, so the detail
     // presentation path (the detail command, and the rig
-    // session behind it) resolves the same payload the hint
-    // item carries, whether or not the item has a hint
-    // surface to update.
+    // session behind it) resolves the current payload.
     self.detailsByName[name] = detail ?: @"";
     id object = self.objectsByName[name];
     if (![object isKindOfClass:[NSMenuItem class]]) return;
     NSMenuItem *item = (NSMenuItem *)object;
-    // The payloads live on the hint submenu's item itself: the
-    // hint as its title, the detail in its representedObject.
-    // The dictionary in the representedObject is the hint
-    // item's mark - a real submenu's first item never carries
-    // one - so only the hint surface is ever updated here. If
-    // the submenu is open at the time, the item the user is
-    // looking at takes the fresh pair in place, and a click
-    // then opens the fresh detail, never the fallback text.
-    NSMenuItem *hintItem = item.submenu.itemArray.firstObject;
-    if (![hintItem.representedObject isKindOfClass:[NSDictionary class]]) return;
-    NSString *title = hint.length ? hint
-        : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-    hintItem.title = title;
-    hintItem.representedObject =
-        @{ @"name" : name, @"detail" : (detail ?: @"") };
+    // The refreshed hint is the tooltip the user sees, with
+    // the detail's first line standing in where no hint came.
+    item.toolTip = hint.length ? hint : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject];
 }
 
 - (void)removeName:(NSString *)name
@@ -739,6 +672,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     }
     [self.objectsByName removeObjectForKey:name];
     [self.detailsByName removeObjectForKey:name];
+    [self.clickNames removeObject:name];
 }
 
 - (void)handleCommand:(NSDictionary *)command
@@ -766,8 +700,8 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
     if ([op isEqualToString:@"detail"]) {
         NSString *name = [command[@"name"] isKindOfClass:[NSString class]] ? command[@"name"] : nil;
         // The detail command opens the named item's detail
-        // window through the same presentation path as the
-        // hint click, on the payload the payloads command
+        // window through the same presentation path as an
+        // Option-click, on the payload the payloads command
         // last recorded for the item, and reports the
         // presentation's verified outcome. An item the
         // helper does not hold cannot be presented: the
