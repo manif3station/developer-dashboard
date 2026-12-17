@@ -732,7 +732,17 @@ sub _run_loop_child {
     my $name          = $args{name}          || die 'Missing collector name';
     my $title         = $args{title};
     $title = $self->_process_title($name) if !$title;
-    my $interval      = defined $args{interval} ? $args{interval} : 30;
+    # Issue 584: the loop normalises its own interval through
+    # the _effective_interval_seconds rule, before daemonizing.
+    # Zero, negative, non-numeric or undefined falls back to
+    # thirty seconds; the anchored first due time is now, so
+    # single_tick still ticks at once and returns.
+    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)$/ && $args{interval} > 0
+      ? $args{interval} + 0
+      : 30;
+    my $configured_interval = defined $job->{interval}
+      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)$/ ? $job->{interval} + 0 : undef )
+      : 30;
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
     my $single_tick   = $args{single_tick} ? 1 : 0;
@@ -841,7 +851,12 @@ sub _run_loop_child {
             # Count every due time the skip passes, not one per
             # cycle: ticks_due names the beats the schedule owed,
             # however many a long stall swallowed at once.
-            while ( $next_due <= $cycle_now ) { $ticks_due++; $next_due += $interval }
+            # Arithmetic, never iterating (issue 584): a long
+            # stall costs one division, and the advance cannot
+            # spin whatever it is handed.
+            my $beats = int( ( $cycle_now - $next_due ) / $interval ) + 1;
+            $ticks_due += $beats;
+            $next_due  += $beats * $interval;
         }
         $self->_write_loop_state(
             $name,
@@ -852,7 +867,7 @@ sub _run_loop_child {
                 command      => $job->{command},
                 cwd          => $job->{cwd},
                 interval     => $interval,
-                ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                 schedule     => $schedule_mode,
                 status       => 'running',
                 mode         => $execution_mode,
@@ -898,7 +913,7 @@ sub _run_loop_child {
                         command      => $job->{command},
                         cwd          => $job->{cwd},
                         interval     => $interval,
-                        ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                        ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                         schedule     => $schedule_mode,
                         status       => 'error',
                         mode         => $execution_mode,
@@ -932,6 +947,12 @@ sub _run_loop_child {
                 );
             }
         }
+        # Issue 584: single_tick returns after its tick, never
+        # sleeping out the normalised interval first.
+        if ($single_tick) {
+            $self->_settle_single_tick_workers( \%active_workers );
+            return 1;
+        }
         if ( $schedule_mode eq 'interval' ) {
 
             # Sleep only the time the anchored schedule has
@@ -954,10 +975,6 @@ sub _run_loop_child {
                 name           => $name,
                 lifetime_owner => $lifetime_owner,
             );
-        }
-        if ($single_tick) {
-            $self->_settle_single_tick_workers( \%active_workers );
-            return 1;
         }
     }
 }
