@@ -171,8 +171,12 @@ sub _run_helper {
 }
 
 # Control: a normal child stops at once, no grace burned.
+# Every in-process child here stands in its own process
+# group, so even an unverified group signal can reach only
+# the child, never this suite or its harness; the shared
+# cell below carries the verification judgement itself.
 {
-    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 60' ], {} );
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 60' ], { process_group => 1 } );
     ok( _alive($pid), 'control premise: the normal child stands' );
     my $t0 = Time::HiRes::time();
     Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
@@ -202,7 +206,8 @@ sub _run_helper {
         sleep 1 while 1;
     };
     my $pid = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', $program, "$dir/term", "$dir/ready", "$dir/finished" ], {} );
+        [ $^X, '-e', $program, "$dir/term", "$dir/ready", "$dir/finished" ],
+        { process_group => 1 } );
     ok( _wait_file( "$dir/ready", 15 ), 'graceful premise: the handler stands' );
     Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
     ok( !_alive($pid), 'graceful: the backend is down' );
@@ -265,7 +270,7 @@ sub _run_helper {
 # A dead and reaped pid is a no-op, never a signal at
 # whatever the pid may mean by now.
 {
-    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'exit 0' ], {} );
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'exit 0' ], { process_group => 1 } );
     Developer::Dashboard::GoRoutine::wait_process($pid);
     my $t0 = Time::HiRes::time();
     my $ok = eval { Developer::Dashboard::Web::Server::_stop_ssl_backend($pid); 1 };
