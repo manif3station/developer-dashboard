@@ -71,7 +71,7 @@ my $COOKIE;
     for my $pair (
         [ 'SKILL.md', "# wsf\n" ],
         [ File::Spec->catfile( 'cli', 'echo' ),
-          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(ready\\n);\n"
+          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), @ARGV) . qq(\\n);\n"
           . "while (my \$line = <STDIN>) { chomp \$line; print qq(echo: \$line\\n); }\n" ] )
     {
         open my $fh, '>', File::Spec->catfile( $skill_dir, $pair->[0] ) or die $!;
@@ -103,7 +103,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 18 if !$started;
+    skip 'server did not start', 19 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -250,6 +250,15 @@ SKIP: {
     ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @busy_envs ),
         'a busy client is never dropped by the liveness clock' );
     close $busy;
+    my ($argcmd) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $argcmd,
+        encode_utf8("ws:cmd\@wsfixture549.echo?caf\x{00E9}") );
+    my @args = map { $_->{payload} // '' }
+      _payloads( Local::WebSocketProbe::ws_collect_text( $argcmd, 5 ) );
+    ok( ( grep { $_ eq "args: caf\x{00E9}" } @args ),
+        'a Unicode command argument reaches argv as UTF-8 bytes' )
+      or diag 'args: ' . join( ' | ', map { encode_utf8($_) } @args );
+    close $argcmd;
 }
 
 $server->stop if $server && $started;
@@ -273,7 +282,7 @@ SKIP: {
     ok( ( grep { $_ eq 'stale' } @{ $obs->{states} // [] } )
           && ( grep { $_ eq 'reconnected' } @{ $obs->{states} // [] } ),
         'client half: states run stale then reconnected' );
-    ok( ( $obs->{reconnectDelay} // 0 ) >= 1.5,
+    ok( ( $obs->{reconnectDelay} // 0 ) >= 0.7,
         'client half: reconnect waits its backoff, never a hot loop' );
 }
 

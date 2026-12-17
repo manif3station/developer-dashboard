@@ -10,12 +10,12 @@ const realNow = Date.now;
 Date.now = () => now;
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 class FakeWS {
-  constructor() { FakeWS.all.push(this); this.readyState = 0; this.sent = []; this._l = {}; this.closed = false; }
+  constructor() { this.bornAt = realNow(); FakeWS.all.push(this); this.readyState = 0; this.sent = []; this._l = {}; this.closed = false; }
   addEventListener(t, fn) { (this._l[t] = this._l[t] || []).push(fn); }
   removeEventListener() {}
   _fire(t, e) { const p = this['on' + t]; if (typeof p === 'function') p.call(this, e); for (const fn of this._l[t] || []) fn.call(this, e); }
   send(d) { this.sent.push(String(d)); }
-  close() { this.closed = true; this.readyState = 3; this._fire('close', {}); }
+  close() { this.closedAt = realNow(); this.closed = true; this.readyState = 3; this._fire('close', {}); }
   openNow() { this.readyState = 1; this._fire('open', {}); }
 }
 FakeWS.all = [];
@@ -36,7 +36,7 @@ globalThis.WebSocket = FakeWS;
   const staleClosed = first.closed;
   let reconnectDelay = -1;
   for (let i = 0; i < 40 && FakeWS.all.length < 2; i++) await sleep(250);
-  if (FakeWS.all.length >= 2) reconnectDelay = (realNow() - closedAt0) / 1000;
+  if (FakeWS.all.length >= 2 && first.closedAt) reconnectDelay = (FakeWS.all[1].bornAt - first.closedAt) / 1000;
   let replayed = false;
   if (FakeWS.all[1]) { FakeWS.all[1].openNow(); await sleep(400); replayed = FakeWS.all[1].sent.indexOf('ws:collector:flow549') >= 0; }
   console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay }));
