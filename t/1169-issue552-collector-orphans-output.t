@@ -391,10 +391,14 @@ FIXTURE
 use strict;
 use warnings;
 use Developer::Dashboard::CommandRunner ();
+use Time::HiRes ();
+open my \$sfh, '>', '$home/stop-start.txt' or die \$!;
+print {\$sfh} Time::HiRes::time(), "\\n";
+close \$sfh;
 my \@r = Developer::Dashboard::CommandRunner::run_command(
     source     => q{"$^X" "$fixture" "$pidfile" & sleep 30},
     cwd        => '$home',
-    timeout_ms => 1500,
+    timeout_ms => 4000,
 );
 open my \$out, '>', '$home/stop-result.txt' or die \$!;
 print {\$out} "exit=\$r[2] timed_out=\$r[3]\\n";
@@ -409,6 +413,16 @@ DRIVER
     my $desc;
     for ( 1 .. 100 ) { $desc = _published($pidfile); last if $desc; select undef, undef, undef, 0.05; }
     ok( $desc, 'stop premise: the resistant descendant stands' );
+    # Synchronised so an armed alarm would expire inside the
+    # teardown whatever the startup speed: TERM lands 0.3
+    # seconds before the 4 second timeout, and the resistant
+    # session poll alone stands 0.5.
+    open my $sfh, '<', "$home/stop-start.txt" or die "read start: $!";
+    my $started = <$sfh>;
+    close $sfh;
+    chomp $started;
+    my $wait = $started + 3.7 - Time::HiRes::time();
+    select undef, undef, undef, $wait if $wait > 0;
     kill 'TERM', $child;
     my $waited = waitpid( $child, 0 );
     my $status = $?;
