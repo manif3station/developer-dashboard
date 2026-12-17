@@ -227,26 +227,57 @@ sub _windows_process_api {
         };
     };
     if ( !$api ) {
-        $_WINDOWS_PROCESS_API_FAILED = 1;
+        my $reason = $@ // '';
+        $reason =~ s/\s+/ /g;
+        $reason =~ s/\A\s+|\s+\z//g;
+        $_WINDOWS_PROCESS_API_FAILED = $reason ne '' ? $reason : 1;
         return undef;
     }
     $_WINDOWS_PROCESS_API = $api;
     return $api;
 }
 
+# A watch without the Win32 query refuses, by name
+# (CodeRabbit Major, PR 557). Answering alive in silence was
+# the indefinite poll and the retained directories; a bare
+# kill(0) is the circular wait this check replaced; a guessed
+# death releases a living owner's directories; a lifetime
+# bound is a guessed death by clock. So the check itself dies
+# loudly, a steward that cannot judge its owner exits on that
+# refusal with nothing released, and registration - which must
+# never break the caller's own work - records the directory,
+# names the missing query once, and starts no steward and runs
+# no sweep it cannot judge. On a permanently API-less box the
+# directories leak to the machine guard; nothing hangs and
+# nothing living is released.
+sub _blind_watch_message {
+    my $reason = $_WINDOWS_PROCESS_API_FAILED;
+    $reason = defined $reason && $reason ne '1' ? " ($reason)" : '';
+    return "Local::TempSteward: Win32::API unavailable$reason; "
+      . "the owner watch cannot judge a process, so it refuses "
+      . "rather than guessing life or death\n";
+}
+
+sub _windows_watch_blind {
+    return $^O eq 'MSWin32' && !_windows_process_api() ? 1 : 0;
+}
+
+my $BLIND_WATCH_WARNED;
+
+sub _warn_blind_watch_once {
+    return if $BLIND_WATCH_WARNED;
+    $BLIND_WATCH_WARNED = 1;
+    my $message = _blind_watch_message();
+    $message =~ s/\n\z//;
+    warn "$message; no steward is started and no sweep is run, "
+      . "directories are recorded but unmonitored\n";
+    return;
+}
+
 sub _owner_alive_windows {
     my ($pid) = @_;
     my $api = _windows_process_api();
-    if ( !$api ) {
-
-        # No Win32 query, no death proof, and never a bare
-        # kill(0): that answer is the hang this check replaced,
-        # and a guessed death would release a living owner's
-        # directories. The owner stands until a leg that can
-        # judge it says otherwise; t/1179 names a leg in this
-        # state in its first cells, so it cannot pass in silence.
-        return 1;
-    }
+    die _blind_watch_message() if !$api;
     my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION, 0, $pid );
     if ( !$handle ) {
 
@@ -433,7 +464,12 @@ sub register {
         }
     }
     my $scope = _scope();
-    _sweep($scope);
+    if ( _windows_watch_blind() ) {
+        _warn_blind_watch_once();
+    }
+    else {
+        _sweep($scope);
+    }
     my $file = _entry_file($dir);
     if ( open my $fh, '>', $file ) {
         print {$fh} "format=percent-1\n";
@@ -450,6 +486,10 @@ sub register {
 
 sub _ensure_steward {
     return if $ENV{DD_HARNESS_STEWARD_CHILD};
+    if ( _windows_watch_blind() ) {
+        _warn_blind_watch_once();
+        return;
+    }
     return if $STEWARD_STARTED_FOR && $STEWARD_STARTED_FOR == $$;
     my $module_path = $INC{'Local/TempSteward.pm'} or return;
     my $lib_dir     = $module_path;
@@ -496,6 +536,11 @@ sub steward_main {
     my $owner_starttime = $ENV{STEWARD_OWNER_STARTTIME};
     $owner_starttime = undef
       if !defined $owner_starttime || $owner_starttime !~ /\A\d+\z/;
+
+    # The child's own path, not the parent's preflight, decides
+    # what this steward can query: a blind steward exits here,
+    # loudly, releasing nothing, rather than polling blind.
+    die _blind_watch_message() if _windows_watch_blind();
     while (1) {
         if ( !_owner_alive( $owner_pid, $owner_starttime ) ) {
             for my $pair ( _entries() ) {
@@ -582,7 +627,11 @@ the space stayed consumed invisibly, and a flooding fixture's log
 grew without bound on a small temporary filesystem. The machine
 guard bounds the impact after hours; this steward is the harness's
 own arrangement, so a run's directories are released when the run
-ends and its files are capped while it runs.
+ends and its files are capped while it runs. On Windows the owner
+watch needs Win32::API for an exact-pid exit proof; without it the
+watch refuses loudly rather than guessing, registration records
+directories unmonitored and starts no steward, and the machine
+guard is what reclaims them.
 
 =head1 WHEN TO USE
 

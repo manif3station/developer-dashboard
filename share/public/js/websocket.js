@@ -154,8 +154,11 @@
   // own callback - closing the library on disconnected is
   // the staged case - and the dispatch it superseded must
   // not carry its stale state on to the handlers behind it.
-  // Every new dispatch, and every close, takes the next
-  // number; a dispatch that finds its number gone stops.
+  // Every new dispatch, and every close that ends a session,
+  // takes the next number; a dispatch that finds its number
+  // gone stops. A repeated close ends no session and takes
+  // no number, or it would steal the standing closed notice
+  // from the handlers behind the one that closed again.
   var stateDispatch = 0;
 
   // The canonical form of a subscription identity: the long
@@ -2285,12 +2288,20 @@
       // detached, the settles run entirely locally. The
       // detached socket is closed through its own close()
       // once the settles are done.
+      var alreadyClosed = closedByUser;
       closedByUser = true;
       // The close supersedes any state dispatch standing
       // around it, whatever it was carrying: a handler
       // behind the one that closed hears closed, never the
-      // stale state behind the close.
-      stateDispatch++;
+      // stale state behind the close. Only the transition
+      // supersedes (CodeRabbit, PR 557): a handler closing
+      // again inside its closed callback changes no session
+      // and publishes nothing, so it must not invalidate the
+      // closed dispatch still carrying the notice to the
+      // page handler behind it. No early return either - a
+      // repeated close still settles pending calls created
+      // after the first.
+      if (!alreadyClosed) stateDispatch++;
       var ws = socket;
       socket = null;
       // The retirement settles the socket's once-guard:
