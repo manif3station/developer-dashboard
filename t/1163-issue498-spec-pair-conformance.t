@@ -21,8 +21,7 @@ use warnings;
 # from BOTH spec files and judged against the served
 # string taken from the product's own output - the fresh
 # editor page served in-process through Web::App, as the
-# fragment tests serve it, and the app's own rail builder
-# for the missing-state rail. No render staging, so the
+# fragment tests serve it. No render staging, so the
 # pins run on every leg. A covered entry is one whose
 # served string the suite pins elsewhere (the mapping's
 # covered set); entries with no served-string pin are out
@@ -31,6 +30,15 @@ use warnings;
 # entries by presence in the served output, each spec
 # form judged separately, so a drift in either file
 # fails its own cell.
+#
+# Two slices are deliberately NOT judged here, on the
+# visiting check's evidence and Ryan's ruling: the rail
+# intro paragraph, which t/1132 already pins in both
+# forms against the same serve, and the TITLE and STASH
+# missing-state lines, which t/1142 Part C already pins
+# in both forms. A duplicated cell would add maintenance
+# surface and no judgement; the pin's ground is the
+# uncovered set only.
 
 use File::Spec ();
 use File::Temp qw(tempdir);
@@ -142,11 +150,8 @@ my $rail = $spec->{regions}{left_rail};
         'rail heading: the two spec forms agree' );
     ok( index( $html, $rail->{heading}{text} ) >= 0,
         'rail heading: the JSON form stands in the served page' );
-    my ($md_intro) = $md =~ /One intro paragraph: the text "([^"]+)"/;
-    is( $md_intro, $rail->{intro_paragraph}{text},
-        'rail intro: the two spec forms agree' );
-    ok( index( $html, $rail->{intro_paragraph}{text} ) >= 0,
-        'rail intro: the JSON form stands in the served page' );
+    # The rail intro paragraph is t/1132's ground, in both
+    # forms; it is not re-judged here (see the header).
 }
 
 # --- The eight rail entries, fresh form ---------------
@@ -161,25 +166,9 @@ for my $entry ( @{ $rail->{entries} } ) {
         "rail $name: the served purpose line is the JSON form's" );
 }
 
-# --- The missing-state lines for TITLE and STASH ------
-{
-    my ( $states, $first, $bodies ) =
-      Developer::Dashboard::Web::App::_editor_section_states("HTML:\n<p>x</p>\n");
-    my $rail_html =
-      Developer::Dashboard::Web::App::_editor_rail_html( $states, $first, $bodies );
-    my %purpose;
-    while ( $rail_html =~ /<span class="editor-rail-name">(\w+)<\/span>.*?<span class="editor-rail-purpose">(.*?)<\/span>/gs ) {
-        $purpose{$1} = $2;
-    }
-    for my $entry ( @{ $rail->{entries} } ) {
-        next if !defined $entry->{missing_description};
-        my $name = $entry->{name};
-        is( $purpose{$name}, $entry->{missing_description},
-            "rail $name missing: the served line is the JSON form's missing-state line" );
-        is( $md_row{"$name/missing"}, $entry->{missing_description},
-            "rail $name missing: the markdown row carries the JSON form's missing-state line" );
-    }
-}
+# The TITLE and STASH missing-state lines are t/1142
+# Part C's ground, in both forms; they are not re-judged
+# here (see the header).
 
 # --- Presence judgements for the remaining entries ----
 # Each: the markdown form's string and the JSON form's
@@ -295,10 +284,11 @@ prove -Ilib -Iblib/lib -Iblib/arch t/1163-issue498-spec-pair-conformance.t
 
 The file serves the fresh editor page in-process
 through Web::App in an isolated home, parses the
-served rail's entries, builds the missing-state
-rail through the app's own rail builder, and
-judges each covered entry from both spec files
-against that output.
+served rail's entries, and judges each covered
+entry from both spec files against that output.
+Two slices are left to the files that already hold
+them: the rail intro paragraph to t/1132 and the
+TITLE and STASH missing-state lines to t/1142.
 
 =head1 WHAT USES IT
 
