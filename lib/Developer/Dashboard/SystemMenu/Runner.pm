@@ -1093,9 +1093,185 @@ sub stop {
     return 1;
 }
 
+# _start_watched()
+# Starts the menu under its watcher for one run_with
+# service (issue 551), POSIX only: the Windows menu routes
+# carry their own lifecycle. The watcher child owns the
+# worker from the first spawn - its own child, so death,
+# reap and shutdown confirmation are the runner's standing
+# judgements, never a stranger's zombie - and holds this
+# runner's state, so a restart is the runner's own start
+# again, claim and record discipline included, never a
+# second spawn path. The first start's verdict travels back
+# over a pipe: a failure is named loudly on stderr by the
+# child and the service serves without the menu, a yield
+# stands no watcher, and a standing worker's pid and items
+# file land in the parent's state for the service to read.
+# The child never returns into the service and never runs
+# its END blocks: it leaves by _exit with the shutdown
+# verdict as its code.
+# Input: runner object.
+# Output: (watcher pid, worker pid, attempted), the pids
+#         undef where none stands; no attempt at all where
+#         the platform or the fork gives no watcher.
+sub _start_watched {
+    my ($self) = @_;
+    return if $^O eq 'MSWin32';
+    pipe my $reader, my $writer or return;
+    my $parent = $$;
+    my $pid    = fork;
+    if ( !defined $pid ) { close $reader; close $writer; return; }
+    if ( !$pid ) {
+        close $reader;
+        open STDOUT, '>&', \*STDERR;
+        my $code = eval { $self->_watch_worker( $parent, $writer ) };
+        $code = 2 if !defined $code;
+        require POSIX;
+        POSIX::_exit($code);
+    }
+    close $writer;
+    my $line = <$reader>;
+    close $reader;
+    if ( defined $line && $line =~ /\Astarted\t([0-9]+)\t([^\n]+)\n\z/ ) {
+        $self->{menu_pid}   = $1 + 0;
+        $self->{items_file} = $2;
+        return ( $pid, $self->{menu_pid}, 1 );
+    }
+    waitpid( $pid, 0 );
+    print STDERR "system menu watcher ended without a verdict; the dashboard serves without it\n"
+      if !defined $line;
+    return ( undef, undef, 1 );
+}
+
+# _watch_worker($parent, $writer)
+# The watcher child's whole life (issue 551): the first
+# start, its verdict over the pipe, and then, while the
+# service stands, a worker that dies under it named loudly
+# on stderr and restarted with growing, bounded backoff -
+# one second, doubling to a thirty second cap, reset only
+# by a worker that stood a minute - so the loss is never
+# silent or permanent and a worker that ends every time
+# cannot spin a process every few seconds. A restart that
+# yields to a standing instance or fails is waited out on
+# the same backoff. The watch ends on TERM from the
+# service's stop, or on the service itself being gone, and
+# either way the current worker is stopped through the
+# runner's own stop before the child leaves.
+# Input: runner object, the service process id and the
+#        verdict pipe's writing end.
+# Output: exit code - 0 when the shutdown confirmed or no
+#         worker stood, 2 when it could not be confirmed.
+sub _watch_worker {
+    my ( $self, $parent, $writer ) = @_;
+    require Time::HiRes;
+    my $started = eval { $self->start };
+    if ( my $error = $@ ) {
+        print STDERR
+          "system menu could not start and the dashboard serves without it: $error";
+        print {$writer} "failed\n";
+        close $writer;
+        return 0;
+    }
+    if ( !$started ) {
+        print {$writer} "none\n";
+        close $writer;
+        return 0;
+    }
+    print {$writer} "started\t$started\t$self->{items_file}\n";
+    close $writer;
+    my $stopping = 0;
+    local $SIG{TERM} = sub { $stopping = 1 };
+    local $SIG{INT}  = sub { $stopping = 1 };
+    my $service_gone = sub { getppid() != $parent || !process_running($parent) };
+    my $wait = sub {
+        my ($seconds) = @_;
+        my $until = Time::HiRes::time() + $seconds;
+        while ( !$stopping && Time::HiRes::time() < $until ) {
+            return if $service_gone->();
+            Time::HiRes::sleep(0.05);
+        }
+        return;
+    };
+    my $backoff = 1;
+    my $since   = Time::HiRes::time();
+    while ( !$stopping && !$service_gone->() ) {
+        my $pid = $self->{menu_pid};
+        if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
+            $backoff = 1 if Time::HiRes::time() - $since >= 60;
+            $wait->(0.2);
+            next;
+        }
+        if ($pid) {
+            print STDERR
+              "system menu worker $pid ended under the live service; "
+              . "restarting it with bounded backoff\n";
+            # The runner's own stop, not a bare shutdown: it
+            # collects the dead worker and clears the claim
+            # record it stood behind, so a service ending
+            # inside the backoff leaves no record claiming a
+            # worker that is gone.
+            eval { $self->stop };
+            $self->{menu_pid}         = undef;
+            $self->{items_file}       = undef;
+            $self->{_instance_record} = undef;
+        }
+        $wait->($backoff);
+        $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
+        last if $stopping || $service_gone->();
+        my $restarted = eval { $self->start };
+        if ( my $error = $@ ) {
+            print STDERR "system menu restart failed: $error";
+        }
+        $since = Time::HiRes::time() if $restarted;
+    }
+    my $had_worker = $self->{menu_pid} ? 1 : 0;
+    my $stopped    = eval { $self->stop };
+    return $had_worker && !$stopped ? 2 : 0;
+}
+
+# _stop_watcher($watcher)
+# Ends one run's watcher and reads its shutdown verdict:
+# TERM asks the watcher to stop the current worker through
+# the runner's own stop, and its exit code says whether
+# that shutdown confirmed. A watcher that does not leave
+# inside the bound is killed and the shutdown stands
+# unconfirmed - never reported clean on a silence.
+# Input: runner object and the watcher process id.
+# Output: true when the worker shutdown confirmed.
+sub _stop_watcher {
+    my ( $self, $watcher ) = @_;
+    require Time::HiRes;
+    require POSIX;
+    kill 'TERM', $watcher;
+    my $until = Time::HiRes::time() + 40;
+    my $status;
+    while ( Time::HiRes::time() < $until ) {
+        my $done = waitpid( $watcher, POSIX::WNOHANG() );
+        if ( $done == $watcher ) { $status = $?; last; }
+        last if $done == -1;
+        Time::HiRes::sleep(0.05);
+    }
+    if ( !defined $status ) {
+        kill 'KILL', $watcher;
+        waitpid( $watcher, 0 );
+        return 0;
+    }
+    return 0 if $status != 0;
+    # The runner's state clears with the confirmation.
+    $self->{menu_pid}   = undef;
+    $self->{items_file} = undef;
+    return 1;
+}
+
 # run_with($callback)
 # Runs one foreground service while the configured native menu worker is active,
-# then stops and joins that worker on normal return or exception.
+# then stops and joins that worker on normal return or exception. The menu
+# is an optional surface (issue 551): a start that fails - the instance
+# record unwritable, the spawn refused - is named loudly on stderr and
+# the service serves without it, never stopped by it; and a worker that
+# dies under the live service is restarted by the watcher with growing,
+# bounded backoff. An unconfirmed shutdown still surfaces over the
+# service result, exactly as before.
 # Input: runner object and a code reference for the foreground service.
 # Output: the service callback's scalar return value; propagates service or
 #        shutdown errors without leaving an active menu worker.
@@ -1103,16 +1279,31 @@ sub run_with {
     my ( $self, $callback ) = @_;
     die "foreground callback must be a code reference\n" if ref($callback) ne 'CODE';
 
-    my ( $result, $run_ok, $run_error, $started );
+    my ( $watcher, $started, $attempted ) = $self->_start_watched;
+    if ( !$attempted ) {
+        # No watcher on this platform, or none could be
+        # forked: the start stands direct, isolated the
+        # same way.
+        $started = eval { $self->start };
+        if ( my $start_error = $@ ) {
+            print STDERR
+              "system menu could not start and the dashboard serves without it: $start_error";
+            $started = undef;
+        }
+    }
+
+    my ( $result, $run_ok, $run_error );
     $run_ok = eval {
-        $started = $self->start;
-        $result  = $callback->();
+        $result = $callback->();
         1;
     };
     $run_error = $@;
 
     my ( $stop_ok, $stop_error, $stop_result );
-    $stop_ok = eval { $stop_result = $self->stop; 1 };
+    $stop_ok = eval {
+        $stop_result = $watcher ? $self->_stop_watcher($watcher) : $self->stop;
+        1;
+    };
     $stop_error = $@;
 
     my $shutdown_note;

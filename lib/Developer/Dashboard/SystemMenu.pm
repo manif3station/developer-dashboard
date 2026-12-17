@@ -580,6 +580,48 @@ sub _filing_name_for {
     return $record_name;
 }
 
+# _cap_payload($text, $cap)
+# Caps one menu payload at its bound (issue 551): text at or
+# under the cap stands byte exact; text over it keeps a
+# substantial head and tail behind a named marker carrying
+# the true byte count, marker included in the bound, so the
+# elision is never silent and the tail, where the error
+# usually is, always stands. The menu caps its own read on
+# purpose: a capture can predate any runner cap or arrive
+# by another writer, and an unbounded payload was recomposed
+# every poll.
+# Input: payload text and its cap in characters.
+# Output: the payload, capped where it stood over.
+sub _cap_payload {
+    my ( $text, $cap ) = @_;
+    my $total = length $text;
+    return $text if $total <= $cap;
+    my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
+    my $keep = $cap - length $marker;
+    my $head = int( $keep / 2 );
+    return substr( $text, 0, $head ) . $marker . substr( $text, $total - ( $keep - $head ) );
+}
+
+# _root_identity(@entries)
+# The summary root's menu name (issue 551): D2, unless a
+# collector entry already takes that name, where the root
+# carries a reserved internal identity instead - and that
+# identity is itself checked against the entry set, so no
+# collector name, reserved spelling included, can collide
+# with the root and die the whole menu on the duplicate-name
+# validation. The collector keeps its own name either way.
+# Projection, wire and refresh all derive the name here from
+# the entry set, so every lookup finds the same root.
+# Input: the summary menu entries.
+# Output: the root name, unique against the entries.
+sub _root_identity {
+    my %taken = map { $_->{name} => 1 } @_;
+    return 'D2' if !$taken{'D2'};
+    my $reserved = '__d2_dashboard_root__';
+    $reserved .= '_' while $taken{$reserved};
+    return $reserved;
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
@@ -1196,7 +1238,12 @@ sub _entry_payloads {
       : 'missing';
     my $hint = "$status - captured $last_run";
     $hint .= ": $first" if $first ne '';
-    return ( $hint, $detail );
+    # Issue 551 caps, judged on the composed payloads: the
+    # hint at 500, the detail at 64 KB, each keeping head
+    # and tail behind the named true-size marker where it
+    # stood over. The no-output statement stands under
+    # either cap and is untouched.
+    return ( _cap_payload( $hint, 500 ), _cap_payload( $detail, 65_536 ) );
 }
 
 # _entry_click($name)
@@ -1521,7 +1568,7 @@ sub _macos_summary_items {
     my $counts = _bucket_counts(@entries);
     return [
         {
-            name   => 'D2',
+            name   => _root_identity(@entries),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1626,7 +1673,7 @@ sub refresh_summary {
         }
         my $counts = _bucket_counts(@entries);
         return {
-            name   => 'D2',
+            name   => _root_identity(@entries),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1653,7 +1700,7 @@ sub refresh_summary {
 
     my $counts = _bucket_counts(@entries);
     return {
-        name   => 'D2',
+        name   => _root_identity(@entries),
         counts => $counts,
         title  => _summary_title($counts),
         menu   => \@entries,
