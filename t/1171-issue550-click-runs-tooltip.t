@@ -45,6 +45,19 @@ use warnings;
 #   its own event, or a stay entry - which carried the hint
 #   submenu before B - loses its detail entirely.
 # - No alternate item, no submenu back.
+# - A hint-bearing entry with no detail still carries a
+#   detail record, empty, from build (PR 556 review,
+#   17 Dec 2026): the one recording in buildMenu is
+#       if (detail || hint.length)
+#           self.detailsByName[name] = detail ?: @"";
+#   Without it the Option handlers' record gate fails and
+#   Option-click falls through and runs the collector -
+#   until a payloads update arrives and records the empty
+#   detail the build should have, so the same entry behaves
+#   two ways depending on when it is pressed. The gate is
+#   record presence, never length: an empty record is a
+#   record. A click-only entry, no hint and no detail, keeps
+#   its old road.
 #
 # Keyboard, double click and menu closing follow from the
 # construction - a standard item with an action and no
@@ -111,14 +124,20 @@ my $menu = Developer::Dashboard::System::Menu->menu();
 }
 my ($run_op) = grep { ( $_->{op} // '' ) eq 'run' } @ops;
 ok( $run_op, 'premise: the run command reached the helper seam' );
-my ($child) = @{ $run_op->{items}[0]{menu} // [] };
+# Guarded (Q, PR 556): a missing run command reds the
+# premise cells below one by one, never crashes the file
+# and takes the construction cells with it.
+my ($child) =
+  $run_op ? @{ $run_op->{items}[0]{menu} // [] } : ();
+$child //= {};
 is( $child->{click} // '', 'callback',
     'premise: the entry carries its click as a callback' );
 is( $child->{hint} // '', 'PAYLOAD_HINT',
     'premise: the same entry carries its hint' );
 is( $child->{detail} // '', 'PAYLOAD_DETAIL',
     'premise: the same entry carries its detail' );
-ok( !exists $child->{menu},
+ok( ( $child->{name} // '' ) eq 'pay.status'
+      && !exists $child->{menu},
     'premise: the entry has no children of its own - any '
       . 'submenu on it is the helper\'s own making' );
 
@@ -153,8 +172,11 @@ sub _braced {
 
 sub _method {
     my ( $text, $signature ) = @_;
-    my $at = index( $text, $signature );
-    return undef if $at < 0;
+    # Anchored to a line start (Q, PR 556): the signature
+    # inside another method or a string must not be the
+    # block the pins judge.
+    return undef unless $text =~ /^\Q$signature\E/m;
+    my $at = $-[0];
     my $open = index( $text, '{', $at );
     return undef if $open < 0;
     return _braced( $text, $open );
@@ -186,9 +208,9 @@ sub _option_branch {
         next if !defined $branch;
         my $outside = substr( $text, 0, $at )
           . substr( $text, $open + length $branch );
-        return ( $branch, $outside );
+        return ( $branch, $outside, $condition );
     }
-    return ( undef, $text );
+    return ( undef, $text, '' );
 }
 
 sub _returns_after_detail {
@@ -214,8 +236,9 @@ sub _judge {
     my $clicked =
       _method( $code, '- (void)menuItemClicked:' ) // '';
     my $stay = _method( $code, '- (void)mouseDown:' ) // '';
-    my ( $opt, $plain )       = _option_branch($clicked);
-    my ( $stay_opt, $stay_plain ) = _option_branch($stay);
+    my ( $opt, $plain, $opt_cond ) = _option_branch($clicked);
+    my ( $stay_opt, $stay_plain, $stay_cond ) =
+      _option_branch($stay);
     $opt      //= '';
     $stay_opt //= '';
     my @submenu_writes =
@@ -269,6 +292,26 @@ sub _judge {
         stay_plain_runs =>
           ( $stay_plain =~ /emitClick\s*:\s*self\.itemName/ ? 1 : 0 ),
         alternate => ( $code =~ /\.\s*alternate\s*=/ ? 1 : 0 ),
+        empty_detail_build => (
+            $build =~ /if\s*\(\s*(?:detail\s*\|\|\s*hint(?:\.length)?|hint(?:\.length)?\s*\|\|\s*detail)\s*\)\s*\{?\s*self\.detailsByName\[name\]\s*=\s*detail\s*\?:\s*\@""\s*;/s
+            ? 1 : 0
+        ),
+        build_detail_single => (
+            ( () = $build =~ /self\.detailsByName\[name\]\s*=/g ) == 1
+              && $build !~ /detailsByName\s+removeObjectForKey/
+            ? 1 : 0
+        ),
+        update_empty_detail => (
+            $update =~ /self\.detailsByName\[name\]\s*=\s*detail\s*\?:\s*\@""\s*;/
+            ? 1 : 0
+        ),
+        option_admits_empty => (
+            $opt_cond !~ /detailsByName\[[^\]]+\][^)]*\.length/
+              && $stay_cond !~ /detailsByName\[[^\]]+\][^)]*\.length/
+              && length $opt_cond
+              && length $stay_cond
+            ? 1 : 0
+        ),
     };
 }
 # JUDGE END
@@ -325,6 +368,23 @@ ok( $v->{stay_plain_runs},
 ok( !$v->{alternate},
     'issue 550: no alternate menu item - the modifier check '
       . 'in the action is the contracted shape' );
+
+ok( $v->{empty_detail_build},
+    'PR 556: a hint-bearing entry with no detail carries '
+      . 'an empty detail record from build - without it '
+      . 'Option-click falls through the record gate and '
+      . 'runs the collector, until a payloads update '
+      . 'changes the same entry\'s behaviour' );
+ok( $v->{build_detail_single},
+    'guard: one detail recording in buildMenu and no '
+      . 'removal of it - nothing overwrites or drops the '
+      . 'empty record after it stands' );
+ok( $v->{update_empty_detail},
+    'guard: the payloads update records an empty detail '
+      . 'the same way, so build and update agree' );
+ok( $v->{option_admits_empty},
+    'PR 556: both Option roads gate on the record standing, '
+      . 'never its length - an empty record is a record' );
 
 done_testing();
 
