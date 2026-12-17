@@ -11,7 +11,9 @@ use File::Temp qw(tempfile);
 use MIME::Base64 qw(encode_base64);
 use Time::HiRes qw(sleep time);
 use Developer::Dashboard::PerlEnv ();
-use Developer::Dashboard::Platform qw(is_windows shell_command_argv);
+use File::Spec ();
+use Config qw(%Config);
+use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
 
 # DD-947: extracted from CollectorRunner.pm's command-execution cluster
 # (run_command through exit_code_from_status) - confirmed zero instance-
@@ -41,12 +43,37 @@ sub run_command {
     my $cmd              = $args{source};
     my $inline_perl_file;
 
+    # Issue 494: on Windows, a POSIX-capable shell present on the
+    # machine takes command-mode runs, so a command written for a
+    # POSIX shell runs as written. The resolution is consulted
+    # before the PowerShell construction, and the perl-inline
+    # rewrite below belongs to the PowerShell route only - under
+    # a POSIX shell the command reaches the shell exactly as
+    # written, unrewritten.
+    my $windows_posix_shell;
+    my $posix_script_file;
+    if ( is_windows() ) {
+        $windows_posix_shell = _windows_posix_shell();
+        if ( defined $windows_posix_shell ) {
+            # The command text travels out of band, in a temp
+            # script file of our own making: on Windows the spawn
+            # joins argv into one command line whose quoting the
+            # POSIX shell's own runtime reconstructs wrongly
+            # (proof 928: the shell exited 2 on the damaged text),
+            # so the only thing allowed to cross that boundary is
+            # the script's path, which carries no quotes. The
+            # file is removed below once the child has run, on
+            # the perl-inline temp file's lifecycle.
+            $posix_script_file = _windows_posix_script_file($cmd);
+        }
+    }
+
     # On Windows, PowerShell -Command quoting does not survive a double-quoted
     # -e script: the Win32 command-line construction mangles the nested
     # quotes before PowerShell ever sees them, so the child perl receives an
     # empty program ("syntax error at -e line 1, at EOF"). Run the script from
     # a temp file instead; the file is removed below once the child has run.
-    if ( is_windows() ) {
+    if ( is_windows() && !defined $windows_posix_shell ) {
         my $rewritten = _windows_perl_inline_command($cmd);
         if ( defined $rewritten ) {
             $cmd              = $rewritten->{command};
@@ -58,23 +85,39 @@ sub run_command {
     my $timeout_ms = $args{timeout_ms} || 30_000;
 
     my $old = current_working_directory();
-    chdir $cwd or die "Unable to chdir to $cwd: $!";
-    local @ENV{ keys %$env } = values %$env if %$env;
-    my %dashboard_env = %{ Developer::Dashboard::PerlEnv->dashboard_child_env() };
-    local @ENV{ keys %dashboard_env } = values %dashboard_env;
     my $timed_out = 0;
-    my ( $pid_fh, $pidfile ) = tempfile( 'dashboard-collector-command-XXXXXX', TMPDIR => 1, UNLINK => 0 );
-    CORE::close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
-    my ( $stdout, $stderr, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code );
+    my $pidfile;
+    my ( $captured, $capture_error );
+    # The preparation span is guarded: the run's temp files
+    # exist from the Windows preparation above, so a raise
+    # anywhere in this span - the chdir, the pid file, the
+    # capture itself - reaches the one cleanup below, which
+    # removes them all before the error propagates.
+    my $prepared = eval {
+        chdir $cwd or die "Unable to chdir to $cwd: $!";
+        local @ENV{ keys %$env } = values %$env if %$env;
+        my %dashboard_env = %{ Developer::Dashboard::PerlEnv->dashboard_child_env() };
+        local @ENV{ keys %dashboard_env } = values %dashboard_env;
+        my ( $pid_fh, $pf ) = tempfile( 'dashboard-collector-command-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+        $pidfile = $pf;
+        CORE::close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
+        $captured = eval {
+            ( $stdout, $stderr, $exit_code ) = capture {
         # On Windows the command goes through _windows_powershell_argv, not
         # shell_command_argv: see that sub for why -Command loses quotes.
-        my @argv = is_windows()
-            ? _windows_powershell_argv($cmd)
-            : shell_command_argv( $cmd, login => 0 );
+        # Issue 494: where the presence resolution found a POSIX-capable
+        # shell, the run takes it instead, the command delivered out of
+        # band in its temp script file (see _windows_posix_script_file).
+        my @argv = !is_windows()
+            ? shell_command_argv( $cmd, login => 0 )
+            : defined $windows_posix_shell
+            ? ( $windows_posix_shell, $posix_script_file )
+            : _windows_powershell_argv($cmd);
 
-        local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15 ) };
-        local $SIG{INT}  = sub { forward_command_signal( $pidfile, 'INT',  2 ) };
-        local $SIG{HUP}  = sub { forward_command_signal( $pidfile, 'HUP',  1 ) };
+        local $SIG{TERM} = sub { forward_command_signal( $pidfile, 'TERM', 15, $posix_script_file, $inline_perl_file ) };
+        local $SIG{INT}  = sub { forward_command_signal( $pidfile, 'INT',  2, $posix_script_file, $inline_perl_file ) };
+        local $SIG{HUP}  = sub { forward_command_signal( $pidfile, 'HUP',  1, $posix_script_file, $inline_perl_file ) };
         local $ENV{PERL5OPT} = $ENV{PERL5OPT};
         local $ENV{HARNESS_PERL_SWITCHES} = $ENV{HARNESS_PERL_SWITCHES};
         delete @ENV{qw(PERL5OPT HARNESS_PERL_SWITCHES)};
@@ -101,11 +144,20 @@ sub run_command {
         }
         alarm(0);
         return $ok;
+            };
+            1;
+        };
+        $capture_error = $@;
+        1;
     };
+    my $prepare_error = $prepared ? undef : $@;
     alarm(0);
-    unlink $pidfile;
+    unlink $pidfile if defined $pidfile && $pidfile ne '';
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
+    unlink $posix_script_file if defined $posix_script_file && $posix_script_file ne '';
     chdir $old or die "Unable to restore cwd to $old: $!";
+    die $prepare_error if defined $prepare_error;
+    die $capture_error if !$captured;
 
     # Issue 468: the Windows exit plumbing masquerade. A command
     # PowerShell cannot resolve fails there as a statement error, not a
@@ -116,7 +168,11 @@ sub run_command {
     # output, a CLIXML error record on stderr - is a command that did
     # not run, so the run records as a failure carrying the command's
     # own stderr, never as a success for a later step to convert.
-    if ( is_windows() && !$exit_code
+    # Issue 494: the inference belongs to the PowerShell route alone.
+    # Where a POSIX shell was resolved the run took that shell, and a
+    # command whose own stderr carries the CLIXML shape, exiting 0,
+    # records the success it was - the shell ran it.
+    if ( is_windows() && !defined $windows_posix_shell && !$exit_code
         && ( !defined $stdout || $stdout eq '' )
         && defined $stderr
         && $stderr =~ /#< CLIXML/
@@ -146,6 +202,138 @@ sub _windows_perl_inline_command {
     close $fh or die "Unable to close $file: $!";
     my $rewritten = join ' ', grep { $_ ne '' } ( $perl, $flags, $file );
     return { command => $rewritten, file => $file };
+}
+
+# _windows_posix_script_file($command)
+# Issue 494's out-of-band delivery for the POSIX route: writes
+# the command byte for byte to a temp script file and returns
+# its path, so the spawn argv carries (shell, path) and no
+# fragment of the command crosses the Windows argv-joining
+# boundary, whose reconstruction by the shell's runtime damaged
+# the raw text on proof 928. The caller unlinks the file once
+# the run returns, on the perl-inline temp file's lifecycle.
+# Input: shell command string.
+# Output: the script file's path.
+sub _windows_posix_script_file {
+    my ($command) = @_;
+    die "Unable to write the POSIX command script: no command given"
+      if !defined $command;
+    my ( $fh, $file ) = tempfile( 'dashboard-posix-command-XXXXXX', SUFFIX => '.sh', TMPDIR => 1, UNLINK => 0 );
+    my $written = eval {
+        binmode $fh or die "Unable to set binmode on $file: $!";
+        print {$fh} $command or die "Unable to write $file: $!";
+        close $fh or die "Unable to close $file: $!";
+        1;
+    };
+    if ( !$written ) {
+        my $error = $@;
+        # Close before unlinking: on Windows an open file
+        # cannot be unlinked, so the order is the correction.
+        close $fh;
+        unlink $file;
+        die $error;
+    }
+    return $file;
+}
+
+# _windows_posix_shell_locations()
+# The well-known Git-for-Windows install locations a POSIX-capable
+# shell can be present at without standing on the run's PATH: the
+# box's own C:\Git first, then the standard 64-bit and 32-bit
+# Program Files installs. Each directory is probed joined with the
+# program name (sh.exe, bash.exe its twin) through File::Spec, so
+# the join follows the running platform as the rest of the
+# codebase's path code does.
+# Input: none.
+# Output: candidate directory list.
+sub _windows_posix_shell_locations {
+    return (
+        'C:\Git\usr\bin',
+        'C:\Program Files\Git\usr\bin',
+        'C:\Program Files (x86)\Git\usr\bin',
+    );
+}
+
+# _windows_posix_shell()
+# Issue 494's presence resolution, consulted by run_command's
+# Windows branch before the PowerShell construction. A
+# POSIX-capable shell is present when one resolves through the
+# run's PATH - the PATH in force when run_command is called - or
+# stands at one of the well-known locations. The rerouting is
+# total: a shell found here takes every command-mode run on that
+# machine. Where neither shape finds a shell, undef leaves
+# today's PowerShell route and its honest failure unchanged.
+# Input: none.
+# Output: the resolved shell path, or undef.
+sub _windows_posix_shell {
+    my $resolved;
+    # On Windows only a runnable image can be selected: an
+    # extensionless file named sh is not launchable there, and
+    # the bare name stands first in the candidate order, so the
+    # PATH shape probes the .exe images and moves to the next
+    # candidate when a match is not one - falling through to
+    # the ruled locations, and to no shell at all, when the
+    # PATH offers nothing runnable. The candidate semantics
+    # follow the platform name, as Platform's own path code
+    # records, so this branch reads Platform::is_windows
+    # directly rather than the run branch's dispatch.
+    if ( Developer::Dashboard::Platform::is_windows() ) {
+        my $sep = $Config{path_sep} || ';';
+        DIR: for my $dir ( split( /\Q$sep\E/, $ENV{PATH} // '' ) ) {
+            # A Windows PATH entry may carry its directory in
+            # double quotes, and File::Spec::Win32::path - the
+            # list Platform::command_in_path walks - removes
+            # those quotes before any directory is probed. This
+            # walk splits PATH itself, so it owes the same
+            # normalization, and it owes it before the launcher
+            # exclusions below, so a quoted System32 is still
+            # recognised as the launcher class. No implicit dot:
+            # an entry that is empty, or empty once unquoted, is
+            # passed over, never read as the current directory.
+            $dir =~ s/"//g;
+            next if $dir eq '';
+            # The WSL launcher is not a candidate: the bash.exe
+            # standing in a Windows system directory - System32,
+            # or SysWOW64 for the 32-bit launcher - opens a
+            # different environment and cannot read the
+            # Windows-format script path the run delivers, so a
+            # PATH whose only shell image is a launcher's does
+            # not end discovery - the ruled locations behind it
+            # are still reached.
+            my @parts = grep { $_ ne '' } File::Spec->splitdir($dir);
+            next DIR
+              if @parts
+              && ( lc( $parts[-1] ) eq 'system32'
+                || lc( $parts[-1] ) eq 'syswow64' );
+            for my $program ( 'sh.exe', 'bash.exe' ) {
+                my $candidate = File::Spec->catfile( $dir, $program );
+                if ( -f $candidate ) { $resolved = $candidate; last DIR; }
+            }
+        }
+    }
+    else {
+        for my $name ( 'sh', 'bash' ) {
+            my $found = command_in_path($name);
+            if ( defined $found && $found ne '' ) { $resolved = $found; last; }
+        }
+    }
+    if ( !defined $resolved ) {
+        for my $dir ( _windows_posix_shell_locations() ) {
+            for my $program ( 'sh.exe', 'bash.exe' ) {
+                my $candidate = File::Spec->catfile( $dir, $program );
+                if ( -f $candidate ) { $resolved = $candidate; last; }
+            }
+            last if defined $resolved;
+        }
+    }
+    return if !defined $resolved;
+    # The run changes into the job's directory before it spawns,
+    # so a shell discovered through a relative PATH entry would
+    # resolve a second time, against the wrong directory - a
+    # namesake planted there is what would run. Make the path
+    # absolute here, against the directory discovery ran in,
+    # so the shell that was discovered is the shell that runs.
+    return File::Spec->rel2abs($resolved);
 }
 
 # _windows_powershell_argv($command)
@@ -367,15 +555,22 @@ sub await_command_pid {
     return;
 }
 
-# forward_command_signal($pidfile, $signal, $number)
+# forward_command_signal($pidfile, $signal, $number, @more_files)
 # Cleans up an executing command subtree before preserving the signal semantics
 # of the CollectorRunner process that received the external stop request.
 # Input: command pid-file path, signal name, and numeric POSIX signal value.
 # Output: never returns.
 sub forward_command_signal {
-    my ( $pidfile, $signal, $number ) = @_;
+    my ( $pidfile, $signal, $number, @more_files ) = @_;
     terminate_command_process( await_command_pid($pidfile) );
     unlink $pidfile if defined $pidfile && $pidfile ne '';
+    # The stop path takes the run's own temp files with it -
+    # the POSIX script, and the perl-inline file on the
+    # PowerShell route - not only the pid file: a stopped run
+    # leaves nothing of its run behind.
+    for my $file (@more_files) {
+        unlink $file if defined $file && $file ne '';
+    }
     if ( !is_windows() ) {
         $SIG{$signal} = 'DEFAULT';
         kill $signal, $$;

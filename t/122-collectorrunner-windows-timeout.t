@@ -144,9 +144,16 @@ sub await_absent_pids {
         $command_pid = spawn_marked_command_tree( $marker_file, 20 );
         return $command_pid;
     };
+    # Issue 494: this block stages a Windows machine on the
+    # PowerShell route, which under the run path's POSIX-shell
+    # resolution means a machine with no POSIX shell present:
+    # the well-known locations doubled empty and the PATH
+    # carrying only the staged bin, never the host's shells.
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+      sub { return () };
     use warnings 'redefine';
 
-    local $ENV{PATH} = "$fake_bin:$ENV{PATH}";
+    local $ENV{PATH} = "$fake_bin";
 
     # Discard the alarm the POSIX path would have armed: with SIGALRM blocked it
     # stays pending, and the default disposition would kill this test process
