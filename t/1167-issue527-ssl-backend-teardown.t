@@ -62,65 +62,54 @@ sub _wait_file {
     return -f $file && -s $file ? 1 : 0;
 }
 
-# A backend that never handles TERM. With a worker it forks
-# one, equally resistant, in its own process group when the
-# spawn gave it one. It records both pids only when it stands
-# ready, so no cell leans on an unrecorded premise.
-my $backend_program = q{
-    my ( $pids_file, $with_worker ) = @ARGV;
-    $SIG{TERM} = 'IGNORE';
-    my $worker = 0;
-    if ($with_worker) {
-        $worker = fork();
-        die "fork: $!" if !defined $worker;
-        if ( !$worker ) { sleep 1 while 1; }
-    }
-    open my $fh, '>', $pids_file or die $!;
-    print {$fh} "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
-      . " worker_pgid=" . ( $worker ? getpgrp($worker) : 0 ) . "\n";
-    close $fh;
-    sleep 1 while 1;
-};
+# This file re-invoked, for every staged process: no direct
+# Perl fork anywhere (t/246), GoRoutine spawns throughout.
+sub _self_command {
+    return ( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+        File::Spec->catfile( $Bin, '1167-issue527-ssl-backend-teardown.t' ), '--helper' );
+}
 
+# A backend, resistant or mixed. The resistant master never
+# handles TERM; the mixed master takes TERM with a worker
+# that never does, the combination the escalation names
+# itself. The worker acknowledges readiness after installing
+# IGNORE, and the master records both pids only then, so no
+# cell leans on an unrecorded premise.
 sub _spawn_backend {
-    my ( $dir, $grouped, $with_worker ) = @_;
+    my ( $dir, $grouped, $with_worker, $kind ) = @_;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', $backend_program, "$dir/backend-pids", $with_worker ? 1 : 0 ],
+        [ _self_command(), 'backend', $dir, $kind || 'resistant', $with_worker ? 1 : 0 ],
         $grouped ? { process_group => 1 } : {},
     );
     die "backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
     return $pid;
 }
 
-# A master that takes TERM with a worker that never does:
-# the combination the escalation names itself - the reaped
-# master must not end the grace while the worker stands.
-my $mixed_program = q{
-    my ($pids_file) = @ARGV;
-    my $worker = fork();
-    die "fork: $!" if !defined $worker;
-    if ( !$worker ) {
-        $SIG{TERM} = 'IGNORE';
-        open my $ready, '>', "$pids_file.worker-ready" or die $!;
-        print {$ready} "ready\n";
-        close $ready;
-        sleep 1 while 1;
-    }
-    for ( 1 .. 300 ) { last if -f "$pids_file.worker-ready"; select undef, undef, undef, 0.05; }
-    die "worker never ready" if !-f "$pids_file.worker-ready";
-    open my $fh, '>', $pids_file or die $!;
-    print {$fh} "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
-      . " worker_pgid=" . getpgrp($worker) . "\n";
-    close $fh;
-    sleep 1 while 1;
-};
-
 # Helper modes: this file re-invoked as a stopper or a
 # frontend, so the teardown under judgement runs in its own
 # process and the suite only ever waits with a deadline.
 if ( @ARGV && $ARGV[0] eq '--helper' ) {
     my ( undef, $mode, $dir ) = @ARGV;
-    if ( $mode eq 'stop-group' || $mode eq 'stop-shared' ) {
+    my @extra = @ARGV[ 3 .. $#ARGV ];
+    if ( $mode eq 'worker' ) {
+        $SIG{TERM} = 'IGNORE';
+        _spew( "$dir/worker-ready", "ready\n" );
+        sleep 1 while 1;
+    }
+    elsif ( $mode eq 'backend' ) {
+        my ( $kind, $with_worker ) = @extra;
+        $SIG{TERM} = 'IGNORE' if $kind eq 'resistant';
+        my $worker = 0;
+        if ($with_worker) {
+            $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), 'worker', $dir ], {} );
+            die "worker never ready" if !_wait_file( "$dir/worker-ready", 15 );
+        }
+        _spew( "$dir/backend-pids",
+            "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
+              . " worker_pgid=" . ( $worker ? getpgrp($worker) : 0 ) . "\n" );
+        sleep 1 while 1;
+    }
+    elsif ( $mode eq 'stop-group' || $mode eq 'stop-shared' ) {
         my $grouped = $mode eq 'stop-group';
         my $pid = _spawn_backend( $dir, $grouped, $grouped );
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
@@ -131,11 +120,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
             sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
     }
     elsif ( $mode eq 'stop-mixed' ) {
-        my $pid = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, '-e', $mixed_program, "$dir/backend-pids" ],
-            { process_group => 1 },
-        );
-        die "mixed backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
+        my $pid = _spawn_backend( $dir, 1, 1, 'mixed' );
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
         die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
         my $t0 = Time::HiRes::time();
@@ -147,11 +132,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
 
         # The leader dies and is reaped before the teardown is
         # called, its resistant worker standing in the group.
-        my $pid = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, '-e', $mixed_program, "$dir/backend-pids" ],
-            { process_group => 1 },
-        );
-        die "orphan backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
+        my $pid = _spawn_backend( $dir, 1, 1, 'mixed' );
         kill 'KILL', $pid;
         Developer::Dashboard::GoRoutine::wait_process($pid);
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
