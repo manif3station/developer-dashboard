@@ -237,6 +237,20 @@
 #    one. An epoch bound only on the login route fails here
 #    by name instead of breaking the older suites sideways.
 #
+# 13. Removal order across layers. A home session cut by a
+#    project rotation, then a removal whose inherited unlink
+#    storage refuses: the failure is loud, and the session
+#    and the old password stay dead. Deleting the effective
+#    record first resurrects both behind the error.
+# 14. Revoke reaches every visible copy (ruled): a revoke,
+#    and --all, run in a project context cut an inherited
+#    session in a home-rooted context too, home proven to
+#    accept it before. Rotation scope is not in this issue.
+# 15. Unreadable logout. A session record that cannot be
+#    opened at logout: loud failure, or the cookie dead
+#    once readable again - never a clean redirect beside a
+#    session that works again.
+#
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
 # three users by two or three sessions for the command -
@@ -297,14 +311,34 @@
 # commands, and the non-loopback presentation of the
 # WebSocket session suites with Local::WebSocketProbe for the
 # socket cells, skipping by name with an exact count where a
-# machine has no reachable non-loopback interface.
+# machine has no reachable non-loopback interface. The
+# environment is scrubbed before any product module loads -
+# the whole DEVELOPER_DASHBOARD_ and DD_ prefixes bar the
+# harness DD_TEST_MODE, at the scrub below - because this
+# file removes accounts by name and an inherited config,
+# overlay, state or layer root would aim those removals at
+# a real dashboard. The socket skip line is drawn at the
+# upgrade response: no threads, no interface, no TCP, or no
+# HTTP status line back is an environment and skips by name,
+# while a WebSocket module that will not load on a threaded
+# perl is one red cell, and any status line at all makes a
+# missing or wrong admission refusal the product's red,
+# never a skip - a 101 followed by a silent close included.
+# A live send is asserted on the echo command's own input
+# marker beside its output, so output stopping while input
+# still reaches the command fails.
 #
 # Baseline at 944bba44 with these cells, measured on this
 # VM, twice identical: 165 cells, 46 red, 81 green, 38
 # skipped by name - the WebSocket set after the
 # server-start cell, this VM presenting no non-loopback
-# peer (39 socket cells in all, so a machine with no
-# threads or no interface skips 39). Every revocation cell
+# peer: its interface address answers TCP through the
+# gateway and no HTTP response to the upgrade ever comes
+# back, measured on the wire (39 socket cells in all, so a
+# machine with no threads or no interface skips 39, a
+# module that will not load reds one and skips 38, and a
+# failed presentation premise reds one and skips 37).
+# Every revocation cell
 # red, every premise, guard and seam witness green, the
 # file completes. The socket cells were proven in a scratch
 # copy, deleted after, differing only in the peer decision
@@ -317,7 +351,19 @@
 # session_revoked envelope, and the send after the bound -
 # the same-user logout control, the second helper through
 # the removal, and the expiry control still streaming.
-# That forcing stands in no committed test.
+# That forcing stands in no committed test. The isolation
+# and skip-honesty round was measured the same way, scratch
+# copies deleted after: forced non-loopback against the fix,
+# 165 cells, no skips, all green, the input marker included;
+# a 101 upgrade with no refusal behind it red the premise
+# alone and skipped 37; a module that will not load red one
+# and skipped 38; and the whole file under a poisoned
+# environment - config, overlay, state, bookmarks, layers,
+# server, Ajax and child settings all aimed at a scratch
+# dashboard holding sentinel accounts under this file's own
+# usernames - passed 165 with the sentinel tree byte
+# identical, while the same config setting unscrubbed really
+# does move the users root into that tree.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
@@ -341,12 +387,13 @@ use warnings;
 # gone and the cell would prove nothing. The override makes
 # the one syscall the product depends on refuse, while the
 # record stays readable and the session stays live.
-our ( %FAIL_UNLINK_573, %FAIL_RENAME_573 );
+our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573 );
 
 BEGIN {
     *CORE::GLOBAL::unlink = sub (@) {
         my @refused = grep { $FAIL_UNLINK_573{$_} } @_;
         if (@refused) {
+            $SEAM_BIT_573{$_}++ for @refused;
             my @keep = grep { !$FAIL_UNLINK_573{$_} } @_;
             CORE::unlink(@keep) if @keep;
             $! = 13;
@@ -361,6 +408,80 @@ BEGIN {
         }
         return CORE::rename( $_[0], $_[1] );
     };
+    # The unreadable-record seam (cell 15), the t/450 shape:
+    # one exact path refuses open with EACCES, everything else
+    # passes through. A bareword handle reaches a "*" prototype
+    # as a plain string, which CORE::open refuses under strict
+    # refs, so it is resolved to the caller's glob first.
+    require Symbol;
+    *CORE::GLOBAL::open = sub (*;$@) {
+        if ( defined $_[0] && !ref $_[0] ) {
+            my $glob = Symbol::qualify_to_ref( $_[0], scalar caller );
+            return CORE::open($glob) if @_ == 1;
+            return CORE::open( $glob, $_[1] ) if @_ == 2;
+            return CORE::open( $glob, $_[1], @_[ 2 .. $#_ ] );
+        }
+        if ( @_ >= 3 && defined $_[2] && !ref $_[2] && $FAIL_OPEN_573{ $_[2] } ) {
+            $SEAM_BIT_573{ $_[2] }++;
+            $! = 13;
+            return 0;
+        }
+        return CORE::open( $_[0] ) if @_ == 1;
+        return CORE::open( $_[0], $_[1] ) if @_ == 2;
+        return CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] );
+    };
+}
+
+# Environment isolation, before any product module loads and
+# before any fixture exists. This file removes helper
+# accounts by name, so an inherited setting that redirects a
+# root would aim those removals at a real dashboard:
+# DEVELOPER_DASHBOARD_CONFIGS and _CONFIG_OVERLAY replace
+# the config root the auth users live under, _STATE_ROOT the
+# sessions, _RUNTIME_LAYERS the whole layer chain,
+# _BOOKMARKS the dashboards, and the dynamic _PATH_<name>
+# and _FILE_<name> families (Folder.pm, File.pm) any named
+# path. The rest of the audited surface (lib, share, bin,
+# app.psgi) cannot be trusted inherited either: _WEB_HOST,
+# _WEB_PORT, _WEB_SSL, _WEB_WORKERS and _WEB_SERVICE aim
+# the server; _REPO_LIB, _RUNNING_HELPER and _ENTRYPOINT
+# aim child processes at other code; _AJAX_PARAMS,
+# _AJAX_PARAMS_FILE, _AJAX_QUERY_STRING_FILE and
+# _AJAX_SINGLETON feed the Ajax child; _SSL_PROXIED and
+# _ALLOW_TRANSIENT_URLS change the auth surface itself;
+# _CHECKERS, _COMMAND, _MAIN_GATE, _LIFETIME_PID,
+# _ENV_AUDIT, _DEVELOPER_DASHBOARD_INHERITED_ENV_KEYS, the
+# _COLLECTOR_, _LOOP_, _SKILL_, _SYSTEM_MENU_ and
+# _RUNTIME_ poll families, _DEPENDENCY_MANIFEST,
+# _INSTALL_STACK, _PROGRESS, _RESULT_INLINE_MAX,
+# _RESTART_TIME_BUDGET, _SKIP_SKILL_REGISTRY,
+# _SSL_WATCHDOG_LOG, _TMUX_STATUS and
+# _MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS all steer a
+# child or a sweep; DD_STATE_ROOT_USER namespaces the
+# shared state base, DD_PRODUCT_STEWARD_* claims another
+# process owns the temp trees, and the DD_TEST_OS and
+# distro and ACL simulation hooks misstate the machine. A
+# list would rot the day the product reads one more, so the
+# whole prefix goes, with the unprefixed reads that can aim
+# a request beside it. Two things stay, deliberately:
+# DD_TEST_MODE, the harness switch that only stops the
+# Windows owner-only ACL lock blocking a leg and redirects
+# nothing, and this file's own DD573_* seam variables,
+# which match neither prefix and are set locally below.
+# HOME is set to a throwaway home before every fixture and
+# outranks USERPROFILE and HOMEDRIVE/HOMEPATH in both
+# PathRegistry and bin/d2, and PWD is only an untrusted
+# candidate verified against the real directory, so those
+# need no clearing.
+BEGIN {
+    delete @ENV{
+        grep { /\A(?:_?DEVELOPER_DASHBOARD_|DD_)/ && $_ ne 'DD_TEST_MODE' }
+          keys %ENV
+    };
+    delete @ENV{qw(
+        SERVER_STARTER_PORT _PORT QUERY_STRING
+        TMUX WORKSPACE_REF TICKET_REF
+    )};
 }
 
 use Capture::Tiny qw(capture);
@@ -408,8 +529,6 @@ my $JSON = JSON::PP->new->allow_nonref->canonical;
     $ENV{PERL5LIB} = join( $Config::Config{path_sep},
         @front, defined $ENV{PERL5LIB} && $ENV{PERL5LIB} ne '' ? $ENV{PERL5LIB} : () );
 }
-delete $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
-delete $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 
 $SIG{PIPE} = 'IGNORE';
 
@@ -1243,6 +1362,157 @@ sub run_d2_cmd {
     chdir $REPO or die "Unable to chdir to $REPO: $!";
 }
 
+
+# =====================================================================
+# Removal order, revoke over every visible copy, and the
+# unreadable logout - the three reviewer seats. Layering is
+# staged as cell 11 stages it and proven by paths each time.
+# =====================================================================
+{
+    # --- (13) A refused inherited unlink must not resurrect ----
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'ord_victim', password => 'ord-old-pass-123', role => 'helper' );
+    $rt->{auth}->add_user( username => 'ord_stand',  password => 'ord-stand-12345',  role => 'helper' );
+    my ( undef, $victim_cookie ) = login( $rt, 'ord_victim', 'ord-old-pass-123' );
+    my ( undef, $stand_cookie )  = login( $rt, 'ord_stand',  'ord-stand-12345' );
+
+    my $proj = File::Spec->catdir( $home, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+    $ENV{HOME} = $home;
+    chdir $proj or die "Unable to chdir to $proj: $!";
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    $rt = build_runtime( $home, $paths );
+    chdir $proj or die "Unable to chdir to $proj: $!";
+    my @user_roots = $paths->users_roots;
+    my $inherited_user = File::Spec->catfile( $user_roots[-1], 'ord_victim.json' );
+    ok( @user_roots == 2 && -f $inherited_user
+          && !-e File::Spec->catfile( $user_roots[0], 'ord_victim.json' )
+          && ordinary( $rt, $victim_cookie ) == 200,
+        'premise: the home session is live under the project layer, account inherited only' );
+
+    $rt->{auth}->add_user( username => 'ord_victim', password => 'ord-new-pass-456', role => 'helper' );
+    ok( -f File::Spec->catfile( $user_roots[0], 'ord_victim.json' )
+          && ordinary( $rt, $victim_cookie ) == 401,
+        'premise: the project rotation landed in the write root and cut the home session' );
+
+    local $FAIL_UNLINK_573{$inherited_user} = 1;
+    my $probe = unlink $inherited_user;
+    ok( !$probe && -f $inherited_user && $SEAM_BIT_573{$inherited_user},
+        'premise: storage really refuses the inherited unlink, the record standing' );
+    my $bits_before = $SEAM_BIT_573{$inherited_user};
+    my $remove_ok = eval { $rt->{auth}->remove_user('ord_victim'); 1 };
+    my $remove_error = $@ || '';
+    delete $FAIL_UNLINK_573{$inherited_user};
+    ok( !$remove_ok && $remove_error =~ /ord_victim|Unable/i
+          && $SEAM_BIT_573{$inherited_user} > $bits_before,
+        '(13) a removal whose inherited unlink is refused fails loudly, the seam bitten in the run' )
+      or diag( "ok=" . ( $remove_ok || 0 ) . ", error: $remove_error" );
+    is( ordinary( $rt, $victim_cookie ), 401,
+        '(13) the failed removal does not resurrect the session the rotation cut' );
+    my ($old_login) = login( $rt, 'ord_victim', 'ord-old-pass-123' );
+    is( $old_login, 401,
+        '(13) the failed removal does not resurrect the old inherited password either' );
+    is( ordinary( $rt, $stand_cookie ), 200,
+        '(13) guard: the stander stands through the failed removal' );
+    chdir $REPO or die "Unable to chdir to $REPO: $!";
+}
+{
+    # --- (14) Revoke cuts every visible copy --------------------
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user( username => 'vis_rev', password => 'vis-rev-pass-123', role => 'helper' );
+    $home_rt->{auth}->add_user( username => 'vis_all', password => 'vis-all-pass-123', role => 'helper' );
+    my ( undef, $rev_cookie ) = login( $home_rt, 'vis_rev', 'vis-rev-pass-123' );
+    my ( undef, $all_cookie ) = login( $home_rt, 'vis_all', 'vis-all-pass-123' );
+    ok( ordinary( $home_rt, $rev_cookie ) == 200 && ordinary( $home_rt, $all_cookie ) == 200,
+        'premise: the home-rooted context accepts both inherited sessions before any revoke' );
+
+    my $proj = File::Spec->catdir( $home, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+    my $to_project = sub {
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $rt = build_runtime( $home, $paths );
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        return $rt;
+    };
+    my $proj_rt = $to_project->();
+    my @user_roots = $proj_rt->{paths}->users_roots;
+    ok( @user_roots == 2
+          && -f File::Spec->catfile( $user_roots[-1], 'vis_rev.json' )
+          && !-e File::Spec->catfile( $user_roots[0], 'vis_rev.json' )
+          && ordinary( $proj_rt, $rev_cookie ) == 200,
+        'premise: the account is inherited only and its session live in the project context' );
+
+    my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'vis_rev' );
+    ok( $rev_exit == 0 && ordinary( $proj_rt, $rev_cookie ) == 401,
+        'premise: the project revoke succeeded and cut the session in its own context' )
+      or diag("exit $rev_exit: $rev_out");
+    $home_rt = build_runtime($home);
+    is( ordinary( $home_rt, $rev_cookie ), 401,
+        '(14) a project-context revoke cuts the inherited session in the home-rooted context too' );
+    is( ordinary( $home_rt, $all_cookie ), 200,
+        '(14) guard: the other inherited session still stands at home' );
+
+    $proj_rt = $to_project->();
+    my ( $all_out, $all_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+    ok( $all_exit == 0, 'premise: the project --all revoke succeeded' )
+      or diag("exit $all_exit: $all_out");
+    $home_rt = build_runtime($home);
+    is( ordinary( $home_rt, $all_cookie ), 401,
+        '(14) a project-context --all cuts the inherited session at home too' );
+    my ( $fresh, $fresh_cookie ) = login( $home_rt, 'vis_rev', 'vis-rev-pass-123' );
+    ok( $fresh == 302 && ordinary( $home_rt, $fresh_cookie ) == 200,
+        '(14) guard: the account and password stand at home, a fresh login works' );
+    chdir $REPO or die "Unable to chdir to $REPO: $!";
+}
+{
+    # --- (15) Logout over an unreadable record ------------------
+    # The cell 10 disjunction, one seat earlier: the record
+    # cannot even be opened. Fail closed for authorisation,
+    # but logout must be loud, or the cookie dead once the
+    # record is readable again - never a clean 302 beside a
+    # session that works again. Delete-by-id and rethrowing
+    # the storage error each pass one half; the pin prescribes
+    # neither.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'unr_victim', password => 'unr-victim-12345', role => 'helper' );
+    $rt->{auth}->add_user( username => 'unr_stand',  password => 'unr-stand-123456', role => 'helper' );
+    my ( undef, $victim_cookie, $victim_id ) = login( $rt, 'unr_victim', 'unr-victim-12345' );
+    my ( undef, $stand_cookie ) = login( $rt, 'unr_stand', 'unr-stand-123456' );
+    my $victim_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$victim_id.json" );
+    ok( ordinary( $rt, $victim_cookie ) == 200 && -f $victim_file,
+        'premise: the unreadable-logout session is live and its record stands' );
+
+    local $FAIL_OPEN_573{$victim_file} = 1;
+    my $probe_ok = open my $probe_fh, '<:raw', $victim_file;
+    my $probe_errno = $! + 0;
+    close $probe_fh if $probe_ok;
+    ok( !$probe_ok && $probe_errno == 13 && $SEAM_BIT_573{$victim_file}
+          && ordinary( $rt, $victim_cookie ) == 401,
+        'premise: the record really cannot be opened, and authorisation fails closed behind it' );
+    my $bits_before = $SEAM_BIT_573{$victim_file};
+    my ( $lo_code, $lo_body ) = ( 0, '' );
+    my $lo_ok = eval {
+        ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $victim_cookie );
+        1;
+    };
+    my $lo_crash = $@ || '';
+    my $bit_in_run = $SEAM_BIT_573{$victim_file} > $bits_before;
+    delete $FAIL_OPEN_573{$victim_file};
+    my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $victim_cookie );
+    my $loud = $bit_in_run && ( !$lo_ok
+      || $lo_code >= 500
+      || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i ) );
+    ok( $after_code == 401 || $loud,
+        '(15) logout over an unreadable record is loud, or the cookie is dead once readable again' )
+      or diag("logout $lo_code body [$lo_body] crash [$lo_crash] bit=$bit_in_run, session after: $after_code $after_crash");
+    is( ordinary( $rt, $stand_cookie ), 200,
+        '(15) guard: the stander stands through the unreadable logout' );
+}
+
 # =====================================================================
 # The create-minted session (the neighbour constraint, pinned). The
 # older suites mint sessions through SessionStore create directly,
@@ -1741,12 +2011,28 @@ sub lan_ip {
 }
 
 {
-    my $loaded = eval { require Developer::Dashboard::WebSocket; 1 };
-    my $lan    = $loaded && $Config::Config{useithreads} ? lan_ip() : undef;
+    # Three different verdicts, never one skip wearing another
+    # name. A perl without threads cannot run the server at
+    # all, so the set skips before the module is even asked
+    # for. A threaded perl whose WebSocket module will not
+    # load is a product fault, not an environment: one red
+    # cell carrying the load error, the rest skipped behind
+    # it. Only a machine with no reachable non-loopback
+    # interface skips as an environment.
+    my $loaded = $Config::Config{useithreads}
+      ? eval { require Developer::Dashboard::WebSocket; 1 }
+      : undef;
+    my $load_error = $loaded ? '' : ( $@ || '' );
+    my $lan        = $loaded ? lan_ip() : undef;
 
     SKIP: {
         skip 'this perl is built without interpreter threads', $WS_CELLS
-          if !$Config::Config{useithreads} || !$loaded;
+          if !$Config::Config{useithreads};
+        if ( !$loaded ) {
+            ok( 0, 'the WebSocket module loads on a threaded perl' )
+              or diag("load error: $load_error");
+            skip 'the WebSocket module did not load - see the red above', $WS_CELLS - 1;
+        }
         skip 'no non-loopback interface address on this machine', $WS_CELLS if !$lan;
 
         my $home = Local::WebSocketProbe::make_home();
@@ -1757,6 +2043,26 @@ sub lan_ip {
 
         # The fixture skill: lines ticks with numbers for minutes,
         # echo answers its stdin, in the session suites' shapes.
+        # Echo also records every line it really receives in a
+        # marker file, written and closed before the answer is
+        # printed, so a send is asserted on the command's own
+        # side effect and never on output alone: a sweep that
+        # stops output while input still reaches the command
+        # would pass an output-only check and fails this one.
+        # Every word below is unique to its case, so one marker
+        # serves them all.
+        my $echo_input = File::Spec->catfile( $home, 'echo-input-573.txt' );
+
+        # input_reached($word) - true when the echo command
+        # recorded that exact line in its marker.
+        my $input_reached = sub {
+            my ($word) = @_;
+            return 0 if !-e $echo_input;
+            open my $fh, '<', $echo_input or die "Unable to read $echo_input: $!";
+            my @lines = map { s/\r?\n\z//r } <$fh>;
+            close $fh;
+            return ( grep { $_ eq $word } @lines ) ? 1 : 0;
+        };
         {
             my $cli_dir = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
             make_path($cli_dir);
@@ -1767,9 +2073,12 @@ sub lan_ip {
                 . "for my \$i ( 1 .. 900 ) { print \"tick \$i\\n\"; select( undef, undef, undef, 0.2 ); }\n" );
             chmod 0755, $lines;
             my $echo = File::Spec->catfile( $cli_dir, 'echo' );
+            ( my $input_path = $echo_input ) =~ s{\\}{/}g;
             wfile( $echo,
                   "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"
-                . "while (my \$line = <STDIN>) { chomp \$line; print \"echo: \$line\\n\"; }\n" );
+                . "while (my \$line = <STDIN>) { chomp \$line; \$line =~ s/\\r\\z//; "
+                . "open my \$m, '>>', '$input_path' or die \$!; print \$m \"\$line\\n\"; close \$m; "
+                . "print \"echo: \$line\\n\"; }\n" );
             chmod 0755, $echo;
         }
 
@@ -1816,21 +2125,52 @@ sub lan_ip {
             skip 'wide server did not start', $WS_CELLS - 1 if !$started;
 
             # Presentation premise: a non-loopback peer with no
-            # session draws the named refusal. Where the exchange
-            # itself cannot be carried, the set skips by name.
+            # session draws the named refusal. THE SKIP LINE is
+            # drawn at the upgrade response, because that is
+            # where the environment stops and the product
+            # starts. No TCP connection, or a connection that
+            # never answers the upgrade request with any HTTP
+            # status line, is a machine that cannot present the
+            # peer - this VM is that shape, measured: the
+            # interface address answers TCP through its gateway
+            # and no HTTP byte ever comes back - so the set skips
+            # by name. Any status line at all means something
+            # answered as the server, and from there a missing
+            # or wrong refusal is the product's: an upgrade to
+            # 101 followed by a silent close, ticks for a peer
+            # with no session, or a refusal in other words all
+            # fail the premise by name, never skip. The cells
+            # behind a failed premise skip behind its red rather
+            # than cascading timeouts.
             my $probe_id = 'ws:cmd:probe573lines:wsfixture.lines?probe573';
-            my $probe_sock = $subscribe->( $probe_id, undef );
-            my ( $probe_frames, undef ) = $probe_sock
-              ? read_frames( $probe_sock, 6, sub { 1 } )
-              : ( [], 1 );
+            my ( $probe_sock, $probe_status ) =
+              Local::WebSocketProbe::ws_handshake( $port, host => $lan );
+            my $answered = defined $probe_status && $probe_status =~ /\S/;
+            my $upgraded = $answered && $probe_status =~ m{\AHTTP/1\.[01] 101\b};
+            my $probe_frames = [];
+            if ( $probe_sock && $upgraded ) {
+                Local::WebSocketProbe::ws_send_text( $probe_sock, $probe_id );
+                ($probe_frames) = read_frames( $probe_sock, 6, sub {
+                    grep { $_ eq $GATE_REFUSAL } payloads_of( $probe_id, @{ $_[0] } );
+                } );
+            }
             close $probe_sock if $probe_sock;
 
             SKIP: {
-                skip 'a non-loopback peer could not be presented in this environment', $WS_CELLS - 1
-                  if !@{$probe_frames};
+                skip 'no non-loopback peer could be presented - no TCP, or no HTTP response to the upgrade request',
+                  $WS_CELLS - 1
+                  if !$probe_sock || !$answered;
 
-                ok( ( grep { $_ eq $GATE_REFUSAL } payloads_of( $probe_id, @{$probe_frames} ) ),
-                    'premise: the presented non-loopback peer is gated - no session, the named refusal' );
+                my $gated = $upgraded
+                  && ( grep { $_ eq $GATE_REFUSAL } payloads_of( $probe_id, @{$probe_frames} ) );
+                ok( $gated,
+                    'premise: the presented non-loopback peer is gated - the 101 upgrade, then no session, the named refusal' )
+                  or diag( 'upgrade status: ' . ( $probe_status // '(none)' )
+                      . ', frames: ' . join( ' | ', @{$probe_frames} ) );
+
+                SKIP: {
+                skip 'the presentation premise failed - see the red above', $WS_CELLS - 2
+                  if !$gated;
 
                 # Accounts and real logins bound to the presented peer.
                 $rt->{auth}->add_user( username => 'ws_control', password => 'ws-control-123', role => 'helper' );
@@ -1897,8 +2237,9 @@ sub lan_ip {
                 my ($echo_frames) = read_frames( $live, 12, sub {
                     grep { $_ eq 'echo: before-573' } payloads_of( $echo_id, @{ $_[0] } );
                 } );
-                ok( ( grep { $_ eq 'echo: before-573' } payloads_of( $echo_id, @{$echo_frames} ) ),
-                    'premise: send reaches the held command before the event' );
+                ok( ( grep { $_ eq 'echo: before-573' } payloads_of( $echo_id, @{$echo_frames} ) )
+                      && $input_reached->('before-573'),
+                    'premise: send reaches the held command before the event - its input marker says so' );
 
                 my $control = $subscribe->( $control_id, $control_cookie );
                 my ($control_frames) = read_frames( $control, 20, sub {
@@ -1951,8 +2292,8 @@ sub lan_ip {
                     my ($after) = read_frames( $live, 2 );
                     @echoed_after = grep { $_ eq 'echo: after-573' } payloads_of( $echo_id, @{$after} );
                 }
-                ok( !@echoed_after,
-                    '(4) a send after the bound never reaches the command' );
+                ok( !@echoed_after && !$input_reached->('after-573'),
+                    '(4) a send after the bound never reaches the command - no echo, and nothing in its input marker' );
                 close $live if $live;
 
                 my ($drained) = read_frames( $control, 1.5 );
@@ -1989,8 +2330,9 @@ sub lan_ip {
                     'premise: the logout victim is really streaming on its live connection' );
                 Local::WebSocketProbe::ws_send_text( $out_sock, $out_echo_id ) if $out_sock;
                 Time::HiRes::sleep(0.6);
-                ok( echo_round_trip( $out_sock, $out_echo_id, 'before-out-573' ),
-                    'premise: send reaches the victim command before the logout' );
+                ok( echo_round_trip( $out_sock, $out_echo_id, 'before-out-573' )
+                      && $input_reached->('before-out-573'),
+                    'premise: send reaches the victim command before the logout - its input marker says so' );
                 my $kept_sock = $subscribe->( $kept_id, $kept_cookie );
                 my ($kept_frames) = read_frames( $kept_sock, 20, sub {
                     tick_numbers( $kept_id, @{ $_[0] } ) >= 3;
@@ -2013,8 +2355,8 @@ sub lan_ip {
                     @out_echoed = grep { $_ eq 'echo: after-out-573' }
                       payloads_of( $out_echo_id, @{$after} );
                 }
-                ok( !@out_echoed,
-                    '(4) a send after the logout bound never reaches the command' );
+                ok( !@out_echoed && !$input_reached->('after-out-573'),
+                    '(4) a send after the logout bound never reaches the command - no echo, and nothing in its input marker' );
                 close $out_sock if $out_sock;
                 ok( still_streaming( $kept_sock, $kept_id ),
                     '(4) the same user second session keeps streaming - logout is presented only on the wire too' );
@@ -2045,8 +2387,9 @@ sub lan_ip {
                     'premise: the removal victim is really streaming on its live connection' );
                 Local::WebSocketProbe::ws_send_text( $liverem_sock, $liverem_echo_id ) if $liverem_sock;
                 Time::HiRes::sleep(0.6);
-                ok( echo_round_trip( $liverem_sock, $liverem_echo_id, 'before-liverem-573' ),
-                    'premise: send reaches the victim command before the removal' );
+                ok( echo_round_trip( $liverem_sock, $liverem_echo_id, 'before-liverem-573' )
+                      && $input_reached->('before-liverem-573'),
+                    'premise: send reaches the victim command before the removal - its input marker says so' );
                 my $liverem_stand = $subscribe->( $liverem_stand_id, $liverem_stand_cookie );
                 my ($liverem_stand_frames) = read_frames( $liverem_stand, 20, sub {
                     tick_numbers( $liverem_stand_id, @{ $_[0] } ) >= 3;
@@ -2075,8 +2418,8 @@ sub lan_ip {
                     @liverem_echoed = grep { $_ eq 'echo: after-liverem-573' }
                       payloads_of( $liverem_echo_id, @{$after} );
                 }
-                ok( !@liverem_echoed,
-                    '(4) a send after the removal bound never reaches the command' );
+                ok( !@liverem_echoed && !$input_reached->('after-liverem-573'),
+                    '(4) a send after the removal bound never reaches the command - no echo, and nothing in its input marker' );
                 close $liverem_sock if $liverem_sock;
                 ok( still_streaming( $liverem_stand, $liverem_stand_id )
                       && ordinary( $rt, $liverem_stand_cookie, $lan ) == 200,
@@ -2147,8 +2490,9 @@ sub lan_ip {
                     'premise: the expiring session is admitted and ticking before its expiry' );
                 Local::WebSocketProbe::ws_send_text( $exp_sock, $exp_echo_id ) if $exp_sock;
                 Time::HiRes::sleep(0.6);
-                ok( echo_round_trip( $exp_sock, $exp_echo_id, 'before-exp-573' ) && time() < $expiry,
-                    'premise: send reaches the expiring command before its expiry' );
+                ok( echo_round_trip( $exp_sock, $exp_echo_id, 'before-exp-573' )
+                      && $input_reached->('before-exp-573') && time() < $expiry,
+                    'premise: send reaches the expiring command before its expiry - its input marker says so' );
 
                 # Wait the window out on the socket itself, and
                 # prove the connection was still really streaming
@@ -2175,12 +2519,13 @@ sub lan_ip {
                     @exp_echoed = grep { $_ eq 'echo: after-exp-573' }
                       payloads_of( $exp_echo_id, @{$after} );
                 }
-                ok( !@exp_echoed,
-                    '(4) a send after the expiry bound never reaches the command' );
+                ok( !@exp_echoed && !$input_reached->('after-exp-573'),
+                    '(4) a send after the expiry bound never reaches the command - no echo, and nothing in its input marker' );
                 close $exp_sock if $exp_sock;
                 ok( still_streaming( $exp_stand, $exp_stand_id ),
                     '(4) the control keeps streaming through the expiry' );
                 close $exp_stand if $exp_stand;
+                }
             }
         }
         eval { $server->stop } if $server;
@@ -2289,9 +2634,13 @@ ruled amendment in this branch, cited in the header.
 Run C<prove -b t/1180-issue573-session-revocation.t> while iterating,
 and keep it green under the full suite. It is hermetic: each half runs
 in a throwaway home, the commands are the real bin/d2 against that
-home, and the socket cells present a non-loopback peer through the
-machine's own non-loopback interface, skipping by name with an exact
-count where a machine has none. The live-connection bound is 10
+home, the DEVELOPER_DASHBOARD_ and DD_ environment prefixes bar the
+harness DD_TEST_MODE are scrubbed before any product module loads so
+an inherited root can never aim the account removals at a real
+dashboard, and the socket cells present a non-loopback peer through
+the machine's own non-loopback interface, skipping by name with an
+exact count only where no peer can be presented - once an upgrade
+request is answered, a missing or wrong refusal fails. The live-connection bound is 10
 seconds from the revoking operation returning; the sweep cadence is
 the implementation's choice inside that bound. Storage refusal is
 staged through the house CORE::GLOBAL seam, one exact unlink or rename
