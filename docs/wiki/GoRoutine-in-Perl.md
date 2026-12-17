@@ -99,7 +99,7 @@ equivalent and shared state is how routines interfere with each other.
 | `select` | `choose(...)`, with receive cases, send cases and a default |
 | `sync.WaitGroup` | `waitgroup(add / done / wait => 'crew')` |
 | `context.Context` | `context(...)`: cancel, cause, timeout, deadline, values, done channel |
-| Waiting in `main` | `wait_all()`, plus a drain at normal process exit, bounded between callbacks |
+| Waiting in `main` | `wait_all()`, plus a drain at normal process exit, its deadline checked only between pump calls |
 | `os/exec` | `spawn(\@argv, \%options)` and the native process API |
 | Timers and readiness | Triggered routines: `after`, `every`, `readable`, `writable`, `pid` |
 
@@ -158,22 +158,28 @@ to that routine: it unwinds the routine instead of terminating the
 whole process. `exit` in the main interpreter keeps its normal
 meaning.
 
-`wait_all()` waits until no finite routine is outstanding: the ones
-started before the call, and any a routine or callback starts during
-the wait itself, since the wait re-reads what is outstanding after
-every pass. Repeating routines are services, not tasks, and are not
-waited for. Two limits stand on that. Inside a worker interpreter
+`wait_all()` waits until no finite routine is outstanding in the
+calling interpreter: the ones started before the call, and any a
+routine or callback starts there during the wait itself, since the
+wait re-reads what is outstanding after every pass. Repeating
+routines are services, not tasks, and are not waited for. Three
+limits stand on that. A triggered routine a worker interpreter
+registers sits in that interpreter's table, not the caller's, so the
+caller's wait never sees it. Inside a worker interpreter
 `wait_all()` returns at once and waits for nothing. And a plain
 routine a timer callback starts during the wait can hang the wait
 if it blocks on a later main-thread timer: the next pass joins the
 routine before that timer can fire, so the main thread waits on a
-thread that is waiting on the main thread. Neither case is a full
-wait, and neither is named here as one. Call it - do not rely on
+thread that is waiting on the main thread. None of those cases is a full
+wait, and none is named here as one. Call it - do not rely on
 exit. At normal process exit an
 `END` block cancels repeating routines and drains pending triggered
-routines against a 30 second deadline - checked between callbacks,
-not over one, so a triggered callback that blocks after dispatch
-holds exit until it returns, however long that is - but a plain
+routines against a 30 second deadline - checked only between pump
+calls, not between callbacks, so one pump call can dispatch every
+ready and due callback, and any that become due while it runs, well
+past the deadline even where every callback returns; a triggered
+callback that blocks after dispatch holds exit until it returns,
+however long that is - but a plain
 `go` routine never
 registers in the table that drain reads, so a plain routine started
 and never waited for is abandoned at exit, its work unfinished.
@@ -600,9 +606,11 @@ Proud and true means naming the edges.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
   in most languages. The drain at exit is no rescue either: its
-  30 second deadline is checked between callbacks, so pending work
-  past the deadline is left behind, but a triggered callback that
-  blocks after dispatch never returns to that check and can hang
+  30 second deadline is checked only between pump calls, so one
+  pump call can dispatch every ready and due callback well past the
+  deadline, and only work still pending at the next check is left
+  behind; a triggered callback that blocks after dispatch never
+  returns to that check and can hang
   process exit indefinitely - and a plain routine is not in that
   drain at all, as above. The database proxy chain detects
   its own deadlock, but channel discipline is the program's job. Named
