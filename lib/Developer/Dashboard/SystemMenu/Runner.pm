@@ -942,8 +942,10 @@ sub _shutdown_worker {
         if ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
-                # Issue 521: census the worker's family before
-                # the KILL, while the children still stand
+                # Issue 521: close the worker's family before
+                # the KILL - worker stopped, members stopped
+                # as found, census to quiet - while the
+                # children still stand
                 # named as its own. Killing the worker pid
                 # alone orphaned a wedged helper - stopped,
                 # so neither the stop op nor a stdin EOF could
@@ -952,7 +954,7 @@ sub _shutdown_worker {
                 # and the confirmation judges the whole family,
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
-                my $family = $self->_worker_descendants($pid);
+                my $family = $self->_close_worker_family($pid);
                 terminate_process( $_, 'KILL' ) for @{$family};
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
                 $gone = ( $self->_reap_within( $pid, 5 )
@@ -1006,6 +1008,36 @@ sub _worker_descendants {
             push @family, $child;
             push @queue,  $child;
         }
+    }
+    return \@family;
+}
+
+# _close_worker_family($pid)
+# The full issue 515 discipline around the census: the
+# worker is stopped first, so it births nothing through
+# the window; every member is stopped as it is found, so a
+# forking child births nothing further either; and the
+# census repeats, bounded, until a round finds nobody new
+# - a fork already in flight when its parent stopped lands
+# in a later round and is stopped there. One census with
+# no STOP let a worker still spawning birth children all
+# through the family KILL that no census ever named. STOP
+# is POSIX; where it does not exist the census still runs
+# and names what the table can see.
+# Input: runner object and the worker's process id.
+# Output: array reference of the closed family's ids.
+sub _close_worker_family {
+    my ( $self, $pid ) = @_;
+    require Time::HiRes;
+    kill 'STOP', $pid if $^O ne 'MSWin32';
+    my @family;
+    my %seen;
+    for ( 1 .. 20 ) {
+        my @new = grep { !$seen{$_}++ } @{ $self->_worker_descendants($pid) };
+        last if !@new;
+        kill 'STOP', @new if $^O ne 'MSWin32';
+        push @family, @new;
+        Time::HiRes::sleep(0.05);
     }
     return \@family;
 }
