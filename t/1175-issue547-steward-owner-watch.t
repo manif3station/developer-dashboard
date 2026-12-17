@@ -1,0 +1,279 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use File::Path qw(make_path remove_tree);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::GoRoutine ();
+use Local::TempSteward ();
+
+# Issue 547, the Windows hang cause: a circular wait in the
+# harness temp steward, not the bridge.
+#
+# Local::TempSteward::_owner_alive judges its owner by
+# kill(0, pid) alone off /proc. On Windows that is existence,
+# not life: GoRoutine::spawn keeps one handle open per child
+# until wait_process collects it, so an exited owner's
+# process object stands for as long as anyone holds that
+# handle, and kill(0) reads it alive. The steward therefore
+# never sees its owner die, never releases, never exits -
+# and a harness waiting on the steward, or on output pipes
+# the steward inherited, waits for a process waiting on it.
+# Circular, bounded by nothing, and exactly the shape the
+# 547 Windows leg hung in.
+#
+# The contracted discipline is the one this tree already
+# carries twice - Local::DockerGuard::_pid_alive_windows and
+# ProcessSupervision's Windows check: OpenProcess for
+# QUERY_LIMITED_INFORMATION on the exact pid, GetProcessId
+# required to return that pid and no other, and
+# GetExitCodeProcess required to answer STILL_ACTIVE (259).
+# Existence of a process object is never life. These pins
+# judge the outcome, not the imports: an owner that exited
+# while its handle is held reads dead, the steward exits and
+# releases inside a bound, and a live process this uid may
+# not signal still reads alive.
+#
+# Honesty limits, named: a recycled pid is not stageable on
+# demand, so the exact-pid half is judged by the System
+# process (pid 4, which kill(0) cannot open at all) and by
+# the held exited owner; the GetProcessId equality itself
+# belongs to the hostile read. POSIX keeps its standing
+# road - kill(0) plus the /proc start time - and the controls
+# below hold it. The product's own handle list is a separate
+# ticket and is not pinned here.
+#
+# Nothing here waits unbounded: every poll has a deadline, a
+# steward still standing at its deadline is killed by name,
+# and a red is a cell, never a hung suite.
+
+my $SCRATCH = tempdir( CLEANUP => 1 );
+my @children;
+
+sub _wait_until {
+    my ( $seconds, $cond ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while ( Time::HiRes::time() < $deadline ) {
+        return 1 if $cond->();
+        Time::HiRes::sleep(0.1);
+    }
+    return $cond->() ? 1 : 0;
+}
+
+sub _touch {
+    my ($file) = @_;
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} "1\n";
+    close $fh;
+}
+
+# An owner that stands until released, then exits with a
+# named code. Spawned through GoRoutine, so on Windows this
+# process holds its handle until wait_process - the held
+# process object is the staging, not an accident of it.
+sub _spawn_owner {
+    my ($name) = @_;
+    my $ready   = File::Spec->catfile( $SCRATCH, "$name.ready" );
+    my $release = File::Spec->catfile( $SCRATCH, "$name.release" );
+    my $code    = join( "\n",
+        'open my $fh, ">", $ENV{READY} or die $!;',
+        'print {$fh} "$$\n"; close $fh;',
+        'my $end = time() + 90;',
+        'while ( !-f $ENV{RELEASE} && time() < $end ) { select undef, undef, undef, 0.1 }',
+        'exit 7;',
+    );
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', $code ],
+        {   env    => { %ENV, READY => $ready, RELEASE => $release },
+            stdout => File::Spec->catfile( $SCRATCH, "$name.out" ),
+            stderr => File::Spec->catfile( $SCRATCH, "$name.err" ),
+        } );
+    push @children, $pid;
+    _wait_until( 15, sub { -f $ready } );
+    return ( $pid, $release );
+}
+
+sub _collect {
+    my ($pid) = @_;
+    return if !$pid;
+    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
+        _wait_until( 10, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
+    }
+    eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+    return;
+}
+
+# A steward of our own staging: isolated registry under the
+# stage, one entry owned by the named owner, steward_main in
+# its own process reading that owner from its environment,
+# exactly as _ensure_steward launches it.
+sub _spawn_steward {
+    my ( $name, $owner_pid ) = @_;
+    my $stage = File::Spec->catdir( $SCRATCH, $name );
+    my $dir   = File::Spec->catdir( $stage, 'owned-home' );
+    my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+    make_path($dir);
+    make_path($root);
+    _touch( File::Spec->catfile( $dir, 'standing.txt' ) );
+    open my $fh, '>', File::Spec->catfile( $root, "e-issue547-$owner_pid" )
+      or die $!;
+    print {$fh} "format=percent-1\n";
+    print {$fh} "path=$dir\n";
+    print {$fh} "pid=$owner_pid\n";
+    close $fh;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+          "-I$Bin/../blib/arch", '-MLocal::TempSteward', '-e',
+          'Local::TempSteward::steward_main()' ],
+        {   env => {
+                %ENV,
+                TMPDIR                   => $stage,
+                TMP                      => $stage,
+                TEMP                     => $stage,
+                DD_HARNESS_STEWARD_CHILD => 1,
+                STEWARD_OWNER_PID        => $owner_pid,
+                STEWARD_OWNER_STARTTIME  => '',
+            },
+            stdout => File::Spec->catfile( $SCRATCH, "$name-steward.out" ),
+            stderr => File::Spec->catfile( $SCRATCH, "$name-steward.err" ),
+        } );
+    push @children, $pid;
+    return ( $pid, $dir );
+}
+
+# Controls, every leg: the living read alive, the collected
+# dead read dead, and a steward whose owner is gone outright
+# releases and exits.
+ok( Local::TempSteward::_owner_alive( $$, undef ),
+    'control: this living process reads alive' );
+{
+    my ( $pid, $release ) = _spawn_owner('collected');
+    _touch($release);
+    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
+    _collect($pid);
+    ok( !Local::TempSteward::_owner_alive( $pid, undef ),
+        'control: an exited and collected owner reads dead' );
+
+    my ( $steward, $dir ) = _spawn_steward( 'gone', $pid );
+    ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($steward) } ),
+        'control: the steward of a gone owner exits inside a bound' );
+    ok( !-d $dir, 'control: and its registered directory is released' );
+    _collect($steward);
+}
+
+SKIP: {
+    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 6
+      if $^O ne 'MSWin32';
+
+    # Exact pid, unsignallable: kill(0) cannot open the System
+    # process at all, so existence-by-signal reads the most
+    # certainly living process on the box as dead - exactly
+    # backwards, and the reason the check is OpenProcess with
+    # QUERY_LIMITED_INFORMATION, GetProcessId equality and
+    # STILL_ACTIVE, never a signal.
+    ok( Local::TempSteward::_owner_alive( 4, undef ),
+        'issue 547: the System process reads alive - the watch opens the exact pid, it does not signal it' );
+
+    my ( $pid, $release ) = _spawn_owner('held');
+    ok( Local::TempSteward::_owner_alive( $pid, undef ),
+        'premise: the held owner stands living' );
+    my ( $steward, $dir ) = _spawn_steward( 'held', $pid );
+
+    _touch($release);
+    ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } ),
+        'premise: the owner exited, its handle still held by this process, nothing collected' );
+
+    # The circular wait itself, judged at the seam and then
+    # whole: the process object stands, the owner does not.
+    ok( _wait_until( 10, sub { !Local::TempSteward::_owner_alive( $pid, undef ) } ),
+        'issue 547: an exited owner whose handle is held reads dead - STILL_ACTIVE, never existence' );
+    ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($steward) } ),
+        'issue 547: the steward exits inside a bound while the handle is still held - no circular wait' );
+    ok( !-d $dir,
+        'issue 547: and the registered directory is released, not held by a dead owner' );
+
+    # Only now is anything collected: every cell above stood
+    # with the handle held, which is the whole point.
+    _collect($steward);
+    _collect($pid);
+}
+
+# Teardown inline and bounded: anything still standing is
+# killed by name, so this file can never be the hang it pins.
+_collect($_) for @children;
+
+done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+t/1175-issue547-steward-owner-watch.t - the harness temp steward sees a Windows owner die while its handle is held
+
+=head1 PURPOSE
+
+Pin the owner watch in Local::TempSteward on Windows to the
+exact-pid, STILL_ACTIVE discipline: an owner that exited while
+its process handle is still held reads dead, its steward exits
+and releases the registered directory inside a bound, and a
+live process that cannot be signalled still reads alive. POSIX
+controls hold the standing road.
+
+=head1 WHY IT EXISTS
+
+Issue 547's Windows leg hung in a circular wait. _owner_alive
+judged by kill(0, pid), which on Windows is process-object
+existence; GoRoutine::spawn keeps one handle open per child
+until wait_process collects it, so an exited owner read alive
+for as long as the handle stood. The steward never saw the
+death, never exited, and the harness waiting on it waited for
+a process waiting on it. Local::DockerGuard and
+ProcessSupervision already carry the correct check -
+OpenProcess on the exact pid, GetProcessId equality,
+GetExitCodeProcess answering STILL_ACTIVE - and the steward
+must stand on the same ground.
+
+=head1 WHEN TO USE
+
+On any change to Local::TempSteward liveness, GoRoutine spawn
+handle keeping, or harness teardown, and as the 547 regression
+pins. The Windows cells are the judgement; off Windows they
+skip by name at an exact count and the controls stand.
+
+=head1 HOW TO USE
+
+    prove -Ilib -Iblib/lib -Iblib/arch \
+      t/1175-issue547-steward-owner-watch.t
+
+Every poll is bounded and a steward still standing at its
+deadline is killed by name, so a red is a cell, never a hung
+suite.
+
+=head1 WHAT USES IT
+
+The issue 547 branch, its hostile read and proofs. The product
+handle list is a separate ticket and is not judged here.
+
+=head1 EXAMPLES
+
+Red on Windows before the fix: the held exited owner reads
+alive, the steward stands past its bound, the directory is
+never released, and the System process reads dead. Green
+after: all four turn, with nothing collected until every cell
+has stood with the handle held.
+
+=cut
