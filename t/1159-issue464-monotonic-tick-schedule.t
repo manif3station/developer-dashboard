@@ -385,3 +385,92 @@ SKIP: {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1159-issue464-monotonic-tick-schedule.t - pins the monotonic tick schedule for collector loops (issue 464)
+
+=head1 PURPOSE
+
+Pins the requirement that an interval collector loop's
+ticks are anchored to an absolute schedule read from a
+monotonic clock - due times at the loop's start plus k
+times the interval - that a wake past a due time ticks at
+once instead of sleeping a further full interval, and
+that each fired tick's lateness stands in the loop's
+state record as last_tick_slip_ms, beside the ticks_due
+and ticks_fired counts, so a degraded cadence is a
+measured fact in the run rather than a silent stretch.
+
+=head1 WHY IT EXISTS
+
+The issue 464 investigation settled that under proof-like
+tenant load the t/1059 fixture's tick generation degrades
+on its own host: ticks slip without catching up and frames
+in a silence are never generated, on every stream at once,
+observed identically by every client. The mechanism stood
+in the loop itself - the sleeper slept the full interval
+after each tick's work and counted its budget down by each
+slice's stated length rather than by elapsed time, a
+relative schedule with no monotonic anchor and no lateness
+recorded. This file is that investigation as pins, in the
+fix shape the ticket named first: the tick source.
+
+=head1 WHEN TO USE
+
+Run it when changing CollectorRunner's loop scheduling,
+the interval sleeper, the monotonic anchor, or the loop
+state record's shape. Run it beside t/1059 whenever a
+fixture cadence question is in play.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1159-issue464-monotonic-tick-schedule.t
+
+The file drives real CollectorRunner loops in an isolated
+home through start_loop, staging a two-second interval
+(the fixture's own is one) so a slow leg's per-tick work
+stays inside the interval. Tick times are read from
+high-resolution timestamps the collector command appends
+to a file per tick, never inferred from the test's own
+sleeps. The platforms judge in different forms, each
+named in the file: landed ticks on the POSIX legs, the
+schedule judged from the loop's own state record on
+Windows, where worker spawn latency under load eats any
+landed window, and a SIGSTOP freeze across a due time for
+the slip cells on the POSIX legs (Windows has no process
+freeze, so those cells stand down there with the reason
+named). One construction cell counts the executable
+monotonic clock reads in the loop child, so a comment
+cannot pass for the code.
+
+=head1 WHAT USES IT
+
+The issue 464 TDD cycle and its follow-ups: these pins
+first, the anchored implementation against them, and the
+branch proofs that carried this file with its neighbours
+(t/1059, t/153, t/1026 and the guard sweeps). The release
+metadata gate (t/15) reads the block this file carries
+after __END__; the block's absence put that gate red on
+master behind the 464 merge, which is issue 497.
+
+=head1 EXAMPLES
+
+A loop on a two-second interval whose host stalls it for
+four and a half seconds across a due time fires its
+overdue tick at once on release - not a further interval
+later - and its state record carries a last_tick_slip_ms
+of at least 2500, the lateness the schedule guarantees
+from the stall's span.
+
+The same loop on the relative schedule this file was
+written against sleeps out its remaining budget after
+the stall, lands its ticks at the stretched period the
+load imposes (the visiting check measured gaps of
+3.18 s at a two-second interval), and records no slip
+anywhere: the silence stands unexplained, which is the
+state of the code these pins were built to convict.
+
+=cut
