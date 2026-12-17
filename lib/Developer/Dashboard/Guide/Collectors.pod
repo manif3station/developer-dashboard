@@ -439,6 +439,12 @@ after a click-run they take the fresh capture at once, as
 the entry does, and whenever a newer result is captured
 while the menu stands they refresh to it.
 
+No picture of the tooltip or of the Option-click detail window
+stands here yet: both captures are gated on a Mac rig running
+the current helper, and the earlier hint picture showed a
+submenu the product no longer has, so it was removed rather
+than left standing as current behaviour.
+
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
 detail window carry the error summary; a failed run never
