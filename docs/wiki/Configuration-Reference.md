@@ -272,6 +272,20 @@ note. Command actions are trusted only where the server loaded the
 page itself, a saved page or a provider, apart from the two
 explicit routes above.
 
+The three built-in actions take no arguments of their own - the
+command keys beside one are not read - and no trust check stands in
+front of one, so a built-in also runs through an encoded action token
+where transient URLs are enabled. Over HTTP the body below is the
+response; `d2 action run` prints the whole result as one JSON object
+of `kind`, `content_type` and `body`, so a JSON body arrives there as
+a string inside it.
+
+| Built-in | Result |
+| --- | --- |
+| `paths.list` | `application/json`, five directories only: `home`, `runtime` (the deepest layer in force), `dashboards`, `config` and `cli`, environment overrides and a private config overlay honoured. No layers, aliases or files; reading the last three roots creates them where missing. Already on `system-status` as `paths` |
+| `page.state` | `application/json`, the page state object, `{}` where none stands: a provider `state`, or a document `STASH`. `d2 action run` answers as loaded, no CODE run first; the named HTTP route prepares the page and merges request parameters in first, so it is not the stored state alone there. Already on `project-context` as `state` |
+| `page.source` | `text/plain`, the page as canonical separator-line instruction text |
+
 ## config/api.json
 
 A JSON object keyed by API client name. `d2 api` is the supported way to

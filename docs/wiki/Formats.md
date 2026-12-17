@@ -33,6 +33,53 @@ else in a section position is not a section. That is also why a standalone
 `---` after a code block matters: it stops pasted prose being compiled into
 the saved CODE body.
 
+### The heading form, and older JSON pages
+
+The separator-line document above is the canonical format and the one
+the editor writes, but a saved file may also use heading sections:
+
+```text
+=== TITLE ===
+Reading list
+=== HTML ===
+<h1>[% title %]</h1>
+```
+
+One line of the form `=== NAME ===` anywhere in the document puts the
+whole document in this form, so a separator-line page carrying such a
+line in its body is read as headings, not as sections. Names are upper
+case, and the same names mean the same things: TITLE, ICON, BOOKMARK,
+NOTE, STASH, HEAD, HTML and the numbered CODE sections, run in numeric
+order. This form alone also accepts `DESCRIPTION` where the separator
+form says `NOTE`; where both stand, NOTE wins, even where NOTE is
+empty. Text before the first heading is dropped, a repeated heading
+replaces the earlier section of that name rather than adding to it, a
+name the page model does not know is carried nowhere, and a document
+with no sections at all is refused. Saving through the editor or
+`d2 page save` writes the canonical separator form back, so the
+heading form is a way in, not a second format to maintain.
+
+Older JSON page files are migrated, not read in place. A `.json` file
+at the top of the dashboards root that decodes as a page document is
+rewritten as the canonical instruction file under its `id`, or the
+file's base name where it carries none, secured, and the JSON original
+removed. A file that does not decode, or whose id is not a valid page
+id, is left where it stands, and a symlinked file is not followed.
+That migration runs on `d2 init` and before the page, action and serve
+commands, so an old runtime converges on one format without a
+conversion step of your own.
+
+`d2 page save <id>` also accepts a JSON page document on standard
+input directly: input opening with a brace, after any whitespace, is
+read as JSON, anything else as instruction text, and the id on the
+command line wins over any `id` inside it. Either way the canonical
+form is what is written, and that is lossy by design: only what the
+canonical document carries survives - title, icon, head, bookmark,
+note, stash, HTML body and CODE blocks. Actions, permissions, tags,
+inputs, mode and the rest of a JSON page object are not written into a
+saved page, in the migration or in the save. Actions belong on a
+provider in `config.json`; see [Pages](Pages).
+
 Rules that bite:
 
 - Template Toolkit includes are skill-aware: `[% INCLUDE "fragment.tt" %]`
