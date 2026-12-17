@@ -200,12 +200,10 @@ sub merged {
       : $self->_merge_hashes( $global, $repo );
     # Issue 546: an explicit operator editor choice stands
     # above every layer. Its provenance is read from the
-    # writable global config itself, so no repo or skill
+    # global config files themselves, so no repo or skill
     # layer can cancel or spoof it; with no explicit choice
     # the merged view stands exactly as before.
-    my $operator = $self->_load_writable_global;
-    my $web = ref($operator) eq 'HASH' && ref( $operator->{web} ) eq 'HASH'
-      ? $operator->{web} : {};
+    my $web = $self->_operator_editor_choice;
     if ( $web->{no_editor_explicit} ) {
         $merged->{web} = {} if ref( $merged->{web} ) ne 'HASH';
         $merged->{web}{no_editor}          = $web->{no_editor} ? 1 : 0;
@@ -215,6 +213,31 @@ sub merged {
         delete $merged->{web}{no_editor_explicit};
     }
     return $merged;
+}
+
+# _operator_editor_choice()
+# The explicit operator editor choice, read without creating
+# anything: the global config files are walked deepest layer
+# first and the first file carrying the provenance marker
+# wins, so a project layer created after the choice was
+# saved at home cannot lose it, and a choice saved while a
+# layer is active stands in that layer and wins. An absent
+# or uncreatable config path is simply no marker there.
+# Input: none.
+# Output: web hash reference, empty when no choice stands.
+sub _operator_editor_choice {
+    my ($self) = @_;
+    for my $file ( $self->_global_config_files ) {
+        next if !-f $file;
+        open my $fh, '<:raw', $file or next;
+        local $/;
+        my $config = eval { json_decode(<$fh>) };
+        close $fh;
+        my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
+          ? $config->{web} : {};
+        return $web if $web->{no_editor_explicit};
+    }
+    return {};
 }
 
 # _merge_hashes($left, $right)
