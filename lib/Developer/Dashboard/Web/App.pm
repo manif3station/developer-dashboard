@@ -2979,9 +2979,9 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
-    CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
+    CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
 );
 
 # The block-head state span for a missing addable section, in the
@@ -3193,12 +3193,12 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the rail on the left carries the state of every section on the page.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -3248,7 +3248,9 @@ sub _editor_guide_html {
           . $count
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
-          . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
+          . ( @missing
+              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              : ' - every section is on this page.' );
     }
     else {
         $heading  = 'This page';
@@ -3264,7 +3266,7 @@ sub _editor_guide_html {
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
-            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p>';
+            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
     }
     return
         '<aside class="editor-guide"><h2>' . $heading . '</h2>'
@@ -3273,7 +3275,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it.</p>'
       . '</aside>';
 }
 
