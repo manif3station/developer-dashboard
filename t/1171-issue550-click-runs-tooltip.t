@@ -305,9 +305,20 @@ sub _judge {
             $update =~ /self\.detailsByName\[name\]\s*=\s*detail\s*\?:\s*\@""\s*;/
             ? 1 : 0
         ),
+        # No emptiness test anywhere in either Option
+        # condition, in any spelling (CodeRabbit, PR 556):
+        # the dot form detailsByName[name].length and the
+        # message-send form [self.detailsByName[name] length]
+        # both make an empty record run the collector, and
+        # so do count, characterAtIndex and isEqualToString,
+        # on the record or on a local holding it. The
+        # contracted gate is the modifier and the record
+        # standing, nothing else; a further guard in the
+        # condition is a contract change through Ryan.
         option_admits_empty => (
-            $opt_cond !~ /detailsByName\[[^\]]+\][^)]*\.length/
-              && $stay_cond !~ /detailsByName\[[^\]]+\][^)]*\.length/
+            $opt_cond !~ /\b(?:length|count|characterAtIndex|isEqualToString)\b/
+              && $stay_cond !~
+              /\b(?:length|count|characterAtIndex|isEqualToString)\b/
               && length $opt_cond
               && length $stay_cond
             ? 1 : 0
