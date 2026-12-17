@@ -40,6 +40,15 @@ sub create {
     # deliberately no fallback, because a SILENT fallback to weak material is
     # the vulnerability itself, not the remedy for it.
     my $session_id = unpack 'H*', urandom(32);
+    # Issue 573: the epoch is bound where the record is created, not only on
+    # the login route - the caller may hand the verified account epoch in,
+    # and a direct create against a standing account reads it from that
+    # account, so both minting seats issue sessions the shared check can
+    # judge and every cut can end. No standing account, or none with an
+    # epoch, means no epoch field, and the session fails closed at check time.
+    my $epoch = $args{session_epoch};
+    $epoch = $self->_account_session_epoch($username)
+      if !defined $epoch || $epoch eq '';
     my $record = {
         session_id  => $session_id,
         username    => $username,
@@ -48,6 +57,7 @@ sub create {
         created_at  => _now_iso8601( tz => "utc" ),
         expires_at  => _iso8601_after($ttl),
         updated_at  => _now_iso8601( tz => "utc" ),
+        ( defined $epoch && $epoch ne '' ? ( session_epoch => $epoch ) : () ),
     };
     my $file = $self->_session_file($session_id);
     # DD-600: write to a per-writer temp file with an unpredictable name and
@@ -104,8 +114,72 @@ sub get {
 sub delete {
     my ( $self, $session_id ) = @_;
     return if !defined $session_id || $session_id eq '';
-    unlink $_ for grep { -f $_ } $self->_session_file_candidates($session_id);
+    # Issue 573: a record that stands and will not unlink is a loud failure,
+    # never a logout redirected past a live session. The path is not named:
+    # it carries the whole session id, the bearer token itself.
+    for my $file ( grep { -f $_ } $self->_session_file_candidates($session_id) ) {
+        unlink $file or die "Unable to delete the session record: $!\n";
+    }
     return 1;
+}
+
+# _account_session_epoch($username)
+# Reads the session epoch of the standing account in the effective lookup
+# order, for create(). The first record that stands governs, exactly as
+# Auth::get_user resolves it; a missing, corrupt or epoch-less account
+# yields nothing, so the session is born without an epoch and fails closed.
+# Input: username string.
+# Output: epoch string or undef.
+sub _account_session_epoch {
+    my ( $self, $username ) = @_;
+    return if !$self->{paths}->can('users_roots');
+    my $safe = $username;
+    $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
+    for my $root ( $self->{paths}->users_roots ) {
+        my $file = File::Spec->catfile( $root, "$safe.json" );
+        next if !-f $file;
+        my $user = eval {
+            open my $fh, '<:raw', $file or die "Unable to read account record: $!";
+            local $/;
+            json_decode( scalar <$fh> );
+        };
+        return if $@ || ref($user) ne 'HASH';
+        my $epoch = $user->{session_epoch};
+        return defined $epoch && !ref $epoch && $epoch ne '' ? $epoch : undef;
+    }
+    return;
+}
+
+# list_records()
+# Lists the unexpired session records standing across the layered roots,
+# the effective copy of each session only. Corrupt and expired records are
+# skipped: this is the operator listing behind d2 auth list-sessions, which
+# projects username, expiry and an 8-character id prefix and never prints a
+# whole session id or an epoch.
+# Input: none.
+# Output: list of session hash references, sorted by username.
+sub list_records {
+    my ($self) = @_;
+    my %seen;
+    my @records;
+    for my $root ( $self->{paths}->sessions_roots ) {
+        opendir my $dh, $root or next;
+        while ( my $entry = readdir $dh ) {
+            next if $entry !~ /\A.+\.json\z/ || $seen{$entry}++;
+            my $file = File::Spec->catfile( $root, $entry );
+            next if !-f $file;
+            my $record = eval {
+                open my $fh, '<:raw', $file or die "Unable to read session record: $!";
+                local $/;
+                json_decode( scalar <$fh> );
+            };
+            next if $@ || ref($record) ne 'HASH';
+            next if _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) <= time;
+            push @records, $record;
+        }
+        closedir $dh;
+    }
+    return sort { ( $a->{username} // '' ) cmp( $b->{username} // '' ) } @records;
 }
 
 # from_cookie($cookie, %args)
@@ -121,13 +195,16 @@ sub from_cookie {
         next if !defined $k || $k eq '';
         $pairs{$k} = defined $v ? $v : '';
     }
-    my $session = $self->get( $pairs{dashboard_session} ) or return;
+    # Issue 573: a corrupt session record fails closed as an invalid
+    # session, never an exception out of the request.
+    my $session = eval { $self->get( $pairs{dashboard_session} ) };
+    return if $@ || ref($session) ne 'HASH';
     # DD-764: no truthiness guard on expires_at - _iso8601_to_epoch already
     # returns 0 for undef/''/'0'/malformed input, which compares as long
     # expired. A missing expiry must fail CLOSED the same way a malformed
     # one already does, never be treated as "never expires".
     if ( _iso8601_to_epoch( $session->{expires_at}, on_error => 'zero' ) <= time ) {
-        $self->delete( $session->{session_id} );
+        eval { $self->delete( $session->{session_id} ) };    # expiry cleanup never crashes a request
         return;
     }
     if ( defined $args{remote_addr} && defined $session->{remote_addr} && $session->{remote_addr} ne '' ) {
@@ -246,10 +323,16 @@ persist authenticated helper access between requests.
 
 =head1 METHODS
 
-=head2 new, create, get, delete, from_cookie, sweep_expired
+=head2 new, create, get, delete, from_cookie, sweep_expired, list_records
 
 Construct and manage session records, and reclaim expired ones with
-C<sweep_expired>.
+C<sweep_expired>. C<create> binds the standing account's session epoch into
+the record (issue 573), C<delete> dies when a standing record will not
+unlink, a corrupt record fails closed in C<from_cookie>, and
+C<list_records> lists the unexpired records for the operator listing, which
+never prints a whole session id. Judging a session against its account is
+Auth's C<session_stands>, called by the surfaces that admit a session, not
+by this store.
 
 =for comment FULL-POD-DOC START
 

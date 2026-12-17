@@ -832,8 +832,17 @@ Remove a helper login user:
 
   d2 auth remove-user helper
 
-Helper sessions show a Logout link in the page chrome. Logging out removes both
-the helper session and that helper account. Helper page views also show the
+List the standing helper sessions, or revoke them with the password unchanged:
+
+  d2 auth list-sessions
+  d2 auth revoke-sessions <username>
+  d2 auth revoke-sessions --all
+
+Helper sessions show a Logout link in the page chrome. Logging out ends only
+the session presented and keeps the account; rotation, removal, username
+reuse and an explicit revoke cut issued sessions on their next request, a
+live WebSocket connection included. Auth output carries username and role
+only, and a session id only ever as its first 8 characters. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 

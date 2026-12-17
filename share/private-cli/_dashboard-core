@@ -967,25 +967,74 @@ elsif ( $cmd eq 'housekeeper' ) {
 }
 elsif ( $cmd eq 'auth' ) {
     my $action = shift @ARGV || '';
+    # Issue 573: one allowlist projection where account records become
+    # output - username and role only - so no stored field, the salt, the
+    # password hash or the session epoch above all, can leak by being stored,
+    # in any auth command or mode.
+    my $public_user = sub {
+        my ($user) = @_;
+        return { username => $user->{username}, role => $user->{role} };
+    };
     if ( $action eq 'add-user' ) {
         my ( $username, $password ) = @ARGV;
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
         print json_encode(
-            $auth->add_user(
-                username => $username,
-                password => $password,
+            $public_user->(
+                $auth->add_user(
+                    username => $username,
+                    password => $password,
+                )
             )
         );
         exit 0;
     }
     elsif ( $action eq 'list-users' ) {
-        print json_encode( [ $auth->list_users ] );
+        print json_encode( [ map { $public_user->($_) } $auth->list_users ] );
         exit 0;
     }
     elsif ( $action eq 'remove-user' ) {
         my $username = shift @ARGV || die "Usage: d2 auth remove-user <username>\n";
         $auth->remove_user($username);
         print json_encode( { removed => $username } );
+        exit 0;
+    }
+    elsif ( $action eq 'list-sessions' ) {
+        # The standing sessions, judged by the shared check, each as username,
+        # expiry and the first 8 characters of the session id and no more: a
+        # whole session id is the bearer token itself and never appears in any
+        # auth output.
+        print json_encode(
+            [
+                map {
+                    +{
+                        username          => $_->{username},
+                        expires_at        => $_->{expires_at},
+                        session_id_prefix => substr( $_->{session_id} // '', 0, 8 ),
+                    }
+                }
+                grep { $auth->session_stands($_) } $sessions->list_records
+            ]
+        );
+        exit 0;
+    }
+    elsif ( $action eq 'revoke-sessions' || $action eq 'revoke' ) {
+        # d2 auth revoke <user>|--all (revoke-sessions the same command):
+        # an epoch bump, password unchanged, account kept. An unknown user
+        # dies in words; --all cuts every session that can be cut and still
+        # exits non-zero naming any account it could not.
+        my $target = shift @ARGV
+          || die "Usage: d2 auth revoke-sessions <username>|--all\n";
+        if ( $target eq '--all' ) {
+            my @failures = $auth->revoke_all_sessions;
+            die "Unable to revoke every session; every other session was cut. Failures: "
+              . join( '; ', @failures ) . "\n"
+              if @failures;
+            print json_encode( { revoked_sessions => 'all' } );
+        }
+        else {
+            $auth->revoke_sessions($target);
+            print json_encode( { revoked_sessions => $target } );
+        }
         exit 0;
     }
 }

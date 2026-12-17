@@ -147,58 +147,44 @@ username: the account record is rewritten in place with a fresh salt and
 hash, so the old password stops working at once. There is no separate
 change-password command.
 
-B<Session revocation limit - read this before sharing a dashboard.>
-Neither rotation nor C<d2 auth remove-user> revokes a session already
-issued. Removal deletes the account record, so it blocks new password
-logins, but session checks read the session record, its expiry and the
-remote address it was issued to, not the account record. An unexpired
-session can therefore keep working after its account is rotated or
-removed, for the rest of its lifetime - twelve hours from issue. On
-ordinary routes that lasts while at least one helper account exists, and
-removing the last helper closes those routes, but it is not a revocation:
-the session record survives, so adding a helper again before it expires
-can make it usable again. An exact saved Ajax path registered for machine
-API access is not even closed that far: a valid session is accepted there
-with no helper-account check at all, so an unexpired session, from the
-address it was issued to, can still invoke a registered handler after the
-last helper has been removed, with no API key presented. What that reaches
-depends on the handler installed. Logging out through the Logout link,
-C</logout>, asks storage to delete only the one session presented and the
-account record named by that session; any other session for the same
-username stays valid, and the deletion results are not checked, so the
-redirect that follows does not confirm that either record is gone where
-storage refused a removal. There is no in-product command that lists
-sessions or revokes them all, and no supported procedure here for deleting
-session records by hand, so do not present account removal as cutting a
-helper off. Where access must stop at once, stop the web service - that
-also ends its WebSocket companion connections - and keep it stopped or
-unreachable until the issued sessions have expired. Taking the dashboard
-off the network is not equivalent where the isolation leaves a connection
-intact: a WebSocket session is checked where a gated subscription is
-admitted and not rechecked for output delivery, or for a send frame naming
-a subscription the connection already holds, so restoring reachability to
-a connection that survived can restore both with no new session check,
-even after the session has expired.
+B<Session revocation.> A session is judged against the account as it
+stands now, every time it is presented: the account must still exist and
+still hold the unpredictable epoch copied into the session when it was
+issued. Rotation, C<d2 auth remove-user> and reusing a username for a
+replacement account therefore cut every session issued against the old
+record on its next request, on the ordinary routes, on a registered
+machine Ajax route (where a refused session falls through to the API key
+check, unchanged) and at WebSocket admission, layered roots included.
+Adding a helper again never resurrects a cut session, the last-helper case
+included, and a session record from before epochs existed fails closed, so
+everyone logs in again at upgrade; a legacy account mints its epoch on that
+login, and the login is refused in words if the write fails. A live
+WebSocket connection the gate admitted is session-bound: a sweep about once
+a second, and a recheck before every send, end it with a named
+C<session_revoked> refusal when the login no longer stands - rotation,
+removal, logout of that session, an explicit revoke or expiry - while
+loopback-exempt connections are never swept and other users stream on.
 
-The same limit makes reusing a username unsafe while older sessions may
-still stand. A session is not bound to the particular account record it
-was issued against, so an older session for that username logging out
-after a replacement account is issued deletes the replacement record.
-Reissuing again restores password login but still invalidates nothing.
-Expiry is checked where a logout request is validated and not again before
-the deletion runs, so a request already past validation is not rechecked:
-timing a reuse to the expiry moment does not by itself prove that no such
-request is still in flight. Issue a replacement under a new username. Where
-the old name must be reused, reuse it only once every session issued under
-it has expired and a confirmed stop of the web service has ended any
-request validated under it, before the service is started again.
+C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> the same
+command) cuts every session of one helper with the password unchanged and
+the account kept, for a stolen session; C<--all> cuts everyone, best effort
+then loud - every session that can be cut is cut and the command still exits
+non-zero naming any account it could not. An unknown username is an error,
+never silent success. C<d2 auth list-sessions> lists the standing sessions
+by username, expiry and the first 8 characters of the session id and no
+more: a whole session id is the bearer token itself and appears in no auth
+output.
 
-C<d2 auth list-users> takes no arguments and prints the stored helper
-records as JSON, sorted by username, so it is how you see who has a
-helper login at all. The records print as stored - username and role,
-but the salt and the password hash with them - so treat that output as
-credential material: read it on the machine, and do not paste it into
-a ticket, a chat or a log.
+Logging out through the Logout link, C</logout>, deletes only the one
+session presented and keeps the account; the user's other sessions stand
+until expiry or revoke, and a revoked or legacy session can still end its
+own record. A deletion storage refuses is answered with a named failure,
+never the clean redirect beside a live session.
+
+C<d2 auth list-users> takes no arguments and prints the helper logins as
+JSON, sorted by username, so it is how you see who has a helper login at
+all. Auth output carries username and role only: no salt, no password hash
+and no session epoch is ever printed, by any auth command.
 
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote

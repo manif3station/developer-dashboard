@@ -37,12 +37,15 @@ my %COMMANDS = (
         ],
     },
     auth => {
-        usage => 'd2 auth <add-user|list-users|remove-user> [arguments]',
-        description => 'Manage browser dashboard helper users. Example: d2 auth list-users, which prints a JSON list of full user records, salt and password hash included, so never paste that output anywhere; it is empty when no helper user exists. An unknown action is a silent no-op exiting 0; add-user without both arguments dies non-zero, the username is 1 to 64 letters, digits, dot, dash or underscore, the password at least 8 characters, and adding an existing user silently replaces that user.',
+        usage => 'd2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions|revoke> [arguments]',
+        description => 'Manage browser dashboard helper users and sessions. User listings expose usernames and roles only. Revocation cuts sessions without changing the password; session listings show only an 8-character id prefix.',
         actions => {
-            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login.' ],
-            'list-users'  => [ 'd2 auth list-users', 'List full helper user records, credential material included; do not share the output.' ],
-            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login; an unknown user still exits 0 and claims removed.' ],
+            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login; adding an existing username rotates its password and revokes its issued sessions.' ],
+            'list-users'  => [ 'd2 auth list-users', 'List configured helper usernames and roles.' ],
+            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login; its sessions are refused from the next request.' ],
+            'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions by username, expiry and an 8-character session id prefix, never a whole session id.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, password unchanged; revoke is accepted as an alias. An unknown user is an error, and --all reports any account it could not revoke.' ],
+            'revoke' => [ 'd2 auth revoke <username>|--all', 'Alias for revoke-sessions.' ],
         },
     },
     collector => {

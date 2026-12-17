@@ -112,6 +112,7 @@ sub add_user {
         password_scheme => $PBKDF2_SCHEME,
         iterations      => $iterations,
         password_hash   => _pbkdf2_hmac_sha256_hex( $password, $salt, $iterations ),
+        session_epoch   => _mint_session_epoch(),
         updated_at      => _now_iso8601( tz => "utc" ),
     };
     my $file = $self->_user_file($username);
@@ -180,10 +181,10 @@ sub verify_user {
     }
     my $expected = $self->_expected_password_hash( $user, $username, $password );
     return if !_secure_compare( $expected, $user->{password_hash} );
-    if ( ( $user->{password_scheme} || '' ) ne $PBKDF2_SCHEME ) {
-        return $self->_upgrade_legacy_record( $user, $password );
-    }
-    return $user;
+    my $verified = ( $user->{password_scheme} || '' ) ne $PBKDF2_SCHEME
+      ? $self->_upgrade_legacy_record( $user, $password )
+      : $user;
+    return $self->_ensure_session_epoch($verified);
 }
 
 # _upgrade_legacy_record($user, $password)
@@ -213,6 +214,7 @@ sub _upgrade_legacy_record {
             password_scheme => $PBKDF2_SCHEME,
             iterations      => $iterations,
             password_hash   => _pbkdf2_hmac_sha256_hex( $password, $salt, $iterations ),
+            session_epoch   => $user->{session_epoch} || _mint_session_epoch(),
             updated_at      => _now_iso8601( tz => "utc" ),
         };
         my $file = $self->_user_file($username);
@@ -286,8 +288,144 @@ sub list_users {
 # Output: true value.
 sub remove_user {
     my ( $self, $username ) = @_;
-    unlink $_ for grep { -f $_ } $self->_user_file_candidates($username);
+    for my $file ( grep { -f $_ } $self->_user_file_candidates($username) ) {
+        unlink $file or die "Unable to remove user $username: $!\n";
+    }
     return 1;
+}
+
+# _mint_session_epoch()
+# Mints one unpredictable session epoch (issue 573): 256 bits from the
+# operating system CSPRNG, the standing construction for salts and session
+# ids. A fresh value on every account creation, rotation and revocation is
+# what cuts sessions issued against the previous record, with no counter to
+# remember across a removal and no one-second timestamp to collide.
+# Input: none.
+# Output: hex string. Credential material: never printed by any command.
+sub _mint_session_epoch {
+    return unpack 'H*', urandom(32);
+}
+
+# _store_user_record($record)
+# Stores one account record through the secure write route add_user uses (a
+# per-writer staging file secured before the atomic rename), into the write
+# root, so the effective lookup sees it over any inherited-layer copy.
+# Input: user hash reference.
+# Output: the stored record; dies when storage refuses the write.
+sub _store_user_record {
+    my ( $self, $record ) = @_;
+    my $file = $self->_user_file( $record->{username} );
+    my $tmp  = $self->_pending_user_file($file);
+    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
+    return $record;
+}
+
+# _ensure_session_epoch($user)
+# Gives a verified epoch-less (legacy) account a session epoch at login, so
+# the session about to be issued can stand (issue 573). The write is
+# best-effort here, as the legacy password upgrade is: a storage failure is
+# warned and the original record returned without an epoch, and the login
+# route then refuses to issue a session that could never validate, rather
+# than minting a born-invalid one.
+# Input: verified user hash reference.
+# Output: user hash reference, carrying an epoch when the write landed.
+sub _ensure_session_epoch {
+    my ( $self, $user ) = @_;
+    return $user if defined $user->{session_epoch} && $user->{session_epoch} ne '';
+    my $record = { %{$user}, session_epoch => _mint_session_epoch(),
+        updated_at => _now_iso8601( tz => "utc" ) };
+    my $stored = eval { $self->_store_user_record($record) };
+    if ( !$stored ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        warn "Auth: unable to store a session epoch for $user->{username} ($error); record left unchanged";
+        return $user;
+    }
+    return $stored;
+}
+
+# session_stands($session)
+# The one shared judgement of a session against the account as it stands now
+# (issue 573), called by every surface that admits a session: the account
+# must exist in the effective lookup order (layered roots included) and the
+# epoch copied into the session at issue must match the account epoch in
+# constant time. Anything missing, corrupt or malformed fails closed - a
+# legacy session without an epoch, a removed account, a rotated or reissued
+# username, a revoked user and an unreadable record all read the same: the
+# session does not stand. Never dies, so a corrupt record is an invalid
+# session and never an exception out of a request.
+# Input: session hash reference or anything else.
+# Output: boolean.
+sub session_stands {
+    my ( $self, $session ) = @_;
+    return 0 if ref($session) ne 'HASH';
+    my $username = $session->{username};
+    my $epoch    = $session->{session_epoch};
+    return 0 if !defined $username || ref $username || $username eq '';
+    return 0 if !defined $epoch    || ref $epoch    || $epoch eq '';
+    my $user = eval { $self->get_user($username) };
+    return 0 if $@ || ref($user) ne 'HASH';
+    my $standing = $user->{session_epoch};
+    return 0 if !defined $standing || ref $standing || $standing eq '';
+    return _secure_compare( $epoch, $standing );
+}
+
+# revoke_sessions($username)
+# Revokes every session of one user by epoch bump (issue 573): the account
+# record is rewritten with a fresh epoch and its password fields untouched,
+# so every issued session fails session_stands on its next request with no
+# scan race against a concurrent login and no inherited-layer copy missed.
+# The account and its password stand; the user simply logs in again.
+# Input: username string.
+# Output: true value; dies in words for an unknown user, a corrupt account
+# record, or a write storage refuses - never silent success.
+sub revoke_sessions {
+    my ( $self, $username ) = @_;
+    my $user = eval { $self->get_user($username) };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        die "Unable to revoke sessions for $username: the account record is corrupt or unreadable ($error)\n";
+    }
+    die "Unknown user $username: no helper account stands to revoke sessions for\n"
+      if ref($user) ne 'HASH';
+    $self->_store_user_record(
+        { %{$user}, session_epoch => _mint_session_epoch(),
+            updated_at => _now_iso8601( tz => "utc" ) } );
+    return 1;
+}
+
+# revoke_all_sessions()
+# Revokes every helper session standing, best effort then loud (issue 573):
+# revoking everyone is an incident response, so one corrupt or unwritable
+# account neither leaves every other session live nor is swallowed. Every
+# account name in every users root is attempted - a corrupt record is a name
+# list_users would skip, so the roots are read directly - the failures are
+# collected, and the caller reports them non-zero.
+# Input: none.
+# Output: list of failure strings, empty when everyone was cut.
+sub revoke_all_sessions {
+    my ($self) = @_;
+    my %seen;
+    my @names;
+    for my $root ( $self->{paths}->users_roots ) {
+        opendir my $dh, $root or next;
+        while ( my $entry = readdir $dh ) {
+            next if $entry !~ /\A(.+)\.json\z/;
+            push @names, $1 if !$seen{$1}++;
+        }
+        closedir $dh;
+    }
+    my @failures;
+    for my $name ( sort @names ) {
+        my $ok = eval { $self->revoke_sessions($name); 1 };
+        if ( !$ok ) {
+            my $error = $@ || 'unknown error';
+            chomp $error;
+            push @failures, "$name: $error";
+        }
+    }
+    return @failures;
 }
 
 # login_page(%args)
@@ -674,6 +812,18 @@ Construct an auth manager.
 =head2 trust_tier, add_user, verify_user, get_user, list_users, remove_user, login_page, helper_users_enabled
 
 Manage trust decisions, helper users, and login UI.
+
+=head2 session_stands, revoke_sessions, revoke_all_sessions
+
+Issue 573 session revocation. Every account record carries an unpredictable
+session epoch, minted fresh on every C<add_user> and copied into each session
+at issue; C<session_stands> judges a session against the account as it
+stands now and fails closed on anything missing or corrupt, so rotation,
+removal and username reuse cut issued sessions on their next request.
+C<revoke_sessions> cuts one user by epoch bump with the password unchanged,
+dying in words for an unknown user or a refused write; C<revoke_all_sessions>
+cuts everyone best effort and returns the failures for the caller to report
+non-zero. The epoch is credential material and is never printed.
 
 =head2 host_is_local_alias
 

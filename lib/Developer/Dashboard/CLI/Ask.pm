@@ -1584,8 +1584,9 @@ after 12 hours
 =item *
 
 helper page views show a Logout link in the top chrome, display the helper
-username in the top-right user marker, and logging out removes both the
-helper session and that helper account
+username in the top-right user marker, and logging out ends only the
+session presented and keeps the account, while rotation, removal and
+C<d2 auth revoke-sessions> cut issued sessions
 
 =item *
 
