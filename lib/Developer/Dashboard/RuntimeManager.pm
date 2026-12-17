@@ -595,7 +595,8 @@ sub _start_web_background {
         # $self->{_restart_deadline} while a restart is running, so a
         # plain start keeps its full poll budget.
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
-        my @listener_pids = $self->_listener_pids_for_port($port);
+        my @listener_pids = $self->_port_listeners_contending(
+            $port, $host, $self->_listener_pids_for_port($port) );
         if (@listener_pids) {
             # Issue 384: a listener that belongs to another serve
             # means this start can never take the port - the child
@@ -758,7 +759,8 @@ sub _start_web_windows_background {
         # runs at most once, for a live listener netstat cannot see
         # (build #98). The flag changes nothing when the port already
         # accepts, and nothing when netstat sees the listener.
-        my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+        my @listener_pids = $self->_port_listeners_contending(
+            $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
         if (@listener_pids) {
             # Issue 546: a listener outside the spawned
             # family is another serve's, never this one's to
@@ -6609,6 +6611,47 @@ sub _listener_pids_for_port_via_proc {
 sub _listener_addrs_for_port {
     my ( $self, $port ) = @_;
     return {} if !$port;
+    # Issue 546: the address source on every platform, or
+    # the contending filter judges every listener
+    # contending off Linux. Netstat carries the local
+    # address on Windows, lsof on macOS; an unreadable
+    # table still returns empty and contends, never weaker.
+    if ( is_windows() || $^O eq 'darwin' ) {
+        local $?;
+        my %addrs;
+        my $add = sub {
+            my ( $pid, $addr ) = @_;
+            $addr = '0.0.0.0' if $addr eq '*' || $addr eq '';
+            $addr =~ s/^\[//; $addr =~ s/\]$//;
+            push @{ $addrs{$pid} }, $addr
+              if !grep { $_ eq $addr } @{ $addrs{$pid} || [] };
+        };
+        if ( is_windows() ) {
+            my ( $stdout, undef, $exit_code ) = capture {
+                system 'netstat', '-ano', '-p', 'tcp';
+                return $? >> 8;
+            };
+            return {} if $exit_code != 0 || !defined $stdout;
+            for my $line ( split /\n/, $stdout ) {
+                next if $line !~ /^\s*TCP\s+(\S+):$port\s+\S+\s+LISTENING\s+(\d+)\s*$/i;
+                $add->( $2 + 0, $1 );
+            }
+        }
+        else {
+            my ( $stdout, undef, $exit_code ) = capture {
+                system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fpn';
+                return $? >> 8;
+            };
+            return {} if $exit_code != 0 || !defined $stdout;
+            my $pid;
+            for my $line ( split /\n/, $stdout ) {
+                if ( $line =~ /^p(\d+)$/ ) { $pid = $1 + 0; next }
+                next if !defined $pid || $line !~ /^n(.+):$port(?:\s|$)/;
+                $add->( $pid, $1 );
+            }
+        }
+        return \%addrs;
+    }
     my $hex_port = sprintf '%04X', $port;
     my %addr_of_inode;
     for my $file ( $self->_listener_socket_table_paths ) {
