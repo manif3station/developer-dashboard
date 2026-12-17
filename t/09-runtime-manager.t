@@ -2087,8 +2087,21 @@ END {
     is( $legacy_state->{pid}, $legacy_web, 'running_web discovers legacy d2 serve processes by command line' );
     is( $legacy_state->{host}, '127.0.0.1', 'legacy web discovery falls back to the default host when no state file exists' );
     is( $legacy_state->{port}, 7890, 'legacy web discovery falls back to the default port when no state file exists' );
-    is( $manager->stop_web, $legacy_web, 'stop_web terminates legacy d2 serve processes that predate managed markers' );
-    ok( Developer::Dashboard::GoRoutine::process_exited($legacy_web), 'legacy d2 serve process is gone after stop_web' );
+    # Issue 479, Ryan ruling: an unmarked tokenless legacy
+    # serve is indistinguishable from a neighbour's, so a
+    # stop fails safe and leaves it standing. The same
+    # process carrying this runtime's marker is stopped.
+    $manager->stop_web;
+    ok( !Developer::Dashboard::GoRoutine::process_exited($legacy_web),
+        'stop_web leaves an unmarked tokenless legacy serve standing, neighbour-safe' );
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7890 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $pid == $legacy_web
+          ? $paths->state_root : undef;
+    };
+    $manager->stop_web;
+    ok( Developer::Dashboard::GoRoutine::process_exited($legacy_web), 'a marked legacy d2 serve process is gone after stop_web' );
 }
 {
     my $stubborn_legacy = _spawn_perl_fixture(
