@@ -390,16 +390,16 @@ SKIP: {
     my ( $staged, $target, $b_snapshot_new, $a_clean, $not_target,
         $clean_at_snapshot, $same_second );
     my $a_alpha = alpha_status_in(@snap);
-    for my $attempt ( 1 .. 6 ) {
+    for my $attempt ( 1 .. 12 ) {
         my ($b) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick();
-        my @drained = recv_frames( $a, 0.05 );
+        align_tick(1.04);
+        my @drained = recv_frames( $a, 0.02 );
         $a_alpha = alpha_status_in(@drained) // $a_alpha;
         $target = ( $a_alpha // '' ) eq $ICON{ok} ? 'error' : 'ok';
         $not_target = defined $a_alpha && $a_alpha ne $ICON{$target};
         my $flip_at = Time::HiRes::time();
         flip_alpha($target);
-        my @pre = recv_frames( $a, 0.08 );
+        my @pre = recv_frames( $a, 0.02 );
         $a_clean = !carries_alpha( $ICON{$target}, @pre );
         my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
         if ( !$not_target || !$a_clean || $frac > 0.70
@@ -635,7 +635,7 @@ SKIP: {
         'premise: collectors ticks met the throw before the new tab subscribed' )
       or diag 'throwing builder calls in window: '
       . ( $throw_calls_ticks - $throw_calls_before );
-    align_tick();
+    align_tick(1.04);
     my $throw_calls_aligned = throw_call_count();
     my $throw_at_subscribe  = -e $throw_flag;
     Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
@@ -685,14 +685,14 @@ SKIP: {
     # a collector deleted, or all collectors deleted.
     my @standing = qw(alpha beta);
     my ( $set_staged, $added, $c_snapshot, $set_clean );
-    for my $name (qw(gamma delta epsilon zeta)) {
+    for my $name (qw(gamma delta epsilon zeta eta theta iota kappa)) {
         $added = $name;
         my ($c) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick();
-        recv_frames( $a, 0.05 );
+        align_tick(1.04);
+        recv_frames( $a, 0.02 );
         my $changed_at = Time::HiRes::time();
         save_collectors( @standing, $name );
-        my @pre = recv_frames( $a, 0.08 );
+        my @pre = recv_frames( $a, 0.02 );
         my $clean_before = !carries_name( $name, @pre );
         if ( !$clean_before
             || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.70
