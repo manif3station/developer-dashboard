@@ -25,7 +25,11 @@ seam only a test suite sets are not exhibited either.
   errors, leftover POD spans, a guide with no placement, a template
   with no `verified-at` line, and any broken page link, anchor or raw
   master file, so a failed run is fixed in the repository, not patched
-  in the output.
+  in the output. The output directory is guarded: the source tree or
+  anything inside it is refused however the path is spelled, and a
+  standing directory is cleaned only where it is empty, a wiki clone
+  by its origin, or marked `.sync-wiki-output` by an earlier run, so
+  the clean step can never replace Markdown that is not sync output.
 - Read-back: after pushing, read the changed pages back from the wiki
   clone (and the rendered wiki where the change is visible), check the
   footer commit is the source commit just synced, and check the sidebar
