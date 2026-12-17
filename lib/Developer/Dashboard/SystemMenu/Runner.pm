@@ -954,11 +954,14 @@ sub _shutdown_worker {
                 # and the confirmation judges the whole family,
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
-                my $family = $self->_close_worker_family($pid);
-                terminate_process( $_, 'KILL' ) for @{$family};
+                my ( $family, $closed ) = $self->_close_worker_family($pid);
+                my @pids = map { $_->{pid} }
+                  grep { $self->_member_identity_stands($_) } @{$family};
+                terminate_process( $_, 'KILL' ) for @pids;
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
-                $gone = ( $self->_reap_within( $pid, 5 )
-                      && $self->_family_gone_within( $family, 5 ) ) ? 1 : 0;
+                my $reaped      = $self->_reap_within( $pid, 5 );
+                my $family_gone = $self->_family_gone_within( \@pids, 5 );
+                $gone = ( $closed && $reaped && $family_gone ) ? 1 : 0;
             }
         }
         else {
@@ -984,19 +987,24 @@ sub _shutdown_worker {
 # table read, children and below, taken before the KILL
 # step while the worker still names them as its own - after
 # it dies they stand reparented and unnamed. This process
-# and the worker itself never stand in the family, and a
-# table that cannot be read names no family rather than
-# guessing at one.
+# and the worker itself never stand in the family. A table
+# that cannot be read answers undef, never an empty family:
+# unseen is not gone. Each member carries the start token
+# the census read, so its identity can be judged again
+# before any signal reaches it.
 # Input: runner object and the worker's process id.
-# Output: array reference of descendant process ids.
+# Output: array reference of member hashes, or undef when
+#         the table stands absent or unreadable.
 sub _worker_descendants {
     my ( $self, $pid ) = @_;
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
-    return [] if !$table || $table->{table_absent};
+    return undef if !$table || $table->{table_absent};
     my %children;
+    my %token;
     for my $row ( @{ $table->{rows} || [] } ) {
         next if !$row->{pid} || !$row->{ppid} || $row->{pid} == $row->{ppid};
         push @{ $children{ $row->{ppid} } }, $row->{pid};
+        $token{ $row->{pid} } = $row->{start_token};
     }
     my @family;
     my %seen = ( $pid => 1, $$ => 1 );
@@ -1005,11 +1013,29 @@ sub _worker_descendants {
         my $parent = shift @queue;
         for my $child ( @{ $children{$parent} || [] } ) {
             next if $seen{$child}++;
-            push @family, $child;
+            push @family, { pid => $child, start_token => $token{$child} };
             push @queue,  $child;
         }
     }
     return \@family;
+}
+
+# _member_identity_stands($member)
+# One censused member judged by its start token against a
+# fresh per-process read: a pid whose token has moved is a
+# recycled pid holding a foreign process, never the worker
+# child, and no signal may touch it. Where no token stands
+# on either side there is no mismatch to judge, and the
+# census itself - the pid standing under the stopped
+# worker - is the identity evidence.
+# Input: runner object and the member hash.
+# Output: true unless the token positively moved.
+sub _member_identity_stands {
+    my ( $self, $member ) = @_;
+    return 1 if !defined $member->{start_token} || $member->{start_token} eq '';
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row( $member->{pid} ) };
+    return 1 if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $member->{start_token} ? 1 : 0;
 }
 
 # _close_worker_family($pid)
@@ -1021,25 +1047,35 @@ sub _worker_descendants {
 # - a fork already in flight when its parent stopped lands
 # in a later round and is stopped there. One census with
 # no STOP let a worker still spawning birth children all
-# through the family KILL that no census ever named. STOP
-# is POSIX; where it does not exist the census still runs
-# and names what the table can see.
+# through the family KILL that no census ever named. The
+# platform split: on Windows there is no process table by
+# design and the helper stop is already bounded in the XS,
+# so no census is owed and the worker reap confirms as it
+# always did; on POSIX an absent table, or a census that
+# runs out of rounds still finding members, leaves the
+# family unclosed and the teardown unconfirmed - unseen
+# and unclosed are never gone.
 # Input: runner object and the worker's process id.
-# Output: array reference of the closed family's ids.
+# Output: the family array reference and true only when it
+#         stands closed.
 sub _close_worker_family {
     my ( $self, $pid ) = @_;
+    return ( [], 1 ) if $^O eq 'MSWin32';
     require Time::HiRes;
-    kill 'STOP', $pid if $^O ne 'MSWin32';
+    kill 'STOP', $pid;
     my @family;
     my %seen;
     for ( 1 .. 20 ) {
-        my @new = grep { !$seen{$_}++ } @{ $self->_worker_descendants($pid) };
-        last if !@new;
-        kill 'STOP', @new if $^O ne 'MSWin32';
-        push @family, @new;
+        my $found = $self->_worker_descendants($pid);
+        return ( \@family, 0 ) if !defined $found;
+        my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
+        return ( \@family, 1 ) if !@new;
+        my @members = grep { $self->_member_identity_stands($_) } @new;
+        kill 'STOP', map { $_->{pid} } @members if @members;
+        push @family, @members;
         Time::HiRes::sleep(0.05);
     }
-    return \@family;
+    return ( \@family, 0 );
 }
 
 # _family_gone_within($family, $seconds)
