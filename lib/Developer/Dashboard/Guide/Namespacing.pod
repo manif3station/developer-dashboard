@@ -172,7 +172,9 @@ target, an exact route and C<POST /action> return their handler result,
 matching pattern is silently dead and C</> is unreachable as one. Two
 schemas stand and one file must not mix them: the flat public-path schema
 above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
-schema with aliases. An invalid or mixed file, an unknown typed
+schema with aliases. The typed C<version> is optional and must be 1
+where it stands; a flat file ignores C<version> outright, 99 included.
+An invalid or mixed file, an unknown typed
 top-level key, an unknown field in a flat object entry, a duplicate
 target within one flat file, or a duplicate path or alias among the
 entries kept for one skill and kind dies rather than being skipped.
@@ -183,9 +185,13 @@ skipped before its paths are checked, so only the winning definition
 is available and no error is raised. An extra field inside a typed entry is not checked at all: it
 is silently ignored, so a misspelt C<tyep> does not fail and simply
 leaves the configured type unset. Precedence is runtime before
-skills, then skill name,
-then kind order app, ajax, js, css, others; across skills the first match
-wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
+skills, and the two halves order differently: the runtime list is built
+home to deepest layer, kind by kind, and then reversed whole, so the
+deepest layer comes first but, inside one layer, others stands before
+app and targets stand in reverse sorted order, a runtime others entry
+beating a runtime app entry on the same path. The kind order app, ajax,
+js, css, others is the skills' order only, after skill name; across
+skills the first match wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
 such default; flat refuses C<type> for app, js and css, typed for app only,
 and a typed js or css type is applied to a served skill asset. A configured
 skill type also applies to the direct smart path, not only the alias. A
@@ -195,11 +201,20 @@ is re-dispatched and that escapes the declared kind, as-built behaviour to
 know and not a design to build on: an app target ending C</edit> or
 C</source>, a POST C<x/action/y>, an ajax C<singleton/stop> and a js
 C<jquery.js> dispatch as those routes, and a skill app target of
-C<bookmarks> returns the JSON bookmark list.
+C<bookmarks> returns the JSON bookmark list where entries stand, and
+404 for an unknown skill, no dashboards or no entries.
 
 Runtime-level custom paths from the active C<config/routes.json> layer
-chain follow the same rule. Where no pattern matches and no custom path
-stands, the answer is the normal plain C<404>.
+chain are reached the same way, only where no pattern matches, and there
+the sameness ends. A skill's layers deduplicate a target and claim each
+path and alias, so a duplicate path among the entries kept for one skill
+and kind dies; the runtime chain does neither. It has no target
+deduplication and no path claim at all, every layer's entries stay
+available, and a duplicate runtime path, alias or target never dies: the
+first match in the reversed runtime order above simply wins, silently.
+Do not rely on a runtime duplicate being reported. Where no pattern
+matches and no custom path stands, the answer is the normal plain
+C<404>.
 
 That C<type> takes effect only on a skill-owned route. A flat
 skill-owned Ajax route defaults to C<json> when no explicit C<type> is
@@ -241,15 +256,25 @@ extension: on POSIX a Perl shebang runs under Perl and any other shebang
 is executed as the file itself, so an executable C<test.sh> starting
 C<#!/usr/bin/perl> runs under Perl, not C<sh>; on Windows a Perl shebang
 runs under Perl and a C<sh> or C<bash> shebang through an installed POSIX
-shell, and any other shebang falls through to the extension runner.
-With no shebang those extensions take their own runners. Other names
-check a shebang the same way, and no shebang means Perl. The status is
+shell - only in the C<#!/usr/bin/env sh> and C<#!/bin/sh> forms, bash
+likewise, any other spelling of a shell shebang going unrecognised - and
+any other shebang falls through to the extension runner.
+With no shebang those extensions take their own runners. Every other
+name, C<.js>, C<.go> and C<.java> included, reaches the resolver only
+where a shebang stands and is Perl with none, so a shebang-less C<.js>
+handler is Perl, never node; on Windows an unrecognised shebang on
+C<.js>, C<.go> or C<.java> does fall through to node, Go or Java, and on
+POSIX a non-Perl shebang executes the file itself, so it needs the
+executable bit. The status is
 always 200 once streaming starts and standard input is closed.
-C<REQUEST_METHOD> defaults to C<GET>, not an invariant: the skill
-environment overlay is applied after that default, so a skill C<.env>
-assignment such as C<REQUEST_METHOD=POST>, where the worker inherited
-no such value, makes the child see C<POST>. Without the assignment the
-child sees C<GET>, whatever method the request used.
+For those saved handlers C<REQUEST_METHOD> is C<GET> always, whatever
+method the request used: a saved handler is given no skill layers, so no
+skill environment ever reaches it and nothing can override the default.
+The override belongs to a skill Ajax handler alone, the one path given
+skill layers: there the skill environment overlay is applied after that
+default, so a skill C<.env> assignment such as C<REQUEST_METHOD=POST>,
+where the worker inherited no such value, makes the child see C<POST>,
+and without the assignment the child sees C<GET>.
 
 That keeps bookmark Ajax workflows usable even while transient token URLs stay
 disabled by default, and it means bookmark Ajax code can rely on normal

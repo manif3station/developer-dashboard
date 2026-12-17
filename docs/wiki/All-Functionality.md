@@ -1,4 +1,5 @@
 <!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
+<!-- routes and features rows re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because this index carries rows from several classes and the others were not re-verified in that pass. It moves when every class on it has been. -->
 # All Functionality
 
 The documented features from the feature reference, the manual and the
@@ -67,10 +68,10 @@ repository; no single summed feature number is claimed.
 | --- | --- | --- |
 | Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
-| Outsider default | `401` with an empty body and no login form until a helper user exists | [Access](Access) |
+| Outsider default | On an authorised route, `401` with an empty body and no login form until a helper user exists; not every path - the favicon, logout, a login POST, cross-site, machine API, framework 404 and 405 and the SSL redirect can each answer otherwise, with the qualifications in HTTP-API | [Access](Access) |
 | Helper sessions | File-backed, bound to the remote address, expiring; logout ends that one session and deletes the named account record; removal revokes no issued session | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
-| Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method, at one choke point before trust tiers | [Access](Access) |
+| Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method the check reaches, before trust tiers - not one choke point over everything: the SSL redirect, the framework 404 and 405 and the served GET favicon precede or bypass it | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated | [Features](Features) |
 | API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
 | Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
@@ -96,17 +97,17 @@ repository; no single summed feature number is claimed.
 | Housekeeper | Always-present collector clearing stale state roots and temp files and rotating logs; overridable | [Collectors](Collectors) |
 | Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` after too many crashes | [Runtime](Runtime) |
 | Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
-| Indicator status words | 14 words have an exact icon mapping, plus `none`, but the set is not closed: any word is carried, case-insensitively, and `yes`, `secure`, `wrong`, `insecure`, `reloading` and `down` are produced by nothing, settable only | [Collectors](Collectors) |
-| Capture write order | Collector and indicator writes carry sequence numbers where allocation succeeds - a failed allocation stops a collector capture, but an indicator write still lands, a new record taking no number and an existing one keeping its previous sequence - one counter domain per state root; menu capture ownership follows the sequence inside a domain, mtime across domains and as fallback; an unreadable, non-number, empty or maximum counter is preserved and never reset, but a torn number is not detected - the atomic rename prevents the tear, not the reader | [Collectors](Collectors) |
+| Indicator status words | 14 words have an exact icon mapping, `none` unmapped like any other unknown word, and the set is not closed: any word is carried, case-insensitively, an unknown one falling back to the icon supplied on the record or to nothing, and `yes`, `secure`, `wrong`, `insecure`, `reloading` and `down` are produced by nothing, settable only | [Collectors](Collectors) |
+| Capture write order | Collector and indicator writes carry sequence numbers where allocation succeeds - a failed allocation stops a collector capture, but an indicator write still lands, a new record taking no number and an existing one keeping its previous sequence - the counter domain the state root's basename, so same-basename roots collide in one domain name; menu capture ownership follows the sequence inside a domain, mtime only across domains or where numbering is missing; an unreadable, non-number, empty or maximum counter is preserved and never reset, but a torn number is not detected - the atomic rename prevents the tear, not the reader | [Collectors](Collectors) |
 | Templated icons | A Template Toolkit icon renders from the collector's JSON stdout; invalid JSON is an explicit error, the indicator stays red | [Features](Features) |
 | Indicator commands | `indicator list`, `set` and `refresh-core`, as `d2 help indicator` describes them | [CLI-Reference](CLI-Reference) |
 | `d2 ps1` | Timestamp, status, workspace info, directory, jobs, branch marker from git metadata, in the native C engine | [Prompt](Prompt) |
-| Shell bootstraps | Bash, zsh, POSIX sh and PowerShell, exactly 8 accepted names (`ps.exe`, `bash.exe`, `zsh.exe` and `sh.exe` die); `cdr`, `dd_cdr`, `which_dir`, completion in bash, zsh and PowerShell and none in sh, job counts per shell | [Prompt](Prompt) |
+| Shell bootstraps | Bash, zsh, POSIX sh and PowerShell, 8 names after normalisation, a selector basename-stripped and lowercased first and an empty one the native shell (`ps.exe`, `bash.exe`, `zsh.exe` and `sh.exe` die); `cdr`, `dd_cdr`, `which_dir`, completion in bash, zsh and PowerShell and none in sh, job counts per shell | [Prompt](Prompt) |
 | Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
 | tmux status modes | `d2 ps1 --mode tmux-status`, `tmux-status-top` and `tmux-status-bottom`: the indicator strip alone, split by `--width`, runnable yourself | [Prompt-Modes](Prompt-Modes) |
 | Core indicators | Built-in `project` and `git` records from `d2 indicator refresh-core`, never prompt-visible; no built-in Docker indicator | [Prompt-Modes](Prompt-Modes) |
 | tmux status block | Workspace sessions put indicators on the first of two bottom rows, session-local options only, 15 second refresh | [Features](Features) |
-| macOS menu bar item | One D2 item, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
+| macOS menu bar item | One D2 item where at least one collector opts in and none where none does, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
 | Menu interaction | Clicking a collector entry inside the menu runs it once where a persisted job stands, its hint is its tooltip, Option-clicking it opens the full detail window and runs nothing; the menu bar item itself only lists the collectors, membership live | [Collectors](Collectors) |
 
 ## Command line and navigation
@@ -173,17 +174,17 @@ repository; no single summed feature number is claimed.
 | Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web, nothing extra to install | [WebSocket](WebSocket) |
 | Collector log stream | `ws:collector:<name>`, up to 50 recent lines for the first subscriber only, then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
 | Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
-| Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals | [WebSocket](WebSocket) |
+| Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals for not held, takes no input, ended and a full queue | [WebSocket](WebSocket) |
 | All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it | [WebSocket](WebSocket) |
 | Server status | `ws:cmd@d2.ws.status`, a snapshot every 2 seconds, one row per live identity | [WebSocket](WebSocket) |
 | Unsubscribe | Leaves one identity in silence; resubscribing re-primes the stream | [WebSocket](WebSocket) |
 | Attach | `ws:attach:<name>:<dotted.command>` joins the standing run, claims no arguments, and never starts or replaces one | [WebSocket](WebSocket) |
 | Page bridge | `D2WS` connect, subscribe, unsubscribe, resubscribe, `unsubscribeAll`, send, onstate, `runCommand`, close, automatic reconnect | [WebSocket](WebSocket) |
 | Frames and routing | JSON envelopes, `kind` decides what a frame is, handlers hear only their own identity | [WebSocket](WebSocket) |
-| WebSocket wire | Binary frames routed as text, ping and pong, fragmentation, reserved opcodes close, frame cap; six application outbound shapes, plus handshake 101, 400 and 403, pong and close; 4,194,304 byte cap on the declared frame and the reassembled message | [WebSocket](WebSocket) |
+| WebSocket wire | Binary frames routed as text, ping and pong, fragmentation, a reserved opcode, any RSV bit, an unmasked frame and a non-zero 64-bit length high word each a silent drop with no close frame, as the frame cap is; six application outbound shapes, plus handshake 101, 400 and 403, pong and close; 4,194,304 byte cap on the declared frame and the reassembled message | [WebSocket](WebSocket) |
 | Liveness | A frame at least every 15 seconds on a quiet connection; stale after 45 | [WebSocket](WebSocket) |
 | Sharing and the idle rule | One producer per identity; no listener for 30 seconds terminates it and frees the identity | [WebSocket](WebSocket) |
-| Stream access gate | The web's helper session, with the loopback-peer exemption | [WebSocket](WebSocket) |
+| Stream access gate | The web's helper session, with the loopback-peer exemption; the command and attach kinds gated on every bind, collector kinds only on an exact `0.0.0.0` bind, flagged | [WebSocket](WebSocket) |
 
 ## Skills
 

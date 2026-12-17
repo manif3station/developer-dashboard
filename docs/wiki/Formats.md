@@ -26,9 +26,9 @@ Sections are emitted in this order:
 | `NOTE:` | The page description. |
 | `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form; the older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. |
 | `HTML:` | The main content visitors see, rendered as Template Toolkit. Raw placeholders such as `[% title %]` are preserved in edit and source views, not baked into rendered values. |
-| `CODE0:`, `CODE1:`, ... `CODE1000:` | Perl blocks, `CODE0` to `CODE1000`, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. Earlier CODE blocks run before Template Toolkit rendering, so a block returning a hash can feed `[% stash.a %]` in the body; returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, printed STDOUT becomes visible runtime output and STDERR visible error output. The `hide` helper suppresses a block's return value without discarding what it already printed. |
+| `CODE0:`, `CODE1:`, `CODE9999:` | Perl blocks, `CODE` followed by any digits with no cap, `CODE0` to `CODE1000` being a legacy key list nothing else uses and not the limit, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. Earlier CODE blocks run before Template Toolkit rendering, so a block returning a hash can feed `[% stash.a %]` in the body; returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, printed STDOUT becomes visible runtime output and STDERR visible error output. The `hide` helper suppresses a block's return value without discarding what it already printed. |
 
-Only those fixed names and `CODE0` to `CODE1000` sections are recognised in the separator-line format; anything
+Only those fixed names and `CODE` followed by any digits are recognised in the separator-line format; anything
 else in a section position is not a section. That is also why a standalone
 `---` after a code block matters: it stops pasted prose being compiled into
 the saved CODE body.

@@ -25,7 +25,7 @@ over shallower ones. See [Namespacing](Namespacing).
 | `config/config.json` | Every participating runtime layer | The main JSON configuration. Layers merge recursively; `collectors` and `indicators` merge by `name`, `providers` by `id`. `d2 config init` and `d2 init` create it as `{}` only when missing | [Runtime](Runtime) |
 | `config/config.json` in a skill | `<skill-root>/config/` | Skill-owned JSON, merged into the effective config under `_<repo-name>`; its `collectors`, `path_aliases` and `file_aliases` also join the shared sets, qualified by skill name | [Skills](Skills) |
 | `config/api.json` | Every runtime layer and every skill root | The saved Ajax machine-auth registry, merged home to deepest layer plus skill fragments. `d2 api` writes only the deepest writable runtime layer | [Access](Access) |
-| `config/routes.json` | Every runtime layer and every skill root | Canonical custom paths for app, Ajax, JavaScript, CSS and other public routes. Custom paths are fallback only, after the smart routes miss | [Namespacing](Namespacing) |
+| `config/routes.json` | Every runtime layer and every skill root | Canonical custom paths for app, Ajax, JavaScript, CSS and other public routes. A custom path is reached only where no dispatcher pattern matches at all, a handler 404 never falling through | [Namespacing](Namespacing) |
 | `config/docker/<service>/` | Runtime layers and skill roots | `compose.yml`, optional `development.compose.yml`, and the `develop.yml` and `disabled.yml` markers | [Docker](Docker) |
 | `config/auth/users/<name>.json` | The writable runtime layer's `config/` | Helper user records written by the program. Not a hand-edited schema, and no key of it is listed here | [Access](Access) |
 | `.env` and `.env.pl` | Plain directories, runtime layers, skill roots and skill `cli/` | Layered environment values. Keys are your own, apart from the skill `VERSION` below | [EnvFiles](EnvFiles) |
@@ -359,7 +359,7 @@ directives, in the order the editor rail emits them.
 | `NOTE:` | A saved page | The page description | [Pages](Pages) |
 | `STASH:` | A saved page | The page state, readable in templates as `stash` | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
-| `CODE0:` to `CODE1000:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break | [Pages](Pages) |
+| `CODE` followed by any digits, `CODE9999:` included | A saved page | Code blocks with no numeric cap, `CODE0` to `CODE1000` being a legacy key list and not the limit, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break | [Pages](Pages) |
 
 The prompt has no configuration keys. `d2 ps1` is shaped by its own
 options and by the environment variables in the environment

@@ -208,7 +208,11 @@ unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
 
-Saving has three triggers, and only one is the Save button.
+Saving has three triggers named in the code, and only one is the Save
+button. That is not a proven closed count of every way a browser can
+submit the form: implicit submission, Enter in a text field, is the
+browser's own behaviour, no handler here names or forbids it, and it has
+not been put to browser proof, so it is neither claimed nor excluded.
 Leaving the editor form entirely submits it in edit mode, so a
 named saved page is saved without Save being pressed; moving
 between blocks inside the form does not. Play sets the mode to

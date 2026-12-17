@@ -41,7 +41,7 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `config/` | `config.json`, `api.json`, `routes.json`, `docker/` and `auth/`. `DEVELOPER_DASHBOARD_CONFIGS` or a config overlay can move the writable root | [Runtime](Runtime) |
 | `config/config.json` | The main configuration. Created as `{}` only when missing, and left intact by a repeated `d2 init` | [Runtime](Runtime) |
 | `config/api.json` | Saved Ajax machine-auth groups, digests and exact routes only | [Access](Access) |
-| `config/routes.json` | Canonical custom paths, fallback only after the smart routes miss | [Namespacing](Namespacing) |
+| `config/routes.json` | Canonical custom paths, reached only where no dispatcher pattern matches at all | [Namespacing](Namespacing) |
 | `config/docker/<service>/compose.yml` | An isolated service base file. A project copy wins over the home copy | [Docker](Docker) |
 | `config/docker/<service>/development.compose.yml` | Layered after the base only while a `develop.yml` marker exists in any matching folder | [Docker](Docker) |
 | `config/docker/<service>/develop.yml` | The development marker, toggled by `d2 docker development enable` and `disable` | [Docker](Docker) |

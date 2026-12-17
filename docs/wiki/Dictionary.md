@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- routes and features claims re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because the rest of this page was not re-verified in that pass and a stamp names the tree actually checked. -->
 # Dictionary
 
 The documented domain terms the guides use, in alphabetical order. Each definition
@@ -20,9 +21,15 @@ in a page CODE block, usually with an explicit `file => 'name.json'`,
 served at a stable endpoint such as `/ajax/name.json?type=text`. It runs
 as a real process and streams stdout and stderr to the browser as they
 happen. The runner is by extension and shebang: `.pl` Perl and `.py`
-Python unconditionally, delegated script extensions and other names
-shebang first in the platform resolver, and no shebang the extension
-runner or Perl.
+Python unconditionally; `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` always
+to the platform resolver, shebang first there and their own runner with
+none; every other name, `.js`, `.go` and `.java` included, to the resolver
+only where a shebang stands and Perl with none, so a shebang-less `.js` is
+Perl, never node. On Windows an unrecognised shebang on `.js`, `.go` or
+`.java` falls through to node, Go or Java, a `sh` or `bash` shebang is
+honoured only in the `#!/usr/bin/env sh` and `#!/bin/sh` forms, and on
+POSIX a non-Perl shebang executes the file itself and needs its
+executable bit.
 See [Namespacing](Namespacing).
 
 ## API group
@@ -123,8 +130,11 @@ PowerShell forms. Project layers are searched before home. See
 ## Custom route
 
 A canonical public path declared in `config/routes.json`, pointing at a
-saved app page, skill page, Ajax handler or public asset. Smart routes
-are checked first; a custom path only after the smart route misses. See
+saved app page, skill page, Ajax handler or public asset. A custom path
+is reached only where no dispatcher pattern matches at all, which is
+stricter than after a miss: a missing smart-route target returns its
+handler result, 404 included, and never falls through, so a custom path
+under a matching pattern is silently dead. See
 [Namespacing](Namespacing).
 
 ## d2
@@ -516,8 +526,9 @@ See [Skills](Skills).
 
 The longest-prefix dispatcher for `/app`, `/ajax`, `/js`, `/css` and
 `/others`, which resolves skill and nested-skill pages, handlers and
-assets without copying them into the shared roots. Custom paths are
-fallback only. See [Namespacing](Namespacing) and [Skills](Skills).
+assets without copying them into the shared roots. Custom paths stand
+behind the patterns, not behind the results: only a path no dispatcher
+pattern matches reaches one, a handler 404 never falling through. See [Namespacing](Namespacing) and [Skills](Skills).
 
 ## Stash
 

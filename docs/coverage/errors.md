@@ -46,7 +46,7 @@ unused in Perl, croak lives only in XS.
 | Standard-error prints | 14 sites, all relays except three text owners (Ask Can't exec, skills usage errors, the collector code's own error) | Warnings and areas |
 | Error, message, detail and problem fields with literal text | 104 sites, doctor findings and fallback tails included | Areas, Doctor findings |
 | C/XS, xlib and native | croak 93 sites (1 sentinel), ps1_die 19, ps1_die_errno 24, fprintf to standard error 17; the Mac and Windows helpers print nothing, their failures are silent exit codes | Perl modules and the native engine, exit codes |
-| HTTP | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 anywhere in lib | HTTP error responses, non-error statuses tabled there too |
+| HTTP | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 literal in lib, the served stack still answering the framework 405 for a method name outside its supported set | HTTP error responses, non-error statuses tabled there too |
 | WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal (2 causes), protocol error (2), Subscription refused 20 sites, Send refused 5 sites, 3 closing lines, 6 silent-drop rules, empty close frame, no close codes | WebSocket streams |
 | Browser JavaScript | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 12 texts in all with the 2 console errors and the 2 page-data rejections; send() false when not open | Browser and JavaScript errors |
 | Ask, model-visible | 6 tool refusals, plus the attachment read error | Ask and external backends |

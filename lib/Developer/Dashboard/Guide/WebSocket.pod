@@ -386,7 +386,7 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.resubscribe(identity)> - subscribes again on the live connection, re-priming the stream as described above.
 
-=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives as a frame at connection level. The call reports its outcome in its return value: true when the frame went on the wire, false when the socket was not open and nothing was sent. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
+=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives enveloped under the identity it answers, so it is delivered to that subscription alone, never as a bare connection-level frame. The boolean is the local socket's C<readyState> and nothing more: true where the socket stood open locally and the frame was handed to it, which is no proof the frame went on the wire, arrived, or was accepted, and true even where the server then refuses the send; false where the socket was not open and nothing was handed over. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
@@ -569,16 +569,21 @@ pong is ignored; a close is answered best-effort with an empty close
 frame, its status and reason not echoed - one flush attempt, then the
 socket drops, so a blocked or partial write can leave that answer unsent;
 a reserved opcode, any RSV bit, an unmasked client frame and a non-zero
-64-bit length high word close the connection; and a 4,194,304 byte cap
-bounds both the declared frame payload and the reassembled message, the
-connection dropped with no close frame. The handshake accepts any path on
+64-bit length high word are each a silent drop, no close frame sent and
+no error named on the wire, exactly as a frame beyond the 4,194,304 byte
+cap on both the declared frame payload and the reassembled message is.
+The only close frame the server sends is the empty answer to a client's
+own close, above. The handshake accepts any path on
 the WebSocket port and answers 101, 400 for a missing key or upgrade, and
-403 for an untrusted Host or a foreign Origin or Referer. The cookie is
+403 for an untrusted Host or a foreign browser source, Origin winning
+over Referer where both stand, so a foreign Referer beside a same-site
+Origin refuses nothing and Referer is read only where no Origin stands. The cookie is
 captured at the handshake and checked per subscription, never re-checked
 for send or unsubscribe. Current as-built limit, flagged for ruling and not
 a promise: collector kinds are session-gated only on an exact C<0.0.0.0>
-bind, so a specific non-loopback bind leaves them ungated, while command
-kinds are gated on every bind and a loopback peer needs no session.
+bind, so a specific non-loopback bind leaves them ungated, while the
+command kind and, separately named in the gate, the attach kind are gated
+on every bind and a loopback peer needs no session.
 
 Grammar and stream edges: a collector name may contain colons, taken whole;
 an attach name may be empty, but it can then never match a colon run and is
@@ -587,7 +592,9 @@ appended is refused by name; arguments are optional, the identity spells
 a trailing C<?> where one was supplied and the short C<@> form keeps empty
 and absent arguments as separate runs, but the named lookup treats them
 as equal, so the other spelling joins the standing named run under its
-original identity; and every cmd spelling of C<d2.ws.status> -
+original identity and starts no second run while that run stands - a
+subscription landing in a record's terminating window instead displaces
+the dying record and starts a fresh producer under the identity; and every cmd spelling of C<d2.ws.status> -
 named, or with arguments - canonicalises to the one status producer,
 arguments discarded, while an attach to it is refused, no standing run.
 The first collector subscriber only gets up to 50 recent lines, a joiner
@@ -596,7 +603,9 @@ and a changed set pushing a full snapshot. Status answers at once and then
 every 2 seconds, the first tick able to land almost immediately. An
 unsubscribe is silent where held and refused by name where not. A send
 takes an empty payload, always appends a newline, queues 64 KiB, and
-refuses an ended command or a full queue; the bridge's C<send> boolean says
+refuses by name a subscription this connection does not hold, a stream
+that takes no input (a collector, the collectors stream and an internal
+producer), an ended command and a full queue; the bridge's C<send> boolean says
 only that the socket was open locally, true even where the server refuses.
 C<runCommand> success resolves the output string with no kind and a nonzero
 exit is not distinguished; invalid, cancelled, connection, refused, error
