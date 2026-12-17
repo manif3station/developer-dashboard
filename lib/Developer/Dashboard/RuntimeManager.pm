@@ -677,6 +677,7 @@ sub _start_web_background {
                 status       => 'running',
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
+                config_root  => $self->{paths}->config_root,
             };
             $self->{files}->write( 'web_pid', "$listener_pid\n" );
             $self->_write_web_state($state);
@@ -747,6 +748,7 @@ sub _start_web_windows_background {
                 status       => 'running',
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
+                config_root  => $self->{paths}->config_root,
             };
             last if $self->_port_accepting_connections($port);
         }
@@ -764,6 +766,7 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            config_root  => $self->{paths}->config_root,
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
         $self->_write_web_state($state);
@@ -790,6 +793,13 @@ sub _running_web_satisfies_request {
     return 0 if $running->{port} != $port;
     return 0 if defined $running->{workers} && $running->{workers} != $workers;
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
+    # Issue 546: a listener launched under another config
+    # directory never reads this request's explicit editor
+    # choice, so a recorded different scope is a mismatch.
+    # A state written before the field existed stays
+    # unverifiable, like every other absent property.
+    return 0 if defined $running->{config_root}
+      && $running->{config_root} ne $self->{paths}->config_root;
     return 1;
 }
 
