@@ -99,6 +99,14 @@ sub dropped_uid_child_guard {
         # 0 - counts. Block depths of sub/conditional openers.
         my $depth = 0;
         my @blocks;
+        my @subs;
+        # Named subs exist from compile time, so a call can
+        # precede its definition in the text.
+        my %sub_names;
+        for my $n ( $i + 1 .. $#$lines ) {
+            last if $lines->[$n] =~ /\A\Q$tag\E\s*\z/;
+            $sub_names{$1} = 1 if $lines->[$n] =~ /\bsub\s+(\w+)\b[^{;]*\{/;
+        }
         for my $j ( $i + 1 .. $#$lines ) {
             my $line = $lines->[$j];
             if (@skip) {
@@ -122,12 +130,18 @@ sub dropped_uid_child_guard {
             }
             if ( $line =~ /\bif\s*\(\s*(?:0|''|"")\s*\)\s*\{/ ) { $dead = ( $line =~ tr/{// ) - ( $line =~ tr/}// ); next; }
             @blocks = grep { $_ <= $depth } @blocks;
+            @subs   = grep { $_ <= $depth } @subs;
             my $in_block = @blocks ? 1 : 0;
+            my $in_sub   = @subs ? 1 : 0;
             my $uid0_guard = $line =~ /\bif\s*\(\s*(?:\$>\s*==\s*0|!\s*\$>|0\s*==\s*\$>)\s*\)\s*\{/;
             if ( !$uid0_guard
                 && $line =~ /\b(?:sub\s+\w+|sub|if|unless|while|until|for|foreach|elsif|else)\b[^{;]*\{/ ) {
                 $in_block = 1 if $line =~ /\{.*\bsetuid\b/;
                 push @blocks, $depth + 1;
+                if ( $line =~ /\bsub\b[^{;]*\{/ ) {
+                    $in_sub = 1;
+                    push @subs, $depth + 1;
+                }
             }
             my $line_depth = $depth + ( $line =~ tr/{// ) - ( $line =~ tr/}// );
             if ( !defined $drop_at && !$in_block
@@ -180,10 +194,22 @@ sub dropped_uid_child_guard {
             # the next line, which is setup, not the operation.
             my $fixture_open = $line =~ /\bopen\s+my\s+\$(\w+)\s*,\s*['"]>['"]/
               && ( $lines->[ $j + 1 ] // '' ) =~ /print\s*\{\s*\$\Q$1\E\s*\}\s*<</;
+            # A sub body is declaration, not execution: an
+            # uncalled helper's open before the drop runs
+            # nothing (CodeRabbit 4969838618). Calling a
+            # child-defined sub outside a sub IS execution,
+            # so that call is the operation instead. A drop
+            # inside a sub still never counts, above.
+            my $sub_call = !$in_sub && grep {
+                $line =~ /(?:\A|[;{=(!])\s*\Q$_\E\s*(?:\(|;|\z)/
+                  && $line !~ /\bsub\s+\Q$_\E\b/
+            } keys %sub_names;
             $call_at //= $j
-              if $line =~ /->\s*\w+\s*\(/
-              || ( !$fixture_open
-                && $line =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ );
+              if $sub_call
+              || ( !$in_sub
+                && ( $line =~ /->\s*\w+\s*\(/
+                  || ( !$fixture_open
+                    && $line =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ ) ) );
             $depth = $line_depth;
             # The line is read for what it does first; only
             # then do the heredocs it opens take the lines

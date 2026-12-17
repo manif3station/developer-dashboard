@@ -5350,6 +5350,77 @@ SCRIPT
         'issue 479 tokenless: the late watch claims only the marked own starter' );
 }
 
+{
+    # Issue 479, Hugo L1: the port alone sweeps a neighbour
+    # on another address - the titled and port-token roads
+    # in _web_process_for_port read no runtime evidence, so
+    # a second runtime serving the same port number on its
+    # own address is TERMd by this runtime's stop.
+    # Contract Daniel implements, one judgement for every
+    # road (name sweeps and the late watch alike):
+    # 1. A READABLE DEVELOPER_DASHBOARD_RUNTIME_ROOT marker,
+    #    through _read_process_env_marker, judges all roads:
+    #    another runtime's marker is never claimed, titled
+    #    or tokened or tokenless; this runtime's marker is
+    #    claimed on its port. (A real serve's $0 titling
+    #    usually overwrites the environ marker, proven in
+    #    the 440 round, so titled usually lands in arm 2;
+    #    where the marker survives readable it still wins.)
+    # 2. No readable marker, titled road: compare the title
+    #    host with _configured_web_host (the standing seam
+    #    beside _configured_web_port). A different specific
+    #    address is a neighbour, never claimed. The same
+    #    address is claimed. A wildcard title (0.0.0.0, ::)
+    #    contends - it holds this runtime's address too -
+    #    and a wildcard configured host likewise contends
+    #    with a specific title. No configured host readable:
+    #    keep the port judgement, recorded routes govern.
+    # 3. No readable marker, token road: the port token
+    #    stands as before (a starter naming this port in
+    #    its window; the marker is what a marked neighbour
+    #    is judged by, arm 1).
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    my $host = '127.0.0.1';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return $host };
+    my %marker = (
+        610_201 => $paths->state_root,
+        610_202 => '/tmp/other-runtime-root',
+        610_203 => undef,
+    );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+    ok( $manager->_web_process_for_port( $proc->( 610_201, 'd2 web: 127.0.0.1:7911' ), 7911 ),
+        'issue 479 L1: titled web with own marker is claimed' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_202, 'd2 web: 127.0.0.1:7911' ), 7911 ),
+        'issue 479 L1: titled web with another runtime marker is never claimed' );
+    ok( $manager->_web_process_for_port( $proc->( 610_201, 'd2 serve --port 7911' ), 7911 ),
+        'issue 479 L1: port-token starter with own marker is claimed' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_202, 'd2 serve --port 7911' ), 7911 ),
+        'issue 479 L1: port-token starter with another runtime marker is never claimed' );
+    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 127.0.0.1:7911' ), 7911 ),
+        'issue 479 L1: unmarked titled web on the configured address is claimed' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 192.168.1.50:7911' ), 7911 ),
+        'issue 479 L1: unmarked titled web on another address is a neighbour, not claimed' );
+    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 0.0.0.0:7911' ), 7911 ),
+        'issue 479 L1: wildcard titled web contends for the configured address' );
+    $host = '0.0.0.0';
+    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 192.168.1.50:7911' ), 7911 ),
+        'issue 479 L1: wildcard configured host contends with a specific title' );
+    $host = '127.0.0.1';
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return ( $proc->( 610_201, 'd2 serve --port 7911' ),
+            $proc->( 610_202, 'd2 serve --port 7911' ) );
+    };
+    is_deeply( [ map { $_->{pid} } $manager->_web_start_processes_for_port(7911) ],
+        [610_201],
+        'issue 479 L1: the late watch never claims a tokened neighbour marker' );
+}
+
 done_testing;
 
 __END__
