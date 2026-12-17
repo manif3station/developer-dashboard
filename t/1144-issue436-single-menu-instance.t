@@ -2081,8 +2081,13 @@ F5DRIVER
       or die "Unable to write H3 helper '$h3_helper': $!";
     close $hhf or die "Unable to close H3 helper '$h3_helper': $!";
     my $h3_help_pid = spawn( [ $^X, $h3_helper, $h3_lock, $h3_record ], {} );
-    my ( $h3_pid, $h3_error );
+    my ( $h3_pid, $h3_error, $h3_spawned );
     {
+        no warnings 'redefine';
+        my $real_spawn = Developer::Dashboard::SystemMenu::Runner->can('spawn');
+        local *Developer::Dashboard::SystemMenu::Runner::spawn = sub {
+            my $p = $real_spawn->(@_); $h3_spawned = $p; return $p;
+        };
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h3_lock;
         my $h3 = _new_runner( $h3_dir, [ $^X, $h3_worker, $h3_dir ] );
         $h3_pid = eval { $h3->start };
@@ -2101,7 +2106,7 @@ F5DRIVER
     # pid, no error (unconfirmed shutdown dies), and a
     # written worker pid exited.
     ok( !$h3_pid && $h3_error eq q{}
-          && ( $h3_wpid !~ /([0-9]+)/ || process_exited( $1 + 0 ) ),
+          && $h3_spawned && process_exited($h3_spawned),
         q{the start whose claim was replaced unwinds its worker and stands nothing (AC1)} )
       or diag qq{h3 pid=} . ($h3_pid // q{undef}) . qq{ error=[$h3_error] wpid=[$h3_wpid]};
     if ( $h3_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }

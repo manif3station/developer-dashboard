@@ -1064,7 +1064,8 @@ sub _run_form {
 }
 
 sub _http_status {
-    my ($port) = @_;
+    my ( $port, $cap_deadline ) = @_;
+    return 0 if $cap_deadline && Time::HiRes::time() >= $cap_deadline;
     require IO::Socket::INET;
     require IO::Select;
     my $sock = IO::Socket::INET->new(
@@ -1082,6 +1083,7 @@ sub _http_status {
     # reads it as dead every poll. The clocks above the read,
     # not the read, bound the wait.
     my $deadline = Time::HiRes::time() + 10;
+    $deadline = $cap_deadline if $cap_deadline && $cap_deadline < $deadline;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
         my $remain = $deadline - Time::HiRes::time();
@@ -1418,7 +1420,7 @@ sub _staging_liveness {
         if ( $wchan =~ /do_wait|kernel_wait|wait_task/ ) {
             # Waiting on a child explains the parent only
             # while that child stands in the staged tree.
-            return 1 if grep { $tree{$_} } @{ $children{$pid} || [] };
+            return 1 if grep { $tree{$_} && $table{$_}{state} ne 'Z' && $table{$_}{state} ne 'T' } @{ $children{$pid} || [] };
             next;
         }
         # The staging's own sleeping shapes: its sleeps and
@@ -1462,10 +1464,10 @@ sub _await_staging {
     my $last_beat   = $started;
     my $poll        = 0;
     while (1) {
-        my $ready = $ready_test->();
+        my $ready = $ready_test->( $started + 3 * $bound );
         return $ready if $ready;
         if ( Time::HiRes::time() - $started >= 3 * $bound ) {
-            $ready = $ready_test->();
+            $ready = $ready_test->( $started + 3 * $bound );
             return $ready if $ready;
             return undef;
         }
@@ -1493,7 +1495,7 @@ sub _await_staging {
         # so an exited CLI over a clear port has nothing
         # still starting. Readiness is rechecked first.
         if ( process_exited($cli) && !_listener_pids($port) ) {
-            $ready = $ready_test->();
+            $ready = $ready_test->( $started + 3 * $bound );
             return $ready if $ready;
             return undef;
         }
@@ -1505,7 +1507,7 @@ sub _await_staging {
         my $activity_closed = $now - $quiet_since >= $bound;
         next if !$cap_closed && !$activity_closed;
         next if !$cap_closed && _staging_liveness( $cli, $before );
-        $ready = $ready_test->();
+        $ready = $ready_test->( $started + 3 * $bound );
         return $ready if $ready;
         return undef;
     }
@@ -1520,7 +1522,7 @@ sub _await_serve_ready {
     my ( $home, $log, $port, $cli, $before, $bound ) = @_;
     my $ready = _await_staging(
         $home, $log, $port, $cli, $before, $bound, 4,
-        sub { _http_status($port) ? 1 : undef } );
+        sub { _http_status( $port, $_[0] ) ? 1 : undef } );
     return $ready ? 1 : 0;
 }
 
@@ -1545,6 +1547,7 @@ sub _serve_settle_state {
     my %held = map { ( $_ => 1 ) } _listener_pids($web_port);
     return 'left' if grep { $held{$_} } @new;
     if ( process_exited($cli) ) {
+        %held = map { ( $_ => 1 ) } _listener_pids($web_port);
         my %held_ws = map { ( $_ => 1 ) } _listener_pids($ws_port);
         return ( %held || %held_ws ) ? 'left' : 'clean';
     }
@@ -1624,13 +1627,18 @@ sub _diag_staging_failure {
 # box-wide default 7531 and collided across the cover pool
 # - t/05's real serves included. Explicit registry, never
 # the singleton, and the port is returned for the caller.
+{ my %assigned;
+  sub _unique_free_port {
+    for ( 1 .. 100 ) { my $p = Local::WebSocketProbe::free_port(); return $p if !$assigned{$p}++; }
+    die 'no unassigned free port';
+  } }
 sub _configure_home_ws {
     my ($home) = @_;
     require Developer::Dashboard::Config;
     require Developer::Dashboard::PathRegistry;
     my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
     my $config = Developer::Dashboard::Config->for_paths($paths);
-    my $port   = Local::WebSocketProbe::free_port();
+    my $port   = _unique_free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     return $port;
 }
@@ -2102,8 +2110,8 @@ my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 _write_fixtures($home);
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port   = Local::WebSocketProbe::free_port();
-my $wsport = Local::WebSocketProbe::free_port();
+my $port   = _unique_free_port();
+my $wsport = _unique_free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $wsport } );
 
 sub _descendants {
@@ -2164,7 +2172,7 @@ sub _await_frame1 {
 # with the harness steward against its creator's life, so a
 # home made by a short-lived child would be released when
 # that child exits, before the parent ever serves from it.
-my $by_port = Local::WebSocketProbe::free_port();
+my $by_port = _unique_free_port();
 my $by_home = Local::WebSocketProbe::make_home();
 _write_fixtures($by_home);
     _configure_home_ws($by_home);
@@ -2470,7 +2478,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
       && _await_port_timewait_clear($port)
       && _await_port_timewait_clear($wsport);
     diag('fg-second: the shared-port precondition did not settle') if !$pre;
-    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'fg-second', foreground => 1 );
+    my ( $ready, $master, $cli ) = $pre ? _start_serve( $home, $port, 4, 'fg-second', foreground => 1 ) : ( 0, undef, undef );
     ok( $ready && $master, 'second signal: the foreground serve staged' );
     if ( $ready && $master ) {
         # The staged tree is a stubborn one, whose root
@@ -2656,7 +2664,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             _await_exit( $cli, 10 );
             ok( defined $record_file && -f $record_file,
                 'cross-generation: the stale record survives the first serve ending unnoticed' );
-            my $port2 = Local::WebSocketProbe::free_port();
+            my $port2 = _unique_free_port();
             my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port2, 4, 'xgen2' );
             ok( $ready2, 'cross-generation: the second serve staged' );
             if ($ready2) {
@@ -2703,7 +2711,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $tk_home = Local::WebSocketProbe::make_home();
     _write_fixtures($tk_home);
     _configure_home_ws($tk_home);
-    my $tk_port = Local::WebSocketProbe::free_port();
+    my $tk_port = _unique_free_port();
     my $empty   = File::Spec->catdir( $tk_home, 'wscratch', 'empty-procfs' );
     make_path($empty);
     my $log = File::Spec->catfile( $tk_home, 'wscratch', 'ajaxstaged.log' );
@@ -2855,7 +2863,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $es_home = Local::WebSocketProbe::make_home();
     _write_fixtures($es_home);
     _configure_home_ws($es_home);
-    my $es_port = Local::WebSocketProbe::free_port();
+    my $es_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
     ok( $ready, 'escapee plus slow exit: the serve staged' );
     if ($ready) {
@@ -2926,7 +2934,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         my $pre = _clear_port_holders( $port, $port )
           && _await_port_timewait_clear($port);
         diag('compfail: the web-port precondition did not settle') if !$pre;
-        my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
+        my ( $ready, $master, $cli ) = $pre ? _start_serve( $home, $port, 4, 'compfail', foreground => 1 ) : ( 0, undef, undef );
         ok( $ready && $master, 'companion-start failure: the foreground serve staged' );
         if ( $ready && $master ) {
             my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
@@ -2961,7 +2969,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $fm_home = Local::WebSocketProbe::make_home();
     _write_fixtures($fm_home);
-    my $fm_port = Local::WebSocketProbe::free_port();
+    my $fm_port = _unique_free_port();
     my $count_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-count.txt' );
     my $ready_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-ready.txt' );
     my $fm_log     = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster.log' );
@@ -3039,7 +3047,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     kill 'KILL', $driver;
     _await_exit( $driver, 15 );
     _judge_alive( 'zone token: the staged tree survives its spawner', $pairs );
-    my $zn_port = Local::WebSocketProbe::free_port();
+    my $zn_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $zn_home, $zn_port, 2, 'zone' );
     ok( $ready, 'zone token: the cash-out serve staged' );
     if ($ready) {
@@ -3379,7 +3387,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $nl_home = Local::WebSocketProbe::make_home();
     _write_fixtures($nl_home);
     _configure_home_ws($nl_home);
-    my $nl_port = Local::WebSocketProbe::free_port();
+    my $nl_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $nl_home, $nl_port, 2, 'escnl' );
     ok( $ready, 'newline census: the serve staged' );
     if ($ready) {
@@ -4307,13 +4315,16 @@ package main;
         print {$lfh} <<'LOAD' or die "Unable to write load script: $!";
 use strict;
 use warnings;
-my ( $mode, $lib ) = @ARGV;
+my ( $mode, $lib, $marker ) = @ARGV;
+my $mark = sub { if ( open my $m, '>', $marker ) { print {$m} "working\n"; close $m; } };
 if ( $mode eq 'spin' ) {
     my $x = 0;
+    $x += sin($_) for 1 .. 200; $mark->();
     while (1) { $x += sin($_) for 1 .. 200; }
 }
 while (1) {
-    system( $^X, "-I$lib", '-MDeveloper::Dashboard::Platform', '-e', 'exit 0' );
+    my $rc = system( $^X, "-I$lib", '-MDeveloper::Dashboard::Platform', '-e', 'exit 0' );
+    $mark->() if $rc == 0;
 }
 LOAD
         close $lfh or die "Unable to close load script: $!";
@@ -4335,7 +4346,7 @@ LOAD
           File::Spec->catfile( $pc_home, 'wscratch', "pool479-spin$n.log" );
         my $pid = spawn(
             [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ $n - 1 ],
-              $load_script, 'spin', $lib ],
+              $load_script, 'spin', $lib, $log . '.working' ],
             { env => _child_env($pc_home), stdout => $log, stderr => $log,
               process_group => 1 } );
         _note_pid($pid);
@@ -4346,14 +4357,20 @@ LOAD
           File::Spec->catfile( $pc_home, 'wscratch', "pool479-churn$n.log" );
         my $pid = spawn(
             [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ 4 + $n - 1 ],
-              $load_script, 'churn', $lib ],
+              $load_script, 'churn', $lib, $log . '.working' ],
             { env => _child_env($pc_home), stdout => $log, stderr => $log,
               process_group => 1 } );
         _note_pid($pid);
         push @load, $pid;
     }
-    Time::HiRes::sleep(2);
-    my $load_alive = grep { !process_exited($_) } @load;
+    my $load_deadline = time() + 60;
+    while ( time() < $load_deadline ) {
+        my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
+        last if @working >= @load;
+        Time::HiRes::sleep(0.25);
+    }
+    my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
+    my $load_alive = @working >= @load ? grep { !process_exited($_) } @load : 0;
     ok( $load_alive == @load,
         'issue 479: the manufactured load stands for the staging' );
     my ( $ready, $master, $cli ) =
@@ -4420,7 +4437,7 @@ use strict;
 use warnings;
 use IO::Socket::INET;
 use Time::HiRes ();
-my ( $mode, $port, $seconds, $marker ) = @ARGV;
+my ( $mode, $port, $seconds, $marker, $gate ) = @ARGV;
 $SIG{PIPE} = 'IGNORE';
 exit 0 if $mode eq 'dead';
 my $mark = sub {
@@ -4463,6 +4480,7 @@ if ( $mode eq 'master-park' ) {
     exit 0;
 }
 $mark->();
+if ($gate) { Time::HiRes::sleep(0.05) while !-e $gate; }
 if ( $mode =~ /\Acycle/ ) {
     my $until = Time::HiRes::time() + $seconds;
     my $x     = 0;
@@ -4526,7 +4544,7 @@ WATCH
     };
     my $run_attempt = sub {
         my ( $mode, $seconds, $tag ) = @_;
-        my $lv_port = Local::WebSocketProbe::free_port();
+        my $lv_port = _unique_free_port();
         my $before  = _masters();
         my $record =
           File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.foreign" );
@@ -4545,8 +4563,9 @@ WATCH
           File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
         my $marker =
           File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
+        my $gate = $marker . '.gate';
         my $cli = spawn(
-            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker ],
+            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker, $gate ],
             { env => _child_env($lv_home), stdout => $log, stderr => $log,
               process_group => 1 } );
         _note_pid($cli);
@@ -4569,6 +4588,7 @@ WATCH
         }
         $premises = 0 if _http_status($lv_port);
         my $t0      = Time::HiRes::time();
+        _write( $gate, "go\n" );
         my $ready   = _await_serve_ready( $lv_home, $log, $lv_port, $cli,
             $before, $bound );
         my $elapsed = Time::HiRes::time() - $t0;
@@ -4697,8 +4717,8 @@ WATCH
         my ( $tag, $make ) = @_;
         my $result;
         for my $try ( 1 .. 3 ) {
-            my $web    = Local::WebSocketProbe::free_port();
-            my $ws     = Local::WebSocketProbe::free_port();
+            my $web    = _unique_free_port();
+            my $ws     = _unique_free_port();
             my $before = _masters();
             my $made   = $make->( $web, $ws, "$tag$try" );
             my $state  = eval {
@@ -4812,8 +4832,8 @@ WATCH
         my ( $mode, $seconds, $tag, $watched ) = @_;
         my $result;
         for my $try ( 1 .. 3 ) {
-            my $web    = Local::WebSocketProbe::free_port();
-            my $ws     = Local::WebSocketProbe::free_port();
+            my $web    = _unique_free_port();
+            my $ws     = _unique_free_port();
             my $before = _masters();
             my ( $watcher, $record );
             if ($watched) {
@@ -4905,7 +4925,7 @@ WATCH
     # per bound, so silence never kills it without a
     # verdict; a slow answer still reads ready.
     {
-        my $web    = Local::WebSocketProbe::free_port();
+        my $web    = _unique_free_port();
         my $before = _masters();
         my ( $n, $p1 ) = $spawn_tree->( 'master-park', $web, 300, 'dead479-n' );
         my ( $cli, $p2 ) = $spawn_tree->( 'dead', $web, 0, 'dead479-cli' );
@@ -4922,7 +4942,7 @@ WATCH
         eval { wait_process($n) };
     }
     {
-        my $web    = Local::WebSocketProbe::free_port();
+        my $web    = _unique_free_port();
         my $before = _masters();
         my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, 'beat479-cli' );
         my $log = File::Spec->catfile( $lv_home, 'wscratch', 'beat479.log' );
@@ -4964,7 +4984,7 @@ while ( my $c = $srv->accept ) {
     close $c;
 }
 SLOW
-        my $web    = Local::WebSocketProbe::free_port();
+        my $web    = _unique_free_port();
         my $marker = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.parked' );
         my $log    = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.log' );
         my $pid    = spawn( [ $PERL, $slow_script, $web, $marker ],
@@ -5018,7 +5038,7 @@ SLOW
         my $text = join q{ }, @diags;
         ok( $ran && $text =~ /death479/ && $text =~ /Address already in use/,
             'issue 479 death: the staging failure diags the serve log tail' );
-        ok( $text =~ /7|1792|exit/i,
+        ok( $text =~ /CLI exit status 7/,
             'issue 479 death: the staging failure diags the CLI exit' );
         my $src = _slurp(__FILE__);
         my ($helper) = $src =~ /(sub _start_serve \{.*?^\})/ms;
@@ -5069,8 +5089,8 @@ SLOW
         my $b_home = Local::WebSocketProbe::make_home();
         make_path( File::Spec->catdir( $b_home, 'wscratch' ) );
         _configure_home_ws($b_home);
-        my $a_port = Local::WebSocketProbe::free_port();
-        my $b_port = Local::WebSocketProbe::free_port();
+        my $a_port = _unique_free_port();
+        my $b_port = _unique_free_port();
         {
             my $paths = Developer::Dashboard::PathRegistry->new( home => $b_home );
             Local::WebSocketProbe::set_web_config(
@@ -5094,8 +5114,15 @@ SLOW
             [ $PERL, $core, 'serve', '--host', '127.0.0.1', '--port', $a_port ],
             { env => _child_env($b_home), stdout => $log, stderr => $log } );
         _note_pid($a_starter);
-        Time::HiRes::sleep(1);
-        ok( !process_exited($a_titled) && !process_exited($a_starter)
+        my $title_deadline = time() + 30;
+        my $titled_ok = 0;
+        while ( time() < $title_deadline ) {
+            $titled_ok = _cmdline_of($a_titled) =~ /d2 web: 127\.0\.0\.1:$a_port/
+              && _cmdline_of($b_titled) =~ /d2 web: 127\.0\.0\.1:$b_port/ ? 1 : 0;
+            last if $titled_ok;
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $titled_ok && !process_exited($a_titled) && !process_exited($a_starter)
               && !process_exited($b_titled),
             'issue 479 sweep: both homes shapes stand before the stop (premise)' );
         _run_form( $b_home, 'sweep479-stop', 'stop', 'web' );
@@ -5227,7 +5254,7 @@ SLOW
 # of the staged child must still be detected, by the
 # fallback the platform offers.
 {
-    my $eport = Local::WebSocketProbe::free_port();
+    my $eport = _unique_free_port();
     my $elog  = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.log' );
     my $eready = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.ready' );
     my $epid  = _spawn_self( $home, $elog,
@@ -6084,20 +6111,28 @@ require Developer::Dashboard::GoRoutine;
 Developer::Dashboard::GoRoutine->import('spawn');
 my $until = Time::HiRes::time() + 60;
 if ( $mode eq 'spawner' ) {
-    for ( 1 .. 30 ) {
+    for ( 1 .. 5 ) {
         eval { spawn( [ $^X, $0, q{worker}, $port ], {} ) };
         Time::HiRes::sleep(0.01);
+    }
+    # The rest fork only when the parent releases the gate
+    # at teardown, so the family is never static by census.
+    my $gate = $marker . '.gate';
+    Time::HiRes::sleep(0.02) while !-e $gate;
+    for ( 1 .. 25 ) {
+        eval { spawn( [ $^X, $0, q{worker}, $port ], {} ) };
+        Time::HiRes::sleep(0.02);
     }
     Time::HiRes::sleep(60);
     POSIX::_exit(0);
 }
 if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
-spawn( [ $^X, $0, 'spawner', $port ], {} ) for 1 .. 8;
+spawn( [ $^X, $0, 'spawner', $port, $marker ], {} ) for 1 .. 8;
 Time::HiRes::sleep(60);
 POSIX::_exit(0);
 MASTER
     # A foreign listener standing through every attempt.
-    my $f_port  = Local::WebSocketProbe::free_port();
+    my $f_port  = _unique_free_port();
     my $f_count = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-count.txt' );
     my $f_ready = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ready.txt' );
     my $f_log   = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ear.log' );
@@ -6111,7 +6146,7 @@ MASTER
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
     my ( $orphaned, $premises, $slowest ) = ( 0, 0, 0 );
     for my $try ( 1 .. 6 ) {
-        my $o_port = Local::WebSocketProbe::free_port();
+        my $o_port = _unique_free_port();
         my $marker =
           File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.bound" );
         my $log =
@@ -6135,6 +6170,7 @@ MASTER
         }
         $premises++ if @before >= 10;
         my $t0 = Time::HiRes::time();
+        _write( $marker . '.gate', "go\n" );
         $rm->_terminate_spawned_web_child($master);
         my $elapsed = Time::HiRes::time() - $t0;
         $slowest = $elapsed if $elapsed > $slowest;

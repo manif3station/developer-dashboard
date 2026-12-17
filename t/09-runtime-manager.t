@@ -5256,6 +5256,37 @@ SCRIPT
     like( $error, qr/Unknown collector 'missing\.collector'/, '_collector_job_by_name rejects unknown collector names clearly' );
 }
 
+{
+    # Issue 479, CodeRabbit 4968508206: a scoped scan that
+    # accepts an untitled starter must carry the validated
+    # own port, never the 7890 fallback a neighbour may hold.
+    no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub { return ( undef, 0 ) };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub {
+        return ( { pid => 610_001, uid => $< + 0, args => 'd2 serve --port 7911' } );
+    };
+    my $scoped = $manager->running_web( own_port => 7911 );
+    is( $scoped && $scoped->{port}, 7911,
+        'issue 479: scoped untitled starter returns its own port, not 7890' );
+}
+{
+    # CodeRabbit 4968508225: Getopt auto_abbrev binds --p,
+    # --po, --por; last token wins across mixed forms.
+    my %case = (
+        'd2 serve --p 7911'              => 1,
+        'd2 serve --po=7911'             => 1,
+        'd2 serve --por 7911'            => 1,
+        'd2 serve --port 7000 --p 7911'  => 1,
+        'd2 serve --p 7911 --port 7000'  => 0,
+        'd2 serve --po 7000'             => 0,
+    );
+    for my $args ( sort keys %case ) {
+        is( $manager->_web_process_for_port( { pid => 1, args => $args }, 7911 ) ? 1 : 0,
+            $case{$args}, "issue 479: port token form [$args]" );
+    }
+}
+
 done_testing;
 
 __END__

@@ -70,7 +70,9 @@ sub dropped_uid_child_guard {
         my ($script) = join( "\n", @$lines ) =~
           /\bopen\s+my\s+\$\Q$handle\E\s*,\s*['"]>['"],\s*\$(\w+)/;
         next if !defined $script;
-        next if $span !~ /\$\Q$script\E\b/;
+        # The script must be the launched program under a
+        # Perl interpreter, not a data argument (cat $script).
+        next if $span !~ /\b(?:spawn|system|exec)\s*\(\s*\[?\s*(?:\$\^X|\$\w*PERL\w*|['"]perl['"])[^;]*\$\Q$script\E\b/s;
 
         # Walk the child's own lines, skipping any nested
         # heredoc's text - a script the child itself writes is
@@ -80,6 +82,7 @@ sub dropped_uid_child_guard {
         # writes verifies nothing the child does.
         my ( $drop_at, $assert_at, $call_at );
         my @skip;
+        my $dead = 0;
         for my $j ( $i + 1 .. $#$lines ) {
             my $line = $lines->[$j];
             if (@skip) {
@@ -87,6 +90,8 @@ sub dropped_uid_child_guard {
                 next;
             }
             last if $line =~ /\A\Q$tag\E\s*\z/;
+            if ($dead) { $dead += ( $line =~ tr/{// ) - ( $line =~ tr/}// ); $dead = 0 if $dead < 0; next; }
+            if ( $line =~ /\bif\s*\(\s*(?:0|''|"")\s*\)\s*\{/ ) { $dead = ( $line =~ tr/{// ) - ( $line =~ tr/}// ); next; }
             if ( !defined $drop_at
                 && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
                 $drop_at = $j;
