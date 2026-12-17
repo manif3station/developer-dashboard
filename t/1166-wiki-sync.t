@@ -347,7 +347,7 @@ plan skip_all => 'git cannot read HEAD'
           && $git->( $new, 'push', '-q', 'origin', 'master' );
     }
   SKIP: {
-        skip 'git cannot stage a behind checkout', 4 if !$ok;
+        skip 'git cannot stage a behind checkout', 6 if !$ok;
 
         # A fetch refspec that does not cover master leaves the
         # tracking ref stale under a plain fetch, and HEAD equals
@@ -361,7 +361,20 @@ plan skip_all => 'git cannot read HEAD'
         # refs/remotes/origin/master itself.
         $git->( $old, 'branch', 'origin/master', 'HEAD' )
           or die 'cannot stage the shadowing branch';
+        # A fork's master is not publication: the pages name the
+        # canonical repository, so a network origin that is not
+        # that repository dies before any fetch can certify it.
+        $git->( $old, 'remote', 'set-url', 'origin',
+            'git@github.com:someone-else/developer-dashboard.git' )
+          or die 'cannot stage the fork origin';
         my ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        isnt( $s, 0, 'a publishing run from a fork origin dies' );
+        like( $o, qr/not the canonical repository/,
+            'and names the canonical repository it publishes for' );
+        $git->( $old, 'remote', 'set-url', 'origin', $bare )
+          or die 'cannot restore the staged origin';
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ),
+            '--canonical-origin', $bare );
         isnt( $s, 0, 'a publishing run behind origin/master dies' );
         like( $o, qr/behind origin\/master/,
             'even where the configured refspec never fetches master' );
@@ -372,7 +385,8 @@ plan skip_all => 'git cannot read HEAD'
           && $git->( $bare, 'symbolic-ref', 'HEAD', 'refs/heads/other' )
           && $git->( $bare, 'branch', '-D', 'master' )
           or die 'cannot delete the remote master';
-        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ),
+            '--canonical-origin', $bare );
         isnt( $s, 0, 'a deleted remote master dies' );
         like( $o, qr/cannot fetch origin|no origin\/master/,
             'and the stale tracking ref certifies nothing' );
@@ -931,7 +945,8 @@ unmarked Markdown, cleans stale pages only out of an empty,
 this-wiki-clone or marked directory, renders a clean run from
 a snapshot of the commit it checked rather than the live
 checkout, stages replacements before touching a standing
-page, fetches master by an explicit refspec, dies on a
+page, refuses a fork origin, fetches master by an explicit
+refspec, dies on a
 signal-killed git, a short verified-at word, a broken
 reference-style link, a symlink source and a page name standing
 as a directory, serialises two runs into one output on a lock

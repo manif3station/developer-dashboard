@@ -9,6 +9,7 @@
 # Usage:
 #   script/sync-wiki [--src DIR] [--out DIR]
 #                    [--allow-dirty] [--allow-unpublished]
+#                    [--canonical-origin URL]
 #
 # --src defaults to the repository root this script lives in; --out
 # defaults to wiki-pages in the current directory, and is refused
@@ -21,6 +22,10 @@
 # footers and the raw master image links must name the commit readers
 # see on master.
 # The two --allow flags exist for branch work and tests only.
+# Origin must be the canonical repository the pages link to, not
+# a fork whose master would certify commits and pictures the
+# official raw links cannot resolve; --canonical-origin names
+# that origin exactly where a mirror or a test stands in for it.
 # A run that is not --allow-dirty renders an immutable snapshot
 # of the commit it checked, never the live checkout, so an
 # ignored file or a branch switch after the checks cannot reach
@@ -61,14 +66,16 @@ binmode STDOUT, ':encoding(UTF-8)';
 
 my $src = abs_path( dirname($FindBin::Bin) );
 my $out = 'wiki-pages';
-my ( $allow_dirty, $allow_unpublished );
+my ( $allow_dirty, $allow_unpublished, $canonical_origin );
 Getopt::Long::GetOptions(
     'src=s'             => \$src,
     'out=s'             => \$out,
     'allow-dirty'       => \$allow_dirty,
     'allow-unpublished' => \$allow_unpublished,
+    'canonical-origin=s' => \$canonical_origin,
 ) or die "usage: sync-wiki [--src DIR] [--out DIR] "
-  . "[--allow-dirty] [--allow-unpublished]\n";
+  . "[--allow-dirty] [--allow-unpublished] "
+  . "[--canonical-origin URL]\n";
 $src = abs_path($src) or die "source directory not found\n";
 die "$src is not a Developer Dashboard checkout\n"
   unless -f "$src/lib/Developer/Dashboard.pm";
@@ -238,6 +245,32 @@ if ( !$allow_dirty ) {
       if $porcelain =~ /\S/;
 }
 if ( !$allow_unpublished ) {
+
+    # The footers and raw links name one repository, so that
+    # repository is what publication is checked against: a fork
+    # clone's master would certify fork-only commits and pictures
+    # the official links cannot resolve. Host, owner and
+    # repository all match, in the forms a clone carries, unless
+    # --canonical-origin names a mirror or test origin exactly.
+    my ( $no_origin, $origin_url ) = git( 'remote', 'get-url', 'origin' );
+    chomp $origin_url;
+    my $canonical =
+      defined $canonical_origin
+      ? $origin_url eq $canonical_origin
+      : $origin_url =~ m{\A(?:
+            git\@github\.com:
+          | ssh://git\@github\.com(?::22)?/
+          | https://(?:[^\@/]+\@)?github\.com/
+          )manif3station/developer-dashboard(?:\.git)?/?\z}x;
+    die "origin in $src is "
+      . ( $no_origin || $origin_url eq '' ? 'missing' : $origin_url )
+      . ", not the canonical repository "
+      . ( $canonical_origin // $repo )
+      . ": its master cannot certify publication. Clone the "
+      . "canonical repository, name a mirror with "
+      . "--canonical-origin, or pass --allow-unpublished for "
+      . "branch work.\n"
+      if $no_origin || !$canonical;
 
     # Fetch first, master by an explicit refspec: a stale
     # origin/master in an old checkout would happily certify HEAD

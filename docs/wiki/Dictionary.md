@@ -156,7 +156,12 @@ reinstalling each skill runs its own dependency manifests again, so
 declared dependencies come back with it; only sources a `--ddfile`
 directory manifest installed are omitted by the home file alone. A
 project-layer copy is updated by installing its source again from inside
-that layer. A skill's own `ddfile` lists
+that layer. One exception: uninstall removes the effective copy but
+unregisters the source by name, so where the same skill was installed
+in both layers the remaining copy stands with no registered source,
+and a bare install cannot restore it until the source is installed
+explicitly again. The registry's other limits - relative paths,
+branches, and standing dependencies - are in [File Layout](File-Layout). A skill's own `ddfile` lists
 dependent skills; `ddfile.local` installs them into that skill's private
 tree instead. See [Skills](Skills).
 
