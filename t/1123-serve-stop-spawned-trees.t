@@ -1077,11 +1077,11 @@ sub _http_status {
     # that accepts and stays silent must not block the
     # readiness polls past the bound their callers set.
     my $sel      = IO::Select->new($sock);
-    # One second, not three (issue 479, visiting hostile
-    # read): the polls retry every half second, so a silent
-    # peer eating three seconds a read starves the very
-    # clocks that judge it.
-    my $deadline = Time::HiRes::time() + 1;
+    # Ten seconds (issue 479): under the cover pool a live
+    # serve can take seconds to answer, and a short deadline
+    # reads it as dead every poll. The clocks above the read,
+    # not the read, bound the wait.
+    my $deadline = Time::HiRes::time() + 10;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
         my $remain = $deadline - Time::HiRes::time();
@@ -1474,11 +1474,12 @@ sub _await_staging {
         next if $poll % $sample_every;
         my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
         my $now = Time::HiRes::time();
-        # A heartbeat at least once per bound (issue 479,
+        # A heartbeat at least once per bound, never rarer than
+        # sixty seconds (issue 479,
         # visiting hostile read): a long wait says where it
         # stands, so silence never ends one without a verdict
         # in the console.
-        if ( $now - $last_beat >= $bound ) {
+        if ( $now - $last_beat >= ( $bound < 60 ? $bound : 60 ) ) {
             $last_beat = $now;
             diag( sprintf
                   'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %ds',
