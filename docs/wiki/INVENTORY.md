@@ -63,7 +63,7 @@ seam only a test suite sets are not exhibited either.
 | `bin/d2` POD | CLI-Reference | Generated |
 | `lib/Developer/Dashboard/CLI/Help.pm` | CLI-Commands | Generated from the help catalogue itself, switchboard forms checked against `bin/d2`; public commands only |
 | `lib/**/*.pm` module POD | API-Reference | Indexed, not copied: every module, its NAME abstract, MetaCPAN and source links. The POD beside the code stays the API reference |
-| `docs/wiki/*.md` templates | Setup, All-Functionality, Dictionary, Architecture, Perl-Modules, Upgrading-and-Diagnostics, Configuration-Reference, Environment-Variables, File-Layout, Formats, HTTP-API, Prompt-Modes, Platform-Differences | Authored, discovered from the directory, footer carries each template's own verified-at commit. Technical material with no repository POD yet; the POD should absorb it over time |
+| `docs/wiki/*.md` templates | Setup, All-Functionality, Dictionary, Architecture, Perl-Modules, Upgrading-and-Diagnostics, Configuration-Reference, Environment-Variables, File-Layout, Formats, HTTP-API, Prompt-Modes, Platform-Differences, What-Makes-It-Different, GoRoutine-in-Perl, WebSocket-on-GoRoutine, Native-C-and-XS | Authored, discovered from the directory, footer carries each template's own verified-at commit. Technical material with no repository POD yet; the POD should absorb it over time |
 | `docs/readme-header.md` | Home | Generated, plus the documentation map the script builds |
 | `SECURITY.md` | Security | Generated, the one security source |
 | `CONTRIBUTING.pod` | Contributing | Generated |
