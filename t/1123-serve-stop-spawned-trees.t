@@ -4972,7 +4972,7 @@ MASTER
             { pid => $self->{_master}, ppid => 1, pgid => 1,
               state => 'T', started => 1, ticks => 100 },
             { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
-              state => 'T', started => 1, ticks => $kid_ticks },
+              state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks },
         ];
     }
     package main;
@@ -5003,6 +5003,47 @@ MASTER
         'issue 515 ticks: the same member under its captured ticks is still killed (control)' );
     ok( $run_ticks->( undef, undef ),
         'issue 515 ticks: a member with no start ticks never stands and is never killed' );
+
+    # Issue 515, census expiry (review Major): a member
+    # that never reaches stopped inside the census bound -
+    # wedged in the kernel - means the family never closed,
+    # and a worker forked after the last census would be
+    # untracked. The teardown must not treat the collected
+    # family as complete in silence: expiry warns that
+    # cleanup is incomplete, and a closed family warns
+    # nothing. Bounded either way.
+    my $run_expiry = sub {
+        my ($state) = @_;
+        my $log = File::Spec->catfile( $o_home, 'wscratch', 'expiry515.log' );
+        my $master = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        my $kid = spawn( [ $PERL, '-e', 'sleep 60' ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
+        _note_pid($master);
+        _note_pid($kid);
+        my $probe = bless {
+            _master => $master, _kid => $kid, _state => $state,
+            _first  => 200,     _later => 200, _calls => 0,
+        }, 'D2Ticks515Probe';
+        my @warnings;
+        my $t0 = Time::HiRes::time();
+        {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $probe->_terminate_spawned_web_child($master);
+        }
+        my $elapsed = Time::HiRes::time() - $t0;
+        kill 'KILL', $kid;
+        eval { wait_process($kid) };
+        return ( join( q{}, @warnings ), $elapsed );
+    };
+    my ( $expired, $expired_seconds ) = $run_expiry->('D');
+    ok( $expired =~ /incomplete|did not close|not closed/i,
+        'issue 515 expiry: a family that never closed warns cleanup is incomplete' );
+    ok( $expired_seconds < 30,
+        'issue 515 expiry: the expired teardown still returned bounded' );
+    my ($closed) = $run_expiry->('T');
+    ok( $closed !~ /incomplete|did not close|not closed/i,
+        'issue 515 expiry: a closed family warns nothing (control)' );
 }
 }
 
