@@ -40,7 +40,12 @@
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
-// subscribed), error (the stream closed with the
+// subscribed), failed (the command itself failed: the
+// closing envelope's structural exit_code / signal fields,
+// numeric or null, never the closing text, name a non-zero
+// code or a signal death; the rejection carries exitCode
+// and signal, one of them null, beside the output - only
+// exit_code 0 resolves), error (the stream closed with the
 // output-could-not-be-read closing line) or invalid (the call
 // itself was malformed - no command string - and nothing was
 // subscribed) - and every rejection carries the output
@@ -2454,12 +2459,34 @@
             || (frame.kind === undefined
               && (line === expected.end || line === expected.error))) {
             // The frame stands identified as the run's
-            // closing by its kind; which of the two
-            // closings it is - the resolve or the fail -
-            // is read from the closing line itself, the
-            // one text read that classifies no output.
+            // closing by its kind. The unreadable closing
+            // keeps precedence, read from the closing line
+            // itself, the one text read that classifies no
+            // output. Every other outcome is the envelope's
+            // structural fields alone (issue 548): a signal
+            // or a non-zero exit_code rejects failed, with
+            // exitCode and signal carried on the error, one
+            // of them null, and the output preserved; only
+            // exit_code 0 - or a closing carrying no known
+            // status at all, where no code may be invented -
+            // resolves as before.
             if (line === expected.error) {
               fail('error', 'D2WS.runCommand: ' + line, true);
+              return;
+            }
+            var env = frame.json && typeof frame.json === 'object'
+              ? frame.json : {};
+            var exitCode = typeof env.exit_code === 'number'
+              ? env.exit_code : null;
+            var deathSignal = typeof env.signal === 'number'
+              ? env.signal : null;
+            if (deathSignal !== null
+              || (exitCode !== null && exitCode !== 0)) {
+              var failure = outcomeError('failed',
+                'D2WS.runCommand: ' + line, collected());
+              failure.exitCode = exitCode;
+              failure.signal = deathSignal;
+              settle(reject, failure, true);
             }
             else {
               settle(resolve, collected(), true);

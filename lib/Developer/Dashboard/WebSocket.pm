@@ -2389,7 +2389,19 @@ sub _route_subscription {
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
         if ($payload) {
-            $producer->{last_rows} = _payload_rows($payload);
+            # Issue 548: the snapshot goes to the new client
+            # alone, so it must not move the shared broadcast
+            # baseline while other tabs stand on it. A row or
+            # set that moved inside this tick second would
+            # otherwise never be diffed for the tabs already
+            # open. Convergence happens on the tick: the next
+            # pass diffs against the baseline those tabs hold
+            # and broadcasts the move to everyone. No broadcast
+            # is made at subscription time. A lone subscriber
+            # has no other tab to strand, so its snapshot is
+            # the baseline, as before.
+            $producer->{last_rows} = _payload_rows($payload)
+              if keys %{ $producer->{subscribers} } == 1;
             _stamp_output( $producer, json_encode($payload) );
             _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
             _flush_client( $state, $client );
@@ -3289,11 +3301,11 @@ sub _note_output_read_failure {
 #        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind, $extra ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ) );
+        kind => ( $kind // 'output' ), %{ $extra || {} } );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3360,6 +3372,22 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
+    # Issue 548: an empty payload while tabs hold real rows is
+    # a wipe only when collectors still stand configured. The
+    # builder returning empty then (its no-store shape) must
+    # send nothing and leave the baseline standing, so the
+    # next real move still diffs and converges. When no
+    # indicator collector is configured the empty state is
+    # the truth - all deleted - and it goes out below like
+    # any set change.
+    if ( !keys %{$rows} && keys %{ $producer->{last_rows} } ) {
+        my $host   = $state->{status_host} || {};
+        my $config = $host->{config};
+        my $jobs   = $config && $config->can('indicator_collectors')
+          ? eval { $config->indicator_collectors }
+          : undef;
+        return if ref($jobs) ne 'ARRAY' || @{$jobs};
+    }
     my @names_now  = sort keys %{$rows};
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
@@ -3471,6 +3499,52 @@ sub _collect_ended_producer {
     return 0;
 }
 
+# _capture_command_status($producer)
+# Reads an ended command's true status without ever blocking
+# (issue 548), before its closing frame is broadcast: the
+# collection that used to run after the closing discarded the
+# status, so exit 1, 255 and signal death all closed as
+# success. On POSIX the WNOHANG waitpid both collects the
+# zombie and reads its status word - a signal death carries
+# the signal number and no code, a normal exit the code and
+# no signal. On Windows the native exit-code read answers
+# from the spawn registry's kept handle, before release_child
+# drops it; Windows has no signal death here. A status that
+# cannot be read - the pid already reaped elsewhere, no kept
+# handle, not yet waitable - stands unknown, both fields
+# null: no code is ever invented.
+# Input: producer record.
+# Output: hash reference { exit_code, signal }, numeric or
+#         undef each, also stored on the record.
+sub _capture_command_status {
+    my ($producer) = @_;
+    return $producer->{exit_status} if $producer->{exit_status};
+    my $status = { exit_code => undef, signal => undef };
+    my $pid = $producer->{pid};
+    if ($pid) {
+        if ( is_windows() ) {
+            $status->{exit_code}
+              = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        }
+        else {
+            local $?;
+            my $waited = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $waited == $pid ) {
+                my $word = $?;
+                $producer->{pid} = undef;
+                if ( $word & 127 ) {
+                    $status->{signal} = $word & 127;
+                }
+                else {
+                    $status->{exit_code} = $word >> 8;
+                }
+            }
+        }
+    }
+    $producer->{exit_status} = $status;
+    return $status;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -3538,11 +3612,28 @@ sub _tick_command {
         _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
-    _broadcast( $state, $producer,
+    # Issue 548: the true status is captured before the
+    # closing, and the envelope always carries both fields,
+    # numeric or null, never text parsing. The unreadable
+    # text keeps precedence over failure, with the known
+    # fields still riding; exit 0 stands word for word.
+    my $status = _capture_command_status($producer);
+    my $closing_text =
         $producer->{read_failed}
-          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended",
-        undef, 'closing' );
+      ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+      : defined $status->{signal}
+      ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
+      : defined $status->{exit_code} && $status->{exit_code} != 0
+      ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
+      : "Command '$producer->{command}' finished - stream ended";
+    # Fresh numerics: the closing text interpolated the stored
+    # scalars, and a stringified scalar encodes as a JSON
+    # string, not the numeric field the protocol carries.
+    _broadcast( $state, $producer, $closing_text,
+        undef, 'closing',
+        {   exit_code => defined $status->{exit_code} ? $status->{exit_code} + 0 : undef,
+            signal    => defined $status->{signal}    ? $status->{signal} + 0    : undef,
+        } );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an
