@@ -181,8 +181,18 @@ Points that decide real code, all from the module POD:
   its error caught by the engine and simply ends.
 - `go(sub { ... }, \%opts)` with triggers - `after`, `every`,
   `readable`, `writable`, `pid` - is a service routine. It keeps its
-  main-thread dispatch and returns a routine handle, with `status`,
-  `error`, `timeout` and `kill`.
+  main-thread dispatch and returns a routine handle, with eight methods:
+  `status`, `is_running`, `age`, `error`, `timeout`, `kill`,
+  `cancel_requested` and `is_killed`. `status` is the routine's state and
+  `is_running` is true only while that state is running; `age` is the
+  seconds from when `go` scheduled it to its finish, or to now while it is
+  unfinished; `error` is what a failed routine died with, undefined
+  otherwise. `timeout` sets a deadline in seconds, zero clearing it, and
+  returns the handle, and `kill` asks the routine to stop.
+  `cancel_requested` is true once a kill or a timeout has asked a running
+  routine to stop, so a callback that yields should check it and wind down,
+  and `is_killed` is true when the routine ended killed or timed out. Those
+  methods are the triggered form's alone.
 - A plain engine routine may block; a blocked plain routine stalls only
   itself. A triggered service routine is not covered: its callback runs
   synchronously on the main-thread dispatcher, so a callback that blocks
