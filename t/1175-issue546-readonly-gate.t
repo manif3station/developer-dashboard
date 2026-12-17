@@ -235,7 +235,7 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
 # refused subscription holds nothing, so the send verb
 # has no command to reach.
 SKIP: {
-    skip 'this perl is built without interpreter threads', 2
+    skip 'this perl is built without interpreter threads', 4
       if !$Config::Config{useithreads};
     require Developer::Dashboard::WebSocket;
     my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
@@ -249,7 +249,8 @@ SKIP: {
     my $cookie = 'dashboard_session=' . $session->{session_id};
 
     my $subscribe = sub {
-        my ($no_editor) = @_;
+        my ( $no_editor, $frame ) = @_;
+        $frame ||= 'ws:cmd:demo:wsfixture.probe';
         my $port = Local::WebSocketProbe::free_port();
         my $cfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
         $cfg->save_global_web_settings(
@@ -260,7 +261,7 @@ SKIP: {
           Local::WebSocketProbe::ws_handshake( $port, cookie => $cookie );
         my @frames;
         if ($sock) {
-            Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd:demo:wsfixture.probe' );
+            Local::WebSocketProbe::ws_send_text( $sock, $frame );
             @frames = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
             close $sock;
         }
@@ -276,6 +277,20 @@ SKIP: {
     ok( $refused =~ /read-only|no-editor/i && _count('ws.runs') == 1,
         'socket command: read-only refuses by name and nothing executes' )
       or diag "frames=$refused count=" . _count('ws.runs');
+    # The short form names the same command without a
+    # subscription name; a gate keyed only on the colon
+    # form would let it straight through.
+    my $before_short = _count('ws.runs');
+    my $short = $subscribe->( 0, 'ws:cmd@wsfixture.probe' );
+    ok( $short =~ /WS_RAN/ && _count('ws.runs') == $before_short + 1,
+        'socket short form, control: normal mode runs the command' )
+      or diag "frames=$short count=" . _count('ws.runs') . " before=$before_short";
+    my $before_ro_short = _count('ws.runs');
+    my $ro_short = $subscribe->( 1, 'ws:cmd@wsfixture.probe' );
+    ok( $ro_short =~ /read-only|no-editor/i
+          && _count('ws.runs') == $before_ro_short,
+        'socket short form: read-only refuses by name and nothing executes' )
+      or diag "frames=$ro_short count=" . _count('ws.runs') . " before=$before_ro_short";
 }
 
 done_testing();
