@@ -480,7 +480,30 @@ Load the module after the Dashboard XS bundle is built. Call C<menu> to obtain
 the process-local menu object, then call C<run> with an array reference of menu
 item definitions. Each item is a hash reference with required C<name> and
 C<icon> scalar values and optional C<click>, C<click_stay>, or nested C<menu>
-items. A nested C<menu> may be an array reference or a hash reference with
+items, and optional C<hint> and C<detail> text on a leaf entry.
+Those two payloads are macOS behaviour, and a run definition
+shows them only on a leaf inside a menu - a menu child with no
+submenu of its own. There
+the hint shows as the entry's tooltip (the detail's first line
+where no hint stands), and Option-clicking such an entry carrying
+a hint or a detail opens the detail window, running nothing. A
+menu child with a C<click> but neither payload records no detail,
+so an Option-click on it falls through and runs the click exactly
+as a plain click does - Option is only a detail key where a
+payload stands, and only inside a menu. A top-level leaf is
+different: it stands in the menu bar as its own status item, not
+as a menu entry, so the helper gives it no tooltip - its hint
+shows nowhere - and never checks Option on its button. With a
+C<click>, Option-clicking it runs that click exactly as a plain
+click does, hint and detail notwithstanding, and opens no detail
+window; with no C<click>, no action is wired to the button and
+clicking it, Option or not, does nothing. Its detail is still
+recorded by the helper, but no press on the status item reaches
+it. Put an entry inside a menu where the tooltip or the detail
+window is wanted. The Windows and Linux helpers
+implement neither payload: the fields travel in the protocol and
+are ignored there, so no tooltip or detail window stands on those
+platforms. A nested C<menu> may be an array reference or a hash reference with
 C<items> and an optional default C<click_stay> value. Names must be unique in
 the complete menu tree. A menu entry cannot define both C<menu> and C<click>.
 

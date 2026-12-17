@@ -417,9 +417,19 @@ it shows in the strip exactly as it shows on the prompt.
 =end html
 
 The entries are interactive. Clicking an entry runs that
-entry's collector once, on demand: the run is the collector's
+entry's collector once, on demand, where a persisted job
+stands for it: the run is the collector's
 own command or code, and it changes neither the collector's
-schedule nor its configuration. When the run completes, the
+schedule nor its configuration. The click re-reads the job
+store rather than the configuration, so a listed collector
+that has never run and that no loop has persisted a job for -
+a manual collector before its first run is the plain case -
+does nothing when clicked. A scheduled loop persists its job
+when it starts, and a run persists its own, so in ordinary
+use the gap is the never-run collector, not the scheduled
+one; run it once from
+the command line and the entry's click stands from then on.
+When the run completes, the
 entry updates at once, in place, presenting the fresh
 result exactly as a rebuilt menu would present it: the
 entry's text recomposed from the new capture, with the
@@ -434,16 +444,19 @@ entry's, showing its full last captured detail in place of
 the first, and opening it disturbs no running collector.
 Hovering and opening the detail window never run anything
 themselves: both show the last captured result, exactly as
-it stands. The hint and the detail keep pace with the entry:
+it stands. The tooltip and the Option-click detail belong to
+the collector entries inside the menu: the D2 menu-bar item
+itself carries no hint or detail, and clicking it only lists
+the collectors. The hint and the detail keep pace with the entry:
 after a click-run they take the fresh capture at once, as
 the entry does, and whenever a newer result is captured
 while the menu stands they refresh to it.
 
-=begin html
-
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The Builds entry highlighted in the open D2 menu, its hint showing in full beside it: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
-
-=end html
+No picture of the tooltip or of the Option-click detail window
+stands here yet: both captures are gated on a Mac rig running
+the current helper, and the earlier hint picture showed a
+submenu the product no longer has, so it was removed rather
+than left standing as current behaviour.
 
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
