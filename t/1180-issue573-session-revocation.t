@@ -65,10 +65,15 @@
 #    Output flowing before the event is asserted, the echo
 #    send working before the event is asserted, and a
 #    control connection for another user must keep streaming
-#    through it all. Three live events are pinned: rotation;
+#    through it all. Four live events are pinned: rotation;
 #    logout, where the control is a second session of the
 #    SAME user, so presented-only is proven on the wire and a
-#    sweep that drops by username fails; and expiry passing
+#    sweep that drops by username fails; removal, with a
+#    second helper standing and streaming throughout and the
+#    removal itself proven before the bound, so a sweep that
+#    rechecks an epoch but never notices the account is gone
+#    fails and the any-helper-exists check cannot mask it;
+#    and expiry passing
 #    while connected, which draws the same named envelope -
 #    the text already says the login is no longer valid, and
 #    a client needs no second vocabulary for the same state.
@@ -77,8 +82,7 @@
 #    connection is made (so a sweep holding the expiry it
 #    admitted is given the real one), streaming proven
 #    before it and seconds before it, then the bound from
-#    the expiry itself. Removal is pinned at admission and
-#    on both HTTP routes.
+#    the expiry itself.
 #    THE DROP IS NAMED, in the vocabulary the wire already
 #    has. Every frame is a JSON envelope of identity and
 #    payload with a typed kind: output, closing, or refusal
@@ -173,7 +177,20 @@
 #    its refusals and its loads asserted, each home warmed
 #    first so the seamed run is the revoke alone. One revoke
 #    against an unwritable users and sessions store, and one
-#    exact epoch-bump rename refused under --all. THE --all
+#    exact epoch-bump rename refused under --all. EVERY
+#    seamed staging carries its own witness in the real d2
+#    chain in its own home - add-user and remove-user refused
+#    under the unwritable staging's fragments, that exact
+#    account rename refused for the bump - and a verdict's
+#    loud escape requires a refusal logged during that run,
+#    so no cell passes because a seam never bit; the
+#    witnesses are standing commands, not the revoke, since
+#    an epoch fix never unlinks a session and a
+#    session-deleting fix never renames an account. The
+#    in-process deletion seam already probes its own unlink,
+#    the rotation rename guard is self-proving (unrefused, it
+#    succeeds and the cell reds), and the corrupt-record
+#    cells carry no seam. THE --all
 #    CONTRACT, chosen here: best effort, then loud. Revoking
 #    everyone is an incident response, so one corrupt or
 #    unwritable account must neither leave every other
@@ -282,24 +299,25 @@
 # socket cells, skipping by name with an exact count where a
 # machine has no reachable non-loopback interface.
 #
-# Baseline at bb97f25c with these cells, measured on this
-# VM, twice identical: 154 cells, 46 red, 78 green, 30
+# Baseline at 944bba44 with these cells, measured on this
+# VM, twice identical: 165 cells, 46 red, 81 green, 38
 # skipped by name - the WebSocket set after the
 # server-start cell, this VM presenting no non-loopback
-# peer (31 socket cells in all, so a machine with no
-# threads or no interface skips 31). Every revocation cell
-# red, every premise and guard green, the file completes.
-# The socket cells were proven in a scratch copy, deleted
-# after, differing only in the peer decision forced
-# non-loopback with the logins bound to the address really
-# presented: 154 cells, no skips, all premises and controls
-# green, the twelve socket revocation cells red - rotation
-# and removal at admission, the typed admission refusal,
-# and for live rotation, live logout and live expiry alike
-# the drop, its session_revoked envelope, and the send
-# after the bound - the same-user logout control and the
-# expiry control still streaming. That forcing stands in no
-# committed test.
+# peer (39 socket cells in all, so a machine with no
+# threads or no interface skips 39). Every revocation cell
+# red, every premise, guard and seam witness green, the
+# file completes. The socket cells were proven in a scratch
+# copy, deleted after, differing only in the peer decision
+# forced non-loopback with the logins bound to the address
+# really presented: 165 cells, no skips, 61 red, all
+# premises and controls green, the fifteen socket
+# revocation cells red - rotation and removal at admission,
+# the typed admission refusal, and for live rotation, live
+# logout, live removal and live expiry alike the drop, its
+# session_revoked envelope, and the send after the bound -
+# the same-user logout control, the second helper through
+# the removal, and the expiry control still streaming.
+# That forcing stands in no committed test.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
@@ -1378,6 +1396,27 @@ SEAM
     };
     my $seam_loads = sub { return scalar( () = $seam_notes->() =~ /^loaded$/mg ) };
 
+    # notes_since($mark) - the seam log written since a mark taken
+    # as its length, so a refusal is credited to the one run that
+    # drew it and never to an earlier probe. EVERY staging below
+    # carries its own witness: one probe for all would leave a
+    # fragment that matches nothing in this home, or a chain that
+    # drops PERL5OPT, looking exactly like a store that refused.
+    # The witnesses are standing d2 commands, not the revoke
+    # itself, on purpose: an epoch fix never unlinks a session
+    # and a session-deleting fix never renames an account, so
+    # requiring the refusal inside the revoke would forbid a
+    # ruled fix. What the revoke verdict does require is that its
+    # LOUD escape was really drawn by a refusal logged during
+    # that run; the other escape is the session really dead,
+    # against fragments the witness proved bite on this home.
+    my $notes_since = sub {
+        my ($mark) = @_;
+        my $notes = $seam_notes->();
+        return length($notes) > $mark ? substr( $notes, $mark ) : '';
+    };
+    my $normalised = sub { my $path = shift; $path =~ s{\\}{/}g; return $path };
+
     # --- (9) One revoke against an unwritable store ----------------
     # Every rename into the users or sessions store and every unlink
     # from either is refused: no epoch bump can land in the account
@@ -1389,7 +1428,8 @@ SEAM
         my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
         $rt->{auth}->add_user( username => 'sf_cli_stand', password => 'sf-cli-stand-123', role => 'helper' );
         $rt->{auth}->add_user( username => 'sf_cli_victim', password => 'sf-cli-victim-123', role => 'helper' );
-        my ( undef, $cookie ) = login( $rt, 'sf_cli_victim', 'sf-cli-victim-123' );
+        my ( undef, $cookie, $victim_session_id ) = login( $rt, 'sf_cli_victim', 'sf-cli-victim-123' );
+        $rt->{auth}->add_user( username => 'sf_cli_probe_gone', password => 'sf-cli-probe-123', role => 'helper' );
         run_d2_cmd( 'auth', 'list-users' );
         is( ordinary( $rt, $cookie ), 200,
             'premise: the unwritable-store session is live, the command runtime already staged' );
@@ -1410,14 +1450,44 @@ SEAM
             'premise: the PERL5OPT seam really refuses those syscalls in a child perl' )
           or diag( "probe exit $probe_exit, seam log: " . $seam_notes->() );
 
+        # This staging's own witnesses, in the real d2 chain in
+        # this home, under the exact fragments the revoke runs
+        # under: add-user really renames into the users store and
+        # remove-user really unlinks from it, so a PERL5OPT the
+        # chain dropped or a fragment this home's paths dodge
+        # fails here, by name, instead of passing the revoke
+        # vacuously. No standing command writes the sessions
+        # store, so its half is the child-perl probe above plus
+        # the victim record's own path carrying the fragment.
+        my $mark = length $seam_notes->();
+        my ( $probe_add_out, $probe_add_exit ) = $seamed->( '/users/;/sessions/', '/users/;/sessions/',
+            sub { run_d2_cmd( 'auth', 'add-user', 'sf_cli_probe_new', 'sf-cli-probe-456' ) } );
+        ok( $probe_add_exit != 0
+              && $notes_since->($mark) =~ m{^refused rename .*[/\\]users[/\\]sf_cli_probe_new\.json$}m
+              && !-e File::Spec->catfile( $rt->{paths}->users_root, 'sf_cli_probe_new.json' )
+              && index( $normalised->( File::Spec->catfile( $rt->{paths}->sessions_root, "$victim_session_id.json" ) ), '/sessions/' ) >= 0,
+            'premise: this staging seam refuses a users rename in the real d2 chain, and the victim session path carries its fragment' )
+          or diag( "add exit $probe_add_exit, output: $probe_add_out, seam: " . $notes_since->($mark) );
+        $mark = length $seam_notes->();
+        my ( $probe_rm_out, $probe_rm_exit ) = $seamed->( '/users/;/sessions/', '/users/;/sessions/',
+            sub { run_d2_cmd( 'auth', 'remove-user', 'sf_cli_probe_gone' ) } );
+        ok( $notes_since->($mark) =~ m{^refused unlink .*[/\\]users[/\\]sf_cli_probe_gone\.json$}m
+              && -f File::Spec->catfile( $rt->{paths}->users_root, 'sf_cli_probe_gone.json' )
+              && ordinary( $rt, $cookie ) == 200,
+            'premise: this staging seam refuses a users unlink in the real d2 chain, the record and the victim session standing' )
+          or diag( "remove exit $probe_rm_exit, output: $probe_rm_out, seam: " . $notes_since->($mark) );
+
         my $loads_before = $seam_loads->();
+        $mark = length $seam_notes->();
         my ( $out, $exit ) = $seamed->( '/users/;/sessions/', '/users/;/sessions/',
             sub { run_d2_cmd( 'auth', 'revoke-sessions', 'sf_cli_victim' ) } );
+        my $refused_in_run = $notes_since->($mark) =~ /^refused (?:rename|unlink) /m ? 1 : 0;
         my ( $code, $crash ) = ordinary_or_crash( $rt, $cookie );
         ok( $seam_loads->() > $loads_before
-              && ( ( $code == 401 && $crash eq '' ) || ( $exit != 0 && $out =~ /\S/ ) ),
-            '(9) a CLI revoke against an unwritable account and session store is loud, or the session is dead anyway - never exit 0 beside a live session' )
-          or diag( "exit $exit, route $code, crash $crash, output: $out, seam: " . $seam_notes->() );
+              && ( ( $code == 401 && $crash eq '' )
+                || ( $exit != 0 && $out =~ /\S/ && $refused_in_run ) ),
+            '(9) a CLI revoke against an unwritable account and session store is loud on a refusal logged in that run, or the session is dead anyway - never exit 0 beside a live session' )
+          or diag( "exit $exit, route $code, crash $crash, refused in run $refused_in_run, output: $out, seam: " . $notes_since->($mark) );
     }
 
     # --- (9) --all with one corrupt account ------------------------
@@ -1464,16 +1534,36 @@ SEAM
         ok( distinct_live( $rt, values %cookies ),
             'premise: three users are live before one epoch bump is refused' );
         my $loads_before = $seam_loads->();
+        my $mark = length $seam_notes->();
         my ( $out, $exit ) = $seamed->( '/users/sf_bump_bad.json', '',
             sub { run_d2_cmd( 'auth', 'revoke-sessions', '--all' ) } );
+        my $refused_in_run = $notes_since->($mark) =~ m{^refused rename .*[/\\]users[/\\]sf_bump_bad\.json$}m ? 1 : 0;
         my $others_dead = all_refused( $rt, @cookies{qw(sf_bump_ok1 sf_bump_ok2)} );
         my ( $bad_code, $bad_crash ) = ordinary_or_crash( $rt, $cookies{sf_bump_bad} );
         ok( $seam_loads->() > $loads_before
               && ( ( $others_dead && $bad_code == 401 && $bad_crash eq '' )
-                || ( $exit != 0 && $out =~ /\S/ && $others_dead ) ),
-            '(9) a refused epoch bump under --all is loud with every other session cut, or everyone is dead anyway - never exit 0 beside a live session' )
+                || ( $exit != 0 && $out =~ /\S/ && $others_dead && $refused_in_run ) ),
+            '(9) a refused epoch bump under --all is loud on that rename refusal logged in that run, with every other session cut, or everyone is dead anyway - never exit 0 beside a live session' )
           or diag( "exit $exit, refused route $bad_code, others dead "
-              . ( $others_dead ? 1 : 0 ) . ", output: $out, seam: " . $seam_notes->() );
+              . ( $others_dead ? 1 : 0 ) . ", refused in run $refused_in_run, output: $out, seam: " . $notes_since->($mark) );
+
+        # This staging's own witness, after the verdict so it can
+        # never perturb it - a fix whose add-user cuts sessions
+        # before its account write would otherwise do the revoke
+        # for it. The exact fragment, the exact record, a standing
+        # command that really renames onto it in the real d2 chain
+        # in this home: refused, logged, the record standing. A
+        # fragment this home dodges fails here by name, so the
+        # everyone-dead escape above is a fix that needed no such
+        # rename, never a seam that never bit.
+        $mark = length $seam_notes->();
+        my ( $probe_out, $probe_exit ) = $seamed->( '/users/sf_bump_bad.json', '',
+            sub { run_d2_cmd( 'auth', 'add-user', 'sf_bump_bad', 'sf-bump-probe-456' ) } );
+        ok( $probe_exit != 0
+              && $notes_since->($mark) =~ m{^refused rename .*[/\\]users[/\\]sf_bump_bad\.json$}m
+              && -f File::Spec->catfile( $rt->{paths}->users_root, 'sf_bump_bad.json' ),
+            'premise: this staging seam refuses that exact account rename in the real d2 chain, the record standing' )
+          or diag( "probe exit $probe_exit, output: $probe_out, seam: " . $notes_since->($mark) );
     }
 }
 
@@ -1486,7 +1576,7 @@ SEAM
 # =====================================================================
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
-my $WS_CELLS     = 31;
+my $WS_CELLS     = 39;
 my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
@@ -1930,6 +2020,69 @@ sub lan_ip {
                     '(4) the same user second session keeps streaming - logout is presented only on the wire too' );
                 close $kept_sock if $kept_sock;
 
+                # --- 4. Live removal, a second helper standing -----
+                # Removal at admission and on both HTTP routes does
+                # not prove the sweep: a fix that rechecks an epoch
+                # but never notices the account itself is gone
+                # leaves this connection streaming, and the second
+                # helper standing throughout, asserted, is what
+                # stops the any-helper-exists check masking it -
+                # the sole-helper shape would cut for the wrong
+                # reason. The control is that second helper.
+                $rt->{auth}->add_user( username => 'ws_liverem', password => 'ws-liverem-123', role => 'helper' );
+                $rt->{auth}->add_user( username => 'ws_liverem_stand', password => 'ws-liverem-stand-123', role => 'helper' );
+                my ( undef, $liverem_cookie )       = login( $rt, 'ws_liverem', 'ws-liverem-123', $lan );
+                my ( undef, $liverem_stand_cookie ) = login( $rt, 'ws_liverem_stand', 'ws-liverem-stand-123', $lan );
+                my $liverem_id       = 'ws:cmd:liverem573lines:wsfixture.lines?liverem573';
+                my $liverem_echo_id  = 'ws:cmd:liverem573echo:wsfixture.echo?liverem573';
+                my $liverem_stand_id = 'ws:cmd:liveremstand573lines:wsfixture.lines?liveremstand573';
+
+                my $liverem_sock = $subscribe->( $liverem_id, $liverem_cookie );
+                my ($liverem_frames) = read_frames( $liverem_sock, 20, sub {
+                    tick_numbers( $liverem_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $liverem_id, @{$liverem_frames} ) >= 3,
+                    'premise: the removal victim is really streaming on its live connection' );
+                Local::WebSocketProbe::ws_send_text( $liverem_sock, $liverem_echo_id ) if $liverem_sock;
+                Time::HiRes::sleep(0.6);
+                ok( echo_round_trip( $liverem_sock, $liverem_echo_id, 'before-liverem-573' ),
+                    'premise: send reaches the victim command before the removal' );
+                my $liverem_stand = $subscribe->( $liverem_stand_id, $liverem_stand_cookie );
+                my ($liverem_stand_frames) = read_frames( $liverem_stand, 20, sub {
+                    tick_numbers( $liverem_stand_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $liverem_stand_id, @{$liverem_stand_frames} ) >= 3
+                      && ordinary( $rt, $liverem_stand_cookie, $lan ) == 200,
+                    'premise: a second helper stands and is streaming beside it' );
+
+                # The event: the account removed for real, the
+                # removal itself proven before the bound is read,
+                # so a connection left streaming is the sweep
+                # failing and never an event that never happened.
+                $rt->{auth}->remove_user('ws_liverem');
+                ok( !$rt->{auth}->get_user('ws_liverem') && $rt->{auth}->get_user('ws_liverem_stand'),
+                    'premise: the removal really happened, the second helper still standing' );
+                my ( $liverem_after, $liverem_closed, $liverem_late ) = drop_within_bound( $liverem_sock, $liverem_id );
+                ok( $liverem_closed || !@{$liverem_late},
+                    "(4) a live connection whose account is removed is dropped, or stopped, within $WS_BOUND seconds" )
+                  or diag( 'ticks still arriving after the bound: ' . join( ',', @{$liverem_late} ) );
+                ok( revoked_envelope_ok( $liverem_after, $liverem_id, $liverem_echo_id ),
+                    '(4) the live removal drop is named - the session_revoked envelope under a held identity, no command output after it' );
+                my @liverem_echoed;
+                if ( !$liverem_closed && $liverem_sock ) {
+                    Local::WebSocketProbe::ws_send_text( $liverem_sock, "send $liverem_echo_id after-liverem-573" );
+                    my ($after) = read_frames( $liverem_sock, 2 );
+                    @liverem_echoed = grep { $_ eq 'echo: after-liverem-573' }
+                      payloads_of( $liverem_echo_id, @{$after} );
+                }
+                ok( !@liverem_echoed,
+                    '(4) a send after the removal bound never reaches the command' );
+                close $liverem_sock if $liverem_sock;
+                ok( still_streaming( $liverem_stand, $liverem_stand_id )
+                      && ordinary( $rt, $liverem_stand_cookie, $lan ) == 200,
+                    '(4) the second helper keeps streaming, its session standing, through the removal' );
+                close $liverem_stand if $liverem_stand;
+
                 # --- 4. Expiry passing while connected --------------
                 # THE CONTRACT, chosen here: the same named drop as
                 # every other cut. The envelope text already says
@@ -2060,7 +2213,9 @@ is dropped, or stopped, within 10 seconds of rotation, a send after
 that bound never reaches the command, and a control connection for
 another user keeps streaming. The same live drop, envelope and dead
 send are pinned for a real logout, where the control is a second
-session of the same user so presented-only is proven on the wire, and
+session of the same user so presented-only is proven on the wire, for
+account removal with a second helper standing and streaming
+throughout and the removal itself proven before the bound, and
 for expiry passing while connected, staged by moving only the expiry
 time of a product-minted record before it connects. Username reuse leaves the old session
 dead and unable to delete the replacement account by logging out.
@@ -2090,7 +2245,10 @@ seamed through PERL5OPT, the only honest reach into a child process: a
 revoke against an unwritable store, and an epoch bump refused under
 --all, which with a corrupt account pins the --all contract - best
 effort, then loud, every cuttable session cut and a non-zero exit in
-words. A session minted through SessionStore create directly, the
+words. Each seamed staging carries its own witness in the real d2
+chain in its own home, and a loud escape requires a refusal logged
+during that run, so no silent-fail cell passes because its seam never
+bit. A session minted through SessionStore create directly, the
 neighbours' own shape, validates and is cut by rotation, removal and
 the command, so the epoch is bound at create. The header records the
 neighbouring suites, the exact three logout pins amended in this
@@ -2141,7 +2299,8 @@ refused with EACCES, because permission bits do not refuse root and
 the state directory re-hardens its own mode on every lookup; for the
 real command, a child process that seam cannot reach, the same
 refusals ride a module loaded into every perl of the chain through
-PERL5OPT, as t/1037 witnesses the auth chain. The live expiry cell
+PERL5OPT, as t/1037 witnesses the auth chain, each staging with its
+own real-command witness. The live expiry cell
 waits out a real 45 second window, so a machine with a non-loopback
 peer runs this file minutes longer than one that skips the sockets.
 
