@@ -379,6 +379,12 @@
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // Issue 547: the reconnect delay doubles on consecutive
+  // failures, from one second to a thirty second cap, and a
+  // successful open resets it. A bridge that cannot connect -
+  // a refused wss certificate is the staged case - must never
+  // retry flat every second for ever.
+  var reconnectDelay = 1000;
   // The count of close paths run, in order: a socket
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
@@ -1485,6 +1491,7 @@
     var opened = false;
     ws.onopen = function () {
       opened = true;
+      reconnectDelay = 1000;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
@@ -1782,7 +1789,15 @@
       // cancel the very timer the publication announces,
       // not a handle the arming then replaces.
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      reconnectTimer = global.setTimeout(openSocket, 1000);
+      // One failure steps the delay once: the arming stands
+      // here, on the close event alone, so an error followed
+      // by its close arms one timer and takes one step, never
+      // two. The named disconnected state fires beside the
+      // standing reconnecting one, so a page can show the
+      // bridge down without reading the retry machinery.
+      reconnectTimer = global.setTimeout(openSocket, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      fireState('disconnected');
       fireState('reconnecting');
     }
     // The bounded close watchdog (issue 549). Armed when a

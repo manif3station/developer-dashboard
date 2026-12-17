@@ -77,6 +77,12 @@ sub _monotonic_now {
 #        and producers reclaimed; 45 when omitted, the production
 #        bound, with both ping and heartbeat at
 #        min(liveness_seconds / 3, 15 seconds)).
+#        as failed; 5 when omitted) and, for issue 547, optional
+#        ssl (terminate TLS on the websocket port instead of
+#        serving plain) with optional ssl_cert_file and
+#        ssl_key_file naming another certificate pair; absent,
+#        the dashboard pair (Web::Server's self-signed pair)
+#        stands.
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -101,6 +107,9 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        ssl          => $args{ssl} ? 1 : 0,
+        ssl_cert_file => $args{ssl_cert_file},
+        ssl_key_file  => $args{ssl_key_file},
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -114,6 +123,56 @@ sub new {
     }, $class;
     channel( slot => $self->{chan_registry}, 64 );
     return $self;
+}
+
+# _ssl_pair_or_die()
+# Issue 547: resolves and proves the certificate pair an ssl
+# construction will serve, before anything binds. The explicit
+# pair when the constructor named one, the dashboard pair
+# otherwise. The certificate must parse, stand inside its
+# validity window now (an expired certificate is a named
+# death here, never a bridge browsers refuse in silence), and
+# the pair must load together as one server context, so a
+# mismatched or unusable key fails the same way. Every failure
+# names the certificate, and because this runs before the
+# bind, nothing ever serves plain behind it.
+# Input: none.
+# Output: (certificate file, key file); dies naming the
+#         certificate on any unusable pair.
+sub _ssl_pair_or_die {
+    my ($self) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+    my ( $cert_file, $key_file ) =
+      ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
+    if ( !defined $cert_file || !defined $key_file ) {
+        require Developer::Dashboard::Web::Server;
+        my ( $dash_cert, $dash_key ) =
+          Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        $cert_file = $dash_cert if !defined $cert_file;
+        $key_file  = $dash_key  if !defined $key_file;
+    }
+    my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
+    die "websocket certificate $cert_file is unusable: "
+      . ( $@ || 'it does not parse as a certificate' ) . "\n"
+      if !$cert;
+    my $standing = IO::Socket::SSL::Utils::CERT_asHash($cert);
+    my $now      = time();
+    die "websocket certificate $cert_file has expired\n"
+      if defined $standing->{not_after} && $standing->{not_after} <= $now;
+    die "websocket certificate $cert_file is not yet valid\n"
+      if defined $standing->{not_before} && $standing->{not_before} > $now;
+    my $context = eval {
+        IO::Socket::SSL::SSL_Context->new(
+            SSL_server    => 1,
+            SSL_cert_file => $cert_file,
+            SSL_key_file  => $key_file,
+        );
+    };
+    die "websocket certificate $cert_file and its key are unusable together: "
+      . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
+      if !$context;
+    return ( $cert_file, $key_file );
 }
 
 # start()
@@ -136,6 +195,11 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    # Issue 547: the pair is proven before the bind, so an
+    # unusable certificate is a failed start with no port held
+    # and nothing serving plain under an ssl construction.
+    my ( $ssl_cert_file, $ssl_key_file ) =
+      $self->{ssl} ? $self->_ssl_pair_or_die : ( undef, undef );
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
         LocalPort => $port,
@@ -185,6 +249,9 @@ sub start {
             liveness_seconds => $self->{liveness_seconds},
             server_id => $self->{id},
             server_generation => $self->{generation},
+            ssl          => $self->{ssl},
+            ssl_cert_file => $ssl_cert_file,
+            ssl_key_file  => $ssl_key_file,
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -1172,6 +1239,8 @@ sub _serve_loop {
             my $client = $state->{clients}{$fd} or next;
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
+        _guard( 'tls handshake', sub { _advance_tls_clients( $cfg, $state ) } );
+        _guard( 'tls pending', sub { _read_tls_pending( $cfg, $state, $collectors, $sessions, $dispatcher ) } );
         _guard( 'flush pending', sub { _flush_pending($state) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
@@ -1351,10 +1420,33 @@ sub _accept_clients {
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
+        my $phase = 'handshake';
+        if ( $cfg->{ssl} ) {
+            # Issue 547: the accepted socket is upgraded in
+            # place, handshake not started - the loop drives
+            # it a slice at a time (see _advance_tls_clients),
+            # so a plain client held open, or one that stalls
+            # mid-ClientHello, wedges no other connection.
+            require IO::Socket::SSL;
+            my $upgraded = IO::Socket::SSL->start_SSL(
+                $sock,
+                SSL_server         => 1,
+                SSL_cert_file      => $cfg->{ssl_cert_file},
+                SSL_key_file       => $cfg->{ssl_key_file},
+                SSL_startHandshake => 0,
+            );
+            if ( !$upgraded ) {
+                close $sock;
+                next;
+            }
+            $phase = 'tls';
+        }
         $state->{clients}{$fd} = {
             sock        => $sock,
             fd          => $fd,
             phase       => 'handshake',
+            accepted_at => _monotonic_now(),
+            phase       => $phase,
             accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
@@ -1382,6 +1474,60 @@ sub _accept_clients {
     return;
 }
 
+# _advance_tls_clients($cfg, $state)
+# Issue 547: drives every connection still in its TLS
+# handshake one non-blocking step. A handshake that completes
+# joins the ordinary websocket handshake phase on the same
+# socket; one that wants more bytes in either direction stands
+# for the next slice, bounded by the same handshake reap as a
+# stalled upgrade; one that fails - a plain client against
+# the TLS listener is the staged case - is dropped on the
+# usual path without taking the loop, or any other client,
+# down with it.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _advance_tls_clients {
+    my ( $cfg, $state ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} eq 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        my $done = $client->{sock}->accept_SSL;
+        if ($done) {
+            $client->{phase} = 'handshake';
+            next;
+        }
+        my $want = do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR };
+        next
+          if defined $want
+          && ( $want eq IO::Socket::SSL::SSL_WANT_READ()
+            || $want eq IO::Socket::SSL::SSL_WANT_WRITE() );
+        _drop_client( $cfg, $state, $client );
+    }
+    return;
+}
+
+# _read_tls_pending($cfg, $state, $collectors, $sessions, $dispatcher)
+# Issue 547: decrypted bytes can stand in a TLS socket's own
+# buffer while its descriptor reads quiet, so select alone
+# would leave a whole frame waiting for traffic that may
+# never come. Every established TLS client holding pending
+# bytes is read once a slice on the ordinary read path.
+# Input: configuration, serving state and the worker-side
+#        helpers the read path carries.
+# Output: nothing.
+sub _read_tls_pending {
+    my ( $cfg, $state, $collectors, $sessions, $dispatcher ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} ne 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        my $sock = $client->{sock};
+        next if !( $sock->can('pending') && $sock->pending );
+        _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
+    }
+    return;
+}
+
 # _read_client($cfg, $state, $sock, $collectors, $sessions, $dispatcher)
 # Reads what one readable client socket offers and advances its
 # state: handshake bytes until the header terminator, then frames.
@@ -1394,9 +1540,22 @@ sub _read_client {
     my $fd     = fileno $sock;
     return if !defined $fd;
     my $client = $state->{clients}{$fd} or return;
+    # A connection still in its TLS handshake is the TLS
+    # step's to drive; its bytes are not websocket bytes yet.
+    return if $client->{phase} eq 'tls';
     my $chunk  = '';
     my $n      = sysread( $sock, $chunk, 16_384 );
-    if ( !defined $n || $n == 0 ) {
+    if ( !defined $n ) {
+        # A would-block read is transient, never a death: a
+        # TLS socket can read quiet at the record layer while
+        # its descriptor stood readable, and dropping it
+        # there would kill live connections at random.
+        my $errno = $! + 0;
+        return if $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    if ( $n == 0 ) {
         _drop_client( $cfg, $state, $client );
         return;
     }
@@ -3755,7 +3914,7 @@ sub _reap_handshakes {
     # escape this reap pass.
     my @stalled;
     for my $client ( values %{ $state->{clients} } ) {
-        next if $client->{phase} ne 'handshake';
+        next if $client->{phase} ne 'handshake' && $client->{phase} ne 'tls';
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
@@ -4726,6 +4885,18 @@ when the setup the loop serves with cannot be built - or does
 not complete within setup_seconds - start dies carrying that
 failure with the listener closed, so a started server is always
 a serving one.
+
+With C<< ssl => 1 >> the listener terminates TLS on the
+websocket port (issue 547), so an HTTPS page's wss bridge
+connects to the same server the plain ws bridge does. The
+certificate is the dashboard pair, or the pair
+C<ssl_cert_file> and C<ssl_key_file> name; the pair is proven
+before the bind, and an expired, not yet valid or unusable
+certificate is a failed start naming it, never a plain
+listener standing in silence. Each TLS handshake is driven a
+non-blocking slice at a time under the same handshake bound,
+so a plain or stalled client wedges no other connection.
+Without ssl the plain listener is unchanged.
 
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
