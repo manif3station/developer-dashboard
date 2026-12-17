@@ -312,6 +312,21 @@ code that expects a C<Folder> package.
 
 Configure and resolve compatibility folders.
 
+=head2 AUTOLOAD
+
+Any other bareword method name is resolved as a named folder, so
+C<< Developer::Dashboard::Folder->postman >> returns a directory path string
+rather than calling a declared subroutine. Three legacy names are not
+subroutines at all: C<runtime_root> (C<dd>), C<bookmarks_root>
+(C<bookmarks>) and C<config_root> (C<configs>). After those come the fixed
+accessors C<home>, C<tmp>, C<dd>, C<bookmarks>, C<configs> and C<postman>,
+aliases given to C<configure>, configured path aliases, and a non-empty
+C<DEVELOPER_DASHBOARD_PATH_E<lt>NAMEE<gt>> environment variable, with the
+name upper-cased. A resolved absolute path that does not exist yet is created
+as a side effect. C<DESTROY> returns quietly; an unknown name dies with
+C<Unknown folder 'name'>. The set follows configuration and the environment,
+so it is an open set.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

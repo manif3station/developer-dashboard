@@ -1331,13 +1331,13 @@ Renders C<PS1> output from cached indicator state in compact or extended
 mode, with optional color and stale-state marking, so prompt redraws stay
 cheap and do not rerun expensive health checks.
 
-=item C<dashboard>
+=item C<d2>
 
 Canonical command-line entrypoint for runtime, page, collector, prompt, and
-user CLI extension operations. It is the only public executable the
-distribution installs into the global PATH, so generic helper names stay
-inside the dashboard runtime instead of leaking into the wider shell
-ecosystem.
+user CLI extension operations. C<bin/d2> is the only public executable the
+distribution installs (it is the sole C<EXE_FILES> entry; there is no
+C<dashboard> executable), so generic helper names stay inside the dashboard
+runtime instead of leaking into the wider shell ecosystem.
 
 =item C<d2 of> / C<d2 open-file>
 

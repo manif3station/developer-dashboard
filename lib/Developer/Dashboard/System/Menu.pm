@@ -563,6 +563,36 @@ through the GoRoutine child-process API, but no routine drives the menu:
 the foreground web service blocks in its server loop and never pumps the
 engine, so a timer routine would never fire. The XSUBs are registered in the existing Dashboard XS bundle.
 
+=head1 ITEM METHODS
+
+C<Developer::Dashboard::System::Menu::Item> is the object for one menu item.
+Its C<menu> and C<remove> are the item's own, not the menu's methods of the
+same name.
+
+=head2 name
+
+Returns the item's name.
+
+=head2 icon
+
+With no argument returns the item's icon. With exactly one value, sets it
+through the owning menu and returns that call's result. Any other arity dies
+with C<icon() takes exactly one value>.
+
+=head2 payloads
+
+With no argument returns the two-element list C<($hint, $detail)>. With
+exactly two values, sets both through the owning menu. Any other arity dies
+with C<payloads() takes exactly two values>.
+
+=head2 menu
+
+Returns the owning menu object.
+
+=head2 remove
+
+Removes this item from its menu by name and returns the item itself.
+
 =head1 EXAMPLES
 
 Create a basic menu with a callback and a nested entry:

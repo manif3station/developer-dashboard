@@ -3767,6 +3767,49 @@ RuntimeManager starts and stops the server with the web service.
 The item 80 pins (t/1043 to t/1050, through Local::WebSocketProbe)
 exercise it directly.
 
+=head1 CONSTANTS
+
+These limits are user-visible behaviour, not tuning knobs: there is no
+configuration key for any of them. Each is callable as, for example,
+C<Developer::Dashboard::WebSocket::MAX_CLIENTS()>.
+
+=head2 INPUT_QUEUE_MAX
+
+C<65536> bytes (64 KiB) of buffered payload per producer for the send verb. A
+single payload over the bound is refused whole, and a send that would carry
+the queue past it draws the queue-full refusal.
+
+=head2 WS_GUID
+
+C<258EAFA5-E914-47DA-95CA-C5AB0DC85B11>, the fixed RFC 6455 handshake GUID
+hashed with the client key to form C<Sec-WebSocket-Accept>.
+
+=head2 RECENT_LINES
+
+C<50>, the collector log history replayed to the first subscriber of a newly
+created collector producer; a client joining a producer that already stands
+gets no replay.
+
+=head2 MAX_FRAME_PAYLOAD
+
+C<4_194_304> bytes (4 MiB), bounding one frame and one reassembled
+fragmented message.
+
+=head2 MAX_HANDSHAKE_BYTES
+
+C<16_384> bytes (16 KiB) of buffered handshake bytes tolerated while the
+header terminator is still absent. It is not a cap on a complete header: the
+read that brings the terminator can carry the head past it by up to one read.
+
+=head2 MAX_CLIENTS
+
+C<64>; a client that takes the open count past it is dropped.
+
+=head2 MAX_OUT_BUFFER
+
+C<1_048_576> bytes (1 MiB) that may queue for a client that is not reading,
+past which that client is marked overflowed rather than growing the server.
+
 =head1 EXAMPLES
 
   ws:collector:ws.demo

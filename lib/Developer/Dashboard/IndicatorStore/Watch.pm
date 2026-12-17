@@ -683,6 +683,21 @@ collector synchronization. The repository tests use an injected backend to
 exercise event and error handling without relying on a particular operating
 system.
 
+=head1 CONSTANTS
+
+=head2 EVENT_MASK
+
+C<0x00000fce>, the inotify event mask used to observe write and namespace
+mutations. Callable as
+C<Developer::Dashboard::IndicatorStore::Watch::EVENT_MASK()>.
+
+=head2 MACOS_EVENT_READ_BOUND_US
+
+C<200_000> microseconds: how long one macOS poll may wait for FSEvents events
+after the stream's handle has signalled before the poll stops waiting. A
+delivered batch returns at once, so the bound is only ever spent on a signal
+whose events never arrive.
+
 =head1 EXAMPLES
 
 Example 1: build the optional native backend when available.

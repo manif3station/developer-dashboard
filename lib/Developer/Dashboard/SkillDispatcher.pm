@@ -2829,6 +2829,14 @@ Construct it with a skill manager, call C<dispatch> for one command invocation, 
 
 It is used by dotted C<d2 E<lt>repo-nameE<gt>.E<lt>commandE<gt>> dispatch routed through the C<skills> helper, by the skill bookmark web routes, by skill installation flows that later need execution, and by skill-system and web-route regression tests.
 
+=head2 DESTROY
+
+Releases the aggregate skill-nav filesystem watcher before the dispatcher is
+discarded. With no watcher it does nothing. A watcher that fails to close is
+reported with a warning naming the failure (or C<unknown watcher shutdown
+failure> when the backend gives no error), rather than leaking descriptors
+quietly. Returns nothing.
+
 =head1 EXAMPLES
 
 Example 1:

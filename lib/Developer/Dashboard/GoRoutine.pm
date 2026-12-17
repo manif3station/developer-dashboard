@@ -3411,6 +3411,43 @@ be raised or lowered at any time through the named C<slot> verb, so this is the
 size now, not the size the handle was created with; C<0> is the hand-to-hand
 channel.
 
+=head1 NATIVE JOB, SUBREAPER AND HANDLE TEARDOWN
+
+=head2 close_job
+
+C<close_job($pid)> is a public XS function, not exported by default. On
+Windows it removes the job object registered for that spawned process id and
+closes its handle, returning 1 when a job was standing and 0 when none was;
+because the job is kill-on-close, any member still standing is ended by the
+close. Off Windows it always returns 0 and does nothing. GoRoutine's own
+wait and reap paths call it for you, so calling it directly is for callers
+managing a spawned process themselves.
+
+=head2 subreaper_syscall
+
+C<subreaper_syscall()> is a public XS function, not exported by default. On
+Linux it returns two numbers: the C<prctl> syscall number for the build
+architecture and C<PR_SET_CHILD_SUBREAPER> (36). It makes no call itself; the
+flag can only be set by the process that is to hold it, so a spawned wrapper
+passes the numbers to Perl's C<syscall> as its own first step. Off Linux, or
+where C<SYS_prctl> is not defined, the list is empty and no call is made.
+
+=head2 DESTROY
+
+C<Developer::Dashboard::GoRoutine::Routine::DESTROY>: releasing a routine
+handle does not stop the routine. The record and its callback are held by the
+registry, not by the handle, so the routine keeps running until it finishes
+or is cancelled; destruction only tells the registry the handle has gone.
+
+=head2 AUTOLOAD
+
+C<Developer::Dashboard::GoRoutine::Transport::DBIProxy::AUTOLOAD>: the
+receiver-side DBI proxy holds only a token and a handle kind, and every method
+call on it is marshalled to the owning interpreter, preserving context. The
+method set is therefore whatever the owner's DBI handle answers, an open set
+no fixed list can close. Its C<DESTROY> is deliberately local and empty:
+destroying a proxy never touches the owner's live handle.
+
 =head1 EXAMPLES
 
 Run ten routines at the same time. Each sleeps for a random time

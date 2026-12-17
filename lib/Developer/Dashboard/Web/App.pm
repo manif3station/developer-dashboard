@@ -5710,6 +5710,13 @@ C<handle()> continue to use fresh configuration reads.
 
 It is used by C<Developer::Dashboard::Web::DancerApp>, by C<app.psgi>, by the CLI web server wrapper, and by the broad web/browser regression suite that covers routes, auth, Ajax, and workspace behavior.
 
+=head2 DESTROY
+
+Closes the web app's optional saved-nav filesystem watcher during teardown.
+With no watcher, or a watcher with no C<close>, it does nothing. A failed
+close is emitted as a visible warning naming the backend error, or
+C<unknown close failure> when there is none. Returns nothing.
+
 =head1 EXAMPLES
 
 Example 1:
