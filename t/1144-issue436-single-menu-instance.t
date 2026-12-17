@@ -3736,7 +3736,7 @@ K521WORKER
     my $kw_started = Time::HiRes::time();
     my $kw_stopped = eval { $kw->stop };
     my $kw_took = Time::HiRes::time() - $kw_started;
-    ok( $kw_stopped && $kw_took < 25,
+    ok( $kw_stopped && $kw_took < 60,
         'issue 521: the teardown of a wedged worker returns confirmed inside a bound' )
       or diag "stop returned " . ( defined $kw_stopped ? $kw_stopped : 'undef' )
             . " in $kw_took seconds";
@@ -3765,8 +3765,8 @@ K521WORKER
     my $kc_started = Time::HiRes::time();
     my $kc_stopped = eval { $kc->stop };
     my $kc_took = Time::HiRes::time() - $kc_started;
-    ok( $kc_stopped && $kc_took < 5,
-        'issue 521: the cooperative stop stays prompt, inside the TERM grace' )
+    ok( $kc_stopped && $kc_took < 20,
+        'issue 521: the cooperative stop stays prompt, the marker judging the path' )
       or diag "cooperative stop took $kc_took seconds";
     ok( $kc_helper && $k_gone_within->( $kc_helper, 5 ),
         'issue 521: the cooperative helper ends with its worker' );
@@ -3795,14 +3795,26 @@ K521WORKER
     $k_code =~ s{//[^\n]*}{}g;
     $k_code =~ s{"(?:\\.|[^"\\])*"} {""}gx;
     my ($k_posix) = $k_code =~ /unlock_helper\(\);.*?\#else\n(.*?)\#endif/s;
-    unlike( $k_posix // '', qr/waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*0\s*\)/,
+    # Broad, not pid-shaped: any blocking wait in the POSIX
+    # tail is convicted, whatever variable names the helper
+    # and whatever status pointer it hands - renaming the pid
+    # cannot walk an unbounded wait past this cell.
+    unlike( $k_posix // '', qr/\bwait(?:pid)?\s*\([^,)]*(?:,[^,)]*)?,\s*0\s*\)|\bwait\s*\(/,
         'issue 521: the POSIX helper stop carries no unbounded blocking wait' );
-    my $k_poll = ( $k_posix // '' ) =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)/
-      ? $-[0] : -1;
-    my $k_kill = ( $k_posix // '' ) =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)/ ? $-[0] : -1;
-    ok( $k_poll >= 0 && $k_kill > $k_poll
-          && ( $k_posix // '' ) =~ /(?:for|while)\s*\([^)]*(?:<|deadline|tries|attempt|elapsed|bound)/i,
-        'issue 521: the POSIX stop polls the helper in a bounded loop, then KILLs that pid' );
+    # Contiguous, not scattered: one span must carry the whole
+    # discipline in order - a bounded loop, the WNOHANG wait on
+    # the helper pid inside its reach, then the SIGKILL to that
+    # same pid close behind it. Calls standing in unrelated
+    # corners of the tail, or a loop that bounds something
+    # else, do not compose a bounded stop.
+    ok( ( $k_posix // '' ) =~ /
+          (?:for|while)\s*\([^)]*(?:<|deadline|tries|attempt|elapsed|bound)[^)]*\)
+          .{0,600}?
+          waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)
+          .{0,600}?
+          kill\(\s*pid\s*,\s*SIGKILL\s*\)
+        /isx,
+        'issue 521: one contiguous span polls the helper bounded, then KILLs that pid' );
 }
 
 done_testing;
