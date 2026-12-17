@@ -250,6 +250,43 @@
 #    opened at logout: loud failure, or the cookie dead
 #    once readable again - never a clean redirect beside a
 #    session that works again.
+# 16. No handle open at the rename. Revoking rewrites an
+#    account record by renaming a staging file over it, and
+#    on Windows a file a process still holds open cannot be
+#    renamed over, so the record's own read handle must be
+#    closed before that rename. Linux and macOS rename over
+#    an open file happily, so there the rename seam witnesses
+#    the handles this process holds to the destination at
+#    the moment of the rename, by device and inode, its own
+#    probe proven first; on a Windows proof leg the same
+#    cell is the behaviour itself - the revoke must succeed
+#    and the session be dead, which a held handle refuses.
+# 17. The first login after upgrade keeps the account in
+#    its own layer. An epoch-less home account - the
+#    stretched shape and the old single-round shape alike -
+#    first logged in under a project layer must not become
+#    an independent project grant: a home-only revoke and a
+#    home-only removal afterwards still cut the session
+#    that login minted, and removal leaves no password
+#    standing in the project. Rotation scope stays out of
+#    this issue, as cell 14 states.
+# 18. --all certifies nothing it did not see. A standing
+#    users root storage will not open is not an absent one:
+#    --all either cuts the session behind it as well, or
+#    exits non-zero in words with every cuttable session
+#    cut - never exit 0 beside a session its enumeration
+#    skipped. A corrupt or unreadable record was already
+#    loud at cell 9; the hole is the directory itself.
+#    JUDGED, NOT PINNED: logout over an unreadable record
+#    deletes by the presented id alone, so a stolen cookie
+#    from the wrong address can end that one session while
+#    its record cannot be read. A readable record is never
+#    so deleted - the address mismatch stands - so the
+#    reach is a forced login again for a session already
+#    unusable in that context, no access and no account.
+#    That is the ruled cell 15 trade, not a defect pin.
+#    The whole-record race is a separate ticket and no
+#    cell here folds it in.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -387,7 +424,8 @@ use warnings;
 # gone and the cell would prove nothing. The override makes
 # the one syscall the product depends on refuse, while the
 # record stays readable and the session stays live.
-our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573 );
+our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573,
+    %WITNESS_RENAME_573, %RENAME_OPEN_573 );
 
 BEGIN {
     *CORE::GLOBAL::unlink = sub (@) {
@@ -401,10 +439,36 @@ BEGIN {
         }
         return CORE::unlink(@_);
     };
+    # The rename witness (cell 16): for one registered
+    # destination, how many handles this process holds open
+    # to that very file - same device and inode - at the
+    # moment of the rename. Unix only, by fstat over the
+    # descriptor table; on Windows, where a held handle
+    # refuses the rename outright, the behaviour is the
+    # witness and this records nothing.
+    require POSIX;
+    my $open_handles_to = sub {
+        my ($path) = @_;
+        return if $^O eq 'MSWin32';
+        my @want = stat $path;
+        return if !@want || !$want[1];
+        my $held = 0;
+        for my $fd ( 0 .. 1023 ) {
+            my @got = POSIX::fstat($fd);
+            $held++ if @got && $got[0] == $want[0] && $got[1] == $want[1];
+        }
+        return $held;
+    };
     *CORE::GLOBAL::rename = sub ($$) {
         if ( $FAIL_RENAME_573{ $_[1] } ) {
             $! = 13;
             return 0;
+        }
+        if ( $WITNESS_RENAME_573{ $_[1] } ) {
+            my $held = $open_handles_to->( $_[1] );
+            $RENAME_OPEN_573{ $_[1] } = $held
+              if defined $held
+              && ( !defined $RENAME_OPEN_573{ $_[1] } || $held > $RENAME_OPEN_573{ $_[1] } );
         }
         return CORE::rename( $_[0], $_[1] );
     };
@@ -1513,6 +1577,162 @@ sub run_d2_cmd {
         '(15) guard: the stander stands through the unreadable logout' );
 }
 
+{
+    # --- (16) No handle open at the revoke rename ---------------
+    # On Windows a file a process still holds open cannot be
+    # renamed over, so a revoke that stores the bumped record
+    # while its own read handle stands fails there and only
+    # there. Unix renames over an open file, so the seam at
+    # the top of this file witnesses the handles held to the
+    # destination at the rename, by device and inode; on
+    # Windows no witness is recorded and the revoke succeeding
+    # is the cell. A fix that never renames onto the record
+    # passes by the session being dead; a fix that renames
+    # with the handle held fails on every leg, not only the
+    # one that happens to refuse it.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'held_victim', password => 'held-victim-1234', role => 'helper' );
+    $rt->{auth}->add_user( username => 'held_stand',  password => 'held-stand-12345', role => 'helper' );
+    my ( undef, $victim_cookie ) = login( $rt, 'held_victim', 'held-victim-1234' );
+    my ( undef, $stand_cookie )  = login( $rt, 'held_stand',  'held-stand-12345' );
+    my $victim_file = File::Spec->catfile( $rt->{paths}->users_root, 'held_victim.json' );
+    ok( ordinary( $rt, $victim_cookie ) == 200 && -f $victim_file,
+        'premise: the held-handle session is live and its account record stands' );
+
+  SKIP: {
+        skip 'no descriptor witness on Windows - the revoke below is the cell there', 1
+          if $^O eq 'MSWin32';
+        my $probe_dst = File::Spec->catfile( $rt->{home}, 'witness-destination' );
+        my $probe_src = File::Spec->catfile( $rt->{home}, 'witness-source' );
+        wfile( $probe_dst, "old\n" );
+        wfile( $probe_src, "new\n" );
+        local $WITNESS_RENAME_573{$probe_dst} = 1;
+        open my $held_fh, '<:raw', $probe_dst or die "Unable to hold the probe file: $!";
+        rename $probe_src, $probe_dst or die "Unable to rename the probe file: $!";
+        my $held_seen = $RENAME_OPEN_573{$probe_dst};
+        close $held_fh;
+        delete $RENAME_OPEN_573{$probe_dst};
+        wfile( $probe_src, "newer\n" );
+        rename $probe_src, $probe_dst or die "Unable to rename the probe file again: $!";
+        ok( defined $held_seen && $held_seen >= 1
+              && defined $RENAME_OPEN_573{$probe_dst} && $RENAME_OPEN_573{$probe_dst} == 0,
+            'premise: the witness sees a deliberately held handle at a rename, and none once it is closed' )
+          or diag( 'held ' . ( defined $held_seen ? $held_seen : 'unseen' )
+              . ', closed ' . ( defined $RENAME_OPEN_573{$probe_dst} ? $RENAME_OPEN_573{$probe_dst} : 'unseen' ) );
+    }
+
+    local $WITNESS_RENAME_573{$victim_file} = 1;
+    my $revoke_ok = eval { $rt->{auth}->revoke_sessions('held_victim'); 1 };
+    my $revoke_error = $@ || '';
+    my $held = $RENAME_OPEN_573{$victim_file};
+    ok( $revoke_ok && ordinary( $rt, $victim_cookie ) == 401
+          && ( !defined $held || $held == 0 ),
+        '(16) a revoke closes the account record before renaming over it, and the session is dead' )
+      or diag( "revoke ok=" . ( $revoke_ok || 0 ) . " error [$revoke_error], handles held at the rename: "
+          . ( defined $held ? $held : 'no rename witnessed' ) );
+    my ( $fresh, $fresh_cookie ) = login( $rt, 'held_victim', 'held-victim-1234' );
+    ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(16) guard: the account and password stand, a fresh login works and the stander stands' );
+}
+{
+    # --- (17) The first login after upgrade keeps its layer -----
+    # Epoch-less home accounts, staged the way an upgrade finds
+    # them: a product-written stretched record with only the
+    # epoch the old product never wrote taken away, twice, and
+    # the old single-round shape t/1025 stages. Each is first
+    # logged in under a project layer - the login must work,
+    # everyone logging in again is the ruling - and then the
+    # home layer alone revokes one and removes the others. A
+    # backfill that writes the write root turns the inherited
+    # grant into a project copy those home operations cannot
+    # reach, session and password alike; one that writes the
+    # account's own layer is cut by both.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user( username => 'bf_stand', password => 'bf-stand-1234567', role => 'helper' );
+    my ( undef, $stand_cookie ) = login( $home_rt, 'bf_stand', 'bf-stand-1234567' );
+    my %pass = (
+        bf_rev    => 'bf-rev-pass-12345',
+        bf_gone   => 'bf-gone-pass-1234',
+        bf_legacy => 'bf-legacy-pass-12',
+    );
+    for my $name (qw(bf_rev bf_gone)) {
+        $home_rt->{auth}->add_user( username => $name, password => $pass{$name}, role => 'helper' );
+        my $file = File::Spec->catfile( $home_rt->{paths}->users_root, "$name.json" );
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+        local $/;
+        my $record = $JSON->decode( scalar <$fh> );
+        close $fh;
+        delete $record->{session_epoch};
+        wfile( $file, $JSON->encode($record) );
+    }
+    my $legacy_salt = 'legacy-salt-for-bf_legacy';
+    wfile(
+        File::Spec->catfile( $home_rt->{paths}->users_root, 'bf_legacy.json' ),
+        $JSON->encode( {
+            username      => 'bf_legacy',
+            role          => 'helper',
+            salt          => $legacy_salt,
+            password_hash => sha256_hex( join ':', $legacy_salt, 'bf_legacy', $pass{bf_legacy} ),
+            updated_at    => '2026-01-01T00:00:00Z',
+        } )
+    );
+
+    my $proj = File::Spec->catdir( $home, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+    my $to_project = sub {
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $rt = build_runtime( $home, $paths );
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        return $rt;
+    };
+    my $proj_rt = $to_project->();
+    my @user_roots = $proj_rt->{paths}->users_roots;
+    ok( @user_roots == 2
+          && !( grep { -e File::Spec->catfile( $user_roots[0], "$_.json" ) } keys %pass )
+          && ( grep { -f File::Spec->catfile( $user_roots[-1], "$_.json" ) } keys %pass ) == 3,
+        'premise: the three epoch-less accounts stand in the home layer only' )
+      or diag("users: @user_roots");
+
+    my %cookies;
+    my $logins_live = 1;
+    for my $name ( sort keys %pass ) {
+        my ( $code, $cookie ) = login( $proj_rt, $name, $pass{$name} );
+        $cookies{$name} = $cookie;
+        $logins_live = 0 if $code != 302 || ordinary( $proj_rt, $cookie ) != 200;
+    }
+    ok( $logins_live && ordinary( $proj_rt, $stand_cookie ) == 200,
+        'premise: the first login after upgrade works under the project layer for every shape, stander beside them' );
+
+    $home_rt = build_runtime($home);
+    my ( undef, $rev_exit )  = run_d2_cmd( 'auth', 'revoke-sessions', 'bf_rev' );
+    my ( undef, $gone_exit ) = run_d2_cmd( 'auth', 'remove-user', 'bf_gone' );
+    my ( undef, $leg_exit )  = run_d2_cmd( 'auth', 'remove-user', 'bf_legacy' );
+    ok( $rev_exit == 0 && $gone_exit == 0 && $leg_exit == 0,
+        'premise: the home-only revoke and removals each report success' )
+      or diag("exits: revoke $rev_exit, removals $gone_exit and $leg_exit");
+
+    $proj_rt = $to_project->();
+    is( ordinary( $proj_rt, $cookies{bf_rev} ), 401,
+        '(17) a home-only revoke cuts the session the upgrade login minted in the project' );
+    my ($gone_login) = login( $proj_rt, 'bf_gone', $pass{bf_gone} );
+    ok( ordinary( $proj_rt, $cookies{bf_gone} ) == 401 && $gone_login == 401,
+        '(17) a home-only removal cuts that session and leaves no project password standing' )
+      or diag("session " . ordinary( $proj_rt, $cookies{bf_gone} ) . ", login again $gone_login");
+    my ($legacy_login) = login( $proj_rt, 'bf_legacy', $pass{bf_legacy} );
+    ok( ordinary( $proj_rt, $cookies{bf_legacy} ) == 401 && $legacy_login == 401,
+        '(17) the old single-round shape likewise - its upgrade login grants nothing the home removal cannot reach' )
+      or diag("session " . ordinary( $proj_rt, $cookies{bf_legacy} ) . ", login again $legacy_login");
+    my ( $fresh, $fresh_cookie ) = login( $proj_rt, 'bf_rev', $pass{bf_rev} );
+    ok( $fresh == 302 && ordinary( $proj_rt, $fresh_cookie ) == 200
+          && ordinary( $proj_rt, $stand_cookie ) == 200,
+        '(17) guard: the revoked account logs in again in the project and the stander stands' );
+    chdir $REPO or die "Unable to chdir to $REPO: $!";
+}
+
 # =====================================================================
 # The create-minted session (the neighbour constraint, pinned). The
 # older suites mint sessions through SessionStore create directly,
@@ -1627,6 +1847,14 @@ BEGIN {
             return 0;
         }
         return CORE::rename( $_[0], $_[1] );
+    };
+    *CORE::GLOBAL::opendir = sub (*$) {
+        if ( _refused( 'DD573_FAIL_OPENDIR', $_[1] ) ) {
+            _note("refused opendir $_[1]");
+            $! = 13;
+            return 0;
+        }
+        return CORE::opendir( $_[0], $_[1] );
     };
     *CORE::GLOBAL::unlink = sub (@) {
         my @refused = grep { _refused( 'DD573_FAIL_UNLINK', $_ ) } @_;
@@ -1834,6 +2062,79 @@ SEAM
               && -f File::Spec->catfile( $rt->{paths}->users_root, 'sf_bump_bad.json' ),
             'premise: this staging seam refuses that exact account rename in the real d2 chain, the record standing' )
           or diag( "probe exit $probe_exit, output: $probe_out, seam: " . $notes_since->($mark) );
+    }
+
+    # --- (18) --all over a users root it cannot open ---------------
+    # Cell 9 makes a corrupt record and a refused bump loud, but
+    # both are accounts the enumeration discovered. A standing
+    # root storage will not open - no read permission, search
+    # kept, so every record in it still works by name - is
+    # skipped whole, and success is then certified from the
+    # accounts that happened to be seen. The hidden account
+    # stands in the project root alone, a cuttable one at home,
+    # so best effort is pinned beside the loudness: the home
+    # session cut either way, and exit 0 only if the hidden one
+    # is dead too. An absent root is a different thing and no
+    # part of this cell - the root here stands, proven by path.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'root_cut', password => 'root-cut-1234567', role => 'helper' );
+        my ( undef, $cut_cookie ) = login( $home_rt, 'root_cut', 'root-cut-1234567' );
+
+        my $proj = File::Spec->catdir( $home, 'proj573' );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $rt = build_runtime( $home, $paths );
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        $rt->{auth}->add_user( username => 'root_hidden', password => 'root-hidden-12345', role => 'helper' );
+        my ( undef, $hidden_cookie ) = login( $rt, 'root_hidden', 'root-hidden-12345' );
+        my @user_roots = $paths->users_roots;
+        my $fragment   = '/proj573/.developer-dashboard/config/auth/users';
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2 && -d $user_roots[0]
+              && -f File::Spec->catfile( $user_roots[0], 'root_hidden.json' )
+              && !-e File::Spec->catfile( $user_roots[-1], 'root_hidden.json' )
+              && index( $normalised->( $user_roots[0] ), $fragment ) >= 0
+              && index( $normalised->( $user_roots[-1] ), $fragment ) < 0
+              && ordinary( $rt, $hidden_cookie ) == 200
+              && ordinary( $rt, $cut_cookie ) == 200,
+            'premise: the hidden account stands in the project root alone, both sessions live, the fragment naming that root only' )
+          or diag("users: @user_roots");
+
+        # This staging's own witness, in the real d2 chain in
+        # this home, read-only so it cannot perturb the verdict:
+        # list-users really opens every users root, so a fragment
+        # this home dodges or a PERL5OPT the chain dropped fails
+        # here by name.
+        local $ENV{DD573_FAIL_OPENDIR} = $fragment;
+        my $mark = length $seam_notes->();
+        my ( $probe_out, $probe_exit ) = $seamed->( '', '',
+            sub { run_d2_cmd( 'auth', 'list-users' ) } );
+        ok( $notes_since->($mark) =~ m{^refused opendir .*[/\\]proj573[/\\]\.developer-dashboard[/\\]config[/\\]auth[/\\]users$}m
+              && ordinary( $rt, $hidden_cookie ) == 200,
+            'premise: this staging seam refuses that exact root in the real d2 chain, the hidden session standing' )
+          or diag( "list exit $probe_exit, output: $probe_out, seam: " . $notes_since->($mark) );
+
+        my $loads_before = $seam_loads->();
+        $mark = length $seam_notes->();
+        my ( $out, $exit ) = $seamed->( '', '',
+            sub { run_d2_cmd( 'auth', 'revoke-sessions', '--all' ) } );
+        my $refused_in_run = $notes_since->($mark) =~ /^refused opendir /m ? 1 : 0;
+        my ( $hidden_code, $hidden_crash ) = ordinary_or_crash( $rt, $hidden_cookie );
+        my $cut_dead = ordinary( $rt, $cut_cookie ) == 401;
+        ok( $seam_loads->() > $loads_before && $cut_dead
+              && ( ( $hidden_code == 401 && $hidden_crash eq '' )
+                || ( $exit != 0 && $out =~ /\S/ && $refused_in_run ) ),
+            '(18) --all over a root it cannot open is loud on that refusal logged in that run, with the cuttable session cut, or the hidden session is dead too - never exit 0 beside it live' )
+          or diag( "exit $exit, hidden route $hidden_code, cuttable dead "
+              . ( $cut_dead ? 1 : 0 ) . ", refused in run $refused_in_run, output: $out, seam: " . $notes_since->($mark) );
+        my ( $fresh, $fresh_cookie ) = login( $rt, 'root_hidden', 'root-hidden-12345' );
+        ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200,
+            '(18) guard: the hidden account and password stand, a fresh login works' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
 }
 
@@ -2595,7 +2896,14 @@ chain in its own home, and a loud escape requires a refusal logged
 during that run, so no silent-fail cell passes because its seam never
 bit. A session minted through SessionStore create directly, the
 neighbours' own shape, validates and is cut by rotation, removal and
-the command, so the epoch is bound at create. The header records the
+the command, so the epoch is bound at create. No account handle is held open at
+the rename a revoke stores through, witnessed by device and inode
+where the platform would not refuse it; the first login after
+upgrade under a project layer grants nothing a home-only revoke or
+removal cannot reach, for both old record shapes; and --all over a
+standing users root it cannot open is loud with the cuttable
+sessions cut, never a success certified from the accounts it
+happened to see. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
