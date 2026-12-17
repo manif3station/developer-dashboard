@@ -1,4 +1,4 @@
-<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # Format Reference: Pages, Collectors and Skills
 
 The three file formats you write by hand, in one place. The guides carry the
@@ -8,22 +8,63 @@ behaviour around them: [Pages](Pages), [Collectors](Collectors) and
 ## Page documents
 
 A bookmark is one plain-text file per page inside the dashboards folder:
-`dashboards/<id>` under a runtime layer, the file name being the page id
-itself with no suffix added, so `dashboards/hello` is the page `hello` at
-`/app/hello`. A skill carries its own bookmarks at
-`<skill>/dashboards/<id>`, `DEVELOPER_DASHBOARD_BOOKMARKS` moves the
-runtime root, layered roots are searched in order with the first file of
-an id winning, and saving writes the active root. Beside the pages,
-`dashboards/nav/<name>.tt` holds navigation fragments and
-`dashboards/ajax/` saved Ajax handlers; those are not pages.
+`dashboards/<id>` under a runtime layer, the file name normally the page
+id itself with no suffix added, so `dashboards/hello` is the page `hello`
+at `/app/hello`. Keep the file name, the `BOOKMARK:` section and the route
+id the same, because the program does not force them to agree: a differing
+`BOOKMARK:` in a saved file wins when the page loads, posting an editor
+document for one id whose `BOOKMARK:` names another saves that other id,
+a skill page has its `BOOKMARK:` discarded in favour of the skill or
+skill/route id, and `d2 page save` forces the id on the command line.
+Ids may be nested and dotted, and pages are found recursively; an id is
+stripped of whitespace, a leading `/app/` and slashes, and an empty, dot,
+parent or drive component is refused. A symlinked page file is refused
+and never listed. A skill carries its own bookmarks at
+`<skill>/dashboards/<id>`. `DEVELOPER_DASHBOARD_BOOKMARKS` overrides the
+dashboards roots alone: the layered saved dashboards collapse to that one
+directory, created where missing, an empty value ignored and a leading
+`$HOME` or `~` expanded - it moves no runtime root, skill roots remain,
+and saved Ajax handlers still stand under the runtime root, not there.
+Layered roots are searched deepest first, and saving always writes the
+deepest active root, so editing an inherited page shadows it rather than
+changing the layer it came from; a skill page posted through the editor
+is not saved at all. Beside the pages, `dashboards/nav/<name>.tt` holds
+navigation fragments and `dashboards/ajax/` saved Ajax handlers. Those
+are roles, not exclusions: listing tries every regular contained
+non-symlink file recursively, a raw nav fragment is wrapped as a page
+document, and a direct saved id beginning `nav/`, `ajax/` or `public/` is
+not rejected, so such a file can also list or load as a page.
 
 The document is plain text in the original separator-line format:
-directive headers such as `TITLE:`, each section separated by the long
-separator line. A standalone `---` line also works as a section break. The
-browser editor shows one block per section and recomposes the same canonical
-source on save, so the file format and the editor never diverge; pressing
-Tab in a block seeds the next section in the sequence TITLE, BOOKMARK, NOTE,
-STASH, HTML, CODE1, CODE2 - Tab never creates a HEAD block.
+directive headers such as `TITLE:`, sections separated by the long
+separator line. A single section needs no separator at all. Names are
+case insensitive, with whitespace allowed before the colon; the exact
+separator splits wherever it stands, a standalone `---` line (whitespace
+allowed) also breaks a section, unknown, malformed and prose chunks are
+silently dropped, a repeated section is last-wins, and a section body's
+leading whitespace is removed. The sharp edge follows: a separator or a
+standalone `---` inside an HTML, HEAD, STASH or CODE body splits that
+body, and what follows is read as further chunks, most of them dropped.
+
+The file, the editor and the document can diverge, because three parsers
+stand. The product parser is the one above, heading form included. The
+editor JavaScript splits only on a whole-line separator or `---`, keeps
+unknown and duplicate chunks, and reads a heading document as one chunk,
+then composes the trimmed raw blocks. The editor rail reads only the
+colon-dashes-colon whole line - no `---`, no headings - so a `---` or
+heading page can show rail states the product parser would not give it.
+On save the server canonicalises a saved page and drops unknown sections
+and earlier duplicates, so what the editor showed is not always what
+lands. Write the canonical form and all three agree. Tab seeding is
+narrower than a sequence: after TITLE it seeds BOOKMARK, or HTML where
+BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
+is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
+HTML or any CODE block, the highest CODE number on the page plus one.
+After ICON, HEAD or an unknown block it seeds nothing - Tab never creates
+a HEAD block. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
+STASH, HTML, CODE1, then the unpadded CODE2-upward sections already on
+the page; DESCRIPTION is never in it, and a section already present reads
+"Already on this page", TITLE with its first line beside it.
 
 One whole file, `dashboards/hello`, in the order saving emits it - TITLE,
 ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then the CODE blocks, any section
@@ -32,7 +73,7 @@ but the ones you need left out:
 ```text
 TITLE: Hello
 :--------------------------------------------------------------------------------:
-ICON: fa-code
+ICON: code
 :--------------------------------------------------------------------------------:
 HEAD: <style>p { color: red }</style>
 :--------------------------------------------------------------------------------:
@@ -50,24 +91,37 @@ CODE1: print 'ran at ' . time;
 Parsing that file gives the one page document everything else works on:
 `ICON:` its icon, `HEAD:` its head fragment, each `CODE<n>:` one code block
 carrying its name and Perl body, `STASH:` its state, `HTML:` its body.
-Saving writes those same fields back as the same sections. A provider
-`page` object in `config.json` is that same document given as an object
-instead of a file, which is why its icon, head and code blocks stand in
-`meta` there; the bookmark file stays the hand-written home of a page you
-mean to keep and edit. See [Configuration Reference](Configuration-Reference).
+Saving writes the canonical sections back, lossily: TITLE and STASH are
+always emitted, STASH even where empty; an empty ICON, HEAD, BOOKMARK,
+NOTE or HTML is dropped, an empty valid CODE block is kept, DESCRIPTION
+becomes NOTE, and case, heading form, `---`, unknown sections, earlier
+duplicates, prose and spacing are lost, with tags, inputs, actions,
+permissions, mode, source_version and other meta never written at all. A
+body carrying the separator, a standalone `---` or a heading-detection
+line does not round-trip. A provider `page` object in `config.json` is
+that same document given as an object instead of a file, which is why its
+icon, head and code blocks stand in `meta` there - the same container,
+not the same grammar: a bookmark's CODE sections are sorted numerically
+as they parse, while a provider object is validated, sorted and
+normalised in no way, its blocks run in array order with the block id
+never read, and a canonical save of it silently drops non-object entries
+and ids that are not `CODE` plus digits. Its id is not forced to the
+provider id either. The bookmark file stays the hand-written home of a
+page you mean to keep and edit. See
+[Configuration Reference](Configuration-Reference).
 
 Sections are emitted in this order:
 
 | Section | Purpose |
 | --- | --- |
-| `TITLE:` | The page title. It populates only the HTML `<title>` element, and Template Toolkit exposes it as `title`, so `[% title %]` in `HTML:` shows it in the body if you want it there. A page with no title is `Untitled`. |
-| `ICON:` | The page icon. Shown in the editor rail; ICON, BOOKMARK and NOTE appear in the rail only on a first run. |
-| `HEAD:` | Trusted raw HTML inserted inside the rendered document's `<head>` - browser title and meta information. Never place untrusted or user-supplied text there. Most first pages can leave it out, and it is added from the section list, never seeded by Tab. |
-| `BOOKMARK:` | The saved id. Posting a document with `BOOKMARK: some-id` through the root editor saves it so `/app/some-id` resolves immediately. |
-| `NOTE:` | The page description. |
-| `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form; the older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. |
+| `TITLE:` | The page title. It is the HTML `<title>` element, the editor top bar and the rail line, and Template Toolkit exposes it as `title`, so `[% title %]` in `HTML:` shows it in the body if you want it there. A page with no title is `Untitled`. |
+| `ICON:` | The page icon name, trimmed, stored and written back on save. No renderer reads it today: nothing on the rendered page shows it, there is no icon font or icon-name vocabulary behind it, and a bare `[% icon %]` in a template is not this value. The rail always lists the section, present or not. Set it only as your own note for now. |
+| `HEAD:` | Arbitrary trusted raw HTML inserted inside the rendered document's `<head>`, after the `<title>` TITLE emits - it is not the title field, and it is not Template Toolkit rendered, so placeholders in it stand as written. Never place untrusted or user-supplied text there. Most first pages can leave it out, and it is added from the section list, never seeded by Tab. |
+| `BOOKMARK:` | The saved id, normally the file name; where the two differ, this one wins on load, above. Posting a document with `BOOKMARK: some-id` in the body through the root editor saves it so `/app/some-id` resolves immediately, where the editor is enabled, the id is valid and the write succeeds; an instruction in the query string is run, not saved. |
+| `NOTE:` | The page description, and visible: a non-empty NOTE is escaped and rendered as a paragraph above the body, so it is not a private comment. |
+| `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form, with a sharp boundary: any body beginning `{` or `[` is forced through JSON, so `{ a => 1 }` and a JSON array both read as an empty stash. The older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. Saving always writes the older form with sorted, unquoted keys, so a JSON key carrying a space or a dash can save into a file that reparses as an empty stash: keep stash keys plain identifiers. On the web, query and body parameters other than `token`, `atoken`, `id`, `mode` and `instruction` merge over the state before CODE and the template run, so a request parameter overwrites a stash key of the same name for that request; state keys also stand at the template top level and can shadow other names there. |
 | `HTML:` | The main content visitors see, rendered as Template Toolkit. Raw placeholders such as `[% title %]` are preserved in edit and source views, not baked into rendered values. |
-| `CODE0:`, `CODE1:`, ... `CODE<n>:` | Perl blocks, `CODE` followed by any digits with no cap at 1000 in either parser, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. That guarantee covers every suffix Perl can represent exactly as a number: the comparison is Perl numeric, so two enormous suffixes past that exact range can compare equal and run in unspecified relative order. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number. The editor rail is narrower than the parsers: its fixed list ends at `CODE1` and it then adds only the unpadded `CODE2`-upward sections already on the page, `CODE1001` included, so `CODE0` and zero-padded spellings never appear there, and a page whose only code section is `CODE01:` still shows `CODE1` as missing - rename the padded section to its unpadded spelling rather than hand-adding an unpadded block for the same number, which would create that tie. A huge suffix has an editor cost as well: the parsers accept `CODE1000000000`, but as built the editor scans section numbers up to the highest suffix on the page in two loops, so opening such a page in the editor can make it unusable. Keep suffixes ordinary, distinct in value, and the order is exact. Earlier CODE blocks run before Template Toolkit rendering, so a block returning a hash can feed `[% stash.a %]` in the body; returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, printed STDOUT becomes visible runtime output and STDERR visible error output. The `hide` helper suppresses a block's return value without discarding what it already printed. |
+| `CODE0:`, `CODE1:`, ... `CODE<n>:` | Perl blocks, `CODE` followed by any digits with no cap at 1000 in either parser, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. That guarantee covers every suffix Perl can represent exactly as a number: the comparison is Perl numeric, so two enormous suffixes past that exact range can compare equal and run in unspecified relative order. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number. The editor rail is narrower than the parsers, and what follows about huge and padded suffixes in the editor holds for a canonical colon-separator document, the only shape the rail reads: its fixed list ends at `CODE1` and it then adds only the unpadded `CODE2`-upward sections already on the page, `CODE1001` included, so `CODE0` and zero-padded spellings never appear there, and a page whose only code section is `CODE01:` still shows `CODE1` as missing - rename the padded section to its unpadded spelling rather than hand-adding an unpadded block for the same number, which would create that tie. A huge suffix has an editor cost as well: the parsers accept `CODE1000000000`, but as built the editor scans section numbers up to the highest suffix on the page in two loops, so opening such a page in the editor can make it unusable. Keep suffixes ordinary, distinct in value, and the order is exact. Every non-empty block is attempted before Template Toolkit rendering, in order, so a block returning a hash can feed `[% stash.a %]` in the body; the first error or `stop` ends the later blocks, and a dying block's captured STDOUT and STDERR are not returned at all. Returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, successful printed STDOUT is raw HTML in the runtime output, and STDERR and errors are escaped. `hide` stashes an optional hash and returns a sentinel in place of that one value; it suppresses no other returned value and discards nothing already printed. The blocks share one throwaway package carrying `Ajax`, `acmdx`, `zip`, `unzip`, `j`, `je`, `$stash`, `stash`, `hide`, `void`, `stop` and `params`; ordinary lexicals do not persist from one block to the next, and CODE is unrestricted Perl in the server process, so a page you would not run as a program is a page not to save. |
 
 Only those fixed names and numbered `CODE` sections - any digits, `CODE1001:` included - are recognised in the separator-line format; anything
 else in a section position is not a section. That is also why a standalone
@@ -86,9 +140,14 @@ Reading list
 <h1>[% title %]</h1>
 ```
 
-One line of the form `=== NAME ===` anywhere in the document puts the
+One line beginning `=== NAME ===` anywhere in the document puts the
 whole document in this form, so a separator-line page carrying such a
-line in its body is read as headings, not as sections. Names are upper
+line in its body is read as headings, not as sections. Detection does
+not require the end of the line: `=== TITLE === junk` selects the heading
+form and then matches no heading, so such a document can die with no
+sections at all, while `===TITLE===` is accepted. An unknown heading
+counts as a section for that refusal, so a file holding only
+`=== FOO.BAR1 ===` is not refused - it loads as an Untitled empty page. Names are upper
 case, and the same names mean the same things: TITLE, ICON, BOOKMARK,
 NOTE, STASH, HEAD, HTML and the numbered CODE sections, run in numeric
 order. This form alone also accepts `DESCRIPTION` where the separator
@@ -96,13 +155,13 @@ form says `NOTE`; where both stand, NOTE wins, even where NOTE is
 empty. Text before the first heading is dropped, a repeated heading
 replaces the earlier section of that name rather than adding to it, a
 name the page model does not know is carried nowhere, and a document
-with no sections at all is refused. Saving through the editor or
+with no headings at all is refused. Saving through the editor or
 `d2 page save` writes the canonical separator form back, so the
 heading form is a way in, not a second format to maintain.
 
 Older JSON page files are migrated, not read in place, and the
 migration is wider and more destructive than that sounds. Any
-`.json` file at the top of the dashboards root whose top level is a
+case-sensitive `.json` file at the top of the active dashboards root alone - no other layer, no subdirectory - whose top level is a
 JSON object is taken as a page, page fields or not: a `weather.json`
 holding only `{"temperature":25}` becomes an Untitled page, the
 unknown field carried nowhere, and the original is deleted. The
@@ -112,8 +171,9 @@ original removed. An existing page of the same id is overwritten in
 place, its content lost, with no prompt and no backup. A file that
 does not decode as an object, or whose id is not a valid page id, is
 left where it stands, and a symlinked file is not followed. That
-migration runs on `d2 init` and before the page, action and serve
-commands, so an old runtime converges on one format without a
+migration runs on `d2 init`, before the page, action and serve
+commands, and on the web foreground, SSL backend and collector
+supervisor starts, so an old runtime converges on one format without a
 conversion step of your own - and so, before running any of those
 on a dashboards root you have not checked, move or back up unrelated
 JSON objects there and resolve any name collision with a page you
@@ -139,16 +199,25 @@ Rules that bite:
 - A Template Toolkit syntax error in `HTML:` or a shared `nav/*.tt` fragment
   shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
   source.
-- The `Ajax` helper in a CODE block should name its file:
-  `Ajax( file => 'name.json', ... )` stores a stable saved handler at
-  `/ajax/name.json` (see [HTTP and API Routes](HTTP-API)). With
-  `data => { ... }` the supplied `code` is rendered as a template first.
-  Omitting `code` targets the existing executable at `dashboards/ajax/name`.
+- The `Ajax` helper in a CODE block requires `jvar`, and should name its
+  file: `Ajax( jvar => 'window.x', file => 'name.json', ... )` stores a
+  stable saved handler at `/ajax/name.json` (see
+  [HTTP and API Routes](HTTP-API)), where the page source is saved or
+  skill and the page carries an id. With `data => { ... }` the supplied
+  `code` is rendered as a template first. Omitting `code` only builds the
+  URL for `dashboards/ajax/name`; nothing checks a handler exists there,
+  so a missing one fails when the browser calls it, not when the page
+  renders.
 - Browser helpers on the page: `fetch_value(url, target, options, formatter)`,
   `stream_value(...)` and `stream_data(...)`, plus the bundled
-  `/js/jquery.js` and `/js/websocket.js`.
-- A saved bookmark whose raw content is just an HTTP(S) URL is a redirect
-  bookmark, not a document - see [HTTP and API Routes](HTTP-API).
+  `/js/jquery.js` and `/js/websocket.js` - bundled, not auto-loaded: a
+  page that wants jQuery includes it itself.
+- A saved bookmark whose raw content is not a document is read as a
+  target, not only a redirect: an HTTP(S) URL or a scheme-relative
+  `//host/path` redirects, a local token URL is resolved in place where
+  its check passes, and an internal path is dispatched inside the server
+  as a GET with the request parameters merged over the target's own. See
+  [HTTP and API Routes](HTTP-API).
 
 Commands, as the Pages guide gives them. `page save` reads the
 document from standard input, and `page show` needs an id:
@@ -165,8 +234,13 @@ d2 page show sample | d2 page encode | d2 page decode
 d2 action run system-status paths
 ```
 
-`d2 page render` uses the same runtime preparation as the browser
-route, Template Toolkit included.
+`d2 page render` runs the same code blocks and Template Toolkit as the
+browser, but it is not the same preparation: the browser merges request
+parameters and a request context in first and passes a provider page as
+saved, while the command line passes empty parameters and the page's own
+source kind, or transient for a file or standard input, and prints no
+chrome and no navigation. A page that reads a request parameter or the
+request context renders differently in the two places.
 
 ## Collectors
 
