@@ -90,9 +90,9 @@ naming what it wants:
 | Subscription | Stream |
 | --- | --- |
 | `ws:collector:<name>` | That collector's log, recent lines then new lines as written. No arguments. |
-| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. |
+| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. The closing envelope carries structural `exit_code` and `signal`, numeric or null: a failure or signal death never closes as success, and a status that could not be read is unknown, an error, with no code invented. |
 | `ws:cmd@<dotted.command>?<args>` | The short form; identity is command plus arguments, different arguments run side by side. |
-| `ws:collectors` | Every collector's status: a snapshot in the `/system/status` shape, then a push when a row changes. |
+| `ws:collectors` | Every collector's status: a snapshot in the `/system/status` shape, then a push when a row changes. Every open tab converges on the tick without reload - a new tab's snapshot moves no shared baseline while others stand open (a lone subscriber's snapshot is the baseline), a snapshot that differed from that baseline is owed one full broadcast on the next truthful tick, and an empty builder result while collectors stand configured wipes nothing. |
 | `ws:cmd@d2.ws.status` | The stream server's own status, a snapshot then a fresh one every 2 seconds. |
 | `send <identity> <payload>` | Input bytes to a running command you hold. Command subscriptions only. |
 | `unsubscribe <identity>` | Leave one stream; accepted in silence. |

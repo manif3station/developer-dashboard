@@ -156,9 +156,9 @@ full account, with the commands, options and limits.
 | --- | --- | --- |
 | Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web, nothing extra to install | [WebSocket](WebSocket) |
 | Collector log stream | `ws:collector:<name>`, recent lines then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
-| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
+| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered; the closing carries `exit_code` and `signal`, so failure, signal death and an unreadable exit status never report success | [WebSocket](WebSocket) |
 | Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals | [WebSocket](WebSocket) |
-| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it | [WebSocket](WebSocket) |
+| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it, and every tab converges on the tick - missed deltas, transient reverts, empty builder windows and deletions included | [WebSocket](WebSocket) |
 | Server status | `ws:cmd@d2.ws.status`, a snapshot every 2 seconds, one row per live identity | [WebSocket](WebSocket) |
 | Unsubscribe | Leaves one identity in silence; resubscribing re-primes the stream | [WebSocket](WebSocket) |
 | Page bridge | `D2WS` connect, subscribe, send, onstate, `runCommand`, automatic reconnect | [WebSocket](WebSocket) |
