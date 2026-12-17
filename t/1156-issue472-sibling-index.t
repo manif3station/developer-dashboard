@@ -3739,6 +3739,16 @@ HAMMER
     }
 }
 
+SKIP: {
+    skip 'literal backslash names are a POSIX shape', 1
+      if $^O eq 'MSWin32';
+    is( Developer::Dashboard::WriteSequence::destination_state_root(
+            '/state/abc/collectors/job\part' ),
+        '/state/abc',
+        'destination root: a literal backslash in a '
+          . 'POSIX name is not a separator' );
+}
+
 done_testing();
 
 __END__
