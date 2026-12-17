@@ -3790,6 +3790,9 @@ TCP6
     );
     my $calls = 0;
     no warnings 'redefine';
+    # Issue 479: the serve must stand on this stop's own
+    # port, or it is a neighbour's by design.
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7908 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return $calls++ == 0 ? { pid => $listener, port => 7908 } : undef;
     };
@@ -3837,6 +3840,7 @@ TCP6
     my $listener_calls = 0;
     my $wait_calls     = 0;
     no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7918 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return $running_calls++ == 0 ? { pid => $late_listener, port => 7918 } : undef;
     };
