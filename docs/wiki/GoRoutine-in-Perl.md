@@ -4,8 +4,9 @@
 > Authored in the repository under docs/wiki. Verified from the code
 > at the verified commit named in the footer of this page: the
 > `Developer::Dashboard::GoRoutine` POD and code, the C and XS engine
-> under `xlib/`, and the source guard that keeps direct Perl `fork()`
-> out of the distribution. Every program on this page was run live
+> under `xlib/`, and the source guard that checks the direct Perl
+> `fork()` and `fork;` forms in the library and its tests. Every
+> program on this page was run live
 > against that code, and the output shown is the output it printed;
 > the two timing lines in it - an elapsed time and a beat count -
 > vary with the machine and its load, and are marked where they
@@ -98,7 +99,7 @@ equivalent and shared state is how routines interfere with each other.
 | `select` | `choose(...)`, with receive cases, send cases and a default |
 | `sync.WaitGroup` | `waitgroup(add / done / wait => 'crew')` |
 | `context.Context` | `context(...)`: cancel, cause, timeout, deadline, values, done channel |
-| Waiting in `main` | `wait_all()`, plus a bounded drain at normal process exit |
+| Waiting in `main` | `wait_all()`, plus a drain at normal process exit, bounded between callbacks |
 | `os/exec` | `spawn(\@argv, \%options)` and the native process API |
 | Timers and readiness | Triggered routines: `after`, `every`, `readable`, `writable`, `pid` |
 
@@ -161,9 +162,19 @@ meaning.
 started before the call, and any a routine or callback starts during
 the wait itself, since the wait re-reads what is outstanding after
 every pass. Repeating routines are services, not tasks, and are not
-waited for. Call it - do not rely on exit. At normal process exit an
+waited for. Two limits stand on that. Inside a worker interpreter
+`wait_all()` returns at once and waits for nothing. And a plain
+routine a timer callback starts during the wait can hang the wait
+if it blocks on a later main-thread timer: the next pass joins the
+routine before that timer can fire, so the main thread waits on a
+thread that is waiting on the main thread. Neither case is a full
+wait, and neither is named here as one. Call it - do not rely on
+exit. At normal process exit an
 `END` block cancels repeating routines and drains pending triggered
-routines with a 30 second bound, but a plain `go` routine never
+routines against a 30 second deadline - checked between callbacks,
+not over one, so a triggered callback that blocks after dispatch
+holds exit until it returns, however long that is - but a plain
+`go` routine never
 registers in the table that drain reads, so a plain routine started
 and never waited for is abandoned at exit, its work unfinished.
 That is a defect, named as one, and `wait_all()` is the way round it
@@ -528,14 +539,18 @@ The migration is enforced, not merely intended, inside the fence the
 guard actually walks. A source guard test,
 `t/246-no-direct-perl-fork.t`, scans the Perl modules under `lib/` and
 the tests under `t/` - not `share/`, `script/`, `bin/` or the
-integration tree, which it does not open - and fails on any executable
-direct `fork()` call there, and rejects stale fork-based descriptions
+integration tree, which it does not open - and fails on the executable
+direct forms its pattern checks, `fork()` and `fork;` (with or
+without `CORE::`), and rejects stale fork-based descriptions
 in the collector supervisor as well. Nor is every concurrent path in
 the product this API: the web server pre-forks its workers through
 Starman off Windows, collector commands run through the platform shell
 under a capture, and ordinary `system` and open3 paths stand in several
 Perl modules. What the guard proves is narrower and still worth having:
-no direct Perl `fork()` in the library or its tests, and the supervised
+none of those checked forms in the library or its tests - a form
+outside the pattern, `my $pid = fork or die` say, is not caught by
+it, so it does not prove there are no direct forks at all - and the
+supervised
 concurrency - routines, services, stream producers - chosen between a
 routine inside this process and an operating system process of its
 own. That is
@@ -584,9 +599,12 @@ Proud and true means naming the edges.
   while it waits.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
-  in most languages. The bounded drain at exit stops a stuck triggered
-  routine hanging process exit for ever - a plain routine is not in
-  that drain at all, as above - and the database proxy chain detects
+  in most languages. The drain at exit is no rescue either: its
+  30 second deadline is checked between callbacks, so pending work
+  past the deadline is left behind, but a triggered callback that
+  blocks after dispatch never returns to that check and can hang
+  process exit indefinitely - and a plain routine is not in that
+  drain at all, as above. The database proxy chain detects
   its own deadlock, but channel discipline is the program's job. Named
   channels make that discipline readable; they do not do it for you.
 - **Platform edges remain platform edges.** On Windows an IO trigger is

@@ -224,11 +224,18 @@ Every subscription frame travels in one JSON envelope: `identity`,
 `output`, `refusal` (with `refusal_kind` of `subscription` or
 `send`), or `closing`. The payload keeps its nature: a log line stays
 a string, a status snapshot stays a JSON value, never re-encoded as
-text. Two shapes stand outside the envelope, and a raw client must
-know them: a frame that is not a subscription attempt at all draws one
-bare plain-text protocol error, with no identity to name, and ping,
-pong and close are the raw control frames they are in any WebSocket.
-The liveness beat is enveloped but carries no `kind`.
+text. What a raw client gets back is decided by the operation, and
+the cases are worth naming one by one. An accepted `unsubscribe` of
+an identity the connection holds, and an accepted `send`, draw no
+response at all; an unsubscribe of an identity it does not hold
+draws an enveloped refusal. A frame opening with `ws:` that fails
+the subscription grammar - `ws:bogus` say - also draws an enveloped
+refusal, under the identity it attempted, minus any arguments part.
+The bare plain-text protocol error, with no identity to name, is
+for the rest: a text frame that is neither a `ws:` frame nor a
+`send` or `unsubscribe` verb, and a `send` frame naming no identity
+at all. Ping, pong and close are the raw control frames they are in
+any WebSocket. The liveness beat is enveloped but carries no `kind`.
 
 So a command that prints `Subscription refused: ...`, or prints the
 closing line word for word, has printed ordinary output. It refuses
@@ -247,9 +254,11 @@ are taken, an unknown command, a security refusal, an attach that
 found no standing run. Sending input has its own named refusals -
 not held, no input, ended, queue full - and a connection may send
 only to an identity it itself holds, so there is no path to feed a
-command you did not subscribe to. A well-formed text frame that is
-not a supported operation draws one stable bare protocol error and
-the connection remains fully usable. A frame-layer error is a
+command you did not subscribe to. A well-formed text frame outside
+those operations - no `ws:` scheme, no `send` or `unsubscribe` verb -
+draws one stable bare protocol error and the connection remains
+fully usable; a `ws:` frame the grammar refuses is answered in the
+envelope, as above, not with that bare error. A frame-layer error is a
 different thing and drops the connection whole: a reserved opcode,
 any RSV bit, an unmasked client frame, or a payload - declared or
 reassembled from fragments - past the cap. Liveness is a floor, not chatter: a connection with no

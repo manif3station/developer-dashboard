@@ -95,10 +95,19 @@ Collector jobs support two execution fields:
 
 =item *
 
-C<command> runs a shell command string. On POSIX the shell is C<$SHELL>
-where it names bash, zsh or sh, else the first of bash, zsh and sh on the
-path, run with C<-c> and no login flag, so no login startup files are read
-and a C<$SHELL> naming anything else is refused. On Windows a POSIX shell
+C<command> runs a shell command string. On POSIX the shell is chosen
+from C<$SHELL> where one stands, by its final path component: bash,
+zsh, sh, powershell and pwsh are the accepted selectors (C<ps> and
+the C<.exe> spellings of the last two count as those two), and a
+C<$SHELL> naming anything else is refused by name rather than
+quietly replaced. The chosen name, not the C<$SHELL> path, is what
+runs, so it must stand on the path: C<SHELL=/usr/bin/pwsh> with
+C<pwsh> on the path runs the collector under PowerShell. With no
+C<$SHELL>, bash where the path holds it, else zsh where the path
+holds that, else sh. Bash, zsh and sh run with C<-c> and no login
+flag, so no login startup files are read; powershell and pwsh run
+with C<-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass
+-Command>. On Windows a POSIX shell
 found on the path or in the well-known Git locations takes every
 command-mode run - Git C<sh> on an ordinary install, since the installer
 brings Git - and PowerShell serves only where no such shell stands
@@ -434,11 +443,14 @@ prompt, and on any other platform it shows in the strip
 exactly as it shows on the prompt. A user-stopped collector
 is the exception on the strip: the move never takes it, so it
 stays there. Neither filter checks whether a menu or its
-helper is actually running - both read the platform and the
-opt-in only - so on macOS with no helper standing, a
-C<macmenu> collector is invisible on the prompt, the strip
-and the menu bar alike. That is a defect, named as one, not
-a contract to build on.
+helper is actually running, so on macOS with no helper
+standing, a
+C<macmenu> collector that is not user-stopped is invisible on
+the prompt, the strip and the menu bar alike. The user-stopped
+exception above still stands there: unless its prompt
+visibility is off it remains in the strip, though it stays out of the
+prompt. That is a defect, named as one, not a contract to
+build on.
 
 =begin html
 

@@ -206,9 +206,15 @@ supervised path, not the only one.
   parses `/proc`, macOS reads `kinfo_proc` through `sysctl`, and
   every row carries a start token - procfs start ticks, or the
   macOS start time at microsecond granularity. Descendant walks run
-  over those rows in C. Windows reads no table at all: its command
-  producers terminate over their Job Object, and the table there is
-  reported absent, as on any platform with no table reader.
+  over those rows in C. Windows reads no table at all, and the table
+  there is reported absent, as on any platform with no table reader.
+  A Job Object is not the Windows answer for every producer either:
+  it is an option on the native spawn, off unless asked for, and in
+  this product only the WebSocket command producers ask for one, so
+  those terminate over their job. A Windows skill command runs
+  through a `CreateProcessA` pipe spawn with no Job Object at all,
+  and the other native spawns take none unless their caller names
+  the option.
 - **Identity-checked signalling, where a token is held.**
   `validate_and_signal` is that path: before it signals, the process
   now holding the pid must prove it is the very process the token
@@ -436,7 +442,7 @@ shows the programs that shape makes possible.
 | PBKDF2 | Portable Perl over `Digest::SHA`, same iterations |
 | File watching | Portable metadata and content validation |
 | HTML escaping | Perl implementation, identical output |
-| System menu helper | No menu - and on macOS a `macmenu` collector stays out of the prompt and the page strip too, because neither filter checks a helper is running, so it is invisible everywhere. A defect, named as one |
+| System menu helper | No menu - and on macOS a `macmenu` collector that is not user-stopped stays out of the prompt and the page strip too, because neither filter checks a helper is running, so it is invisible everywhere. A user-stopped one, unless its prompt visibility is off, still stands in the page strip, though it stays out of the prompt. A defect, named as one |
 | Process table | Reported absent, with capabilities named; nothing invented |
 
 ## The honest limits
