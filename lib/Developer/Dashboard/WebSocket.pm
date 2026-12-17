@@ -1366,6 +1366,24 @@ sub _disk_name {
     return Encode::encode_utf8($name);
 }
 
+# _spawn_bytes($text)
+# Issue 549, the one encode at the spawn boundary: the native
+# spawn reads argv, environment and redirect paths as bytes
+# (SvPVbyte), which downgrades a character string that fits in
+# Latin-1 to those single bytes and dies on a wider one, so a
+# decoded subscription argument must be encoded as UTF-8
+# exactly once here. The utf8 flag is the judgement: a flagged
+# string is characters and is encoded, an unflagged string is
+# already bytes - a path read from disk, an environment value
+# from the process - and passes unchanged, never double-encoded.
+# ASCII reads the same either way.
+# Input: character or byte string.
+# Output: byte string.
+sub _spawn_bytes {
+    my ($text) = @_;
+    return Encode::is_utf8($text) ? Encode::encode_utf8($text) : $text;
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
 # text messages go to the subscription router decoded once
@@ -2499,11 +2517,19 @@ sub _new_command_producer {
             $keeper = undef;
         }
     }
+    # Issue 549: every string the native spawn reads crosses
+    # the spawn boundary as bytes - the redirect paths and the
+    # environment overlay here, the argv below - so a decoded
+    # skill path or environment value is encoded once and a
+    # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => $file,
+        stdout        => _spawn_bytes($file),
         stderr        => File::Spec->devnull(),
         process_group => 1,
-        env           => $env_overlay,
+        env           => {
+            map { _spawn_bytes($_) => _spawn_bytes( $env_overlay->{$_} ) }
+              keys %{$env_overlay}
+        },
     );
     if ( $cfg->{windows} ) {
         $spawn_options{stdin_pipe} = 1;
@@ -2513,10 +2539,11 @@ sub _new_command_producer {
         $spawn_options{job_object} = 1;
     }
     else {
-        $spawn_options{stdin} = defined $fifo ? $fifo : File::Spec->devnull();
+        $spawn_options{stdin} = defined $fifo ? _spawn_bytes($fifo) : File::Spec->devnull();
     }
     my $pid = eval {
-        spawn( [ $^X, '-e', $wrapper, $path, @args ], \%spawn_options );
+        spawn( [ map { _spawn_bytes($_) } ( $^X, '-e', $wrapper, $path, @args ) ],
+            \%spawn_options );
     };
     if ( !$pid ) {
         close $keeper if $keeper;
