@@ -111,9 +111,22 @@ stop that resolves to that layer sees them; a plain `d2 stop` from home
 does not stop them, and loops left running would keep running after
 steps 3 and 4 delete the installed program and their state.
 
+One directory can hold two layers. Where `.developer-dashboard/` and
+`.d2/` both stand in the same project - or both in your home directory -
+the long name is the root a command there resolves to, so that stop sees
+only its loops; a collector started while only `.d2/` existed is recorded
+under `.d2/`'s own hashed state root and is not found. Stop that second
+layer separately, before deleting anything: move `.developer-dashboard/`
+aside under another name, run `d2 stop` from that same directory so it
+resolves to `.d2/`, then move `.developer-dashboard/` back. A directory
+holding only `.d2/` needs no such step - it is already the root its stop
+resolves to.
+
 Close any `d2 workspace` tmux sessions too; they are ordinary tmux
-sessions on your tmux server and survive `d2 stop`. Then copy
-`~/.developer-dashboard/` somewhere safe if there is any chance you want
+sessions on your tmux server and survive `d2 stop`. Then copy the home
+runtime somewhere safe - `~/.developer-dashboard/`, and `~/.d2/` where
+that stands, it being the home runtime itself where the long name never
+did and a second home layer where both do - if there is any chance you want
 your saved pages, config, skills, helper accounts or certificates back,
 and do the same for any project layer whose data you want: each project's
 `.developer-dashboard/` and `.d2/` can hold project-specific
@@ -236,7 +249,10 @@ on Windows) are not cleaned up by the installers and can be deleted.
 
 ### 4. Remove the runtime and state, if you mean it
 
-- `~/.developer-dashboard/` - the home runtime entire: config, saved
+- `~/.developer-dashboard/` and `~/.d2/`, whichever of them stand - the
+  home runtime entire, `.d2/` being that runtime where the long name
+  never existed and a second home layer, with config and saved data of
+  its own, where both do: config, saved
   pages, your own commands and hooks, the staged helpers under `cli/dd/`,
   installed skills and the `ddfile` registry, helper account records,
   API key digests, `certs/` with the self-signed certificate and its
@@ -251,9 +267,11 @@ on Windows) are not cleaned up by the installers and can be deleted.
   where no passwd home stood), can be deleted once the menu is stopped.
 - Every project layer: each `.developer-dashboard/` and `.d2/` you created
   in a project, and any repo-local `.developer-dashboard.json`. Nothing
-  keeps a list of them; the dashboard finds them by walking down from
-  home, so only you know where they all are. Search your project trees
-  rather than assuming.
+  keeps a list of them, and the dashboard never scans for them: a command
+  resolves its layers from the current directory and its ancestors, up
+  to your home directory or, outside it, the project root, so a layer
+  nowhere above where you stand is one it never sees. Only you know where
+  they all are. Search your project trees rather than assuming.
 - Hashed state under the temp tree:
   `<tmp>/<user>/developer-dashboard/state/`, one hashed root per runtime
   layer, holding collector and indicator state, sessions and the macOS
@@ -293,7 +311,8 @@ system-level, or nobody recorded them:
 
 Verify the removal the plain way: a new shell starts without error,
 `d2` is not found, nothing listens on the web or WebSocket ports you used
-(7890 and 7531 by default), and `~/.developer-dashboard` is gone.
+(7890 and 7531 by default), and `~/.developer-dashboard` and `~/.d2`
+are both gone.
 
 ## Diagnostics: d2 doctor
 
