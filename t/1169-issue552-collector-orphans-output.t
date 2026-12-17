@@ -54,19 +54,16 @@ if ( $^O eq 'MSWin32' ) {
         indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
         paths      => $paths,
     );
-    my $ok = eval {
-        $runner->run_once(
-            {
-                name       => 'code.windows.collector',
-                code       => 'print "code ran\n"; 1',
-                cwd        => $w_home,
-                timeout_ms => 200,
-            }
-        );
-        1;
-    };
-    ok( $ok, 'windows code mode: the collector runs, no unimplemented alarm' )
-      or diag $@;
+    my $result = $runner->run_once(
+        {
+            name       => 'code.windows.collector',
+            code       => 'print "code ran\n"; 0',
+            cwd        => $w_home,
+            timeout_ms => 200,
+        }
+    );
+    is( $result->{exit_code}, 0, 'windows code mode: exit 0, no unimplemented alarm 255' );
+    like( $result->{stdout} || '', qr/code ran/, 'windows code mode: the code actually ran' );
     done_testing();
     exit 0;
 }
@@ -367,6 +364,57 @@ FIXTURE
     ok( $desc, 'replacement premise: the TERM handler started one' );
     ok( _gone_within($desc), 'replacement: the refreshed census ends it too' );
     ok( kill( 0, $bystander ), 'replacement: the bystander stands' );
+}
+
+# A stop signal during a run must stay a stop: the run alarm
+# still armed through the handler's session teardown unwinds it
+# into a timeout 124 where a descendant ignores TERM
+# (CodeRabbit on PR 560).
+{
+    my $fixture = File::Spec->catfile( $home, 'stop-resistant.pl' );
+    open my $fh, '>', $fixture or die "write $fixture: $!";
+    print {$fh} <<'FIXTURE';
+use strict;
+use warnings;
+setpgrp( 0, 0 );
+$SIG{TERM} = 'IGNORE';
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
+sleep 60;
+FIXTURE
+    close $fh;
+    my $pidfile = File::Spec->catfile( $home, 'stop.pid' );
+    my $driver  = File::Spec->catfile( $home, 'stop-driver.pl' );
+    open my $dfh, '>', $driver or die "write $driver: $!";
+    print {$dfh} <<"DRIVER";
+use strict;
+use warnings;
+use Developer::Dashboard::CommandRunner ();
+my \@r = Developer::Dashboard::CommandRunner::run_command(
+    source     => q{"$^X" "$fixture" "$pidfile" & sleep 30},
+    cwd        => '$home',
+    timeout_ms => 1500,
+);
+open my \$out, '>', '$home/stop-result.txt' or die \$!;
+print {\$out} "exit=\$r[2] timed_out=\$r[3]\\n";
+close \$out;
+DRIVER
+    close $dfh;
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch", $driver ],
+        { cwd => $home, stdin => File::Spec->devnull() },
+    );
+    push @tracked, $child;
+    my $desc;
+    for ( 1 .. 100 ) { $desc = _published($pidfile); last if $desc; select undef, undef, undef, 0.05; }
+    ok( $desc, 'stop premise: the resistant descendant stands' );
+    kill 'TERM', $child;
+    my $waited = waitpid( $child, 0 );
+    my $status = $?;
+    is( $status & 127, 15, 'stop: the driver dies by TERM, the stop is not swallowed' );
+    ok( !-e "$home/stop-result.txt", 'stop: no timeout 124 result stands in its place' );
+    ok( _gone_within($desc), 'stop: the resistant descendant is ended all the same' );
 }
 
 # --- The cap is bytes, decoded text included ------------------
