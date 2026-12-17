@@ -228,10 +228,20 @@ What it configures: the runtime the browser, prompt and CLI share.
   settings it ran with. Saved is not the last word, though: each `web` value
   in the project's `.developer-dashboard.json` overrides the saved value for
   that key, so a plain `d2 serve` in that project runs with the project
-  values - and then saves them back as the saved settings for later runs.
-  Mind that with a wide bind: a project setting `web.host` to `0.0.0.0`
-  makes a plain `d2 serve` there listen on all interfaces, even after an
-  earlier serve saved `127.0.0.1`, and the wide host is what gets saved.
+  values - and then saves back the settings a serve saves: host, port,
+  workers, SSL and the editor and indicator switches. It does not save
+  every project `web` value; `websocket_port`, for one, is not in the save,
+  so a later run outside the project uses the previous saved port, not the
+  project one. Mind the save-back with a wide bind: a project setting
+  `web.host` to `0.0.0.0` makes a plain `d2 serve` there listen on all
+  interfaces, even after an earlier serve saved `127.0.0.1`, and the wide
+  host is what gets saved. One limit on the override itself: a project is
+  found by walking up for a `.git` directory, so a worktree or submodule,
+  whose `.git` is a file, does not supply its own
+  `.developer-dashboard.json` - the walk continues upward, and an enclosing
+  checkout supplies the configuration where one stands, otherwise the saved
+  settings stand alone. A loopback `web.host` in a worktree therefore does
+  not narrow a saved wide host.
   With no saved `index`, `/` opens the
   free-form bookmark editor; save an `index` and it becomes the default
   entrypoint. Pages themselves are [Pages](Pages).
