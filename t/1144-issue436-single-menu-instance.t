@@ -3622,6 +3622,154 @@ SKIP: {
     if ( !$q2_ended ) { terminate_process( $q2_worker, 'KILL' ); wait_process($q2_worker); }
 }
 
+# Issue 521: the KILL step of the menu teardown must not orphan
+# a wedged helper. The worker's TERM handler stops the native
+# helper through the XS _stop, whose POSIX wait was unbounded,
+# so a helper that cannot act on the stop op hangs the worker
+# inside its own handler; the runner then KILLed the worker
+# pid alone, reported the shutdown gone, cleared the claim,
+# and left the helper standing unnamed - the next start free
+# to stand a second menu beside it. Two halves are pinned:
+# the runner's KILL step reaches the worker's children and
+# verifies, judged live against a stopped helper child that
+# can read neither the stop op nor a stdin EOF; and the XS
+# POSIX stop is bounded with a KILL escalation, as the Windows
+# stop already is, read as source in Part B's manner because
+# the native helper cannot run in a test on this platform.
+SKIP: {
+    skip 'the wedged-helper staging needs POSIX signals', 10 if $^O eq 'MSWin32';
+
+    my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
+    open my $khf, '>', $k_helper or die "Unable to write 521 helper: $!";
+    print {$khf} <<'K521HELPER' or die "Unable to write 521 helper: $!";
+use strict;
+use warnings;
+my ($dir) = @ARGV;
+open my $fh, '>', "$dir/helper-pid" or die $!;
+print {$fh} $$;
+close $fh or die $!;
+sleep 1 while 1;
+K521HELPER
+    close $khf or die "Unable to close 521 helper: $!";
+
+    # One worker double in two tempers. Both stand a helper
+    # child through GoRoutine spawn, as the real worker stands
+    # its native helper. The wedged temper ignores TERM, which
+    # is where an unbounded helper wait leaves the real worker;
+    # the cooperative temper ends its helper on TERM and exits,
+    # the clean path that must stay unchanged.
+    my $k_worker = File::Spec->catfile( $k_dir, 'worker.pl' );
+    open my $kwf, '>', $k_worker or die "Unable to write 521 worker: $!";
+    print {$kwf} <<'K521WORKER' or die "Unable to write 521 worker: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process);
+my ( $dir, $temper, $helper ) = @ARGV;
+my $helper_pid = spawn( [ $^X, $helper, $dir ], {} );
+if ( $temper eq 'wedged' ) {
+    $SIG{TERM} = 'IGNORE';
+}
+else {
+    $SIG{TERM} = sub {
+        terminate_process( $helper_pid, 'TERM' );
+        wait_process($helper_pid);
+        exit 0;
+    };
+}
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+sleep 1 while 1;
+K521WORKER
+    close $kwf or die "Unable to close 521 worker: $!";
+
+    my $k_command = sub {
+        my ( $dir, $temper ) = @_;
+        return [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+                 $k_worker, $dir, $temper, $k_helper ];
+    };
+    my $k_gone_within = sub {
+        my ( $pid, $seconds ) = @_;
+        my $tries = int( $seconds / 0.05 );
+        for ( 1 .. $tries ) {
+            return 1 if !process_running($pid);
+            select undef, undef, undef, 0.05;
+        }
+        return !process_running($pid) ? 1 : 0;
+    };
+
+    # The wedged shape: the helper is stopped outright, so no
+    # stop op, no EOF and no TERM can move it - only a KILL
+    # that reaches it ends it.
+    my $kw_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    _write_lock('');
+    my $kw = _new_runner( $kw_dir, $k_command->( $kw_dir, 'wedged' ) );
+    my $kw_pid = eval { $kw->start };
+    my $kw_helper_file = File::Spec->catfile( $kw_dir, 'helper-pid' );
+    my $kw_ready = $kw_pid
+      && _wait_for_file( File::Spec->catfile( $kw_dir, 'worker-ready' ), 10 )
+      && _wait_for_file( $kw_helper_file, 10 );
+    my ($kw_helper) = _slurp($kw_helper_file) =~ /([0-9]+)/;
+    kill 'STOP', $kw_helper if $kw_helper;
+    ok( $kw_ready && $kw_helper && process_running($kw_helper),
+        'issue 521: a TERM-deaf worker stands with its helper child stopped (premise)' );
+    require Time::HiRes;
+    my $kw_started = Time::HiRes::time();
+    my $kw_stopped = eval { $kw->stop };
+    my $kw_took = Time::HiRes::time() - $kw_started;
+    ok( $kw_stopped && $kw_took < 25,
+        'issue 521: the teardown of a wedged worker returns confirmed inside a bound' )
+      or diag "stop returned " . ( defined $kw_stopped ? $kw_stopped : 'undef' )
+            . " in $kw_took seconds";
+    ok( $kw_pid && $k_gone_within->( $kw_pid, 5 ),
+        'issue 521: the wedged worker itself is gone' );
+    ok( $kw_helper && $k_gone_within->( $kw_helper, 5 ),
+        'issue 521: no wedged helper is orphaned by the KILL step' )
+      or diag "helper " . ( $kw_helper // q{unknown} ) . " still stands after the teardown reported gone";
+    if ( $kw_helper && process_running($kw_helper) ) {
+        terminate_process( $kw_helper, 'KILL' );
+    }
+    _write_lock('');
+
+    # The cooperative control: a worker that ends its helper
+    # on TERM stops promptly and whole, exactly as before.
+    my $kc_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $kc = _new_runner( $kc_dir, $k_command->( $kc_dir, 'cooperative' ) );
+    my $kc_pid = eval { $kc->start };
+    my $kc_helper_file = File::Spec->catfile( $kc_dir, 'helper-pid' );
+    my $kc_ready = $kc_pid
+      && _wait_for_file( File::Spec->catfile( $kc_dir, 'worker-ready' ), 10 )
+      && _wait_for_file( $kc_helper_file, 10 );
+    my ($kc_helper) = _slurp($kc_helper_file) =~ /([0-9]+)/;
+    ok( $kc_ready && $kc_helper && process_running($kc_helper),
+        'issue 521: a cooperative worker stands with its helper (premise)' );
+    my $kc_started = Time::HiRes::time();
+    my $kc_stopped = eval { $kc->stop };
+    my $kc_took = Time::HiRes::time() - $kc_started;
+    ok( $kc_stopped && $kc_took < 5,
+        'issue 521: the cooperative stop stays prompt, inside the TERM grace' )
+      or diag "cooperative stop took $kc_took seconds";
+    ok( $kc_helper && $k_gone_within->( $kc_helper, 5 ),
+        'issue 521: the cooperative helper ends with its worker' );
+    if ( $kc_helper && process_running($kc_helper) ) {
+        terminate_process( $kc_helper, 'KILL' );
+    }
+    _write_lock('');
+
+    # The XS half, as source: the POSIX _stop must carry no
+    # unbounded blocking wait, and must escalate to KILL when
+    # its bound runs out, as the Windows stop does.
+    my $k_xs = _slurp( File::Spec->catfile( $d_repo, 'xlib', 'SystemMenu.xs' ) );
+    my ($k_stop) = $k_xs =~ /\n_stop\(\)\n(.*?)\nOUTPUT:/s;
+    ok( defined $k_stop && $k_stop =~ /WaitForSingleObject\(process, 5000\)/,
+        'issue 521: the XS stop is read whole, Windows bound and all (premise)' );
+    unlike( $k_stop // '', qr/waitpid\(\s*pid\s*,\s*NULL\s*,\s*0\s*\)/,
+        'issue 521: the POSIX helper stop carries no unbounded blocking wait' );
+    ok( ( $k_stop // '' ) =~ /WNOHANG/ && ( $k_stop // '' ) =~ /SIGKILL/,
+        'issue 521: the POSIX helper stop polls to a bound and escalates to KILL' );
+}
+
 done_testing;
 
 package Local::SystemMenuTestStore;
