@@ -18,8 +18,10 @@ the transient URL flag. See [Pages](Pages) and [Namespacing](Namespacing).
 Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
 served at a stable endpoint such as `/ajax/name.json?type=text`. It runs
-as a real process, defaulting to Perl unless the file starts with a
-shebang, and streams stdout and stderr to the browser as they happen.
+as a real process and streams stdout and stderr to the browser as
+they happen. Extension beats shebang: `.pl` is Perl, `.ps1`, `.cmd`,
+`.bat`, `.sh` and `.bash` their own runners, `.py` Python; only
+other names check a shebang, and no shebang means Perl.
 See [Namespacing](Namespacing).
 
 ## API group

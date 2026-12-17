@@ -1395,8 +1395,10 @@ name by name, not taken from the count.
   derives, from code minus POD and full-line comments: module count,
   column-0 `sub new` constructors, `require_paths_arg` users, modules
   with no production reference, two-module mutual references, and a
-  per-module reference table with empty-use/bare-require spellings
-  marked load-only. Its header states the limits (textual scan,
+  per-module reference table with bare or empty use and bare
+  require spellings marked load-only; a nonempty import list
+  counts as a reference however it is spelled, qw(...), quoted,
+  parenthesised or spread over several lines. Its header states the limits (textual scan,
   strings count, short names and handed-in objects invisible). At
   cdf579729 it prints 91 modules, 30 constructors, 7 guard users, and
   no production reference for File, SKILLS and UpdateManager. Its

@@ -200,8 +200,12 @@ Points that decide real code:
 - Perl `exit` inside a routine is turned into an exception by the
   engine, so `eval { exit }` catches it and the routine continues.
   `POSIX::_exit` is not scoped that way.
-- A channel name creates the channel on first use, except names
-  ending in `:done`, which die. With no `slot`, a sender returns
+- A channel name creates the channel on first use, except that
+  `slot`, `send` and `close` on a name ending in `:done` die: that
+  suffix belongs to a context's done channel. Receiving from one
+  stays valid, and is how a routine waits for cancellation:
+  `channel(receive => 'job:done')` returns `undef` once the
+  context is done and its done channel is closed. With no `slot`, a sender returns
   once its value is queued for a waiting receiver, which is not the
   same as the receiver having taken it hand to hand; and calling
   `wait_all()` first may itself pump the receiver. Receive results

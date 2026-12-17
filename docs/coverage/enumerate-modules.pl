@@ -9,8 +9,12 @@
 #   reference; that is deliberate (dynamic require targets are strings)
 #   and is why the output says "references", not "calls".
 # - An edge A -> B exists when A's code spells B's full package name.
-#   It is "load-only" when every spelling is an empty use () or bare require (an import list counts as a reference, since the imported subs are called unqualified), and
-#   a plain reference otherwise. Short names, aliases and objects handed
+#   It is "load-only" when every spelling is a bare use, an empty
+#   use () / qw() or a bare require. A nonempty import list counts
+#   as a reference, since the imported subs are called unqualified:
+#   qw(...), a quoted name, a parenthesised list and a list spread
+#   over several lines all count, as does any spelling outside the
+#   use or require statement itself. Short names, aliases and objects handed
 #   in by a caller are invisible to this scan and are not claimed.
 # - A constructor is a column-0 "sub new". A shared-guard user is a file
 #   whose code spells require_paths_arg outside PathsRegistryArg itself.
@@ -50,22 +54,52 @@ for my $f (@files) {
 }
 my @names = sort values %name_of;
 my %known = map { $_ => 1 } @names;
+sub _module_of {
+    my ($n) = @_;
+    # Trim trailing segments (a sub or inner package) to a module.
+    $n =~ s/::\w+\z// while length $n && !$known{$n};
+    return $known{$n} ? $n : undef;
+}
+
+# True when the tail of a use statement, after the module name,
+# carries a nonempty import list: qw(a b), 'a', ("a"), q(a) and
+# the same spread over several lines. A bare use, a version on its
+# own, () and an empty qw() are not imports.
+sub _nonempty_import {
+    my ($rest) = @_;
+    $rest =~ s/#[^\n]*//g;
+    $rest =~ s/\A\s*v?[\d._]+\b//;    # an optional version
+    $rest =~ s/\s+//g;
+    return 0 if $rest eq '' || $rest eq '()';
+    return 0 if $rest =~ /\Aqw[^A-Za-z0-9_][^A-Za-z0-9_]\z/;
+    return $rest =~ /[A-Za-z0-9_]/ ? 1 : 0;
+}
+
 sub edges_of {
     my ( $self, $text ) = @_;
     my %edge;
-    for my $line ( split /\n/, $text ) {
-        # An import list (qw(...)) is a real use of the module's subs;
-        # only an empty use () / bare require spelling is load-only.
-        my $load = ( $line =~ /\b(?:use|require)\b/ && $line !~ /\bqw[({\[]/ ) ? 1 : 0;
-        while ( $line =~ /(Developer::Dashboard(?:::\w+)*)/g ) {
-            my $n = $1;
-            # Trim trailing segments (a sub or inner package) to a module.
-            $n =~ s/::\w+\z// while length $n && !$known{$n};
-            next if !$known{$n} || $n eq $self;
-            $edge{$n} = 'ref' if !$load;
-            $edge{$n} //= 'load-only';
-        }
-    }
+    my $note = sub {
+        my ( $name, $load ) = @_;
+        my $n = _module_of($name);
+        return if !defined $n || $n eq $self;
+        $edge{$n} = 'ref' if !$load;
+        $edge{$n} //= 'load-only';
+    };
+    # Use and require statements first, each to its semicolon, so a
+    # list spread over several lines is read whole and a spelling
+    # later on the same line is not swallowed by the statement.
+    $text =~ s{\b(use|require)\s+(Developer::Dashboard(?:::\w+)*)\b([^;]*);}{
+        my ( $verb, $name, $rest ) = ( $1, $2, $3 );
+        ( my $tail = $rest ) =~ s/#[^\n]*//g;
+        my $load = ( $verb eq 'use' ? !_nonempty_import($tail)
+                     : $tail !~ /\S/ ) ? 1 : 0;
+        $note->( $name, $load );
+        # A different module spelled inside the statement (an import
+        # name, say) is still a spelling of that module.
+        $note->( $1, 0 ) while $rest =~ /(Developer::Dashboard(?:::\w+)*)/g;
+        ' ';
+    }ges;
+    $note->( $1, 0 ) while $text =~ /(Developer::Dashboard(?:::\w+)*)/g;
     return \%edge;
 }
 

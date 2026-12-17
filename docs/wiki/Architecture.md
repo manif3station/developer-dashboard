@@ -114,9 +114,12 @@ and their runner, config with file aliases registered back, pages,
 page runtime, auth, actions, resolver, Docker, doctor, housekeeper,
 prompt, sessions, and the runtime manager with an `app_builder`. The
 builder loads the web stack only when a server is built, and it
-constructs a fresh second auth, page store and session store for the
-web app while the resolver keeps the originals - so the web app and
-the resolver do not share those three objects.
+constructs a fresh second page store for the web app while the
+resolver keeps the original page store, so the web app and the
+resolver do not share that object. The builder also gives the web
+app a fresh auth and a fresh session store; the resolver holds
+neither, its constructor taking only actions, config, pages and
+paths, so there is no resolver copy of those two to compare.
 
 `app.psgi` is not the same table minus loops. It passes no config to
 `Web::App` and no paths to `Web::Server`, so skill `lib/Dashboard.pm`
