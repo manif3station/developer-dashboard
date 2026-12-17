@@ -284,7 +284,7 @@ __END__
 
 =head1 NAME
 
-t/1169-issue546-readonly-gate.t - issue 546 read-only gate pins
+t/1175-issue546-readonly-gate.t - issue 546 read-only gate pins
 
 =head1 PURPOSE
 
@@ -318,7 +318,7 @@ WebSocket subscription gate.
 
 =head1 HOW TO USE
 
-prove -Iblib/lib -Iblib/arch -Ilib t/1169-issue546-readonly-gate.t
+prove -Iblib/lib -Iblib/arch -Ilib t/1175-issue546-readonly-gate.t
 
 =head1 WHAT USES IT
 
