@@ -1497,9 +1497,11 @@ reference of C<written> and the final C<indicators> instead, so a caller
 can render without a second read; C<return_unchanged> adds an C<unchanged>
 flag saying whether the answer came from the validated stable-sync fast
 path, which writes nothing when the jobs, roots, directory inventory and
-status files all still agree; and with all three of those options together
-that fast path returns only C<written> and C<unchanged>, no inventory at
-all. An optional C<collector_jobs_signature>, a canonical signature from a
+status files all still agree; and only with all three of
+C<return_indicators>, C<return_unchanged> and
+C<skip_indicators_if_unchanged> together does that fast path return only
+C<written> and C<unchanged>, no inventory at all. With the first two
+alone, an unchanged sync still returns C<indicators>. An optional C<collector_jobs_signature>, a canonical signature from a
 config snapshot already validated by its watcher, stands in for encoding
 the jobs, and dies unless it is a non-empty scalar.
 

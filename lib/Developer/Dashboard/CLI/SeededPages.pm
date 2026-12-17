@@ -294,9 +294,13 @@ user edit: nothing is saved and nothing is recorded.
 
 =back
 
-A status is only ever one of those four. A failing save, or a manifest
-that cannot be read, decoded as a hash, or written, dies instead of
-returning one.
+A status is only ever one of those four. A detected save failure, or a
+manifest that cannot be read, decoded as a hash, or written, dies instead
+of returning one. One limit stands: the page store does not check the
+result of writing the page content or of closing its file handle, so a
+write or close failure there may go undetected, the manifest may still be
+recorded, and C<created> or C<updated> is not proof the page bytes reached
+disk.
 
   my $status = Developer::Dashboard::CLI::SeededPages::ensure_seeded_page(
       page  => $page,
