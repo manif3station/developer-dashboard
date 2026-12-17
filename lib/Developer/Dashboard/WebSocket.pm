@@ -2400,11 +2400,37 @@ sub _route_subscription {
             # is made at subscription time. A lone subscriber
             # has no other tab to strand, so its snapshot is
             # the baseline, as before.
-            $producer->{last_rows} = _payload_rows($payload)
-              if keys %{ $producer->{subscribers} } == 1;
-            _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
-            _flush_client( $state, $client );
+            # A tab subscribing inside an empty window is
+            # the same wipe in subscription shape: sent the
+            # empty snapshot while collectors stand
+            # configured and the baseline holds real rows, it
+            # would stand empty for ever when the builder
+            # recovers with those rows unchanged, because
+            # the tick diffs identical rows and broadcasts
+            # nothing. It is sent the last truthful snapshot
+            # instead, to itself alone; the baseline is
+            # unmoved, so any row or set that moved inside
+            # the window still diffs and broadcasts on the
+            # recovering tick. An empty payload with no
+            # baseline rows needs no cache: recovery is a
+            # set change and broadcasts whole.
+            my $rows = _payload_rows($payload);
+            if ( !keys %{$rows}
+                && keys %{ $producer->{last_rows} }
+                && _collectors_configured($state) )
+            {
+                $payload = $producer->{last_payload};
+            }
+            else {
+                $producer->{last_payload} = $payload;
+                $producer->{last_rows}    = $rows
+                  if keys %{ $producer->{subscribers} } == 1;
+            }
+            if ($payload) {
+                _stamp_output( $producer, json_encode($payload) );
+                _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
+                _flush_client( $state, $client );
+            }
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
@@ -2433,6 +2459,7 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_payload  => undef,
         last_check    => time(),
     };
 }
@@ -3354,6 +3381,26 @@ sub _tick_producers {
     return;
 }
 
+# _collectors_configured($state)
+# Whether indicator collectors stand configured, read on the
+# status host's own config exactly as the builder on this path
+# reads it (issue 548): the worker host carries no request
+# snapshot, so the builder calls indicator_collectors with no
+# arguments, and that call merges skill collectors in itself.
+# A config that cannot be read answers true: an unreadable
+# list must never license a wipe.
+# Input: serving state.
+# Output: true when collectors stand configured or unknown.
+sub _collectors_configured {
+    my ($state) = @_;
+    my $host   = $state->{status_host} || {};
+    my $config = $host->{config};
+    my $jobs   = $config && $config->can('indicator_collectors')
+      ? eval { $config->indicator_collectors }
+      : undef;
+    return ref($jobs) ne 'ARRAY' || @{$jobs} ? 1 : 0;
+}
+
 # _tick_collectors($cfg, $state, $producer)
 # One all-collectors producer pass, once a second: the payload is
 # rebuilt through the endpoint's builder and diffed against the
@@ -3380,14 +3427,14 @@ sub _tick_collectors {
     # indicator collector is configured the empty state is
     # the truth - all deleted - and it goes out below like
     # any set change.
-    if ( !keys %{$rows} && keys %{ $producer->{last_rows} } ) {
-        my $host   = $state->{status_host} || {};
-        my $config = $host->{config};
-        my $jobs   = $config && $config->can('indicator_collectors')
-          ? eval { $config->indicator_collectors }
-          : undef;
-        return if ref($jobs) ne 'ARRAY' || @{$jobs};
-    }
+    return
+      if !keys %{$rows}
+      && keys %{ $producer->{last_rows} }
+      && _collectors_configured($state);
+    # Past the guard the payload is truthful, empty only
+    # when all are deleted: it is the snapshot a tab
+    # subscribing inside a later empty window is sent.
+    $producer->{last_payload} = $payload;
     my @names_now  = sort keys %{$rows};
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
@@ -3512,7 +3559,8 @@ sub _collect_ended_producer {
 # drops it; Windows has no signal death here. A status that
 # cannot be read - the pid already reaped elsewhere, no kept
 # handle, not yet waitable - stands unknown, both fields
-# null: no code is ever invented.
+# null: no code is ever invented, and unknown is an error,
+# never a success (Ryan's ruling, 17 Dec 2026).
 # Input: producer record.
 # Output: hash reference { exit_code, signal }, numeric or
 #         undef each, also stored on the record.
@@ -3616,7 +3664,10 @@ sub _tick_command {
     # closing, and the envelope always carries both fields,
     # numeric or null, never text parsing. The unreadable
     # text keeps precedence over failure, with the known
-    # fields still riding; exit 0 stands word for word.
+    # fields still riding; exit 0 stands word for word. A
+    # status that could not be read at all closes as an
+    # error in its own words, both fields null - unknown
+    # is never reported as success.
     my $status = _capture_command_status($producer);
     my $closing_text =
         $producer->{read_failed}
@@ -3625,7 +3676,9 @@ sub _tick_command {
       ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
       : defined $status->{exit_code} && $status->{exit_code} != 0
       ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
-      : "Command '$producer->{command}' finished - stream ended";
+      : defined $status->{exit_code}
+      ? "Command '$producer->{command}' finished - stream ended"
+      : "Command '$producer->{command}' finished - exit status could not be read, stream ended";
     # Fresh numerics: the closing text interpolated the stored
     # scalars, and a stringified scalar encodes as a JSON
     # string, not the numeric field the protocol carries.

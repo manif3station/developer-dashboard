@@ -46,7 +46,10 @@
 // code or a signal death; the rejection carries exitCode
 // and signal, one of them null, beside the output - only
 // exit_code 0 resolves), error (the stream closed with the
-// output-could-not-be-read closing line) or invalid (the call
+// output-could-not-be-read closing line, or the closing
+// envelope declares the exit status unknown - both fields
+// present and null, no code invented; unknown is never a
+// success) or invalid (the call
 // itself was malformed - no command string - and nothing was
 // subscribed) - and every rejection carries the output
 // collected before the outcome on its output property, an
@@ -2467,9 +2470,13 @@
             // or a non-zero exit_code rejects failed, with
             // exitCode and signal carried on the error, one
             // of them null, and the output preserved; only
-            // exit_code 0 - or a closing carrying no known
-            // status at all, where no code may be invented -
-            // resolves as before.
+            // exit_code 0 alone resolves. A closing whose
+            // fields stand present and both null declares
+            // the status unknown: that is an error, never a
+            // success, and no code is invented for it. An
+            // envelope carrying no status fields at all is
+            // the older protocol, whose finished line was
+            // its whole contract, and resolves as before.
             if (line === expected.error) {
               fail('error', 'D2WS.runCommand: ' + line, true);
               return;
@@ -2487,6 +2494,10 @@
               failure.exitCode = exitCode;
               failure.signal = deathSignal;
               settle(reject, failure, true);
+            }
+            else if (exitCode === null
+              && ('exit_code' in env || 'signal' in env)) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
             }
             else {
               settle(resolve, collected(), true);
