@@ -141,7 +141,7 @@ and on Windows, silently, window class registration failing.
 Silent: the Windows helper prints nothing at all, so 3 in a helper record
 means its hidden host window was not created and no menu stood. (Exit
 codes 4 and 5 are not product codes; they belong to the maintainer
-maintainer audit gate, named in the coverage list.)
+audit gate, named in the coverage list.)
 
 =item C<111> - the Linux system menu helper ran out of memory
 
