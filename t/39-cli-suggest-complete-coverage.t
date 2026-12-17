@@ -107,7 +107,7 @@ for my $case (
     [ indicator => [ qw(set list refresh-core) ] ],
     [ collector => [ qw(write-result status list job output inspect log run start stop restart) ] ],
     [ config    => [ qw(init show) ] ],
-    [ auth      => [ qw(add-user list-users remove-user) ] ],
+    [ auth      => [ qw(add-user list-users remove-user list-sessions revoke-sessions) ] ],
     [ page      => [ qw(new save list show encode decode urls render source) ] ],
     [ action    => [qw(run)] ],
     [ serve     => [ qw(logs workers) ] ],
