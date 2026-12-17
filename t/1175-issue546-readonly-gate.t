@@ -383,6 +383,55 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
     $op_config->save_global_web_settings( no_editor => 1 );
     is( $op_config->web_settings->{no_editor}, 1,
         'repo spoof cannot cancel the explicit operator --no-editor' );
+    # A project runtime layer created after the explicit
+    # choice was saved: the marker stands in the home
+    # writable config, while merged() reads provenance from
+    # whichever writable config is active at read time.
+    # The new layer has no marker, so repo false must not
+    # be allowed to cancel the operator.
+    _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+    ok( !-d $layer && $op_config->web_settings->{no_editor} == 1,
+        'late layer premise: no project layer, explicit choice in force' );
+    make_path($layer);
+    chdir $repo or die "chdir $repo: $!";
+    ok( $paths->runtime_root eq $layer,
+        'late layer premise: the new project layer is the writable root' )
+      or diag 'runtime_root=' . $paths->runtime_root;
+    is( $op_config->web_settings->{no_editor}, 1,
+        'explicit --no-editor survives a project layer created after saving' );
+    my $before_late = _count('action.runs');
+    my ( $lcode, $lbody ) = _req( _app($op_config),
+        path => '/app/acted/action/go', method => 'POST', body => '' );
+    ok( $lcode == 403 && $lbody =~ /read-only no-editor/i
+          && _count('action.runs') == $before_late,
+        'late layer: the action is still refused' )
+      or diag "code=$lcode body=$lbody count=" . _count('action.runs') . " before=$before_late";
+    chdir $home or die "chdir $home: $!";
+    File::Path::remove_tree($layer);
+    # Reading provenance must not create directories: a
+    # layer whose config path cannot be created (a regular
+    # file stands there; the non-writable parent is the
+    # same make_path throw) has an absent provenance file,
+    # and merged() must still return the configuration.
+    my $blocked_home = tempdir( CLEANUP => 1 );
+    my $blocked_repo = File::Spec->catdir( $blocked_home, 'repo' );
+    _wfile( File::Spec->catfile( $blocked_repo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    _wfile( File::Spec->catfile( $blocked_repo, '.developer-dashboard', 'config' ),
+        "not a directory\n", 0644 );
+    my $bpaths = Developer::Dashboard::PathRegistry->new( home => $blocked_home );
+    my $bfiles = Developer::Dashboard::FileRegistry->new( paths => $bpaths );
+    my $bconfig = Developer::Dashboard::Config->new(
+        files => $bfiles, paths => $bpaths, repo_root => $blocked_repo );
+    chdir $blocked_repo or die "chdir $blocked_repo: $!";
+    my $bmerged = eval { $bconfig->merged };
+    my $berror = $@;
+    chdir $home or die "chdir $home: $!";
+    ok( ref($bmerged) eq 'HASH' && $bmerged->{web}{no_editor},
+        'provenance read creates nothing: uncreatable config path still merges' )
+      or diag "error=$berror";
 }
 
 # WebSocket command subscription, live server both ways.
