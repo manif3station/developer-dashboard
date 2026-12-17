@@ -148,8 +148,13 @@ sub _spawn_steward {
     print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
     print {$fh} "pid=$owner_pid\n";
     close $fh;
+    # An extra include directory stands FIRST, before every
+    # tree path and before PERL5LIB (-I precedes it in @INC):
+    # the blind staging is a Win32/API.pm stub there, and a
+    # stub behind the real module stages nothing.
     my $pid = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+        [ $^X, ( defined $extra_inc ? "-I$extra_inc" : () ),
+          "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
           "-I$Bin/../blib/arch", '-MLocal::TempSteward', '-e',
           'Local::TempSteward::steward_main()' ],
         {   env => {
