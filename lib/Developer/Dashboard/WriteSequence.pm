@@ -38,7 +38,8 @@ my $_counter_tmp_seq = 0;
 # state root it was issued in); callers carry the domain
 # (the paths object's state_root_key) alongside the number.
 # Input: paths object (Developer::Dashboard::PathRegistry).
-# Output: the next sequence number (integer, starting at 1).
+# Output: the next sequence number (integer, starting at 1);
+# in list context, the number and its counter domain together.
 sub next_write_number {
     my ($paths) = @_;
     my $root = $paths->state_root;
@@ -129,6 +130,10 @@ instead of by filesystem clock.
 Returns the next sequence number for the state root $paths
 names, and persists it as the counter's new standing value
 before returning. The first number issued in a root is 1.
+In list context it returns the number and its counter
+domain together, the domain taken from the pinned counter
+root itself, so no second runtime resolution can relabel
+the sequence; callers carrying a domain use that pair.
 
 The counter is never reset. Only a counter file that does
 not exist at all starts from zero: a counter that stands but
