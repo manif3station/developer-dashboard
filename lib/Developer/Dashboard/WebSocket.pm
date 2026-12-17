@@ -44,6 +44,14 @@ use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
 use constant SELECT_SET_BOUND => 60;
+# Issue 547: connections still in a handshake - the TLS phase
+# and the websocket upgrade together - are capped apart from
+# the open clients, at the same 64: each costs a slice of the
+# serving loop for up to the handshake window, so an unbounded
+# run of them is work no open client asked for. A connection
+# past the cap is closed at accept, counted and logged, and
+# the client's own backed-off retry is its road back.
+use constant MAX_HANDSHAKE_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
@@ -1181,7 +1189,38 @@ sub _serve_setup {
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
 
+    # Issue 547: the one TLS context every accept reuses, built
+    # here, inside the serving routine's own interpreter, from
+    # the pair start() proved before the bind. Never in start():
+    # a Net::SSLeay context is a raw pointer, and no raw pointer
+    # crosses the clone into this routine. Never per accept
+    # either: the certificate and key are read from disk once,
+    # so a pair deleted or rotated after the start changes
+    # nothing for the connections this listener serves - the
+    # new pair is a restart's, proven at that start as this one
+    # was. A pair that will not load here (deleted between the
+    # proof and this setup is the shape) is a setup failure
+    # naming the certificate, never a listener that closes
+    # every client in silence.
+    my $ssl_context;
+    if ( $cfg->{ssl} ) {
+        require IO::Socket::SSL;
+        $ssl_context = eval {
+            IO::Socket::SSL::SSL_Context->new(
+                SSL_server    => 1,
+                SSL_cert_file => $cfg->{ssl_cert_file},
+                SSL_key_file  => $cfg->{ssl_key_file},
+            );
+        };
+        die "websocket certificate $cfg->{ssl_cert_file} and its key are unusable together: "
+          . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
+          if !$ssl_context;
+    }
+
     return {
+        ssl_context => $ssl_context,
+        tls_failures => 0,        # failed TLS upgrades and handshakes, counted
+        handshake_refusals => 0,  # connections past the handshake cap, counted
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1400,23 +1439,47 @@ sub _select_ready {
 # in the handshake state.
 # Input: configuration and serving state.
 # Output: nothing.
+# _note_counted($state, $key, $what)
+# Issue 547: counts one refused or failed connection event in
+# the serving state and logs it with its running count - the
+# first, and every 64th after it, so a run of plain clients
+# against the TLS listener, or of connections past the
+# handshake cap, is on the record without the log carrying a
+# line per connection. Nothing here closes in silence.
+# Input: serving state, the counter's key and what happened.
+# Output: nothing.
+sub _note_counted {
+    my ( $state, $key, $what ) = @_;
+    my $count = ++$state->{$key};
+    warn "websocket serving: $what (count $count)\n"
+      if $count == 1 || $count % 64 == 0;
+    return;
+}
+
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
-    # The handshake phase is bounded by MAX_CLIENTS like the
-    # open phase (issue 549 security scan): a socket that never
-    # speaks stands until the reap, so an uncapped accept is an
-    # uncapped descriptor table. Counted before the loop and
-    # carried through it, so a bulk backlog cannot jump the
-    # cap in one call; connections past it are accepted and
-    # closed, never left pending to spin the listener.
-    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
-      values %{ $state->{clients} };
+    # The TLS handshake phase is bounded by
+    # MAX_HANDSHAKE_CLIENTS: a client that never completes its
+    # TLS handshake must not grow the TLS listener's descriptor
+    # table without limit. Plain admission remains unchanged.
+    # Count before the loop and carry the count through it, so a
+    # bulk TLS backlog cannot jump the cap in one call.
+    my $handshaking = 0;
+    if ( $cfg->{ssl} ) {
+        $handshaking = grep {
+            ( $_->{phase} // '' ) eq 'handshake'
+              || ( $_->{phase} // '' ) eq 'tls'
+        } values %{ $state->{clients} };
+    }
     while ( my $sock = $state->{listener}->accept ) {
-        if ( $handshaking >= MAX_CLIENTS ) {
+        if ( $cfg->{ssl} && $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
             close $sock;
+            _note_counted( $state, 'handshake_refusals',
+                'a connection was refused at accept: the handshake cap of '
+                  . MAX_HANDSHAKE_CLIENTS . ' stands full' );
             next;
         }
-        $handshaking++;
+        $handshaking++ if $cfg->{ssl};
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
@@ -1428,15 +1491,19 @@ sub _accept_clients {
             # so a plain client held open, or one that stalls
             # mid-ClientHello, wedges no other connection.
             require IO::Socket::SSL;
+            # The setup's one context, reused: no certificate
+            # or key is read from disk here.
             my $upgraded = IO::Socket::SSL->start_SSL(
                 $sock,
                 SSL_server         => 1,
-                SSL_cert_file      => $cfg->{ssl_cert_file},
-                SSL_key_file       => $cfg->{ssl_key_file},
+                SSL_reuse_ctx      => $state->{ssl_context},
                 SSL_startHandshake => 0,
             );
             if ( !$upgraded ) {
                 close $sock;
+                _note_counted( $state, 'tls_failures',
+                    'a TLS upgrade failed at accept and the connection was closed: '
+                      . ( IO::Socket::SSL::errstr() || 'no reason given' ) );
                 next;
             }
             $phase = 'tls';
@@ -1501,6 +1568,9 @@ sub _advance_tls_clients {
           if defined $want
           && ( $want eq IO::Socket::SSL::SSL_WANT_READ()
             || $want eq IO::Socket::SSL::SSL_WANT_WRITE() );
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake failed and the connection was dropped: '
+              . ( defined $want && $want ne '' ? $want : 'no reason given' ) );
         _drop_client( $cfg, $state, $client );
     }
     return;
@@ -4895,7 +4965,15 @@ before the bind, and an expired, not yet valid or unusable
 certificate is a failed start naming it, never a plain
 listener standing in silence. Each TLS handshake is driven a
 non-blocking slice at a time under the same handshake bound,
-so a plain or stalled client wedges no other connection.
+so a plain or stalled client wedges no other connection. The
+one TLS context is built in the serving routine's setup and
+reused by every accept, so the pair is read from disk once and
+a certificate deleted or rotated after the start changes
+nothing until a restart proves the new pair. Connections in a
+handshake, TLS and websocket together, are capped at 64 apart
+from the open clients; a connection past the cap, and a failed
+TLS upgrade or handshake, is counted and logged with its
+running count, never closed in silence.
 Without ssl the plain listener is unchanged.
 
 The handshake is the RFC 6455 opening handshake: the accept value

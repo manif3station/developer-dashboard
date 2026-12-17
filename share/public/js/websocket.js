@@ -74,6 +74,10 @@
 // already has a state is told the current state immediately, so
 // a late subscriber is never left guessing; a handler registered
 // before the first state fires hears the states as they come.
+// While the bridge is down the disconnected condition stands
+// beside the last state, and a late handler is told
+// disconnected first, then the standing state - never
+// reconnecting alone.
 // D2WS.send reports its outcome in its return value: true when
 // the frame went on the wire, false when the socket was not open
 // and nothing was sent. A failed send is never dropped silently
@@ -199,6 +203,14 @@
     return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
   }
   var currentState = null;   // the last state fired, for late onstate replay
+  // Issue 547: disconnected is a standing condition, not only
+  // a transition. It fires beside reconnecting, which then
+  // stands as the last state fired, so the condition is held
+  // apart from currentState: a handler registered late, while
+  // the bridge is down, is replayed disconnected first and
+  // the standing state after it, never reconnecting alone.
+  // An open clears it; a user close clears it with the rest.
+  var bridgeDown = false;
 
   // The canonical form of a subscription identity: the long
   // form of a command subscription whose name is the command
@@ -432,6 +444,8 @@
   }
 
   function fireState(state) {
+    if (state === 'disconnected') bridgeDown = true;
+    else if (state === 'open' || state === 'reconnected') bridgeDown = false;
     currentState = state;
     stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
   }
@@ -2965,6 +2979,7 @@
     onstate: function (fn) {
       if (!fn) return;
       if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
+      if (bridgeDown && currentState !== 'disconnected') deliverState(fn, 'disconnected');
       if (currentState !== null) deliverState(fn, currentState);
       return fn;
     },
@@ -2996,6 +3011,7 @@
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
+      bridgeDown = false;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
