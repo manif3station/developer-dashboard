@@ -3644,7 +3644,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 31 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 33 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4120,6 +4120,37 @@ K521DEAF
         ok( $k_gone_within->( $child, 5 ),
             'issue 521: the recovered retry leaves no member standing' );
         terminate_process( $child, 'KILL' ) if $child && process_running($child);
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit minor (17 Dec 2026): a recorded member that
+    # has exited is ended, not unreadable forever. The first
+    # stop cannot read its identity; it dies before the retry;
+    # the retry confirms instead of wedging the claim.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        my ( $first, $second );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub { return undef };
+            $first = $ready ? eval { $runner->stop } : undef;
+            terminate_process( $child, 'KILL' ) if $child;
+            $k_gone_within->( $child, 5 );
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: the unreadable member stands unconfirmed first (premise)' );
+        ok( $second,
+            'issue 521: a member that exited before the retry is ended, not unreadable forever' );
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
         _write_lock('');
     }
