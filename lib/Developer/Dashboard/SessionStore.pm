@@ -182,12 +182,14 @@ sub list_records {
     return sort { ( $a->{username} // '' ) cmp( $b->{username} // '' ) } @records;
 }
 
-# from_cookie($cookie, %args)
-# Resolves a dashboard session from a Cookie header and validates it.
-# Input: raw cookie header string plus optional remote address.
-# Output: session hash reference or undef when not present/invalid.
-sub from_cookie {
-    my ( $self, $cookie, %args ) = @_;
+# _cookie_session_id($cookie)
+# Reads the dashboard session id out of a Cookie header, the one parse
+# from_cookie and the logout seat share, so the two can never disagree
+# about which record was presented.
+# Input: raw cookie header string or undef.
+# Output: session id string or undef when none was presented.
+sub _cookie_session_id {
+    my ($cookie) = @_;
     return if !defined $cookie || $cookie eq '';
     my %pairs;
     for my $part ( split /;\s*/, $cookie ) {
@@ -195,9 +197,45 @@ sub from_cookie {
         next if !defined $k || $k eq '';
         $pairs{$k} = defined $v ? $v : '';
     }
+    return $pairs{dashboard_session};
+}
+
+# delete_unreadable_presented($cookie)
+# The logout half of failing closed (issue 573). from_cookie answers an
+# unreadable or corrupt record as no session, which is right for
+# authorisation and wrong for logout on its own: the clean redirect would
+# stand beside a record that works again the moment storage recovers. When
+# the presented id names a record that stands but cannot be read as a
+# session, the record is deleted by that id - checked unlinks, so a refusal
+# dies loud for the caller to answer by name. A readable record is left
+# exactly as from_cookie judged it: an expired one is dead already, and a
+# remote-address mismatch must not let another address end a live session
+# by presenting its cookie. No cookie, no id and no standing record are
+# the plain nothing-to-do.
+# Input: raw cookie header string or undef.
+# Output: true when an unreadable record was deleted, false otherwise;
+# dies when a standing record will not unlink.
+sub delete_unreadable_presented {
+    my ( $self, $cookie ) = @_;
+    my $session_id = _cookie_session_id($cookie);
+    return 0 if !defined $session_id || $session_id eq '';
+    return 0 if !grep { -f $_ } $self->_session_file_candidates($session_id);
+    my $record = eval { $self->get($session_id) };
+    return 0 if !$@ && ref($record) eq 'HASH';
+    $self->delete($session_id);
+    return 1;
+}
+
+# from_cookie($cookie, %args)
+# Resolves a dashboard session from a Cookie header and validates it.
+# Input: raw cookie header string plus optional remote address.
+# Output: session hash reference or undef when not present/invalid.
+sub from_cookie {
+    my ( $self, $cookie, %args ) = @_;
+    return if !defined $cookie || $cookie eq '';
     # Issue 573: a corrupt session record fails closed as an invalid
     # session, never an exception out of the request.
-    my $session = eval { $self->get( $pairs{dashboard_session} ) };
+    my $session = eval { $self->get( _cookie_session_id($cookie) ) };
     return if $@ || ref($session) ne 'HASH';
     # DD-764: no truthiness guard on expires_at - _iso8601_to_epoch already
     # returns 0 for undef/''/'0'/malformed input, which compares as long
@@ -323,12 +361,15 @@ persist authenticated helper access between requests.
 
 =head1 METHODS
 
-=head2 new, create, get, delete, from_cookie, sweep_expired, list_records
+=head2 new, create, get, delete, delete_unreadable_presented, from_cookie, sweep_expired, list_records
 
 Construct and manage session records, and reclaim expired ones with
 C<sweep_expired>. C<create> binds the standing account's session epoch into
 the record (issue 573), C<delete> dies when a standing record will not
-unlink, a corrupt record fails closed in C<from_cookie>, and
+unlink, a corrupt record fails closed in C<from_cookie>,
+C<delete_unreadable_presented> lets logout end a record that stands but
+cannot be read, by the presented id, while leaving a readable record
+exactly as C<from_cookie> judged it, and
 C<list_records> lists the unexpired records for the operator listing, which
 never prints a whole session id. Judging a session against its account is
 Auth's C<session_stands>, called by the surfaces that admit a session, not
