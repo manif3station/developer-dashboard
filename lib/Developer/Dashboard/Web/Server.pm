@@ -1035,7 +1035,9 @@ sub _ssl_backend_exited {
         local $/;
         my $stat = <$fh>;
         close $fh;
-        return defined $stat && $stat =~ /.*\) Z /s ? 1 : 0;
+        return 0 if !defined $stat;
+        my $close = rindex $stat, ')';
+        return $close >= 0 && ( split ' ', substr $stat, $close + 2 )[0] eq 'Z' ? 1 : 0;
     }
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
     return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
@@ -1207,7 +1209,9 @@ while (1) {
                 local $/;
                 my $stat = <$fh>;
                 close $fh;
-                return defined $stat && $stat =~ /.*\) Z /s ? 1 : 0;
+                return 0 if !defined $stat;
+                my $close = rindex $stat, ')';
+                return $close >= 0 && ( split ' ', substr $stat, $close + 2 )[0] eq 'Z' ? 1 : 0;
             }
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
             return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
