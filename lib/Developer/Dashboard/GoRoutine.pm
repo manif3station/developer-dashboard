@@ -2350,10 +2350,9 @@ parallel routines, channels, or subprocess lifecycle control.
         channel(send => 'jobs', { id => 1, status => 'done' });
     };
 
-    wait_all();
-
     my $job = channel(receive => 'jobs');
     print $job->{status};
+    wait_all();
 
     go sub {
         my $value = channel(receive => 'numbers');
@@ -2395,8 +2394,15 @@ main-thread dispatch and returns a routine handle, the preserved
 shape, with C<status>, C<error>, C<timeout> and C<kill> working as
 they always have. See L</ROUTINE HANDLE METHODS>.
 
-A callback may block: a blocked routine stalls only itself, never the
-engine or the other routines. One consequence of genuine parallelism
+A plain routine's callback may block: a blocked plain routine stalls
+only itself, never the engine or the other routines. That guarantee
+does not cover a triggered service routine, whose callback the
+dispatcher invokes synchronously on the main thread: a triggered
+callback that blocks in an ordinary read, sleep or other call that
+does not return to the dispatcher prevents the other triggered
+callbacks from running until it returns. Keep triggered callbacks
+short, and hand blocking work to a plain routine or C<spawn>. One
+consequence of genuine parallelism
 is worth knowing: output printed by routines running at the same time
 interleaves, so routines that must present output in order should
 pass it through a channel to one place that prints it.

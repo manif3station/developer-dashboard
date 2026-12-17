@@ -13,9 +13,11 @@ See also [Namespacing](Namespacing), [Runtime](Runtime), [Pages](Pages),
 
 ## The layers
 
-A runtime layer is a `.developer-dashboard/` directory. Where that name does
-not exist and `.d2/` does, `.d2/` is the layer; where both exist, both
-participate in env loading, with deeper directories loaded later. Layers run
+A runtime layer is a `.developer-dashboard/` or `.d2/` directory. Where both
+names exist at the same depth both participate, in configuration and env
+loading alike: `.d2/` is read first and `.developer-dashboard/` after it, so
+the long name wins where they set the same thing and is the write target at
+that depth, while what stands only in `.d2/` remains active. Layers run
 from the home directory down the ancestors of the current directory, and the
 deepest participating layer is the active runtime root and the writable one.
 An explicit chain can also arrive from a parent process.
@@ -23,7 +25,7 @@ An explicit chain can also arrive from a parent process.
 | Place | What it is | Page |
 | --- | --- | --- |
 | `~/.developer-dashboard/` | The home runtime layer, always present in the chain. Home is `HOME`, then `USERPROFILE`, then `HOMEDRIVE` plus `HOMEPATH` | [First-Run](First-Run) |
-| `~/.d2/` | The home layer when only that name exists. A newly enabled Docker marker is written under `~/.developer-dashboard` when it exists or neither name exists, otherwise `~/.d2` | [Docker](Docker) |
+| `~/.d2/` | A home layer in its own right, read before `~/.developer-dashboard/` where both exist, and the home write target where only that name exists. A newly enabled Docker marker is written under `~/.developer-dashboard` when it exists or neither name exists, otherwise `~/.d2` | [Docker](Docker) |
 | `<project>/.developer-dashboard/` | A project layer. Its config, pages, commands, hooks and skills shadow the same names from higher layers | [Namespacing](Namespacing) |
 | Plain ancestor directories | Their `.env` and `.env.pl` files load in the same interleaved pass, each directory's plain files before the runtime roots under it | [EnvFiles](EnvFiles) |
 | `~/perl5/` | The user Perl tree the installer and shared skill `cpanfile` installs use, with `~/perl5/lib/perl5` on child library paths | [Installation](Installation) |
@@ -57,7 +59,7 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `tmp/` | The layer temporary directory | [Runtime](Runtime) |
 | `local/` | Runtime-local Perl modules installed by `d2 cpan`, with `local/lib/perl5` inferred by saved Ajax workers | [Runtime](Runtime) |
 | `cpanfile` | The `requires` lines `d2 cpan` appends for that local tree | [Runtime](Runtime) |
-| `ddfile` | In the home root, every installed skill source, registered once, so an update can reinstall the list | [Skills](Skills) |
+| `ddfile` | In the home root, the registry of explicit skill source installs only, each registered once, so bare `d2 skills install` can reinstall that list into the home skills root. It is not a complete inventory: sources installed by `d2 skills install --ddfile` from a directory's own manifest, and dependent skills, are not registered there, so a rebuild from the home file alone omits them | [Skills](Skills) |
 | `.env` and `.env.pl` | The layer environment files | [EnvFiles](EnvFiles) |
 | `.gitignore` | In the home root, skill trees are registered here without duplicates so clones stay out of runtime Git status. An existing `.gitiignore` spelling is honoured for compatibility | [Skills](Skills) |
 

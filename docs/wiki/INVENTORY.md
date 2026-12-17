@@ -31,9 +31,14 @@ seam only a test suite sets are not exhibited either.
   by its origin, or marked `.sync-wiki-output` by an earlier run, so
   the clean step can never replace Markdown that is not sync output.
 - Read-back: after pushing, read the changed pages back from the wiki
-  clone (and the rendered wiki where the change is visible), check the
-  footer commit is the source commit just synced, and check the sidebar
-  links every page. A sync is done on that evidence, not on the script
+  clone (and the rendered wiki where the change is visible), and check
+  the footers against the commit each kind of page actually carries: a
+  generated page's footer names the source commit just synced, while an
+  authored page's footer keeps its own template's `verified-at` hash,
+  which may predate that commit, so an authored page is compared with
+  the `verified-at` line of its `docs/wiki/` template, never with the
+  synced commit. The sidebar carries no footer; check it links every
+  page instead. A sync is done on that evidence, not on the script
   having run.
 - Authored templates: each `docs/wiki/*.md` template opens with
   `<!-- verified-at: HASH -->`, the commit a person last verified it

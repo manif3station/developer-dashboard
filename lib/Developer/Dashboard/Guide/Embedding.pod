@@ -118,7 +118,13 @@ with C<status>, C<is_running>, C<age>, C<error>, C<timeout>, C<kill>,
 C<cancel_requested> and C<is_killed>. Those methods are the triggered
 form's alone.
 
-A callback may block; a blocked routine stalls only itself. Output printed
+A plain engine routine may block; a blocked plain routine stalls only
+itself. That guarantee does not cover a triggered service routine: its
+callback runs synchronously on the main-thread dispatcher, so a callback
+that blocks in an ordinary read, sleep or other call that does not return
+to the dispatcher prevents the other triggered callbacks from running
+until it returns. Keep triggered callbacks short, and hand blocking work
+to a plain routine or C<spawn>. Output printed
 by routines running at the same time interleaves, so routines that must
 present output in order should pass it through a channel to one place that
 prints it. Cancellation is cooperative and travels through a C<context>: a

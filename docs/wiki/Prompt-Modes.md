@@ -37,9 +37,12 @@ platform it stays exactly as if it had not opted in. See
 
 ## Options
 
-The engine accepts `--jobs`, `--cwd`, `--mode`, `--color` and `--no-color`,
-`--max-age`, `--width`, and `--no-indicators` with its negations, each as
-`--name value` or `--name=value`.
+The options that take a value are `--jobs`, `--cwd`, `--mode`, `--max-age`
+and `--width`, each as `--name value` or `--name=value`. `--color` and
+`--no-indicators`, and their negations such as `--no-color`, are bare
+boolean flags and take no value: write `--no-indicators`, never
+`--no-indicators=1`, which prints an argument error and does not suppress
+the indicators. `--color=1` is refused the same way.
 
 | Option | Effect |
 | --- | --- |

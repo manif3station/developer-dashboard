@@ -154,10 +154,9 @@ go sub {
     channel(send => 'jobs', { id => 1, status => 'done' });
 };
 
-wait_all();
-
 my $job = channel(receive => 'jobs');
 print $job->{status};
+wait_all();
 
 go sub {
     my $value = channel(receive => 'numbers');
@@ -179,8 +178,14 @@ Points that decide real code, all from the module POD:
   `readable`, `writable`, `pid` - is a service routine. It keeps its
   main-thread dispatch and returns a routine handle, with `status`,
   `error`, `timeout` and `kill`.
-- A callback may block; a blocked routine stalls only itself. Output
-  printed by routines running at the same time interleaves, so routines
+- A plain engine routine may block; a blocked plain routine stalls only
+  itself. A triggered service routine is not covered: its callback runs
+  synchronously on the main-thread dispatcher, so a callback that blocks
+  in an ordinary read, sleep or other call that does not return to the
+  dispatcher prevents the other triggered callbacks from running until
+  it returns. Keep triggered callbacks short, and hand blocking work to
+  a plain routine or `spawn`. Output printed by routines running at the
+  same time interleaves, so routines
   that must present output in order should pass it through a channel to
   one place that prints it.
 - Cancellation is cooperative and travels through a `context`. A routine
@@ -190,7 +195,10 @@ Points that decide real code, all from the module POD:
   terminating the whole process.
 - A channel name is the channel, and the first use of a name creates it.
   With no `slot` set, a send waits until a receiver takes the value hand
-  to hand. What a channel carries is decided by the value's kind, and
+  to hand, so receive the results before calling `wait_all()` on an
+  unbuffered channel - waiting first waits for a sender that is itself
+  waiting for the receive - or set a `slot` first. What a channel
+  carries is decided by the value's kind, and
   each kind has its limits, set out in full in the module POD.
 - `wait_all()` waits until no finite routine is still running. Repeating
   routines are services, not tasks, and are not waited for.
@@ -266,7 +274,13 @@ my $config = Developer::Dashboard::Config->new(files => $files, paths => $paths)
 my $merged = $config->merged;
 
 my $pages = Developer::Dashboard::PageStore->new(paths => $paths);
-my $page  = $pages->load_saved_page('welcome');
+# A fresh d2 init seeds no saved pages and load_saved_page dies on a
+# missing id, so create welcome first where it does not already exist.
+my $page = eval { $pages->load_saved_page('welcome') };
+if ( !$page ) {
+    $pages->save_page( { id => 'welcome', title => 'Welcome' } );
+    $page = $pages->load_saved_page('welcome');
+}
 
 my $indicators = Developer::Dashboard::IndicatorStore->new(paths => $paths);
 my $prompt = Developer::Dashboard::Prompt->new(

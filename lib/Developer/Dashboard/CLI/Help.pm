@@ -79,7 +79,7 @@ my %COMMANDS = (
         description => 'Install Perl modules into the active dashboard runtime.',
     },
     csvq => { usage => 'd2 csvq [file] [query]', description => 'Query CSV input from a file or standard input.' },
-    decode => { usage => 'd2 decode <token> (or read token from standard input)', description => 'Decode a dashboard payload token.' },
+    decode => { usage => 'd2 decode < token.txt', description => 'Decode a dashboard payload token read from standard input.' },
     docker => {
         usage => 'd2 docker <compose|list|enable|disable|development> [arguments]',
         description => 'Resolve Docker Compose configuration and manage service enablement.',

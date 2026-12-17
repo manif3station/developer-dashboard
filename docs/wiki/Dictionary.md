@@ -149,8 +149,11 @@ paths. Participating skills also get `<skill-name>_DDDC`. See
 ## ddfile
 
 A list of skill sources. The home root `~/.developer-dashboard/ddfile`
-registers every explicitly installed skill, so bare `d2 skills install`
-reinstalls them all as an update batch. A skill's own `ddfile` lists
+registers every explicitly installed skill, and nothing else - not
+`--ddfile` manifest installs or dependent skills - so bare `d2 skills
+install` reinstalls that list, into the home skills root only; a
+project-layer copy is updated by installing its source again from inside
+that layer. A skill's own `ddfile` lists
 dependent skills; `ddfile.local` installs them into that skill's private
 tree instead. See [Skills](Skills).
 

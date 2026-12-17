@@ -108,14 +108,16 @@ It is used by C<plackup>, by PSGI-oriented smoke tests, and by contributors who 
 
 Example 1:
 
-  plackup -s Starman -h 127.0.0.1 -p 7890 app.psgi
+  plackup -s Starman --host 127.0.0.1 -p 7890 app.psgi
 
 Start the dashboard through PSGI on the dashboard's usual address. Without
-C<-h> and C<-p>, C<plackup> listens on its own defaults, not on 7890.
+C<--host> and C<-p>, C<plackup> listens on its own defaults, not on 7890.
+The host option is C<--host> (or C<-o>); C<-h> is C<plackup>'s help flag
+and selects no address.
 
 Example 2:
 
-  plackup -s Starman -h 127.0.0.1 -p 7891 app.psgi
+  plackup -s Starman --host 127.0.0.1 -p 7891 app.psgi
 
 Boot the same PSGI app on an explicit alternate port while debugging browser
 behavior. C<DEVELOPER_DASHBOARD_WEB_PORT> alone would not move the listener:

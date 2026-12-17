@@ -114,7 +114,14 @@ F<~/.developer-dashboard/.gitiignore> spelling as a compatibility safety net.
 
 Calling bare C<d2 skills install> with no source reads that root
 F<ddfile> and reinstalls every listed skill as an update batch, showing the
-same progress rundown and before/after version table.
+same progress rundown and before/after version table. That batch writes
+the home skills root only, and lists explicit installs only: a copy an
+explicit install placed in a deeper project layer is not refreshed by it,
+and because lookup checks the deepest layer first, that stale project
+copy can shadow the updated home copy. Run C<d2 skills install
+E<lt>sourceE<gt>> again from inside that layer to update it. Sources a
+C<--ddfile> manifest installed are not registered in the root F<ddfile>
+either; re-run C<d2 skills install --ddfile> where that manifest stands.
 
 If no listed skill
 changes version, the summary explicitly says C<No update.>. First-time installs

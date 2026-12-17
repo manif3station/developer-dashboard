@@ -11,9 +11,14 @@ See also [EnvFiles](EnvFiles), [Namespacing](Namespacing), [Runtime](Runtime),
 
 ## Where configuration lives
 
-Runtime layers are `.developer-dashboard/` directories, or `.d2/` where only
-that name exists, from the home directory down to the current directory.
-Deeper layers win. See [Namespacing](Namespacing).
+Runtime layers are `.developer-dashboard/` and `.d2/` directories, from
+the home directory down to the current directory. Both names participate
+where both exist at the same depth: `.d2/` is read first and
+`.developer-dashboard/` after it, so the long name wins where the two
+set the same key and is the write target at that depth, while a setting
+that stands only in `.d2/config/config.json` remains active even beside
+an empty `.developer-dashboard/config/config.json`. Deeper layers win
+over shallower ones. See [Namespacing](Namespacing).
 
 | File or directory | Where | What it holds | Page |
 | --- | --- | --- | --- |

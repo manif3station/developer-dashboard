@@ -63,9 +63,21 @@ sub _run {
     return ( $status, $output );
 }
 
-my $head = `git -C "$repo" rev-parse HEAD`;
+# List-form pipe, never a shell string: a checkout path holding
+# a literal dollar sign is a valid path, and a shell would expand
+# it into a different one and skip this whole file.
+sub _git_text {
+    my ( $dir, @args ) = @_;
+    open my $fh, '-|', 'git', '-C', $dir, @args or return ( -1, '' );
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return ( $?, defined $text ? $text : '' );
+}
+
+my ( $head_status, $head ) = _git_text( $repo, 'rev-parse', 'HEAD' );
 chomp $head;
-plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
+plan skip_all => 'git cannot read HEAD'
+  if $head_status != 0 || $head !~ /\A[0-9a-f]{40}\z/;
 
 # The loud failures first, on a minimal fake checkout: the
 # script judges the tree and the guide directory before it
@@ -90,7 +102,7 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
       && system( 'git', '-C', $fake, '-c', 'user.email=t@example.invalid',
         '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x' ) == 0;
   SKIP: {
-        skip 'git cannot stage a fake checkout', 34 if !$git_ok;
+        skip 'git cannot stage a fake checkout', 46 if !$git_ok;
         my $out = tempdir( CLEANUP => 1 );
 
         my ( $status, $output ) = _run( '--src', $fake, '--out', $out );
@@ -179,6 +191,25 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
                     'git@github.com:manif3station/developer-dashboard.git'),
                 qr/carries Markdown \(Stale-Page\.md\)/,
                 'a clone of the repository, not the wiki' ],
+
+            # The basename alone admits anybody: another owner, or
+            # another host, with a repository of the same name would
+            # pass a suffix check and have its Markdown deleted. The
+            # origin must name this host, this owner and this wiki.
+            [   $clone->(
+                    'git@github.com:someone-else/developer-dashboard.wiki.git'),
+                qr/carries Markdown \(Stale-Page\.md\)/,
+                "another owner's wiki of the same name" ],
+            [   $clone->(
+'https://gitlab.example/manif3station/developer-dashboard.wiki.git'
+                ),
+                qr/carries Markdown \(Stale-Page\.md\)/,
+                'the same path on another host' ],
+            [   $clone->(
+'https://github.com.example/manif3station/developer-dashboard.wiki.git'
+                ),
+                qr/carries Markdown \(Stale-Page\.md\)/,
+                'a lookalike host carrying the real one as a prefix' ],
         );
         for my $case (@refused) {
             my ( $dir, $pattern, $what ) = @{$case};
@@ -215,6 +246,10 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
 'https://github.com/manif3station/developer-dashboard.wiki.git'
                 ),
                 'a wiki clone by its https origin' ],
+            [   $clone->(
+'ssh://git@github.com/manif3station/developer-dashboard.wiki.git'
+                ),
+                'a wiki clone by its ssh url origin' ],
         );
         for my $case (@allowed) {
             my ( $dir, $what ) = @{$case};
@@ -225,6 +260,50 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
         }
         ok( -f File::Spec->catfile( $ssh_clone, 'Stale-Page.md' ),
             'a failed run cleans nothing out of an allowed directory' );
+
+      SKIP: {
+            skip 'backslashes are separators here', 2 if $^O eq 'MSWin32';
+
+            # Native path rules: on Unix a backslash is a filename
+            # character, so this leaf stands inside the source tree
+            # however a separator reading of it would climb out. The
+            # guard must judge the path the writes would use.
+            my ( $s, $o ) =
+              $guard_run->( File::Spec->catfile( $fake, 'a\..\..\out' ) );
+            isnt( $s, 0, 'a backslash leaf inside the source is refused' );
+            like( $o, qr/is the source tree or inside it/,
+                'and judged by native rules, not as separators' );
+        }
+
+      SKIP: {
+            skip 'a signal probe needs a Unix shell', 2 if $^O eq 'MSWin32';
+            my ($real_git) = grep { -x $_ }
+              map { File::Spec->catfile( $_, 'git' ) }
+              File::Spec->path;
+            skip 'git is not on the path', 2 if !$real_git;
+
+            # A git killed by a signal has no exit status, so a
+            # helper returning the exit byte alone reads it as
+            # success: this dirty tree would render under a footer
+            # naming HEAD. The killed call must die by name.
+            my $bin = tempdir( CLEANUP => 1 );
+            my $shim = File::Spec->catfile( $bin, 'git' );
+            $write->( $shim,
+                    "#!/bin/sh\n"
+                  . "for arg in \"\$@\"; do\n"
+                  . "  [ \"\$arg\" = status ] && kill -9 \$\$\n"
+                  . "done\n"
+                  . "exec '$real_git' \"\$@\"\n" );
+            chmod 0755, $shim or die "chmod $shim: $!";
+            local $ENV{PATH} = $bin . ':' . $ENV{PATH};
+            my ( $s, $o ) = _run(
+                '--src', $fake, '--out', tempdir( CLEANUP => 1 ),
+                '--allow-unpublished',
+            );
+            isnt( $s, 0, 'a signal-killed git status does not pass' );
+            like( $o, qr/killed by signal/,
+                'and the die names the signal, not a clean tree' );
+        }
     }
 }
 
@@ -259,11 +338,30 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
           && $git->( $new, 'push', '-q', 'origin', 'master' );
     }
   SKIP: {
-        skip 'git cannot stage a behind checkout', 2 if !$ok;
+        skip 'git cannot stage a behind checkout', 4 if !$ok;
+
+        # A fetch refspec that does not cover master leaves the
+        # tracking ref stale under a plain fetch, and HEAD equals
+        # that stale ref: the check must fetch master itself, by an
+        # explicit refspec, or it certifies the old commit.
+        $git->( $old, 'config', 'remote.origin.fetch',
+            '+refs/heads/other:refs/remotes/origin/other' )
+          or die 'cannot narrow the fetch refspec';
         my ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
         isnt( $s, 0, 'a publishing run behind origin/master dies' );
         like( $o, qr/behind origin\/master/,
-            'and the die says the checkout is behind, not merely old' );
+            'even where the configured refspec never fetches master' );
+
+        # And a remote master deleted or renamed away is not a
+        # stale ref to keep trusting: publication cannot be checked.
+        $git->( $bare, 'branch', 'other', 'master' )
+          && $git->( $bare, 'symbolic-ref', 'HEAD', 'refs/heads/other' )
+          && $git->( $bare, 'branch', '-D', 'master' )
+          or die 'cannot delete the remote master';
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        isnt( $s, 0, 'a deleted remote master dies' );
+        like( $o, qr/cannot fetch origin|no origin\/master/,
+            'and the stale tracking ref certifies nothing' );
     }
 }
 
@@ -322,6 +420,46 @@ ok( -d File::Spec->catdir( $out, '.git' ), "the clone's .git is kept" );
         'with the pages beside it' );
 }
 
+# Replacement files are staged and closed before a standing
+# page is touched. A file size limit kills the run part way
+# through writing a page; the previous set must stand whole,
+# where cleaning first left the output incomplete.
+SKIP: {
+    skip 'a file size limit probe needs a Unix shell', 3
+      if $^O eq 'MSWin32' || !-x '/bin/sh';
+    my $standing = tempdir( CLEANUP => 1 );
+    for my $seed (
+        [   '.sync-wiki-output',
+            "Developer Dashboard wiki sync output.\n"
+              . "Generated by script/sync-wiki; top-level Markdown here "
+              . "is replaced on each run.\n"
+        ],
+        [ 'Home.md',       "previous home\n" ],
+        [ 'Stale-Page.md', "previous stale\n" ],
+      )
+    {
+        open my $fh, '>', File::Spec->catfile( $standing, $seed->[0] )
+          or die $!;
+        print {$fh} $seed->[1];
+        close $fh;
+    }
+    my $s;
+    my $o = capture_merged {
+        $s = system(
+            '/bin/sh', '-c', 'ulimit -f 1; exec "$@"', 'sh',
+            $^X, $script, '--src', $repo, '--out', $standing,
+            '--allow-dirty', '--allow-unpublished',
+        );
+    };
+    isnt( $s, 0, 'a run killed while writing pages fails' ) or diag $o;
+    is( eval { _slurp( File::Spec->catfile( $standing, 'Home.md' ) ) } // '<missing>',
+        "previous home\n",
+        'and the previous page stands whole, not half replaced' );
+    is( eval { _slurp( File::Spec->catfile( $standing, 'Stale-Page.md' ) ) } // '<missing>',
+        "previous stale\n",
+        'with no page cleaned away before its replacement was ready' );
+}
+
 # Guides discovered from the directory, the one exclusion
 # named in the script and absent from the pages.
 my $guide_dir =
@@ -360,6 +498,20 @@ like( $cli, qr/\d+ public built-in commands in the help catalogue, plus `d2 help
 like( $cli, qr/^### `d2 version`$/m,
     'premise: catalogue commands stand on the page' );
 
+# The top-level decoder reads standard input and ignores an
+# argument, so the catalogue form a reader copies is the stdin
+# form the CLI POD shows, never an argument that does nothing.
+like( $cli, qr/`d2 decode < token\.txt`/,
+    'd2 decode stands in its standard input form' );
+ok( index( $cli, 'd2 decode <token>' ) < 0,
+    'and no ignored token argument is exhibited' );
+
+# Pod::Markdown is a develop recommendation, so the missing
+# module advice must install recommendations too, or the next
+# run fails with the same error.
+like( _slurp($script), qr/--with-develop --with-recommends/,
+    'the converter advice installs the recommendations it needs' );
+
 # Honest footers. Generated pages name their source and this
 # commit; the sidebar names neither; Security has one source.
 for my $name ( grep { $_ ne 'Maintainer' } @guides ) {
@@ -395,8 +547,9 @@ ok( scalar @templates > 5, 'premise: the authored templates are real' );
 ok( !$page{INVENTORY}, 'the inventory is a record, not a page' );
 for my $name (@templates) {
     my $template = _slurp( File::Spec->catfile( $wiki_dir, "$name.md" ) );
-    my ($verified) = $template =~ /\A<!-- verified-at: ([0-9a-f]{7,40}) -->/;
-    ok( defined $verified, "$name template opens with its verified-at line" )
+    my ($verified) = $template =~ /\A<!-- verified-at: ([0-9a-f]{40}) -->/;
+    ok( defined $verified,
+        "$name template opens with a full commit id in its verified-at line" )
       or next;
     my $body = $body{$name} // '';
     like( $body,
@@ -476,14 +629,43 @@ is_deeply( \@soup, [], 'no page carries a scheme soup where a link stood' );
 ok( ( grep { /\(https:\/\// } values %body ) > 5,
     'premise: external Markdown links stand on the pages' );
 
-# A broken Markdown image and an invented verified-at hash
-# die by name, staged on a clone of the real tree so the
-# whole sync, checks included, is what judges them.
+# The checked commit is what publishes, and the loud template
+# failures die by name, staged on a clone of the real tree so
+# the whole sync, checks included, is what judges them. The
+# working tree is copied over the clone and committed there
+# first: a plain clone holds only committed files, so a run
+# before the new sources are committed would see a template in
+# the main sync and die reading it here.
 {
     my $clone = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'clone' );
     my $ok = system( 'git', 'clone', '-q', '--shared', $repo, $clone ) == 0;
   SKIP: {
-        skip 'git cannot clone the tree for template probes', 4 if !$ok;
+        skip 'git cannot clone the tree for template probes', 13 if !$ok;
+        my $git = sub {
+            return system( 'git', '-C', $clone,
+                '-c', 'user.email=t@example.invalid',
+                '-c', 'user.name=t', @_ ) == 0;
+        };
+        my ( undef, $listing ) =
+          _git_text( $repo, 'ls-files', '-co', '--exclude-standard', '-z' );
+        for my $rel ( grep { length } split /\0/, $listing ) {
+            my $from = File::Spec->catfile( $repo, split m{/}, $rel );
+            my $to   = File::Spec->catfile( $clone, split m{/}, $rel );
+            if ( !-f $from ) {
+                unlink $to;
+                next;
+            }
+            my ( undef, $dir ) = File::Spec->splitpath($to);
+            make_path($dir);
+            require File::Copy;
+            File::Copy::copy( $from, $to ) or die "copy $rel: $!";
+        }
+        my ( undef, $dirty ) = _git_text( $clone, 'status', '--porcelain' );
+        if ( $dirty =~ /\S/ ) {
+            $git->( 'add', '-A' )
+              && $git->( 'commit', '-q', '-m', 'working tree' )
+              or die 'cannot commit the working tree into the clone';
+        }
         my $template =
           File::Spec->catfile( $clone, 'docs', 'wiki', 'Dictionary.md' );
         my $original = _slurp($template);
@@ -492,11 +674,77 @@ ok( ( grep { /\(https:\/\// } values %body ) > 5,
             print {$fh} $_[0];
             close $fh;
         };
+        my $commit_template = sub {
+            $git->( 'add', 'docs/wiki/Dictionary.md' )
+              && $git->( 'commit', '-q', '-m', $_[0] )
+              or die "cannot commit $_[0]";
+        };
+
+        # A clean run renders an immutable snapshot of the commit
+        # it checked, not the live checkout. An ignored template
+        # is invisible to the dirty check, so a live read would
+        # discover and publish a page the commit never held. A
+        # valid reference-style link rides along as the passing
+        # case for the link check below.
+        $write_template->( $original
+              . "\n[More][dictionary-home]\n\n[dictionary-home]: Home\n" );
+        $commit_template->('valid reference link');
+        my $exclude =
+          File::Spec->catfile( $clone, '.git', 'info', 'exclude' );
+        open my $efh, '>>', $exclude or die "$exclude: $!";
+        print {$efh} "docs/wiki/Ignored-Page.md\n"
+          . "docs/images/local-only.png\n";
+        close $efh;
+        my ( undef, $clone_head ) = _git_text( $clone, 'rev-parse', 'HEAD' );
+        chomp $clone_head;
+        open my $ifh, '>',
+          File::Spec->catfile( $clone, 'docs', 'wiki', 'Ignored-Page.md' )
+          or die $!;
+        print {$ifh} "<!-- verified-at: $clone_head -->\n\n"
+          . "# Ignored Page\n\nNever committed.\n";
+        close $ifh;
+        my $clean_out = tempdir( CLEANUP => 1 );
+        my ( $s, $o ) =
+          _run( '--src', $clone, '--out', $clean_out, '--allow-unpublished' );
+        is( $s, 0, 'a clean run with a valid reference link passes' )
+          or diag $o;
+        ok( !-e File::Spec->catfile( $clean_out, 'Ignored-Page.md' ),
+            'and an ignored template the commit never held is not published' );
+        like(
+            _slurp( File::Spec->catfile( $clean_out, 'Dictionary.md' ) ),
+            qr/\[dictionary-home\]: Home/,
+            'with the checked commit itself rendered'
+        );
+
+        # The same snapshot judges raw links: a local-only ignored
+        # picture exists in the checkout and nowhere a reader can
+        # fetch it from, so a committed link to it dies.
+        open my $pfh, '>',
+          File::Spec->catfile( $clone, 'docs', 'images', 'local-only.png' )
+          or die $!;
+        print {$pfh} "not a picture\n";
+        close $pfh;
+        $write_template->( _slurp($template)
+              . "\n![local](https://raw.githubusercontent.com/"
+              . "manif3station/developer-dashboard/master/"
+              . "docs/images/local-only.png)\n" );
+        $commit_template->('local only picture');
+        ( $s, $o ) = _run(
+            '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+            '--allow-unpublished',
+        );
+        isnt( $s, 0, 'a raw link to a local-only file dies on a clean run' );
+        like( $o, qr/local-only\.png/,
+            'and the die names the file the commit does not hold' );
+        $git->( 'reset', '-q', '--hard', 'HEAD~1' )
+          or die 'cannot step the clone back';
+        $original = _slurp($template);
+
         $write_template->( $original
               . "\n![missing](https://raw.githubusercontent.com/"
               . "manif3station/developer-dashboard/master/"
               . "docs/images/no-such-picture.png)\n" );
-        my ( $s, $o ) = _run(
+        ( $s, $o ) = _run(
             '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
             '--allow-dirty', '--allow-unpublished',
         );
@@ -504,8 +752,35 @@ ok( ( grep { /\(https:\/\// } values %body ) > 5,
         like( $o, qr/no-such-picture\.png/,
             'and the die names the missing picture' );
 
+        # A reference-style link carries its destination in the
+        # definition, where an inline extractor never looks.
+        $write_template->( $original
+              . "\n[More][guide]\n\n[guide]: Missing-Page\n" );
+        ( $s, $o ) = _run(
+            '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+            '--allow-dirty', '--allow-unpublished',
+        );
+        isnt( $s, 0, 'a reference link to a missing page dies' );
+        like( $o, qr/Missing-Page/,
+            'and the die names the definition target' );
+
+        # A short hexadecimal word can be a tag, and rev-parse
+        # would resolve the tag and print its name as the
+        # verification hash. Only a full commit id stands.
+        $git->( 'tag', '1234567' ) or die 'cannot tag the clone';
+        my $short = $original;
+        $short =~ s/\A<!-- verified-at: [0-9a-f]+ -->/<!-- verified-at: 1234567 -->/;
+        $write_template->($short);
+        ( $s, $o ) = _run(
+            '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+            '--allow-dirty', '--allow-unpublished',
+        );
+        isnt( $s, 0, 'a tag standing where a commit id belongs dies' );
+        like( $o, qr/full 40 character commit id/,
+            'and the die asks for the full commit id' );
+
         my $dead = $original;
-        $dead =~ s/\A<!-- verified-at: [0-9a-f]+ -->/<!-- verified-at: deadbeef -->/;
+        $dead =~ s/\A<!-- verified-at: [0-9a-f]+ -->/'<!-- verified-at: ' . ( 'deadbeef' x 5 ) . ' -->'/e;
         $write_template->($dead);
         ( $s, $o ) = _run(
             '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
@@ -535,7 +810,12 @@ and commit while leaving authored pages at the verified-at
 hash their template wrote, gives the sidebar no footer at
 all, guards its output directory against the source tree and
 unmarked Markdown, cleans stale pages only out of an empty,
-wiki-clone or marked directory, and produces a
+this-wiki-clone or marked directory, renders a clean run from
+a snapshot of the commit it checked rather than the live
+checkout, stages replacements before touching a standing
+page, fetches master by an explicit refspec, dies on a
+signal-killed git, a short verified-at word and a broken
+reference-style link, and produces a
 set whose links and raw master files all resolve and whose
 map and sidebar link every page.
 

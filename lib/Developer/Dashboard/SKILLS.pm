@@ -107,8 +107,13 @@ tree-copy fallback when it is not. Each explicit install, including every
 source in a multi-source command, also appends the exact source to the home
 root F<~/.developer-dashboard/ddfile> unless the same non-comment entry
 already exists. Bare C<d2 skills install> reads that root F<ddfile>
-and reinstalls every listed source, which gives operators one update command
-for all registered skills. Install prints a progress rundown before long work
+and reinstalls every listed source into the home skills root. It is not one
+update command for every installed copy: a copy an explicit install placed
+in a deeper project layer is not refreshed by it, and lookup checks the
+deepest layer first, so that stale copy can shadow the updated home copy
+until the source is installed again from inside that layer, and sources a
+C<--ddfile> manifest installed are not registered in the root F<ddfile> at
+all. Install prints a progress rundown before long work
 starts and defaults to a table summary with each skill's F<.env> C<VERSION>
 before and after the install; first-time installs from that root F<ddfile>
 still report C<installed> even when the skill ships no F<.env> C<VERSION>

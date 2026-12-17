@@ -52,7 +52,13 @@ wrappers.
 
 Skills upgrade separately: bare `d2 skills install` reinstalls every source
 in the home root `ddfile` as an update batch with a before and after version
-table, and says `No update.` when nothing changed version. See [Skills](Skills).
+table, and says `No update.` when nothing changed version. That batch
+writes the home skills root only and lists explicit installs only, so a
+project-layer copy stays stale, and can shadow the updated home copy
+because lookup checks the deepest layer first, until `d2 skills install
+<source>` is run again from inside that layer; `--ddfile` manifest
+installs are updated by re-running `--ddfile` where the manifest stands.
+See [Skills](Skills).
 
 `d2 update` is a different command: it runs your own user-provided update
 command, `./.developer-dashboard/cli/update` in the current project first,

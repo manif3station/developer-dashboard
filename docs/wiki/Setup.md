@@ -79,10 +79,16 @@ What it configures: the runtime the browser, prompt and CLI share.
   live under the shared temp tree and are recreated automatically if a
   reboot or cleanup removes them, so there is nothing to set up there.
 - Path aliases (`d2 path add`, including `d2 path add .`) and file aliases
-  (`d2 file add`) go into the effective config root: a project-local
-  `./.developer-dashboard` first where one exists, otherwise home. Add
-  `-c`/`--create` now if a target should be created lazily on first
-  resolve.
+  (`d2 file add`) go by default into `config/config.json` under the
+  deepest participating layer, home where no project layer exists. That
+  layer may be `.d2/`: where `.d2/` is the deepest layer, the write goes
+  to `.d2/config/config.json`, not home. Where both names exist at the
+  same depth, `.developer-dashboard/` is the write target. Add
+  `-c`/`--create` now for lazy creation on resolve, which differs by
+  kind: a path alias creates the target directory, with its parents; a
+  file alias creates only the target's parent directories, never the
+  file itself, so the file is safe to open for writing but a missing
+  file is still missing for reading.
 - `d2 doctor` audits runtime permissions and staged helper drift;
   `--fix` repairs managed content. Worth one run here, before anything is
   shared.
@@ -307,17 +313,30 @@ outgrows `cli/`.
   dependent skills - each only where the file exists. A failed dockerfile
   build fails the install.
 - Every explicit source is registered in `~/.developer-dashboard/ddfile`, so
-  bare `d2 skills install` is the update batch, and `d2 skills install
-  --ddfile` reads a directory's own lists. This is the file to keep if the
-  runtime is rebuilt.
+  bare `d2 skills install` reinstalls that list, and `d2 skills install
+  --ddfile` reads a directory's own lists. The home file is the registry
+  of explicit installs, not a complete inventory: sources a `--ddfile`
+  manifest installed are not registered there, so keep those manifests
+  too if the runtime is rebuilt, and re-run `--ddfile` where they stand.
 - What arrives with a skill: dotted commands and hooks, pages and nav,
   collectors in the managed fleet under qualified names, Docker roots,
   config under `_<repo-name>`, API entries and custom routes. Skill env
-  files load only when a skill command or hook runs.
+  files load when a skill command or hook runs, and a rendered skill
+  page also receives its skill environment in its CODE blocks, as a
+  local overlay that does not change the web worker's own environment,
+  without any skill command or hook running first.
 - `d2 skills list` and `usage` inspect, `disable` and `enable` toggle
   without deleting, `uninstall` removes the directory and its ddfile lines.
 
-Updating is bare `d2 skills install`, the update batch. The skill format is in [Formats](Formats) in this
+Updating the home copies is bare `d2 skills install`: it reinstalls only
+the sources listed in the home root `ddfile`, and only into the home
+skills root. It does not refresh a copy an explicit install placed in a
+project layer, and lookup checks the deepest layer first, so that stale
+project copy can shadow the updated home copy with no error shown. To
+update a project-layer skill, run `d2 skills install <source>` again from
+inside that layer; to update manifest installs, re-run `d2 skills install
+--ddfile` in the directory whose lists installed them. The skill format
+is in [Formats](Formats) in this
 wiki, and authoring depth in `Developer::Dashboard::SKILLS`. Gap: no
 guide lists available skills.
 

@@ -80,9 +80,12 @@ and [Formats](Formats).
 ## Live streams are not HTTP routes
 
 The WebSocket stream server is its own listener, separate from the web
-pages: port `websocket_port` in `config.json`, 7531 by default, bound to the
-web host setting, with streams also served on the web port. After the
-handshake a page sends one text frame naming what it wants:
+pages: port `web.websocket_port` in `config.json`, 7531 by default, bound
+to the web host setting. That companion port is the stream endpoint, and
+the only one: the web port, 7890 by default, serves pages and HTTP routes
+and accepts no WebSocket handshake, so a stream client pointed at the web
+port cannot connect. After the handshake a page sends one text frame
+naming what it wants:
 
 | Subscription | Stream |
 | --- | --- |
