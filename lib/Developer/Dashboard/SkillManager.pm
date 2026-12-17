@@ -2046,19 +2046,38 @@ sub _terminate_streaming_command {
     # are reaped while waiting, so a zombie never reads as a
     # survivor. The group id is the child's own pid, never the
     # caller's group, and a group already empty is left alone:
-    # nothing outside the staged tree is ever signalled. A
-    # descendant that setsids itself out of the group is the
-    # named honesty limit on issue 525, not caught here.
+    # nothing outside the staged tree is ever signalled. Empty
+    # is ESRCH alone. EPERM is the opposite reading: a member
+    # still stands, for example a descendant that changed uid,
+    # and none standing may be signalled by this process, so
+    # it is named in a warning rather than read as a clean
+    # teardown. A group mixing signalable and unsignalable
+    # members answers kill 0 while any member may be signalled,
+    # so the TERM and KILL windows still close what they can
+    # before EPERM is what remains. A descendant that setsids
+    # itself out of the group is the named honesty limit on
+    # issue 525, not caught here.
     if ( defined $group && $group =~ /^\d+$/ && $group > 0 ) {
+        my $probe = sub {
+            return 'standing' if kill 0, -$group;
+            return 'eperm'    if $!{EPERM};
+            return 'empty'    if $!{ESRCH};
+            return 'standing';
+        };
+        my $state = $probe->();
         for my $signal ( 'TERM', 'KILL' ) {
-            last if !kill 0, -$group;
+            last if $state ne 'standing';
             kill $signal, -$group;
             my $until = Time::HiRes::time() + 2;
             while ( Time::HiRes::time() < $until ) {
                 while ( waitpid( -$group, 1 ) > 0 ) { }
-                last if !kill 0, -$group;
+                $state = $probe->();
+                last if $state ne 'standing';
                 select( undef, undef, undef, 0.02 );
             }
+        }
+        if ( $state eq 'eperm' ) {
+            warn "Warning: streaming command process group $group still has a descendant standing that cannot be signalled (EPERM); teardown left it standing\n";
         }
         waitpid( $pid, 1 );
         return 1;
