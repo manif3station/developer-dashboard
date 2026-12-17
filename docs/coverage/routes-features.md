@@ -102,9 +102,11 @@ catch-all plain 404.
 Parameters (12 named plus arbitrary): `instruction`, `mode`, `token`,
 `atoken`, `id`, `file`, `page`, `type`, `singleton`, `username`,
 `password`, `redirect_to`; arbitrary parameters pass to pages, CODE, Ajax
-and actions, plus routes.json `type`. Body parameters are POST only,
-parsed as urlencoded pairs whatever the Content-Type says, with no
-check on it; a JSON body is never decoded as JSON, only split on `&`
+and actions, plus routes.json `type`. Body parameters are POST only
+on the generic routes; a skill Ajax route parses the body whatever
+the method, GET included. Both read it as urlencoded pairs whatever
+the Content-Type says, with no check
+on it; a JSON body is never decoded as JSON, only split on `&`
 and `=` like any other. Ajax `type`: html, text, json, js,
 xml, yml, yaml, xslt, raw mime. All in HTTP-API.
 

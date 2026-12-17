@@ -128,8 +128,15 @@ scheme-relative target redirects even with no path -
 C<http://example.com> is a 302, not a refusal - control
 characters in that target or the appended query being its 400;
 the empty-path 400 belongs to the internal forward alone. A
-local-token request from 127.0.0.1 forwards inside instead of
-redirecting, empty-path rule included. There is no array-parameter selection:
+local-token target forwards inside instead of
+redirecting, empty-path rule included, only where every condition
+stands on the target itself: the target is HTTP, or scheme-relative
+(read as HTTP for this test, so HTTPS never qualifies); its host -
+the target host, not the request source - is 127.0.0.1; its port
+matches C<_PORT> in the server environment; and its query carries a
+C<token=> parameter. With C<_PORT> unset or empty there is no
+exception at all, and even a 127.0.0.1 target on the serving port
+redirects like any other external target. There is no array-parameter selection:
 the legacy C<E<lt>nameE<gt>.selected.pos> code needs an array
 parameter the shipped query parser never produces, so it is
 dead in the served product and nothing should be built on it.

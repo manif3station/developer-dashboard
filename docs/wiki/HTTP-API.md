@@ -30,8 +30,14 @@ not claimed here.
 `POST /app/<id>` is neither Play nor a save: it renders the stored page,
 merges body parameters into runtime state, and ignores an `instruction`
 field, so posting an edited instruction there silently returns the old
-page. Body parameters are parsed only for POST, always as
-urlencoded `key=value` pairs and with no Content-Type check at all:
+page. On the generic routes body parameters are parsed only for
+POST. The one exception is a skill Ajax route -
+`/ajax/<skill>/<file>`, or a custom route resolving to one - whose
+handler parses the request body whatever the method, so a GET body
+of `colour=blue` reaches that handler as a parameter where the
+generic `/ajax/<file>` route would drop it. Either way the body is
+always read as urlencoded `key=value` pairs, with no Content-Type
+check at all:
 `colour=blue` sent as `text/plain` still becomes a parameter, and a
 JSON body is never decoded as JSON - its text is split on `&` and `=`
 like any other body, so it can land as a stray parameter name rather
@@ -103,9 +109,15 @@ built-in. A raw-entry bookmark can target a scheme-relative
 scheme-relative target redirects even with no path - `http://example.com`
 is a 302 - control characters in that target or the appended query
 being its 400; the empty-path 400 belongs to the internal forward
-alone. A local-token exception (the local port, 127.0.0.1 and `?token=`
-in the target) forwards inside instead of redirecting, empty-path
-rule included. An
+alone. A local-token exception forwards inside instead of
+redirecting, empty-path rule included, only where every condition
+stands on the target itself: the target is HTTP, or scheme-relative
+(read as HTTP for this test, so HTTPS never qualifies); its host -
+the target host, not the request source - is 127.0.0.1; its port
+matches `_PORT` in the server environment; and its query carries a
+`token=` parameter. With `_PORT` unset or empty there is no
+exception at all, and even a 127.0.0.1 target on the serving port
+redirects like any other external target. An
 invalid page id is 400 before dispatch; a missing Ajax handler is 404, a
 missing token 400, and a bad token 400 with the decoder error as the body.
 
