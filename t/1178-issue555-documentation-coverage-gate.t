@@ -12,8 +12,9 @@ use warnings;
 #
 #   1. Public subs. Every lib/**/*.pm, named sub declarations owned
 #      by the package standing at that point, indented declarations
-#      included (a named sub is a package sub however it is laid
-#      out), heredoc bodies skipped
+#      and declarations sharing a line with a package statement or
+#      another statement included (a named sub is a package sub
+#      however it is laid out), heredoc bodies skipped
 #      (PageRuntime generates Perl programs whose subs are not its
 #      own), documented by name in that module's own POD (a heading
 #      or item, C<...>, a method, fully qualified or plain call, or
@@ -39,8 +40,10 @@ use warnings;
 #      bin/d2, CLI::Ticket and CLI::Upgrade, and the ps1 option
 #      table in xlib/Ps1Engine.h. Delegated argument sets (grep, rg,
 #      Docker Compose) belong to those tools and are not enumerated.
-#   5. Configuration keys. Hash keys read off the configuration
-#      carrying variables named below, in lib and _dashboard-core.
+#   5. Configuration keys. Every literal hash key in a subscript
+#      chain read off the configuration carrying variables named
+#      below, quoted or bare at any depth, in lib and
+#      _dashboard-core.
 #      This is the one face Perl cannot enumerate exactly: a key
 #      read through a differently named variable, or only written,
 #      is outside it, and the header says so rather than pretending.
@@ -203,23 +206,38 @@ sub _sub_documented {
 }
 
 # Public named subs in one module's code, each as [ package, name ],
-# in declaration order. Leading whitespace is allowed on both
-# declarations: layout does not make a named sub private, and an
-# unindented-only scan would let an indented undocumented sub past
-# the floor and the missing list alike. POD and heredoc bodies are
-# already out of $code (see _split_pod); a declaration-shaped line
-# inside some other multi-line string would still be counted, which
-# fails loudly here rather than passing silently.
+# in declaration order. Layout does not make a named sub private, so
+# a declaration is taken wherever a statement can start: at the start
+# of a line, indented or not, or after a semicolon or a brace on the
+# same line. A one-declaration-per-line scan that stopped at the
+# package statement would let "package Probe; sub new_probe { ... }"
+# past the floor and the missing list alike, and the same went for a
+# second sub after a closing brace. A fully qualified declaration
+# belongs to the package it names, not the one standing. POD and
+# heredoc bodies are already out of $code (see _split_pod); a
+# declaration-shaped fragment inside some other string would still be
+# counted, which fails loudly here rather than passing silently.
+# Package block scope is not tracked: after "package Probe { ... }"
+# closes, a later declaration with no package statement of its own is
+# filed under Probe, so it still owes documentation in this module,
+# under the wrong owner rather than not at all.
 sub _public_subs {
     my ($code) = @_;
     my ( @subs, %seen );
     my $package = '?';
     for my $line ( split /\n/, $code ) {
-        if ( $line =~ /^\s*package\s+([\w:]+)/ ) { $package = $1; next }
-        next if $line !~ /^\s*sub\s+([A-Za-z_]\w*)/;
-        my $name = $1;
-        next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$package\0$name"}++;
-        push @subs, [ $package, $name ];
+        while (
+            $line =~ /(?:\A|[;{}])\s*
+                      (?:package\s+([\w:]+)
+                        |sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gx
+          )
+        {
+            if ( defined $1 ) { $package = $1; next }
+            my ( $owner, $name ) = $2 =~ /\A(?:(.+)::)?([A-Za-z_]\w*)\z/;
+            $owner //= $package;
+            next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$owner\0$name"}++;
+            push @subs, [ $owner, $name ];
+        }
     }
     return @subs;
 }
@@ -247,15 +265,25 @@ sub _public_subs {
       '    sub in_pod { return 1 }',
       '=cut',
       '    sub after_cut { return 1 }',
+      'package Probe::SameLine; sub same_line { return 1 } sub after_close { return 1 }',
+      'use strict; sub after_statement { return 1 }',
+      'sub Probe::Elsewhere::qualified { return 1 }',
+      'my $anonymous = sub { return 1 };',
+      '# sub in_comment { return 1 }',
+      'package Probe::Versioned 1.2; sub versioned { return 1 }',
       '';
     my ($code) = _split_pod( $fixture, 1 );
     is_deeply(
         [ map { join '::', @$_ } _public_subs($code) ],
-        [   'Probe::Outer::plain',         'Probe::Outer::indented',
-            'Probe::Inner::inner_indented', 'Probe::Inner::after_cut',
+        [   'Probe::Outer::plain',           'Probe::Outer::indented',
+            'Probe::Inner::inner_indented',  'Probe::Inner::after_cut',
+            'Probe::SameLine::same_line',    'Probe::SameLine::after_close',
+            'Probe::SameLine::after_statement',
+            'Probe::Elsewhere::qualified',   'Probe::Versioned::versioned',
         ],
-        'gate probe: indented package and sub declarations are caught, '
-          . 'POD, heredoc, private and boilerplate ones are not'
+        'gate probe: indented declarations and declarations sharing a line '
+          . 'with a package or another statement are caught, POD, heredoc, '
+          . 'private, boilerplate, anonymous and comment ones are not'
     );
 }
 
@@ -430,6 +458,55 @@ sub _getopt_blocks {
 
 # ---- 5. Configuration keys ------------------------------------------
 
+# Every literal hash key in every subscript chain read off a
+# configuration carrying variable. The whole chain is walked, not
+# the first two levels: a key is a setting however it is spelled,
+# so quoted and bare keys count alike at any depth, whitespace
+# around an arrow or inside the braces changes nothing, and an array
+# step or a computed subscript in the middle does not hide the
+# literal keys after it. A scan that took an unquoted parent only
+# enumerated $cfg->{web}{new_probe} and missed the equivalent
+# $cfg->{'web'}{new_probe} altogether. A subscript holding nested
+# braces ends the chain there; the keys before it still count.
+sub _configuration_keys_in {
+    my ($text) = @_;
+    my @variables = qw(cfg config merged global repo web watchdog claude docker
+      job entry provider action indicator collector permissions manifest
+      settings overlay service addon mode defaults claude_conf docker_cfg
+      web_settings rotation);
+    my $variable = join '|', @variables;
+    my $segment  = qr/\{[^{}]*\}|\[[^\[\]]*\]/;
+    my %keys;
+    while ( $text =~ /\$(?:$variable)\b\s*->\s*($segment(?:\s*(?:->\s*)?$segment)*)/g ) {
+        my $chain = $1;
+        while ( $chain =~ /\{([^{}]*)\}/g ) {
+            my $inside = $1;
+            $keys{ $1 // $2 // $3 } = 1
+              if $inside =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
+        }
+    }
+    return sort keys %keys;
+}
+
+is_deeply(
+    [   _configuration_keys_in(
+            join "\n",
+            q{my $a = $cfg->{web}{bare_parent};},
+            q{my $b = $cfg->{'web'}{quoted_parent};},
+            q{my $c = $cfg -> { "web" } -> { spaced }{ deeper_still };},
+            q{my $d = $cfg->{servers}[0]{after_array_step};},
+            q{my $e = $cfg->{$computed}{after_computed};},
+            q{my $f = $cfg2->{not_a_configuration_variable};},
+            q{my $g = $claude_conf->{longer_variable_name};},
+        )
+    ],
+    [   qw(after_array_step after_computed bare_parent deeper_still
+          longer_variable_name quoted_parent servers spaced web)
+    ],
+    'gate probe: quoted, bare, spaced and deep configuration keys are all '
+      . 'enumerated, and a lookalike variable is not'
+);
+
 # One verdict per key name, however many files read it: the
 # denominator counts keys, so the missing list must count keys too,
 # with every reading file named on the one entry. A per-file entry
@@ -460,20 +537,12 @@ is_deeply(
 );
 
 {
-    my @variables = qw(cfg config merged global repo web watchdog claude docker
-      job entry provider action indicator collector permissions manifest
-      settings overlay service addon mode defaults claude_conf docker_cfg
-      web_settings rotation);
-    my $variable = join '|', @variables;
     my %keys;
     my @sources = ( map { [ _relative($_), $module_parts{$_}{code} ] } @modules );
     push @sources, [ 'share/private-cli/_dashboard-core', $core ];
     for my $source (@sources) {
         my ( $file, $text ) = @$source;
-        $keys{"$file\0$_"} = 1
-          for $text =~ /\$(?:$variable)->\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g;
-        $keys{"$file\0$_"} = 1
-          for $text =~ /\$(?:$variable)->\{[A-Za-z_]\w*\}(?:->)?\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g;
+        $keys{"$file\0$_"} = 1 for _configuration_keys_in($text);
     }
     # Computed, state and in-memory fields sharing a configuration
     # variable, per file and key so a public key of the same name
