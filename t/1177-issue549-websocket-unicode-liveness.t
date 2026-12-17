@@ -71,7 +71,7 @@ my $COOKIE;
     for my $pair (
         [ 'SKILL.md', "# wsf\n" ],
         [ File::Spec->catfile( 'cli', 'echo' ),
-          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), @ARGV) . qq(\\n);\n"
+          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), \@ARGV) . qq(\\n);\n"
           . "while (my \$line = <STDIN>) { chomp \$line; print qq(echo: \$line\\n); }\n" ] )
     {
         open my $fh, '>', File::Spec->catfile( $skill_dir, $pair->[0] ) or die $!;
