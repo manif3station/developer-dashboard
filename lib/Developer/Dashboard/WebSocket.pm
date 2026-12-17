@@ -1775,8 +1775,32 @@ sub _route_subscription {
         if ( _client_requires_session($client)
             && !_client_session_valid( $sessions, $client ) )
         {
+            # Address the held identity whole, spaces included,
+            # longest match as the held-send resolver does; the
+            # first token only where nothing held matches.
             my ($token) = split /\s+/, $rest, 2;
-            _send_refusal( $state, $client, $token // 'send',
+            my $form;
+            for my $held ( keys %{ $client->{subs} } ) {
+                my @records;
+                my $slot = $state->{producers}{$held};
+                push @records, $slot if $slot;
+                my $dying = _dying_holding( $state, $held, $client );
+                push @records, $dying if $dying && ( !$slot || $dying != $slot );
+                for my $producer (@records) {
+                    my @candidates = ( _subscription_form($producer) );
+                    push @candidates, $producer->{identity}
+                      if defined $producer->{identity} && $producer->{identity} ne $candidates[0];
+                    push @candidates, _cmd_identity( $producer->{name}, $producer->{command}, undef )
+                      if ( $producer->{form} // '' ) eq 'colon';
+                    for my $candidate (@candidates) {
+                        next if $rest ne $candidate
+                          && substr( $rest, 0, length($candidate) + 1 ) ne "$candidate ";
+                        $form = $candidate
+                          if !defined $form || length($candidate) > length($form);
+                    }
+                }
+            }
+            _send_refusal( $state, $client, $form // $token // 'send',
                 'Send refused: the helper login session has ended' );
             return;
         }
