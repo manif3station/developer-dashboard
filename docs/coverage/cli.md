@@ -274,15 +274,47 @@ file) are not positionals under the rule.
    help cannot be named that way, and `d2 ask help` can never ask
    that question.
 5. Delegated help exceptions: of grep forwards help to the search
-   tool. For docker compose only the dashboard selectors themselves
-   (--addon, --mode, --service and --project with their values,
-   --dry-run, --no-dry-run) may stand before a help word and still
-   get dashboard help; any other token first hands it to Compose,
-   the operation word, a Compose global such as -f, and `--` alike,
-   so `d2 docker compose -f compose.yml --help` does not show
-   dashboard help and `d2 help docker compose` is the wrapper text.
-   The dashboard selectors are still consumed on the delegated path
-   wherever they stand before a `--` (below).
+   tool. For docker compose the spelling decides before the
+   position does. A literal help word after compose never claims
+   dashboard help itself, trailing or not and selectors or not: the
+   compose entry takes passthrough arguments, so the trailing-help
+   guard refuses it even when the selectors-only check below passes,
+   and a help word with anything after it is not even a
+   trailing-help candidate: only a --help or -h in the same line can
+   still claim the request, as below.
+   So `d2 docker compose help`, `d2 docker compose --service web
+   help` and `d2 docker compose --service web help up` all leave the
+   word in the Compose arguments, never the wrapper text. (Seam: the
+   generic footer of the printed compose help still offers `d2
+   docker compose help` beside `--help`; only the flag form works.)
+   The flags are the other way round. The first exact --help or -h
+   decides, and it prints dashboard help when everything between
+   compose and that flag is dashboard selectors in their exact
+   spellings and nothing else: --addon, --mode, --service and
+   --project, each covering the token after it as its value or
+   carrying it with =, plus --dry-run and --no-dry-run. A
+   value-taking selector covers the next token whatever it is, so
+   even `d2 docker compose --service --help`, the flag standing in
+   the value slot, prints dashboard help, and tokens after a claimed
+   flag are ignored, so `d2 docker compose --service web --help up`
+   prints it too, and `d2 docker compose --service help --help`
+   prints it on the flag, the word standing as the selector value.
+   Any token before the flag that no selector covers leaves it in
+   the Compose arguments instead: the operation word, a Compose
+   global such as -f, `--`, a literal help word, and an abbreviated
+   or single-dash selector such as --serv alike, so `d2 docker
+   compose up --help`, `d2 docker compose -f compose.yml --help` and
+   `d2 docker compose help --help` show no dashboard help. Left in
+   the Compose arguments is not always run by Compose either: the
+   dashboard selectors are still consumed on that path wherever they
+   stand before a `--` (below), so when the dashboard dry run is in
+   effect the dry-run JSON prints and Compose does not run at all -
+   `d2 docker compose --dry-run help` and `d2 docker compose up
+   --dry-run --help` are neither dashboard help nor Compose help.
+   The wrapper text itself is `d2 help docker compose`, `d2 docker
+   help compose`, or `d2 docker compose --help` / `-h` with
+   selectors only before the flag; `d2 docker --help compose` is the
+   docker help, the flag standing before compose.
 6. Version ignoring its arguments, unless they ask for help. There
    is no --version and no -v anywhere.
 7. The `--` terminator.

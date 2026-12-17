@@ -923,17 +923,41 @@ in a command's arguments, alias targets included. Because help wins
 at any position it swallows a legitimate positional: a collector or
 page literally named help cannot be named that way, and C<d2 ask
 help> can never ask that question. Delegated exceptions: help after
-C<d2 of grep> goes to the search tool. For docker compose, only the
-dashboard selectors themselves (C<--addon>, C<--mode>, C<--service>
-and C<--project> with their values, C<--dry-run>, C<--no-dry-run>)
-may stand before a help word and still get dashboard help: any other
-token first hands the help word to Compose, the operation word, a
-Compose global such as C<-f>, and C<--> alike, so C<d2 docker compose
--f compose.yml --help> does not show dashboard help. Use C<d2 help
-docker compose> (or C<d2 docker compose --help>, selectors only
-before it) for the wrapper's own text; the dashboard selectors are
-still consumed on the delegated path wherever they stand
-before a C<-->, as the next section states.
+C<d2 of grep> goes to the search tool. For docker compose the
+spelling decides before the position does. A literal C<help> word
+after compose never claims dashboard help itself, trailing or not
+and selectors or not, because the compose entry takes passthrough
+arguments and the trailing-help guard refuses it even when the
+selectors-only check below passes; a help word with anything after
+it is not even a trailing-help candidate, and only a C<--help> or
+C<-h> in the same line can still claim the request. So C<d2 docker
+compose help> and C<d2 docker compose --service web help> both leave
+the word in the Compose arguments, never the wrapper text. The flags
+are the other way round: the first exact C<--help> or C<-h> decides,
+and it prints dashboard help when everything between compose and
+that flag is dashboard selectors in their exact spellings and
+nothing else - C<--addon>, C<--mode>, C<--service> and C<--project>,
+each covering the token after it as its value or carrying it with
+C<=>, plus C<--dry-run> and C<--no-dry-run>. A value-taking selector
+covers the next token whatever it is, so even C<d2 docker compose
+--service --help>, the flag in the value slot, and C<d2 docker
+compose --service help --help> print dashboard help, and tokens
+after a claimed flag are ignored. Any token before the flag that no
+selector covers leaves it in the Compose arguments instead: the
+operation word, a Compose global such as C<-f>, C<-->, a literal
+help word, and an abbreviated or single-dash selector such as
+C<--serv> alike, so C<d2 docker compose up --help> and C<d2 docker
+compose -f compose.yml --help> show no dashboard help. Left in the
+Compose arguments is not always run by Compose either: the dashboard
+selectors are still consumed on that path wherever they stand before
+a C<--> (as the next section states), so when the dashboard dry run
+is in effect the dry-run JSON prints and Compose does not run at
+all, and C<d2 docker compose --dry-run help> and C<d2 docker compose
+up --dry-run --help> are neither dashboard help nor Compose help.
+Use C<d2 help docker compose>, C<d2 docker help compose>, or C<d2
+docker compose --help> / C<-h> with selectors only before the flag
+for the wrapper's own text; C<d2 docker --help compose> is the docker
+help, the flag standing before compose.
 
 =head2 The built-in grep, Compose globals and command files
 
