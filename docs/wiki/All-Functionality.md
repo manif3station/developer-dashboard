@@ -44,7 +44,6 @@ full account, with the commands, options and limits.
 | Saved Ajax handlers | The `Ajax` helper stores code and emits a stable `/ajax/...` endpoint; real process, streamed output, autoflush | [Namespacing](Namespacing) |
 | Ajax singletons | `singleton => 'NAME'`; a refresh replaces the older worker, tab close cleans up, stop and restart end them | [Namespacing](Namespacing) |
 | Page data helpers | `fetch_value()`, `stream_value()`, `stream_data()` bind Ajax endpoints into DOM targets, text, JSON or HTML | [Namespacing](Namespacing) |
-| Token forms | A request with `{{token}}` placeholders shows a form carrying the values across the workflow | [Namespacing](Namespacing) |
 | Custom routes | `config/routes.json` publishes canonical paths for pages, Ajax, JavaScript, CSS and other assets | [Namespacing](Namespacing) |
 | Smart routes | Longest-prefix `/app`, `/ajax`, `/js`, `/css`, `/others` for runtime, skill and nested-skill content | [Namespacing](Namespacing) |
 | Static assets | Runtime public tree first, then the bookmark root; bundled `/js/jquery.js` and favicon, both overridable | [Namespacing](Namespacing) |
@@ -56,7 +55,7 @@ full account, with the commands, options and limits.
 | CODE block helpers | `stash`, `hide`, `void`, `stop`, `params`, `zip`, `unzip` and `acmdx`, beside `Ajax` | [Namespacing](Namespacing) |
 | Browser page helpers | `fetch_value`, `stream_value`, `stream_data`, `set_chain_value`, `ready` and `window.configs` on every rendered page | [Namespacing](Namespacing) |
 | Compatibility asset shims | `/marked.min.js` and `/tiff.min.js` define do-nothing stand-ins only where none stands, and `/loading.webp` answers an empty body; none is the real library or image | [HTTP-API](HTTP-API) |
-| Visible render errors | A Template Toolkit syntax error shows a `runtime-error` block, not raw source | [Runtime](Runtime) |
+| Visible render errors | A dying CODE block, block STDERR and a Template Toolkit syntax error each show a `runtime-error` block on a page that still renders, not raw source | [Features](Features) |
 
 ## Access and security
 
@@ -130,7 +129,6 @@ full account, with the commands, options and limits.
 | `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
 | `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |
 | `d2 ask` | One turn against Claude, Codex, Copilot, Gemini or Nova, per-workspace transcript, file and image attachments, read-only project tools on the direct Claude path, `--docs` onboarding with no backend contacted | [Features](Features) |
-| `d2 source --files` | Every installed file under `~/perl5/lib` and `~/perl5/bin`, sorted, for reading the real implementation | [Features](Features) |
 | `d2 housekeeper [--dry-run]` | Stale state and temp files cleared, collector transcripts rotated, expired sessions swept; `--dry-run` reports and changes nothing | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | `d2 update` | Your own update command, project first, after sorted hooks | [Runtime](Runtime) |
 
@@ -200,7 +198,7 @@ full account, with the commands, options and limits.
 | Skill config and API | `config.json` under `_<repo-name>`, `api.json` in the machine-auth allowlist, `config/docker/` in discovery | [Skills](Skills) |
 | Skill libraries | The providing layer's `lib/` first in `@INC` for commands and page CODE blocks | [Skills](Skills) |
 | Skill authoring | The layout to start from, plus the `Developer::Dashboard::SKILLS` reference | [Skills](Skills) |
-| AI tool integrations | `d2 ask` over five backends and `d2 source --files`, in the command line table above | [Features](Features) |
+| AI tool integrations | `d2 ask` over five backends, in the command line table above | [Features](Features) |
 
 ## Docker Compose
 

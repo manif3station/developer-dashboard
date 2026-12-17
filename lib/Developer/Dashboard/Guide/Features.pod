@@ -169,6 +169,22 @@ body, and what its CODE block printed.
 
 =begin html
 
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/runtime-error.png" alt="A saved page whose CODE block died: the chrome, note, heading and paragraph render as usual, and below them a red monospace runtime-error block reads checks.txt is missing: No such file or directory, with the line it died on." /></p>
+
+=end html
+
+A failure stays on the page, in the open. A CODE block that dies, what a
+block writes to STDERR, and a Template Toolkit syntax error in the body or a
+shared nav fragment each show as a C<runtime-error> block below the rendered
+body, never as raw source: the request still answers 200 and the chrome
+renders around it. Where a block failed the body and the output of blocks
+that ran before it stand too, as the picture shows, and a dying block stops
+the blocks after it, so one error block can be why later output is missing.
+Where the template itself failed, that body is left empty rather than shown
+half-rendered.
+
+=begin html
+
 <p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-phone.png" alt="The Editor Workspace at phone width, stacked in one column with the editing column first: the welcome card, the TITLE block and the addable HEAD section, with the rail and guidance below rather than folded away." /></p>
 
 =end html
@@ -579,11 +595,7 @@ and C<--no-memory> answers one turn with no history and saves nothing.
 C<--docs> contacts no backend at all: it prints a curated onboarding summary
 of Developer Dashboard itself and exits, which is also what a workspace's
 first-ever ask carries once, so the assistant starts aware of the layers,
-commands and conventions rather than guessing. C<d2 source --files> is the
-companion: it lists every file installed under F<~/perl5/lib> and
-F<~/perl5/bin>, one absolute path per line, sorted, so an assistant - or you -
-can read the real current implementation for anything the summary does not
-cover. C<--files> is required and no other flag exists.
+commands and conventions rather than guessing.
 
 =head1 Why It Works As A Developer Home
 

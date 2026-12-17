@@ -147,7 +147,6 @@ trimming it is yours.
 | `d2 indicator list` | Indicator state as the prompt and page strip read it. |
 | `d2 config show` | The effective configuration. |
 | `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
-| `d2 source --files` | Every installed file under `~/perl5/lib` and `~/perl5/bin`, sorted, for reading the real implementation. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
 | `GET /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |
@@ -168,8 +167,11 @@ Reading the failures:
 - **A 401 with no login page** means no helper user exists yet; a 403 with an
   empty body on a state-changing request, or a refused cross-site GET, is
   the cross-site defence working. See [Access](Access) and [FAQ](FAQ).
-- **A `runtime-error` block on a page** is a Template Toolkit syntax error in
-  `HTML:` or a shared nav fragment, shown instead of leaking raw source.
+- **A `runtime-error` block on a page** is a CODE block that died, what a
+  block wrote to STDERR, or a Template Toolkit syntax error in `HTML:` or a
+  shared nav fragment, shown instead of leaking raw source, on a request
+  that still answers 200. A dying block stops the blocks after it; a failed
+  template leaves that body empty.
 
 There is no standalone troubleshooting document in the repository; [FAQ](FAQ),
 this page and each guide's own error presentations are what exists.

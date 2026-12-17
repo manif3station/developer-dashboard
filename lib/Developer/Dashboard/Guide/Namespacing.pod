@@ -277,11 +277,6 @@ contains HTML such as C</script>, the editor now escapes the inline JSON
 assignment used to reload the source text, so the browser keeps the full
 bookmark source inside the editor instead of spilling raw text below the page.
 
-Saved browser workspaces can also show a request-specific token form above the
-editor whenever the current request uses C<{{token}}> placeholders, carrying
-those token values across matching placeholders in the same workflow so later
-requests can reuse the operator-supplied values without manual copy-and-paste.
-
 Bookmark rendering now emits saved C<set_chain_value()> bindings after
 the bookmark body HTML, so pages that declare C<var endpoints = {}> and then
 call helpers from C<$(document).ready(...)> receive their saved C</ajax/...>
