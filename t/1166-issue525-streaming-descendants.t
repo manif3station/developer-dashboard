@@ -1,0 +1,236 @@
+use strict;
+use warnings;
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use Developer::Dashboard::GoRoutine ();
+
+# Issue 525: a streaming command is judged by its direct
+# exit, after a bounded 5 second grace, with the whole tree
+# torn down. Never a hang on inherited pipes, never a timeout
+# over a finished command, never a descendant left standing.
+# A descendant that setsids itself is the named honesty
+# limit: the call still returns the true exit inside the
+# bound, and the escapee is cleaned up by the test, not
+# claimed as caught. POSIX cells; the Windows spawn and drain
+# carry the same policy or the difference stands on the
+# ticket, never a silent skip of the policy itself.
+
+if ( $^O eq 'MSWin32' ) {
+    plan skip_all => 'POSIX manufactured trees; Windows policy named on issue 525';
+}
+
+my $home = tempdir( CLEANUP => 1 );
+my @tracked;
+END { kill 'KILL', $_ for grep { $_ } @tracked; }
+
+sub _write {
+    my ( $path, $text ) = @_;
+    open my $fh, '>', $path or die "write $path: $!";
+    print {$fh} $text or die "write $path: $!";
+    close $fh or die "close $path: $!";
+    return $path;
+}
+
+# The manufactured command: mode decides the descendant and
+# the direct child's ending. The descendant publishes its pid.
+my $command = _write( File::Spec->catfile( $home, 'command.pl' ), <<'COMMAND' );
+use strict;
+use warnings;
+use POSIX ();
+my ( $mode, $pidfile ) = @ARGV;
+if ( $mode eq 'ordinary' ) {
+    print "out-line\n";
+    print STDERR "err-line\n";
+    exit 3;
+}
+my $kid = fork;
+die "fork: $!" if !defined $kid;
+if ( !$kid ) {
+    POSIX::setsid() if $mode eq 'setsid';
+    if ( $mode eq 'early' ) { close STDOUT; close STDERR; }
+    open my $fh, '>', $pidfile or POSIX::_exit(1);
+    print {$fh} "$$\n";
+    close $fh;
+    if ( $mode eq 'writing' ) {
+        $SIG{PIPE} = 'IGNORE';
+        while (1) { print "tick\n"; select undef, undef, undef, 0.05; }
+    }
+    sleep 60;
+    POSIX::_exit(0);
+}
+for ( 1 .. 200 ) { last if -e $pidfile; select undef, undef, undef, 0.05; }
+print "direct-line\n";
+exit 0 if $mode ne 'stall';
+sleep 60;
+exit 0;
+COMMAND
+
+# The driver runs one streaming call in its own process, so a
+# hang fails its cell inside the test's bound, never the file.
+my $driver = _write( File::Spec->catfile( $home, 'driver.pl' ), <<'DRIVER' );
+use strict;
+use warnings;
+use Developer::Dashboard::SkillManager;
+my ( $command, $mode, $pidfile, $timeout_ms, $result ) = @ARGV;
+my $sm = Developer::Dashboard::SkillManager->new;
+my $run = $sm->_run_streaming_command(
+    command    => [ $^X, $command, $mode, $pidfile ],
+    timeout_ms => $timeout_ms,
+);
+my $tmp = "$result.tmp-$$";
+open my $fh, '>', $tmp or die "result: $!";
+print {$fh} "exit=$run->{exit}\ntimed_out=$run->{timed_out}\n";
+print {$fh} "stdout_has_direct=", ( $run->{stdout} =~ /direct-line/ ? 1 : 0 ), "\n";
+print {$fh} "stdout_has_out=",    ( $run->{stdout} =~ /out-line/    ? 1 : 0 ), "\n";
+print {$fh} "stderr_has_err=",    ( $run->{stderr} =~ /err-line/    ? 1 : 0 ), "\n";
+close $fh or die "result close: $!";
+rename $tmp, $result or die "result rename: $!";
+DRIVER
+
+sub _run_case {
+    my ( $name, $mode, $timeout_ms, $bound ) = @_;
+    my $pidfile = File::Spec->catfile( $home, "$name.pid" );
+    my $result  = File::Spec->catfile( $home, "$name.result" );
+    my $log     = File::Spec->catfile( $home, "$name.log" );
+    my $t0      = Time::HiRes::time();
+    my $pid     = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+          $driver, $command, $mode, $pidfile, $timeout_ms, $result ],
+        { cwd => $home, stdin => File::Spec->devnull(),
+          stdout => $log, stderr => $log,
+          env => { %ENV, HOME => $home } } );
+    push @tracked, $pid;
+    my $descendant;
+    my $until = Time::HiRes::time() + $bound;
+    while ( Time::HiRes::time() < $until ) {
+        if ( !$descendant && open my $fh, '<', $pidfile ) {
+            my $line = <$fh>;
+            close $fh;
+            if ( defined $line && $line =~ /\A(\d+)/ ) {
+                $descendant = $1;
+                push @tracked, $descendant;
+            }
+        }
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        select undef, undef, undef, 0.05;
+    }
+    my $returned = Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+    if ( !$returned ) { kill 'KILL', $pid; }
+    eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+    my %out;
+    if ( open my $fh, '<', $result ) {
+        while ( my $line = <$fh> ) { $out{$1} = $2 if $line =~ /\A([a-z_]+)=(.*)\n?\z/; }
+        close $fh;
+    }
+    return {
+        returned => $returned, elapsed => Time::HiRes::time() - $t0,
+        descendant => $descendant, %out,
+    };
+}
+
+sub _gone {
+    my ($pid) = @_;
+    return 0 if !$pid;
+    for ( 1 .. 100 ) {
+        return 1 if !kill( 0, $pid );
+        select undef, undef, undef, 0.05;
+    }
+    return kill( 0, $pid ) ? 0 : 1;
+}
+
+{
+    my $r = _run_case( 'ordinary', 'ordinary', 0, 20 );
+    ok( $r->{returned} && $r->{exit} == 3 && !$r->{timed_out}
+          && $r->{stdout_has_out} && $r->{stderr_has_err},
+        'ordinary control: output, exit code and transcript unchanged' );
+}
+{
+    my $r = _run_case( 'early', 'early', 0, 20 );
+    ok( $r->{descendant}, 'early-close premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0 && $r->{elapsed} < 4,
+        'early-close control: no grace waited out for nothing' );
+    ok( _gone( $r->{descendant} ), 'early-close: no descendant survives' );
+}
+{
+    my $r = _run_case( 'timeout', 'stall', 2000, 20 );
+    ok( $r->{descendant}, 'timeout premise: descendant published' );
+    ok( $r->{returned} && $r->{timed_out}, 'timeout: reported as a timeout' );
+    ok( _gone( $r->{descendant} ), 'timeout: no descendant survives' );
+}
+{
+    my $r = _run_case( 'hang', 'hold', 0, 15 );
+    ok( $r->{descendant}, 'hang premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct},
+        'unbounded: true exit inside the grace bound, transcript kept' );
+    ok( _gone( $r->{descendant} ), 'unbounded: no descendant survives' );
+}
+{
+    my $r = _run_case( 'misreport', 'hold', 9000, 20 );
+    ok( $r->{descendant}, 'misreport premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
+        'finished command is never reported timed out' );
+    ok( _gone( $r->{descendant} ), 'misreport: no descendant survives' );
+}
+{
+    my $r = _run_case( 'writing', 'writing', 0, 15 );
+    ok( $r->{descendant}, 'writing premise: descendant published' );
+    ok( $r->{returned} && $r->{exit} == 0,
+        'writing forever: closed at the grace, true exit' );
+    ok( _gone( $r->{descendant} ), 'writing: no descendant survives' );
+}
+{
+    my $r = _run_case( 'setsid', 'setsid', 0, 15 );
+    ok( $r->{descendant}, 'setsid premise: escapee published' );
+    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
+        'setsid named limit: the call still returns the true exit inside the bound' );
+    kill 'KILL', $r->{descendant} if $r->{descendant};
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1166-issue525-streaming-descendants.t - issue 525 pins
+
+=head1 PURPOSE
+
+Pins the streaming command policy: the direct exit after a
+bounded 5 second grace, the whole tree torn down, no hang on
+inherited pipes, no timeout over a finished command. A
+setsid escapee is the named honesty limit.
+
+=head1 WHY IT EXISTS
+
+Teardown signalled the direct pid alone and the read loop
+waited for pipe end of file, so descendants survived, hung
+unbounded callers, and finished commands read as timeouts.
+
+=head1 WHEN TO USE
+
+Run when changing SkillManager streaming spawn, read loop or
+teardown.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1166-issue525-streaming-descendants.t
+
+=head1 WHAT USES IT
+
+The issue 525 TDD cycle and its branch proof.
+
+=head1 EXAMPLES
+
+A command exits 0 while its descendant holds stdout: the call
+returns exit 0 inside the grace bound and the descendant is
+gone. Expected state at master: the descendant, hang,
+misreport and writing cells fail; controls pass.
+
+=cut
