@@ -1,0 +1,574 @@
+use strict;
+use warnings;
+
+use File::Path qw(make_path);
+use File::Spec;
+use FindBin qw($Bin);
+use IO::Select ();
+use IO::Socket::INET ();
+use MIME::Base64 qw(encode_base64);
+use Test::More;
+use Config ();
+use Time::HiRes ();
+
+plan skip_all => 'this perl is built without interpreter threads'
+  if !$Config::Config{useithreads};
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::WebSocket;
+
+# Issue 545, from the issue 537 hostile package, cases 72, 13
+# and 20. The session gate follows the bind string, not the
+# peer: start() sets wide_open only for the literal 0.0.0.0, and
+# the gate is entered only when wide_open or the kind is cmd or
+# attach. A specific non-loopback bind - a LAN or Tailscale
+# address, exactly the address an operator would choose to
+# reach the dashboard from another machine - therefore serves
+# ws:collectors and every ws:collector:<name> log tail to any
+# non-loopback peer with no session at all. The handshake is no
+# barrier to a non-browser client: the Host header is
+# client-chosen, and neither Origin nor Referer is required.
+# The clients below do exactly that: they connect to the
+# machine's own non-loopback address, name localhost in the
+# Host header, and carry no cookie.
+#
+# Case 20 is the same gate seen over time: the session is read
+# at subscribe time only, so a socket whose session is deleted
+# at logout, or expires under it, keeps its standing command
+# and its send channel for as long as the socket lives.
+#
+# Case 13 is ruled (Ryan, 17 Dec 2026): whenever a
+# forwarded-for header is present, a session is required,
+# loopback peer or not. The header is never trusted as an
+# identity - it only removes the exemption - so the session
+# stays bound to the real peer. That ruling also stages case
+# 20 on loopback: a forwarded-for socket holding a gated
+# command must lose its send channel at logout and at expiry,
+# on every leg, while the non-loopback shapes judge on the
+# legs that can present a non-loopback peer.
+#
+# The contract these pins hold: a non-loopback peer needs a
+# valid helper-login session for every subscription kind,
+# whatever the bind address; a loopback peer keeps its standing
+# exemption; and a session that ends ends the socket's power
+# to feed a command.
+
+# The machine's non-loopback interface address, or undef,
+# through the t/1077 presentation mechanism: an address only
+# counts when a listener on this machine can actually be
+# reached at it within a few seconds, probed by a spawned
+# helper so its timeout cannot hang this file.
+sub lan_ip {
+    my $s = IO::Socket::INET->new(
+        PeerAddr => '192.0.2.1', PeerPort => 9, Proto => 'udp' );
+    return undef if !$s;
+    my $ip = $s->sockhost;
+    return undef if !$ip || $ip eq '127.0.0.1' || $ip eq '0.0.0.0';
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0', LocalPort => 0,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    );
+    return undef if !$listener;
+    my $port = $listener->sockport;
+    require Developer::Dashboard::GoRoutine;
+    my $probe = "use IO::Socket::INET (); my \$c = IO::Socket::INET->new( PeerAddr => '$ip', PeerPort => $port, Proto => 'tcp', Timeout => 3 ); exit( \$c ? 0 : 1 );";
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', $probe ], {} );
+    my $deadline = time() + 8;
+    my $exited;
+    while ( time() < $deadline ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) { $exited = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    if ( !$exited ) {
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        close $listener;
+        return undef;
+    }
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    close $listener;
+    return ( defined $status && $status == 0 ) ? $ip : undef;
+}
+
+my $LAN = lan_ip();
+local $SIG{PIPE} = 'IGNORE';
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+
+# Fixtures: an echo command that answers its input, in the
+# t/1061 shape, and a ticking collector, in the t/1051 shape.
+my $skill_dir = $paths->skill_root('wsfixture');
+make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
+{
+    my $md = File::Spec->catfile( $skill_dir, 'SKILL.md' );
+    open my $mfh, '>', $md or die "cannot write fixture skill: $!";
+    print {$mfh} "# wsf\n";
+    close $mfh;
+    my $script = File::Spec->catfile( $skill_dir, 'cli', 'echo' );
+    open my $fh, '>', $script or die "cannot write fixture command: $!";
+    print {$fh} "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n"
+      . "print 'args: ' . join(' ', \@ARGV) . \"\\n\";\n"
+      . "while (my \$line = <STDIN>) { chomp \$line; print \"echo: \$line\\n\"; }\n";
+    close $fh;
+    chmod 0755, $script;
+}
+
+my $store  = Developer::Dashboard::Collector->new( paths => $paths );
+my $runner = Developer::Dashboard::CollectorRunner->new(
+    collectors => $store,
+    files      => $files,
+    indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+    paths      => $paths,
+);
+my @started_loops;
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+my $job = {
+    name     => 'ws.demo',
+    command  => q{perl -e "print qq(tick ), time(), qq(\n)"},
+    cwd      => 'home',
+    interval => 1,
+};
+$store->write_job($job);
+my $loop_pid;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::CollectorRunner::sleep = sub {
+        my ($seconds) = @_;
+        return Time::HiRes::sleep($seconds) if !defined $seconds;
+        return Time::HiRes::sleep( $seconds < 1 ? $seconds : 1 );
+    };
+    $loop_pid = $runner->start_loop($job);
+}
+push @started_loops, 'ws.demo' if $loop_pid;
+ok( $loop_pid, 'premise: the fixture collector loop starts' );
+Time::HiRes::sleep(2.4);
+
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+{
+    my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+}
+sub cookie_for {
+    my ($session) = @_;
+    return 'dashboard_session=' . $session->{session_id};
+}
+my $lan_session = $LAN ? $sessions->create( username => 'ws-helper', remote_addr => $LAN ) : undef;
+my $loopback_session =
+  $sessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+
+# Collect text frames for a window, reporting a close frame
+# separately: a dropped socket and a refused verb are both
+# honest endings for case 20, and the pins must tell either
+# from silence.
+sub collect {
+    my ( $sock, $seconds ) = @_;
+    my ( @texts, $closed );
+    my $end = time() + $seconds;
+    while ( time() < $end ) {
+        my ( $opcode, $payload ) =
+          Local::WebSocketProbe::ws_recv_frame( $sock, $end - time() );
+        last if !defined $opcode;
+        if ( $opcode == 8 ) { $closed = 1; last }
+        push @texts, $payload if $opcode == 1;
+    }
+    return ( \@texts, $closed ? 1 : 0 );
+}
+sub joined { return join "\n", @{ $_[0] } }
+sub is_refusal {
+    my ($text) = @_;
+    return ( $text =~ /refus/i && $text =~ /login|helper|session/i ) ? 1 : 0;
+}
+
+# A handshake carrying one extra header, for the forwarded-for
+# cell: the shared probe sends no such header, and the pin must
+# present the claim exactly as a spoofing client would.
+sub handshake_with {
+    my ( $port, $extra, $peer, $cookie ) = @_;
+    $peer //= $LAN;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => $peer, PeerPort => $port, Proto => 'tcp', Timeout => 5 );
+    return undef if !$sock;
+    my $key = encode_base64( join( '', map { chr( int( rand(256) ) ) } 1 .. 16 ), '' );
+    my @lines = (
+        'GET / HTTP/1.1',
+        "Host: localhost:$port",
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        "Sec-WebSocket-Key: $key",
+        'Sec-WebSocket-Version: 13',
+        $extra,
+        ( defined $cookie ? "Cookie: $cookie" : () ),
+    );
+    print {$sock} join( "\r\n", @lines ) . "\r\n\r\n";
+    my $sel = IO::Select->new($sock);
+    my $raw = '';
+    my $end = time() + 5;
+    while ( time() < $end && index( $raw, "\r\n\r\n" ) < 0 ) {
+        if ( $sel->can_read(0.2) ) {
+            my $chunk = '';
+            my $n = sysread( $sock, $chunk, 4096 );
+            last if !defined $n || $n == 0;
+            $raw .= $chunk;
+        }
+    }
+    return ( $sock, $raw );
+}
+
+# --- Control: the loopback exemption stands ----------------
+{
+    my $port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '127.0.0.1', websocket_port => $port } );
+    my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+    my $started = eval { $server->start; 1 };
+    ok( $started, 'control: the loopback server starts' );
+    my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($port);
+    like( $status // '', qr/101/, 'control: the loopback handshake upgrades' );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.demo' );
+    my ($frames) = collect( $sock, 4 );
+    like( joined($frames), qr/tick \d+/,
+        'control: a loopback peer without a session still streams a collector' );
+    close $sock;
+
+    # Case 13 as ruled: forwarded-for present, session required,
+    # even from loopback. The header names a documentation-range
+    # address; it is a claim, never an identity.
+    my $xff = 'X-Forwarded-For: 203.0.113.7';
+    {
+        my ( $s2, $raw ) = handshake_with( $port, $xff, '127.0.0.1' );
+        like( $raw // '', qr/101/,
+            'premise: the loopback forwarded-for handshake upgrades' );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:collectors' );
+        my ($f) = collect( $s2, 3 );
+        my $text = joined($f);
+        ok( is_refusal($text),
+            'issue 545: forwarded-for without a session is refused on loopback, the login named' )
+          or diag "frames: $text";
+        unlike( $text, qr/"array"/,
+            'issue 545: no snapshot reaches the sessionless forwarded-for peer' );
+        close $s2;
+    }
+    {
+        my ($s2) = handshake_with( $port, $xff, '127.0.0.1' );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:cmd@wsfixture.echo?xff=anon' );
+        my ($f) = collect( $s2, 3 );
+        my $text = joined($f);
+        ok( is_refusal($text) && $text !~ /args:/,
+            'issue 545: a forwarded-for command without a session is refused and never runs' )
+          or diag "frames: $text";
+        close $s2;
+    }
+    {
+        my ($s2) = handshake_with( $port, $xff, '127.0.0.1',
+            cookie_for($loopback_session) );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:collectors' );
+        my ($f) = collect( $s2, 3 );
+        like( joined($f), qr/"array"/,
+            'control: forwarded-for with a valid peer-bound session still streams' );
+        close $s2;
+    }
+
+    # Case 20 on loopback, through the forwarded-for gate:
+    # logout, then expiry, under a standing gated command.
+    for my $case (qw(logout expiry)) {
+        my $session = $sessions->create(
+            username => 'ws-helper', remote_addr => '127.0.0.1',
+            ( $case eq 'expiry' ? ( ttl_seconds => 4 ) : () ) );
+        my ($s2) = handshake_with( $port, $xff, '127.0.0.1',
+            cookie_for($session) );
+        my $id = "ws:cmd\@wsfixture.echo?xff=$case";
+        Local::WebSocketProbe::ws_send_text( $s2, $id );
+        my ($args) = collect( $s2, 6 );
+        like( joined($args), qr/args: xff=$case/,
+            "premise: the gated echo stands before $case (loopback forwarded-for)" );
+        if ( $case eq 'logout' ) {
+            Local::WebSocketProbe::ws_send_text( $s2, "send $id before-logout" );
+            my ($before) = collect( $s2, 4 );
+            like( joined($before), qr/echo: before-logout/,
+                'premise: the send channel works while the session stands (loopback)' );
+            $sessions->delete( $session->{session_id} );
+        }
+        else { Time::HiRes::sleep(5) }
+        ok( !$sessions->from_cookie( cookie_for($session), remote_addr => '127.0.0.1' ),
+            "premise: the session stands gone after $case (loopback)" );
+        Local::WebSocketProbe::ws_send_text( $s2, "send $id after-$case" );
+        my ( $after, $closed ) = collect( $s2, 4 );
+        my $text = joined($after);
+        unlike( $text, qr/echo: after-$case/,
+            "issue 545: no input reaches the command after $case (loopback forwarded-for)" )
+          or diag "frames: $text";
+        ok( $closed || $text =~ /refus/i,
+            "issue 545: the post-$case send is refused by name or the socket dropped (loopback)" )
+          or diag "closed=$closed frames: $text";
+        close $s2;
+    }
+    eval { $server->stop };
+}
+
+# --- The specific non-loopback bind ------------------------
+# Judged only where a non-loopback peer can truly be presented:
+# the probe requires an actual handshake answer and a frame,
+# as t/1051's dedicated block does, because a bare connect can
+# succeed in an environment that never delivers a byte (this
+# file's first run proved that). Elsewhere the cells skip by
+# name - never a pass, never a premise failure.
+SKIP: {
+    skip 'a non-loopback peer could not be presented in this environment: no non-loopback address', 21
+      if !$LAN;
+my $port = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config,
+    { host => $LAN, websocket_port => $port } );
+my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+my $started = eval { $server->start; 1 };
+my $start_error = $@;
+my $presented = 0;
+if ($started) {
+    my ( $probe_sock, $probe_status ) = Local::WebSocketProbe::ws_handshake(
+        $port, host => $LAN, host_header => "localhost:$port" );
+    if ( $probe_sock && ( $probe_status // '' ) =~ /101/ ) {
+        Local::WebSocketProbe::ws_send_text( $probe_sock, 'ws:collectors' );
+        my ($op) = eval { Local::WebSocketProbe::ws_recv_frame( $probe_sock, 5 ) };
+        $presented = defined $op ? 1 : 0;
+    }
+    close $probe_sock if $probe_sock;
+}
+if ( !$presented ) {
+    eval { $server->stop };
+    skip 'a non-loopback peer could not be presented in this environment: the handshake drew no answer or no frame', 21;
+}
+ok( $started, 'premise: the server starts on the specific non-loopback address' )
+  or diag $start_error;
+
+sub lan_conn {
+    my (%opts) = @_;
+    my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake(
+        $port,
+        host        => $LAN,
+        host_header => "localhost:$port",
+        %opts,
+    );
+    return ( $sock, $status );
+}
+
+# Case 72: the status stream, no session.
+{
+    my ( $sock, $status ) = lan_conn();
+    like( $status // '', qr/101/,
+        'premise: a non-browser client upgrades on a client-chosen Host, no cookie' );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collectors' );
+    my ($frames) = collect( $sock, 3 );
+    my $text = joined($frames);
+    ok( is_refusal($text),
+        'issue 545: ws:collectors without a session on a specific non-loopback bind is refused, the login named' )
+      or diag "frames: $text";
+    unlike( $text, qr/"array"/,
+        'issue 545: no collector snapshot reaches the sessionless non-loopback peer' );
+    close $sock;
+}
+
+# Case 72: one collector's log tail, no session.
+{
+    my ($sock) = lan_conn();
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.demo' );
+    my ($frames) = collect( $sock, 3 );
+    my $text = joined($frames);
+    ok( is_refusal($text),
+        'issue 545: a collector log tail without a session on a specific non-loopback bind is refused, the login named' )
+      or diag "frames: $text";
+    unlike( $text, qr/tick \d+/,
+        'issue 545: no log line reaches the sessionless non-loopback peer' );
+    close $sock;
+}
+
+# Case 13, the direction that needs no policy: a forwarded-for
+# header claiming loopback buys nothing.
+{
+    my ( $sock, $raw ) = handshake_with( $port, 'X-Forwarded-For: 127.0.0.1' );
+    like( $raw // '', qr/101/, 'premise: the spoofing handshake upgrades' );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collectors' );
+    my ($frames) = collect( $sock, 3 );
+    my $text = joined($frames);
+    ok( is_refusal($text) && $text !~ /"array"/,
+        'issue 545: a forwarded-for header claiming loopback does not exempt a non-loopback peer' )
+      or diag "frames: $text";
+    close $sock;
+}
+
+# A session bound to another address is not a session here.
+{
+    my ($sock) = lan_conn( cookie => cookie_for($loopback_session) );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collectors' );
+    my ($frames) = collect( $sock, 3 );
+    my $text = joined($frames);
+    ok( is_refusal($text) && $text !~ /"array"/,
+        'issue 545: a session bound to another address does not open the status stream' )
+      or diag "frames: $text";
+    close $sock;
+}
+
+# Controls on the same bind: commands were already gated, and
+# a valid session still gets everything.
+{
+    my ($sock) = lan_conn();
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd@wsfixture.echo?anon=1' );
+    my ($frames) = collect( $sock, 3 );
+    ok( is_refusal( joined($frames) ),
+        'control: a command without a session stays refused on the specific bind' );
+    close $sock;
+}
+{
+    my ($sock) = lan_conn( cookie => cookie_for($lan_session) );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collectors' );
+    my ($frames) = collect( $sock, 3 );
+    like( joined($frames), qr/"array"/,
+        'control: a valid session still receives the collector snapshot' );
+    Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.demo' );
+    my ($ticks) = collect( $sock, 5 );
+    like( joined($ticks), qr/tick \d+/,
+        'control: a valid session still streams the collector log tail' );
+    close $sock;
+}
+
+# Case 20: logout under a standing socket. The session is
+# deleted exactly as logout deletes it; the command the socket
+# holds must take no further input from it.
+{
+    my $session = $sessions->create( username => 'ws-helper', remote_addr => $LAN );
+    my ($sock) = lan_conn( cookie => cookie_for($session) );
+    my $id = 'ws:cmd@wsfixture.echo?case=logout';
+    Local::WebSocketProbe::ws_send_text( $sock, $id );
+    my ($args) = collect( $sock, 6 );
+    like( joined($args), qr/args: case=logout/,
+        'premise: the gated echo command stands before logout' );
+    Local::WebSocketProbe::ws_send_text( $sock, "send $id before-logout" );
+    my ($before) = collect( $sock, 4 );
+    like( joined($before), qr/echo: before-logout/,
+        'premise: the send channel works while the session stands' );
+
+    $sessions->delete( $session->{session_id} );
+    ok( !$sessions->from_cookie( cookie_for($session), remote_addr => $LAN ),
+        'premise: the session is gone from the store, as logout leaves it' );
+
+    Local::WebSocketProbe::ws_send_text( $sock, "send $id after-logout" );
+    my ( $after, $closed ) = collect( $sock, 4 );
+    my $text = joined($after);
+    unlike( $text, qr/echo: after-logout/,
+        'issue 545: no input reaches the command after logout' )
+      or diag "frames: $text";
+    ok( $closed || is_refusal($text) || $text =~ /refus/i,
+        'issue 545: the post-logout send is refused by name or the socket is dropped, never silence that looks like success' )
+      or diag "closed=$closed frames: $text";
+    close $sock;
+}
+
+# Case 20, expiry: the same socket, a session whose time runs
+# out under it.
+{
+    my $session = $sessions->create(
+        username    => 'ws-helper',
+        remote_addr => $LAN,
+        ttl_seconds => 2,
+    );
+    my ($sock) = lan_conn( cookie => cookie_for($session) );
+    my $id = 'ws:cmd@wsfixture.echo?case=expiry';
+    Local::WebSocketProbe::ws_send_text( $sock, $id );
+    my ($args) = collect( $sock, 6 );
+    like( joined($args), qr/args: case=expiry/,
+        'premise: the gated echo command stands before expiry' );
+    Time::HiRes::sleep(3);
+    ok( !$sessions->from_cookie( cookie_for($session), remote_addr => $LAN ),
+        'premise: the session stands expired in the store' );
+
+    Local::WebSocketProbe::ws_send_text( $sock, "send $id after-expiry" );
+    my ( $after, $closed ) = collect( $sock, 4 );
+    my $text = joined($after);
+    unlike( $text, qr/echo: after-expiry/,
+        'issue 545: no input reaches the command after the session expires' )
+      or diag "frames: $text";
+    ok( $closed || is_refusal($text) || $text =~ /refus/i,
+        'issue 545: the post-expiry send is refused by name or the socket is dropped' )
+      or diag "closed=$closed frames: $text";
+    close $sock;
+}
+
+eval { $server->stop };
+}
+eval { $runner->stop_loop('ws.demo') } if $loop_pid;
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1171-issue545-websocket-unauthorised-bind.t - pins for issue 545: the WebSocket session gate follows the peer, not the bind string, and a session that ends ends the socket's power
+
+=head1 PURPOSE
+
+Pin that a non-loopback peer needs a valid helper-login session
+for every subscription kind whatever the bind address - the
+status stream and a collector log tail on a specific LAN or
+Tailscale bind included - that a forwarded-for header claiming
+loopback and a session bound to another address buy nothing,
+that a loopback peer and a valid session keep everything they
+have today, and that logout or expiry under a standing socket
+stops its input reaching the command it holds.
+
+=head1 WHY IT EXISTS
+
+The issue 537 hostile package found the gate keyed to the bind
+string: wide_open is the literal 0.0.0.0 only, so the specific
+non-loopback address an operator would actually choose served
+collector status and log tails to any peer with no session, the
+handshake Host being client-chosen. The same package found the
+session read at subscribe time only, so revocation never
+revoked the socket. Command gating was already pinned by
+t/1051, t/1077 and t/1092; no test bound a specific
+non-loopback address, and none ended a session under an open
+socket.
+
+=head1 WHEN TO USE
+
+Run when changing WebSocket.pm's subscription gate, the
+loopback exemption, session handling at the handshake, or the
+send verb's authorisation.
+
+=head1 HOW TO USE
+
+ prove -Ilib -Iblib/lib -Iblib/arch t/1171-issue545-websocket-unauthorised-bind.t
+
+The loopback and forwarded-for cells judge on every leg. The
+non-loopback cells skip by name where the presentation probe -
+an actual handshake answer and a frame - cannot present a
+peer; a skip is never a pass, and the legs that can present
+one judge the gate.
+
+=head1 WHAT USES IT
+
+The issue 545 branch proof runs it beside t/1044, t/1051,
+t/1077 and t/1092. t/15-release-metadata.t judges this
+documentation.
+
+=head1 EXAMPLES
+
+A client connects to the machine's own non-loopback address,
+names localhost in the Host header, carries no cookie and
+subscribes to ws:collector:ws.demo: the pin requires a refusal
+naming the login and no tick line anywhere in the frames.
+
+A gated echo command answers before-logout, the session is
+deleted as logout deletes it, and the pin then requires that
+after-logout is never echoed and the send is refused by name
+or the socket dropped.
+
+=cut
