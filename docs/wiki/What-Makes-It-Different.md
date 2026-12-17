@@ -251,7 +251,8 @@ Even this wiki is held to it. Nobody edits the wiki by hand: pages are
 generated from the POD and the authored templates in the repository,
 the sync dies on a dirty tree, an unpublished head, POD errors or a
 broken link, a failed run puts the previous pages back where it can and
-names the staging folder they are preserved in where it cannot, and the
+names the staging folder holding the ones it could not - the rest are
+already back in the output, so recovery is both locations - and the
 same source commit always produces the same pages. Each authored page
 carries the commit it was last verified against, this one included, so
 a stale page says so in its own footer instead of sounding current.

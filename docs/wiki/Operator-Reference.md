@@ -417,9 +417,15 @@ then staged and installed, stale pages last. A failed install puts the
 previous pages back and says they stand as they were - where it can. The
 one failure mode an operator most needs is the other one: where a new page
 cannot be unlinked or an old one cannot be moved back, the sync dies naming
-the stranded files and preserves the previous pages in the staging
+the stranded files and says the previous pages are preserved in the staging
 folder's `old/` directory, which it deliberately does not clean up. That
-folder is the recovery, and the message is the only pointer to it. The output directory is guarded: the
+message overstates it. `old/` holds only the pages that could not be put
+back - and the old copy of any new page that could not be unlinked, whose
+new copy still stands in the output. Every page restored successfully, and
+every page never moved, is already in the output directory. So `old/` alone
+is not a complete backup: recovery is both locations together, the output
+as it stands plus the stranded pages in `old/`, and the message is the only
+pointer to that staging folder. The output directory is guarded: the
 source tree or anything inside it is refused however spelled, and a
 standing directory is cleaned only where it is empty, a clone of this
 wiki by its origin, or marked sync output by an earlier run. Two runs

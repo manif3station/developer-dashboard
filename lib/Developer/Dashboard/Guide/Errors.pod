@@ -58,7 +58,7 @@ sentinels and 1,527 can reach a terminal, a log, a JSON field or an API
 caller, with 957 distinct normalised literal texts (the same text raised
 from several areas is listed once per area below), 102 literal error,
 message, detail and problem field sites in the library, the compiled
-engine (93 XS C<croak> sites, 19 C<ps1_die> and 24 C<ps1_die_errno> sites,
+engine (93 XS C<croak> sites, 18 C<ps1_die> and 23 C<ps1_die_errno> call sites, their two definitions excluded,
 17 C<fprintf> to standard error), the 11 HTTP statuses the product
 returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
 two WebSocket refusal kinds with the handshake refusal, the protocol
@@ -392,8 +392,14 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 500 Internal Server Error
   - 501 Action runner is not configured
 
-Those are all the error statuses: no 405, 409, 413, 422, 429, 502 or 503
-stands anywhere in the product. The non-error statuses, so a log line is
+Those are all the error statuses the product itself returns: no 409,
+413, 422, 429, 502 or 503 stands anywhere in it, and no 405 either.
+The served stack can still answer one status the product table does
+not own: a framework 405, where the method name is outside the
+framework's supported set. PUT, DELETE, PATCH, OPTIONS and QUERY get
+the framework 404 instead, unless a skill route registers that
+method. So a 405 in a log is the framework refusing the method name,
+never a dashboard handler. The non-error statuses, so a log line is
 never a mystery: 101 Switching Protocols answers a WebSocket handshake,
 200 is the ordinary page, file and JSON answer (a page whose code died
 included, below), 204 with an empty body answers the ajax

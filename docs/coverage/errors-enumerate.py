@@ -145,11 +145,13 @@ def template(stmt):
     """Normalised text of one statement, or None where it has none.
 
     Quoted literals at bracket depth zero are the words. Anything
-    concatenated between or after them that is not a depth-zero
-    literal - a join, a parenthesised fallback, a variable, a call -
-    is one <value>, so a separator or a fallback word inside an
-    expression never poses as fixed output and a dropped list never
-    vanishes.
+    concatenated before, between or after them that is not a
+    depth-zero literal - a join, a parenthesised fallback, a
+    variable, a call - is one <value>, so a separator or a fallback
+    word inside an expression never poses as fixed output and a
+    dropped list never vanishes. A leading expression counts only
+    where literal text follows it: a re-die of an error variable,
+    with a newline glued on or not, stays non-literal.
     """
     s = cut_condition(stmt)
     # Drop the keyword and, for a standard-error print, the handle.
@@ -157,11 +159,24 @@ def template(stmt):
     s = re.sub(r"^\s*(print|say|printf)\s+(?:\{\*?STDERR\}|\$?STDERR\b)",
                "", s)
     sprintf_form = bool(re.match(r"\s*sprintf\b", s))
-    parts, i, depth, seen = [], 0, 0, False
+    parts, i, depth, seen, leading = [], 0, 0, False, None
     while i < len(s):
         c = s[i]
         if c == ',' and depth == 0 and seen and sprintf_form:
             break
+        if depth == 0 and not seen and c in ".," \
+                and not (c == "." and i and s[i - 1].isdigit()
+                         and s[i + 1:i + 2].isdigit()):
+            # An expression joined to the text that follows, by a dot
+            # or as an earlier list item: die $failure . "..." and
+            # print STDERR $error, "..." alike. The sprintf keyword
+            # on its own is no expression.
+            before = s[:i].strip()
+            if sprintf_form:
+                before = before[len("sprintf"):].strip()
+            if any(ch.isalnum() or ch in "_$@%" for ch in before):
+                leading = ("<system error>" if before == "$!"
+                           else "<value>")
         if c in "'\"" and depth == 0:
             body, i = scan_quoted(s, i)
             parts.append(normalise_literal(body, c))
@@ -206,6 +221,8 @@ def template(stmt):
         i += 1
     if not seen:
         return None
+    if leading and "".join(parts).strip():
+        parts.insert(0, leading)
     out = re.sub(r"\s+", " ", "".join(parts)).strip()
     out = re.sub(r"%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?[sdfoqxXlui]",
                  "<value>", out)
@@ -266,6 +283,20 @@ def field_sites(tree, files):
     return found
 
 
+def is_native_definition(line, start):
+    """True where the match at start is defined or declared, not called.
+
+    A definition or declaration carries a return type and nothing
+    else before the name - "static void ps1_die(...) {" - where a
+    call stands after a statement start, a condition or an operator.
+    """
+    before = line[:start]
+    return bool(before.strip()) and bool(re.fullmatch(
+        r"\s*(?:(?:static|extern|inline)\s+)*"
+        r"(?:void|int|char|long|short|unsigned|signed|size_t|bool"
+        r"|double|float|struct\s+\w+|enum\s+\w+)[\w\s*]*", before))
+
+
 def native_counts(tree):
     counts = Counter()
     for folder in ("xlib", "native"):
@@ -292,7 +323,8 @@ def native_counts(tree):
                         ("ps1_die", r"\bps1_die\s*\("),
                         ("croak", r"\bcroak\s*\("),
                         ("fprintf-stderr", r"\bfprintf\s*\(\s*stderr\b")):
-                    if re.search(pat, s):
+                    m = re.search(pat, s)
+                    if m and not is_native_definition(s, m.start()):
                         counts[kind] += 1
                         break
     return counts
@@ -305,6 +337,11 @@ def main():
     listing = None
     if "--list" in args:
         at = args.index("--list")
+        if at + 1 >= len(args) or args[at + 1] not in ("product",
+                                                       "maintainer"):
+            print("error: --list requires a scope argument "
+                  "(product or maintainer)", file=sys.stderr)
+            return 1
         listing = args[at + 1]
         args = args[:at] + args[at + 2:]
     tree = Path(args[0]) if args else Path(__file__).resolve().parents[2]
@@ -376,12 +413,15 @@ def self_test():
         "my $text = 'die \"not a site\"';",
         "# die \"a comment\";",
         "warn \"plain warning\\n\";",
+        "die $failure . \"The previous pages stand as they were.\\n\";",
+        "die $usage->{error} . \"\\n\" if $usage->{error};",
+        "print STDERR $error, \" and the run stops\\n\";",
     ]
     sites = sites_in_lines(
         ["" if re.match(r"\s*#", l) else l for l in planted], "planted")
     msgs = [s["msg"] for s in sites]
     checks = [
-        (len(sites) == 10, f"10 planted sites, got {len(sites)}"),
+        (len(sites) == 13, f"13 planted sites, got {len(sites)}"),
         ("Unable to read <value>: <system error>" in msgs, "open or die"),
         ("Unable to close <value>: <system error>" in msgs, "close or die"),
         (any(s["kind"] == "stderr" for s in sites), "print {*STDERR}"),
@@ -390,7 +430,18 @@ def self_test():
         ("leftover span: <value>" in msgs, "$1 is a value"),
         ("broken links: <value>" in msgs, "the list is not dropped"),
         (sum(classify(s) == "sentinel" for s in sites) == 1, "sentinel"),
-        (sum(classify(s) == "non-literal" for s in sites) == 1, "re-die"),
+        (sum(classify(s) == "non-literal" for s in sites) == 2,
+         "re-dies stay non-literal, newline glued on or not"),
+        ("<value>The previous pages stand as they were." in msgs,
+         "a leading concatenated value is kept"),
+        ("<value> and the run stops" in msgs,
+         "a leading list item is kept"),
+        (is_native_definition("static void ps1_die(const char *fmt, ...) {", 12),
+         "a native definition is not a site"),
+        (not is_native_definition('    ps1_die("Unable to %s", what);', 4),
+         "a native call is a site"),
+        (not is_native_definition("        if (!raw) ps1_die_errno(\"read\", f);", 19),
+         "a guarded native call is a site"),
     ]
     failed = [name for ok, name in checks if not ok]
     for ok, name in checks:

@@ -169,9 +169,16 @@ C<d2 serve workers N> saves the default worker count. Where the dashboard
 is stopped it also starts it, and that start is a defect, not a convenience:
 the host and port default to C<0.0.0.0> and C<7890> in the command itself,
 so the saved host, the saved port and saved SSL are all ignored and the
-dashboard comes up on every interface in plain HTTP unless C<--host> and
-C<--port> are given. Do not use it to start anything; start with C<d2 serve>
-and set workers while running, where nothing is started. The count is passed
+dashboard comes up on every interface in plain HTTP. C<--host> and
+C<--port> change only the address and the port of that start: the command
+never passes SSL, so the start is plain HTTP even where both flags are
+given and saved SSL stands on. The stream listener is not handed that host
+either - it binds the saved host, so a remote browser can load the page
+and still not reach its streams. Do not use it to start anything; start
+with C<d2 serve> and set workers while running, where nothing is started.
+While running it only saves the count: it does not resize or restart the
+listener, so the running service keeps its current worker count until a
+later start reads the saved one. The count is passed
 to the server only on POSIX, where the Starman handler uses it; on Windows
 the Standalone server takes no worker option, so the saved count does not
 change how that listener serves. Nor is C<--workers> a one-run override:

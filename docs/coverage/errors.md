@@ -68,8 +68,8 @@ found the one real gap the hostile read named, the Java source message at
 | Perl product, script count | 1,534 sites: die 1,477, warn 44, direct standard-error print 13. Literal 1,422, sentinel 7, non-literal 105; 957 distinct normalised literal texts. User-visible by the rule above: 1,527 sites | Warnings, computed messages, and the areas |
 | Standard-error prints | 13 direct sites by script, of which one owns literal text (`OpenFileJavaSource.pm:69`, the Maven Central line) and the rest relay text owned elsewhere; plus 2 inside the generated WebSocket producer program (`WebSocket.pm:2378`, `:2379`), 15 in all | Warnings and areas |
 | Literal error, message, detail and problem fields in lib, script count | 102 sites (error 90, message 8, problem 3, detail 1). The earlier 104 included shapes the stated rule does not reach and is withdrawn | Areas, Doctor findings |
-| C/XS, xlib and native, script count | croak 93, ps1_die 19, ps1_die_errno 24, fprintf to standard error 17; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
-| HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. A framework may still synthesise a HEAD twin or a method answer the product table does not name; that is the routes section's account, not a product status | HTTP error responses |
+| C/XS, xlib and native, script count | croak 93, ps1_die 18, ps1_die_errno 23, fprintf to standard error 17, calls only, the two ps1 definitions in xlib/Ps1Engine.h excluded; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
+| HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. The served stack still answers a framework 405 where the method name is outside the framework's supported set, and a framework 404 for PUT, DELETE, PATCH, OPTIONS and QUERY where no skill route claims them; those are framework answers beside the 11, stated in the guide and in the routes section's account | HTTP error responses |
 | WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal, protocol errors, Subscription refused 19 raising sites and Send refused 5, both script counts in `WebSocket.pm` - the client-side matcher in `share/public/js/websocket.js` raises nothing and is not a twentieth site - 3 closing lines, silent-drop rules, empty close frame, no close codes | WebSocket streams |
 | Browser JavaScript, hand-read | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 12 texts in all with the console errors and page-data rejections; send() false when not open | Browser and JavaScript errors |
 | Ask, model-visible, hand-read | 6 tool refusals, plus the attachment read error | Ask and external backends |
@@ -190,8 +190,8 @@ die` sites and rendered eight messages mangled or truncated.
 - `script/sync-wiki:1270` <value>: <system error>
 - `script/sync-wiki:1276` cannot move standing <value>/<value> aside: <system error>
 - `script/sync-wiki:1285` cannot install <value>/<value>: <system error>
-- `script/sync-wiki:1302` The previous pages could not all be put back (<value>); they are preserved in <value>/old.
-- `script/sync-wiki:1307` The previous pages stand as they were.
+- `script/sync-wiki:1302` <value>The previous pages could not all be put back (<value>); they are preserved in <value>/old.
+- `script/sync-wiki:1307` <value>The previous pages stand as they were.
 
 ### Maintainer gates and drawing scripts
 

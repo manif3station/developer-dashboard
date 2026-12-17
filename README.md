@@ -335,9 +335,12 @@ platform condition. The Maintainer guide reads the sources separately.
 Or install from a checkout, with the dependency step first, because
 `Makefile.PL` needs `File::ShareDir::Install` before it can configure at
 all and the suite needs the `cpanfile` test phase that `TEST_REQUIRES`
-does not name in full:
+does not name in full. `File::ShareDir::Install` stands in the configure
+phase alone, so the step asks for that phase by name; cpanm already
+includes the test phase for a root `--installdeps`, and has no
+`--with-test` option to ask with:
 
-    cpanm --installdeps --with-test .
+    cpanm --installdeps --with-configure .
     perl Makefile.PL
     make
     make test

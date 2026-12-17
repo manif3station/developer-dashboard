@@ -149,7 +149,7 @@ The smallest useful config is one collector printing a line every minute:
 | Field | Meaning |
 | --- | --- |
 | `name` | The collector name. Skill collectors are qualified with the repo name, so `status` in a skill becomes `example-skill.status`. |
-| `command` | A shell command string: on POSIX `$SHELL` where it names bash, zsh or sh, else the first of those on the path, with `-c` and no login flag; on Windows a POSIX shell where one is found, Git `sh` on an ordinary install, before PowerShell. |
+| `command` | A shell command string: on POSIX `$SHELL` where it is set - bash, zsh or sh with `-c` and no login flag, `pwsh` or `powershell` with PowerShell's `-Command` flags, and anything else, fish included, refused as an unsupported shell rather than worked around. Only an unset or empty `$SHELL` falls back, to the first of bash and zsh on the path, else sh; on Windows a POSIX shell where one is found, Git `sh` on an ordinary install, before PowerShell. |
 | `code` | Perl code run directly inside the collector runtime, instead of a shell command. |
 | `cwd` | An absolute or relative directory, a built-in accessor such as `home`, a configured `path_aliases` name, or a skill-qualified `Folder.pm` alias such as `collectorpaths.workspace`. Config aliases win over skill aliases. |
 | `interval` | Polling interval in seconds. Ticks are anchored to the loop start plus whole intervals on a monotonic clock; missed due times are skipped, never replayed as a catch-up burst. |

@@ -65,7 +65,10 @@ own.
   needs more than `TEST_REQUIRES` names (`DBI`, `DBD::SQLite`,
   `TAP::Harness::Env` and `CPAN::Audit` stand in the `cpanfile` test
   phase, and a test uses `DBI` unconditionally):
-  `cpanm --installdeps --with-test .`, then `perl Makefile.PL`, `make`,
+  `cpanm --installdeps --with-configure .` - `File::ShareDir::Install`
+  stands in the configure phase alone, cpanm already includes the test
+  phase for a root `--installdeps`, and it has no `--with-test` option -
+  then `perl Makefile.PL`, `make`,
   `make test`, `make install`. Without that first step the checkout route
   does not configure, let alone pass.
   CPAN does not install the bootstrap helpers as global commands, and a
@@ -283,13 +286,17 @@ before the dashboard is shared, forwarded or bound wider.
 - The default bind is `127.0.0.1:7890`, and trust is decided from the
   request origin and host header, not the listen address. One command
   breaks that default, and it is a defect, not a feature to use:
-  `d2 serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
-  unless you pass `--host` and `--port` yourself, ignoring the saved host,
-  the saved port and saved SSL. That is the dashboard on every interface,
-  in plain HTTP, from a command that reads like a worker setting. Do not
-  use it to start anything: start with `d2 serve`, which reads the saved
-  settings, and use `d2 serve workers N` only while the dashboard is
-  already running, where it saves the count and starts nothing. Every
+  `d2 serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`,
+  ignoring the saved host, the saved port and saved SSL. `--host` and
+  `--port` change only the address and the port of that start; the command
+  never passes SSL, so it is plain HTTP even where both are given. By
+  default that is the dashboard on every interface, in plain HTTP, from a
+  command that reads like a worker setting, while the stream listener
+  still binds the saved host. Do not use it to start anything: start with
+  `d2 serve`, which reads the saved settings, and use `d2 serve workers N`
+  only while the dashboard is already running, where it saves the count
+  and starts nothing - the running service keeps its current count until
+  a later start. Every
   `d2 serve` also saves the host, port, workers, SSL, editor and
   indicator settings it ran with, so a one-off wide bind is not one-off:
   later restarts keep it until you serve again with the narrow one.
@@ -344,7 +351,9 @@ persist.
   number that shapes nothing there. And `d2 serve workers N` on a stopped
   dashboard is the unsafe start named in step 5 - `0.0.0.0:7890` by
   default, saved host, port and SSL ignored. Use it only while running.
-- Everything persists, not only the modes. Every `d2 serve` saves host,
+- The web settings persist, not only the modes - `--foreground` alone
+  does not, and a later plain serve is in the background again. Every
+  `d2 serve` saves host,
   port, workers, SSL, editor and indicators, so `--host 0.0.0.0` once
   rebinds every later restart, and `--ssl`, `--no-editor` and
   `--no-indicators` survive until switched back with `--editor`,
@@ -352,7 +361,9 @@ persist.
   rediscovering them, and read the saved settings before assuming a
   restart came back narrow.
 - The stream port is `web.websocket_port` in `config.json`, 7531 unset,
-  bound to the web's host. There is no separate start or stop for it.
+  bound to the saved `web.host`, never to a host a start was handed, so
+  the workers start above can leave HTTP wide and the streams loopback.
+  There is no separate start or stop for it.
 - `d2 stop`, `d2 restart`, `stop web`, `collector stop <name>` and the
   log commands (`logs`, `log web`, `serve logs`, `-t`, `-f`, `--tail`)
   are the operating surface; interactive runs print a task board.

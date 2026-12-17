@@ -320,7 +320,7 @@ rather than calling a declared subroutine. Resolution starts before any
 alias table: a name that is already an absolute path, or a directory that
 exists as spelled relative to the current directory, is returned as it
 stands, so an existing F<./notes> shadows a configured C<notes> alias.
-Three legacy names are not
+Three older names are not
 subroutines at all: C<runtime_root> (C<dd>), C<bookmarks_root>
 (C<bookmarks>) and C<config_root> (C<configs>). After those come the fixed
 accessors C<home>, C<tmp>, C<dd>, C<bookmarks>, C<configs> and C<postman>,

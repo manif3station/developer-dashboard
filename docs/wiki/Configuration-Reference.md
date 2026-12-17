@@ -87,7 +87,7 @@ keeps private settings, because the file has no imposed rich schema.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it and binds `0.0.0.0` by default, a defect named in Setup. The WebSocket server binds the web's host | [Access](Access) |
+| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0` by default, a defect named in Setup, and it saves no host. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
 | `web.port` | `config.json` | Web port, `7890` by default | [Runtime](Runtime) |
 | `web.websocket_port` | `config.json` | The stream server port, read through the same web settings as the web port. Unset, it defaults to `7531` | [WebSocket](WebSocket) |
 | `web.workers` | `config.json` | Worker count, `1` when unset or unusable | [Runtime](Runtime) |
@@ -162,7 +162,7 @@ resolve.
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
 | `collectors[].name` | `config.json`, skills included | The identity entries merge by, and the indicator name when `indicator.name` is omitted. Defining `housekeeper` overrides the built-in while inheriting its `code` and `cwd` | [Collectors](Collectors) |
-| `collectors[].command` | `config.json` | A shell command string: on POSIX `$SHELL` where it names bash, zsh or sh, else the first of those on the path, with `-c` and no login flag; on Windows a POSIX shell where one is found, Git `sh` on an ordinary install, before PowerShell | [Collectors](Collectors) |
+| `collectors[].command` | `config.json` | A shell command string: on POSIX `$SHELL` where it is set - bash, zsh or sh with `-c` and no login flag, `pwsh` or `powershell` with PowerShell's `-Command` flags, and anything else, fish included, refused as an unsupported shell rather than worked around. Only an unset or empty `$SHELL` falls back, to the first of bash and zsh on the path, else sh; on Windows a POSIX shell where one is found, Git `sh` on an ordinary install, before PowerShell | [Collectors](Collectors) |
 | `collectors[].code` | `config.json` | Perl code run directly inside the collector runtime | [Collectors](Collectors) |
 | `collectors[].cwd` | `config.json` | An absolute or relative directory, a built-in accessor such as `home`, a `path_aliases` name, or a skill-qualified `Folder.pm` alias | [Collectors](Collectors) |
 | `collectors[].interval` | `config.json` | Polling interval in seconds, anchored to the loop start on a monotonic clock; missed due times are skipped, not replayed | [Collectors](Collectors) |
