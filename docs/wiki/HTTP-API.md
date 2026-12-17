@@ -112,7 +112,7 @@ editor shadows the provider.
 | Method | Route | What it does |
 | --- | --- | --- |
 | GET, POST | `/ajax` | The compatibility Ajax route driven by parameters. Transient `?token=` forms are disabled by default. |
-| GET, POST | `/ajax/<tail>` | One dispatcher branch: the longest matching skill prefix where that skill file exists, otherwise the saved handler. Extension beats shebang: `.pl` is Perl, `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` their own runners, `.py` Python; only other names check a shebang, and no shebang means Perl. Output streams, the status is always 200 once streaming starts, standard input is closed, and the child always sees `REQUEST_METHOD=GET`. A `singleton` request kills the standing worker of that name before running. Default type `text/plain`, subject to the configured skill type below. A plain GET executes the handler, which is why the cross-site checks cover GET. |
+| GET, POST | `/ajax/<tail>` | One dispatcher branch: the longest matching skill prefix where that skill file exists, otherwise the saved handler. Extension precedence is unconditional only for `.pl` (Perl) and `.py` (Python); `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` go to the platform resolver, which checks a shebang before the extension (on POSIX a Perl shebang runs under Perl, any other shebang as the file itself; on Windows Perl and `sh`/`bash` shebangs are honoured and any other falls through to the extension runner), and with no shebang take their own runners. Other names check a shebang the same way, and no shebang means Perl. Output streams, the status is always 200 once streaming starts, and standard input is closed. `REQUEST_METHOD` defaults to `GET`; the skill environment overlay is applied after that default and can override it, for example a skill `.env` `REQUEST_METHOD=POST` where the worker inherited no such value. A `singleton` request kills the standing worker of that name before running. Default type `text/plain`, subject to the configured skill type below. A plain GET executes the handler, which is why the cross-site checks cover GET. |
 | GET, POST | `/ajax/singleton/stop?singleton=NAME` | Stops a singleton worker. The name is query-only, an unknown or empty name is still 204, and control characters die as a 500. Workers are found by Perl process title, so a non-Perl worker is not reliably stopped. Current as-built limit, flagged for ruling and not a promise: any authenticated tier can stop any name. |
 
 Machine callers: a registered exact `/ajax`, `/ajax/...` or
@@ -178,8 +178,12 @@ keys, one smart route string or `{to, type}` as the value. Typed:
 `{version: 1, app|ajax|js|css|others: {target: {path, aliases, type}}}`,
 with aliases. An invalid file, a mixed file, an unknown typed top-level
 key, an unknown field in a flat object entry, a duplicate target in a flat
-file, or a duplicate path or alias within one skill and kind dies rather
-than being skipped. An extra field inside a typed entry is not checked at
+file, or a duplicate path or alias among the entries kept for one skill
+and kind dies rather than being skipped. Duplicate-target rejection
+stops at that one flat manifest: where two layers of the same skill
+declare the same target for one kind, the first layer in lookup order
+wins and the later entry is silently skipped before its paths are
+checked, so only the winning definition is available. An extra field inside a typed entry is not checked at
 all: it is silently ignored, so a misspelt `tyep` does not fail and simply
 leaves the configured type unset. Do not rely on rejection to catch a
 typo there. Precedence is runtime before skills

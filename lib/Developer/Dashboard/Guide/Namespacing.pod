@@ -173,9 +173,14 @@ matching pattern is silently dead and C</> is unreachable as one. Two
 schemas stand and one file must not mix them: the flat public-path schema
 above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
 schema with aliases. An invalid or mixed file, an unknown typed
-top-level key, an unknown field in a flat object entry, or a duplicate
-target, path or alias within one skill and kind dies rather than being
-skipped. An extra field inside a typed entry is not checked at all: it
+top-level key, an unknown field in a flat object entry, a duplicate
+target within one flat file, or a duplicate path or alias among the
+entries kept for one skill and kind dies rather than being skipped.
+Duplicate-target rejection stops at that one flat manifest: where two
+layers of the same skill declare the same target for one kind, the
+first layer in lookup order wins and the later entry is silently
+skipped before its paths are checked, so only the winning definition
+is available and no error is raised. An extra field inside a typed entry is not checked at all: it
 is silently ignored, so a misspelt C<tyep> does not fail and simply
 leaves the configured type unset. Precedence is runtime before
 skills, then skill name,
@@ -229,11 +234,22 @@ lands on a skill asset, or its kind and extension decides. Those saved Ajax
 handlers
 run the stored file
 as a real process, and stream both C<stdout> and C<stderr> back to the
-browser as they happen. Extension beats shebang: C<.pl> is Perl, C<.ps1>,
-C<.cmd>, C<.bat>, C<.sh> and C<.bash> their own runners, C<.py> Python;
-only other names check a shebang, and no shebang means Perl. The status is
-always 200 once streaming starts, standard input is closed, and the child
-always sees C<REQUEST_METHOD=GET>.
+browser as they happen. Extension precedence is unconditional only for
+C<.pl> (Perl) and C<.py> (Python). C<.ps1>, C<.cmd>, C<.bat>, C<.sh> and
+C<.bash> go to the platform resolver, which checks a shebang before the
+extension: on POSIX a Perl shebang runs under Perl and any other shebang
+is executed as the file itself, so an executable C<test.sh> starting
+C<#!/usr/bin/perl> runs under Perl, not C<sh>; on Windows a Perl shebang
+runs under Perl and a C<sh> or C<bash> shebang through an installed POSIX
+shell, and any other shebang falls through to the extension runner.
+With no shebang those extensions take their own runners. Other names
+check a shebang the same way, and no shebang means Perl. The status is
+always 200 once streaming starts and standard input is closed.
+C<REQUEST_METHOD> defaults to C<GET>, not an invariant: the skill
+environment overlay is applied after that default, so a skill C<.env>
+assignment such as C<REQUEST_METHOD=POST>, where the worker inherited
+no such value, makes the child see C<POST>. Without the assignment the
+child sees C<GET>, whatever method the request used.
 
 That keeps bookmark Ajax workflows usable even while transient token URLs stay
 disabled by default, and it means bookmark Ajax code can rely on normal

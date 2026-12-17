@@ -286,9 +286,14 @@ matching pattern is silently dead and C</> is unreachable as one. Two
 schemas stand and one file must not mix them: the flat public-path schema
 above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
 schema with aliases. An invalid or mixed file, an unknown typed
-top-level key, an unknown field in a flat object entry, or a duplicate
-target, path or alias within one skill and kind dies rather than being
-skipped. An extra field inside a typed entry is not checked at all: it
+top-level key, an unknown field in a flat object entry, a duplicate
+target within one flat file, or a duplicate path or alias among the
+entries kept for one skill and kind dies rather than being skipped.
+Duplicate-target rejection stops at that one flat manifest: where two
+layers of the same skill declare the same target for one kind, the
+first layer in lookup order wins and the later entry is silently
+skipped before its paths are checked, so only the winning definition
+is available and no error is raised. An extra field inside a typed entry is not checked at all: it
 is silently ignored, so a misspelt C<tyep> does not fail and simply
 leaves the configured type unset. Precedence is runtime before
 skills, then skill name,

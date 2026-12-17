@@ -4,7 +4,7 @@ Verified at master 4fa789cf4dea08daf6d8e41728c5dfb502e1b958, the tree
 re-read source first for issue 588 section 3, then recomposed onto
 cdf579729e1ebc447b4efce60ac4f194222feaa3. That one commit is the
 collector change in issue 552 and touches no route table: the two
-tables were re-derived mechanically at that tree (below) and the
+tables were re-read at that tree (below) and the
 collector claims here re-read against it, which is the only reason
 the stamp moves. The earlier 413db3b9 stamp beside a recompose on a
 later master
@@ -34,15 +34,13 @@ other classes and are not double-claimed here.
   static, source, edit and app; HEAD root, login, every ajax shape, skill,
   action and custom path is the framework 404. PUT is the framework 404, an
   unsupported method name 405.
-- The 25 are not hand-counted any more. `docs/coverage/enumerate-routes.pl`
-  scans the Dancer declarations and the `dispatch_request` branches as
-  written, derives the three pre-dispatch entries as the direct handlers
-  dispatch never calls, prints both tables whole, and dies where this
-  list is not exactly those entries in that order, each row naming its
-  handler. Its limits stand in its header: a line scan, not a parser or
-  a run, and methods served are not derived, because they depend on
-  Dancer2 registration, the Head middleware and pattern overlap. Those
-  come from the probe above.
+- The 25 are read from the two tables as written in source, in source
+  order, each row naming its handler. No enumerator script ships with
+  this documentation: a mechanical route enumerator or coverage gate is
+  functional code and is separate pair work, never part of this paper.
+  Methods served are not read off the declarations alone, because they
+  depend on Dancer2 registration, the Head middleware and pattern
+  overlap. Those come from the probe above.
 - Where a class is not closed by the code, this list says so and names the
   members, rather than printing a denominator the code does not close.
 - A unit is covered only where the named page states it, limits included.
@@ -61,7 +59,7 @@ other classes and are not double-claimed here.
 | 6 | GET, POST, HEAD | `/apps` | 302 to `/app/index`. Handler `apps_redirect_response`. |
 | 7 | GET, POST | `/ajax` | Token beats file; neither 400; page is context only; registrable for the machine API. Handler `legacy_ajax_response`. |
 | 8 | GET, POST | `/ajax/singleton/stop` | Query-only name; unknown 204; controls 500; Perl-title kill, non-Perl not reliable; any authenticated tier, any name, flagged. Handler `ajax_singleton_stop_response`. |
-| 9 | GET, POST | `/ajax/<tail>` | Longest skill prefix where the file exists, else saved; GET body kept for an existing skill handler, dropped on the saved fall; extension beats shebang; 200 once streaming, stdin closed, child REQUEST_METHOD always GET; singleton request kills the standing worker; configured skill type on the direct path too. Handler `prefixed_ajax_file_response`. |
+| 9 | GET, POST | `/ajax/<tail>` | Longest skill prefix where the file exists, else saved; GET body kept for an existing skill handler, dropped on the saved fall; extension unconditional only for .pl/.py, delegated .ps1/.cmd/.bat/.sh/.bash and other names shebang first in the platform resolver, no shebang own runner or Perl; 200 once streaming, stdin closed, child REQUEST_METHOD defaults GET and the skill environment overlay can override it; singleton request kills the standing worker; configured skill type on the direct path too. Handler `prefixed_ajax_file_response`. |
 | 10 | GET, POST, HEAD | `/system/status` | {array:[{prog,alias,status}],hash,status}. Handler `status_response`. |
 | 11 | GET, POST, HEAD | `/js/jquery.js`, `/js/jquery-4.0.0.min.js` | One branch, two spellings; exact bundled path wins; double-encoded name can still arrive here after unescaping. Handler `jquery_js_response`. |
 | 12 | GET, POST, HEAD | `/js/websocket.js` | As above, not a dead branch. Handler `websocket_js_response`. |
