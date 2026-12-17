@@ -4533,7 +4533,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         1;
     };
     like( $@, qr/stop loop/, 'singleton overlap scheduler test stops after two ticks' );
-    is( $runner->loop_state('singleton.loop')->{ticks_due}, 2, 'singleton second tick was genuinely due, so suppression is what the next cell judges' );
+    cmp_ok( $runner->loop_state('singleton.loop')->{ticks_due}, '>=', 2, 'singleton second tick was genuinely due (at least two: an overrun or a sleep overshoot can owe more), so suppression is what the next cell judges' );
     is_deeply( \@spawned, ['singleton.loop'], 'singleton loops suppress overlap while a prior worker is still active' );
 }
 
@@ -4613,7 +4613,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         1;
     };
     like( $@, qr/stop loop/, 'multiple overlap scheduler test stops after two ticks' );
-    is( $runner->loop_state('multiple.loop')->{ticks_due}, 2, 'multiple second tick was genuinely due before the overlap cell judges it' );
+    cmp_ok( $runner->loop_state('multiple.loop')->{ticks_due}, '>=', 2, 'multiple second tick was genuinely due (at least two, never an exact count a slow cycle can pass) before the overlap cell judges it' );
     is_deeply( \@spawned, [ 'multiple.loop', 'multiple.loop' ], 'multiple loops can overlap up to their configured parallel limit' );
 }
 
