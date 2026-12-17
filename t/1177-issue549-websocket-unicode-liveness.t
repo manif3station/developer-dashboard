@@ -257,7 +257,12 @@ SKIP: {
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-    my $out = qx(node $driver $lib 2>/dev/null);
+    my $out = '';
+    if ( open my $nfh, '-|', 'node', $driver, $lib ) {
+        local $/;
+        $out = <$nfh> // '';
+        close $nfh;
+    }
     my $obs = eval { JSON::PP->new->decode($out) } // {};
     ok( $obs->{staleClosed}, 'client half: a stale socket is closed, never permanent' );
     ok( ( $obs->{sockets} // 0 ) >= 2, 'client half: and the library reconnects' );
