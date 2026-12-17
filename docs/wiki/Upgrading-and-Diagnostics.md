@@ -104,8 +104,34 @@ when the installed assets are current, and on Debian-family bash hosts also
 repairs dashboard-managed shell bootstrap lines previously appended after the
 non-interactive `return` guard in `~/.bashrc`.
 
-Run the plain audit first, read it, then `--fix`. Site-specific checks belong
-in command hooks, not in the doctor.
+Two more checks ride in the same report. Where an SSL certificate stands,
+the doctor reports it expired as a failure, near expiry inside
+`web.ssl_warn_days` (30 days by default) as a warning, and unparseable as
+its own unknown - never as clean; no certificate at all raises nothing, and
+`--fix` does not regenerate one, since generation belongs to a web start.
+And hooks on the doctor command itself are read back: a hook result carrying
+a non-zero exit code is counted in `hook_failures` and makes the run not ok,
+which is how a site-specific check joins the audit without the doctor knowing
+about your site.
+
+Run the plain audit first, read it, then `--fix`.
+
+## The housekeeper on demand
+
+```sh
+d2 housekeeper --dry-run
+d2 housekeeper
+```
+
+The built-in collector can be run by hand. One run clears stale hashed state
+roots and dashboard temp files past their minimum age, rotates collector log
+transcripts by their configured lines or window, and sweeps expired helper
+sessions, and it reports what it scanned and what it removed. `--dry-run`
+reports exactly what a real run would scan, remove and rotate, and changes
+nothing - read that first where the state tree holds something you are unsure
+about. The web log is not rotated by it, or by anything else in the product:
+collector transcripts have a retention policy, the web log simply grows, and
+trimming it is yours.
 
 ## The rest of the diagnostic surface
 
@@ -120,6 +146,7 @@ in command hooks, not in the doctor.
 | `d2 collector output <name>`, `d2 collector inspect <name>`, `d2 collector job <name>` | The latest output record, combined collector diagnostics, and the job definition. |
 | `d2 indicator list` | Indicator state as the prompt and page strip read it. |
 | `d2 config show` | The effective configuration. |
+| `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
 | `GET /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |
@@ -140,8 +167,11 @@ Reading the failures:
 - **A 401 with no login page** means no helper user exists yet; a 403 with an
   empty body on a state-changing request, or a refused cross-site GET, is
   the cross-site defence working. See [Access](Access) and [FAQ](FAQ).
-- **A `runtime-error` block on a page** is a Template Toolkit syntax error in
-  `HTML:` or a shared nav fragment, shown instead of leaking raw source.
+- **A `runtime-error` block on a page** is a CODE block that died, what a
+  block wrote to STDERR, or a Template Toolkit syntax error in `HTML:` or a
+  shared nav fragment, shown instead of leaking raw source, on a request
+  that still answers 200. A dying block stops the blocks after it; a failed
+  template leaves that body empty.
 
 There is no standalone troubleshooting document in the repository; [FAQ](FAQ),
 this page and each guide's own error presentations are what exists.

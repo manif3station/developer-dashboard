@@ -277,11 +277,6 @@ contains HTML such as C</script>, the editor now escapes the inline JSON
 assignment used to reload the source text, so the browser keeps the full
 bookmark source inside the editor instead of spilling raw text below the page.
 
-Saved browser workspaces can also show a request-specific token form above the
-editor whenever the current request uses C<{{token}}> placeholders, carrying
-those token values across matching placeholders in the same workflow so later
-requests can reuse the operator-supplied values without manual copy-and-paste.
-
 Bookmark rendering now emits saved C<set_chain_value()> bindings after
 the bookmark body HTML, so pages that declare C<var endpoints = {}> and then
 call helpers from C<$(document).ready(...)> receive their saved C</ajax/...>
@@ -305,6 +300,82 @@ C<fetch_value(endpoints.foo, '#foo')> on first render.
 For response inspection panels, place the Response Body and Response Headers
 tabs below the response C<pre> box. This keeps the main response visible while
 the details remain accessible.
+
+=head1 Page Code Helpers And The Other Page Format
+
+A C<CODE> block runs in a clean sandpit package carrying these helpers,
+beside the C<Ajax> helper described above:
+
+=over 4
+
+=item * C<stash(\%values)> merges a hash into the page stash and returns
+it; C<stash('key')> reads one key back. No input is an error.
+
+=item * C<hide(\%values)> stashes a hash where one is given, then suppresses
+the block's return value from the rendered output without discarding what
+the block already printed.
+
+=item * C<void(\%values)> stashes its input where one stands and returns
+nothing at all, for an update with no display need.
+
+=item * C<stop($message)> ends the current CODE block early and skips every
+CODE block after it, carrying an optional message. It never returns, and it
+is not a block-local return: a page whose first block stops runs no later
+block at all.
+
+=item * C<params()> returns the current request's parameters as a hash
+reference, empty where none stand.
+
+=item * C<zip($text)> encodes text as a dashboard payload token and returns
+a hash with C<raw> and URL-escaped C<url> forms; C<unzip($token)> decodes
+one back to text. Empty input returns nothing either way. These are the
+same tokens C<d2 encode> and C<d2 decode> carry, and the transient URL
+policy above still decides whether a token may execute in a browser.
+
+=item * C<acmdx(%args)> builds the older tokenised Ajax or action URL bundle
+from C<code>, with optional C<path> (C</ajax> by default), C<type>,
+C<target>, C<label>, C<app>, C<base_url> and C<singleton>: a hash carrying
+the token, the tokenised and app URLs, a forward pair, and a ready-made
+escaped link. Prefer a saved C<Ajax> handler for new pages, since token
+execution in a browser is off by default.
+
+=back
+
+In the browser, beside C<fetch_value>, C<stream_value> and C<stream_data>,
+every rendered page carries C<set_chain_value(obj, path, value)>, which sets
+a dotted path on an object creating the objects along the way (it is how an
+C<Ajax> binding lands), an empty C<window.configs> object where the page has
+not declared one, and C<ready(options)>: it calls C<options.doit> at once,
+then polls C<options.is_ok> every C<options.retry_interval> seconds (one by
+default), calling C<options.next> when it first holds, or C<options.fail>
+where C<options.num_of_retry> polls pass without it holding. With no
+C<num_of_retry> it polls until the condition holds.
+
+The separator-line document is the canonical page format and the one the
+editor writes, but a saved file may also use heading sections:
+
+  === TITLE ===
+  Reading list
+  === HTML ===
+  <h1>[% title %]</h1>
+
+A line of the form C<=== NAME ===> starts a section, and the same names
+mean the same things - TITLE, ICON, BOOKMARK, NOTE, STASH, HEAD, HTML and
+the numbered CODE sections, run in numeric order. This form alone also
+accepts C<DESCRIPTION> where the separator form says C<NOTE>; where both
+stand, NOTE wins. Text before the first heading is dropped, and a document
+with no sections at all is refused. Saving through the editor or
+C<d2 page save> writes the canonical separator form back, so the heading
+form is a way in, not a second format to maintain.
+
+Older JSON page files are migrated, not read in place: a C<.json> file in
+the dashboards root that decodes as a page document is rewritten as the
+canonical instruction file under its id (or the file's base name), secured,
+and the JSON original removed. That migration runs on C<d2 init> and on the
+page commands, so an old runtime converges on one format without a
+conversion step of your own. C<d2 page save> also accepts a JSON page
+document on standard input directly - input opening with a brace is read as
+JSON, anything else as instruction text - and writes the canonical form.
 
 =head1 User CLI Extensions
 
@@ -361,7 +432,12 @@ command instead of only dumping generic help.
 Every dashboard-managed built-in command and its public actions use one help
 catalogue. Request help with C<--help>, C<-h>, or a trailing C<help>, for
 example C<d2 api add --help>, C<d2 api add help>, or the global form
-C<d2 help docker development enable>.
+C<d2 help docker development enable>. That catalogue,
+C<Developer::Dashboard::CLI::Help>, stays the reference for exact
+usage: this manual explains what the commands are for and where they
+bite, and is deliberately not a second command catalogue kept in step
+by hand, so where a spelling here and C<d2 help> ever disagree, the
+help the installed command prints is the one that runs.
 
 The public C<version> command also
 supports C<d2 version --help> and global C<d2 help version>. Bare C<d2 help>,
@@ -522,7 +598,46 @@ When a local archive
 still does not provide the requested class, the helper can fetch a matching
 Maven source jar, cache it under
 F<~/.developer-dashboard/cache/open-file/>, and then open the extracted Java
-source.
+source. That fetch is the one network step in the lookup, and it is
+opt-in: without C<--online> a class nothing local provides ends with a
+notice and no request is made, C<--online> lets the helper fall
+through to the Maven Central search and download, and the negations
+C<--no-online> and C<--no-print> put a command line back to local-only
+and to opening the editor where an earlier switch, or a wrapper's,
+said otherwise.
+
+=head1 Locating paths and files
+
+Aliases name the places you already know; the locate commands find the
+ones you only half remember. C<d2 path locate E<lt>term...E<gt>>
+looks at the directories directly under the workspace and project
+roots - one level, not a walk of the trees - and prints those whose
+names carry every term, case aside. C<d2 file locate [root-or-alias]
+E<lt>term...E<gt>> is the walk: it searches beneath one directory for
+files whose paths carry every term - the
+first argument is taken as the root only where it resolves as a file
+alias or stands as a directory, and otherwise the search runs under
+the current directory with every argument a term. Both print a table
+by default and JSON on request: C<-o> and its long form C<--output>
+take C<json> or C<table>, the same switch C<d2 paths>, C<d2 files>,
+C<d2 api>, C<d2 stop> and C<d2 restart> accept, so a script asks for
+C<--output json> everywhere rather than learning a format flag per
+command.
+
+C<d2 path cdr [name] [term...]> is the resolution the shell's C<cdr>
+and C<which_dir> functions are built on, exposed for scripts: a known
+alias first, then a directory search beneath it, or beneath the
+current directory where the first word names no alias, printed as one
+JSON document holding the chosen C<target> and any C<matches> still in
+contention - one match is the target, several are left for the caller
+to choose between, and no terms at all is an empty target rather than
+an error. C<d2 path complete-cdr E<lt>indexE<gt> E<lt>word...E<gt>> is
+plumbing for the generated shell completion: it takes the completion
+index and the raw words on the line and prints one candidate per line,
+which is a contract for the bootstrap, not a command to type. In the
+same negatable shape as the switches above, C<d2 which --no-edit>
+prints the resolved command and its hook chain even where C<--edit>
+stood earlier on the line.
 
 =head1 Data Query Commands
 

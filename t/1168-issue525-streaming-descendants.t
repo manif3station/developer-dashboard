@@ -218,8 +218,8 @@ sub _gone {
 {
     my $r = _run_case( 'signal', 'signal', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'signal premise: descendant published alive' );
-    ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 0 && $r->{stdout_has_direct},
-        'signal death: exit value as it stands at master, transcript kept' );
+    ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 143 && $r->{stdout_has_direct},
+        'signal death: TERM reads 128 plus signal, never success, transcript kept' );
     ok( _gone( $r->{descendant} ), 'signal death: no descendant survives' );
 }
 {
@@ -251,6 +251,25 @@ sub _gone {
     ok( $run && $run->{exit} == 7 && $run->{stdout} =~ /shim-ran/,
         'shebang-less executable shim still runs, true exit' )
       or diag $@ // 'no result';
+}
+
+{
+    # Issue 535: every signal death reads 128 plus the signal,
+    # so the nineteen exit-zero callers fail an OOM-killed clone
+    # instead of installing its partial tree.
+    require Developer::Dashboard::SkillManager;
+    my $sm = Developer::Dashboard::SkillManager->new;
+    for my $case ( [ KILL => 137 ], [ SEGV => 139 ] ) {
+        my ( $signal, $want ) = @{$case};
+        my $run = $sm->_run_streaming_command(
+            command    => [ $^X, '-e', "kill '$signal', \$\$; sleep 5" ],
+            timeout_ms => 10000 );
+        is( $run->{exit}, $want, "$signal death reads $want, never success" );
+        ok( !$run->{timed_out}, "$signal death is not a timeout" );
+    }
+    my $plain = $sm->_run_streaming_command(
+        command => [ $^X, '-e', 'exit 3' ], timeout_ms => 10000 );
+    is( $plain->{exit}, 3, 'ordinary exit unchanged beside signal deaths' );
 }
 
 done_testing();
