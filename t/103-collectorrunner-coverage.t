@@ -1503,6 +1503,28 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
     my $loopname = $ENV{DEVELOPER_DASHBOARD_LOOP_NAME};
     my $loopstat = $ENV{DEVELOPER_DASHBOARD_LOOP_STATUS};
 
+    # Interval zero in interval mode: the anchored schedule
+    # advances the due time by the interval, so zero never
+    # advances and the due loop spins forever, single tick
+    # or not. The loop must floor the interval and return.
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::_job_is_due              = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_reap_finished_loop_workers = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_start_loop_worker       = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick   = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_settle_single_tick_workers = sub { return 1 };
+        my $done = eval {
+            local $SIG{ALRM} = sub { die "interval zero spun\n" };
+            alarm 5;
+            my $r = $runner->_run_loop_child( daemonize => 0, single_tick => 1, interval => 0, job => { command => 'true', cwd => $home }, name => 'tick.zero', schedule_mode => 'interval', title => 't' );
+            alarm 0;
+            $r;
+        };
+        alarm 0;
+        ok( $done, '_run_loop_child returns bounded at interval zero' );
+    }
+
     # Tick with due=false: no worker spawned; effective interval equals the job
     # interval so configured_interval is omitted.
     {
