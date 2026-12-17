@@ -6891,7 +6891,7 @@ sub _restart_web_with_retry {
         my $pid = eval { $self->start_web( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         my $error = $@;
         if ( defined $pid ) {
-            if ( $self->_web_runtime_ready( $pid, $port ) ) {
+            if ( $self->_web_runtime_ready( $pid, $port, $host ) ) {
                 $self->_progress_emit(
                     $progress,
                     {
@@ -6953,7 +6953,7 @@ sub _progress_emit {
 # Output: boolean true when the runtime exposed its listener and survived the
 # short confirmation window afterwards.
 sub _web_runtime_ready {
-    my ( $self, $pid, $port ) = @_;
+    my ( $self, $pid, $port, $host ) = @_;
     $pid = $self->_normalized_process_id($pid);
     return 0 if !defined $pid;
     return 0 if $pid !~ /^\d+$/;
@@ -6988,7 +6988,9 @@ sub _web_runtime_ready {
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
             # _port_accepting_connections check below covers the rest.
-            my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+            my @listener_pids = $self->_port_listeners_contending(
+                $port, $host || ( $running && $running->{host} ),
+                $self->_listener_pids_for_port( $port, 1 ) );
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -7045,7 +7047,10 @@ sub _web_runtime_ready {
         $listener_port = $port if $port;
         $listener_port = $running->{port} if !$listener_port && $running && $running->{port};
         if ($listener_port) {
-            my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
+            my @listener_pids = $self->_port_listeners_contending(
+                $listener_port, $host || ( $running && $running->{host} ),
+                grep { $self->_same_pid_namespace($_) }
+                  $self->_listener_pids_for_port($listener_port) );
             if (@listener_pids) {
                 $listening = 1;
                 $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );

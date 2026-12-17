@@ -122,8 +122,8 @@ sub load_global {
 my %_global_save_locks;
 
 sub _global_save_lock {
-    my ($self) = @_;
-    my $file = $self->_global_config_file . '.lock';
+    my ( $self, $target ) = @_;
+    my $file = ( $target || $self->_global_config_file ) . '.lock';
     return $_global_save_locks{$file} if $_global_save_locks{$file};
     open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
     flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
@@ -198,6 +198,8 @@ sub ensure_global_file {
     my ($self) = @_;
     my $file = $self->_global_config_file;
     return $file if -e $file;
+    my $save_lock = $self->_global_save_lock;
+    return $file if -e $file;
     return $self->save_global( {} );
 }
 
@@ -264,19 +266,29 @@ sub merged {
 # or uncreatable config path is simply no marker there.
 # Input: none.
 # Output: web hash reference, empty when no choice stands.
+sub _operator_config_file {
+    my ($self) = @_;
+    # Issue 546: provenance is the operator's alone - the
+    # environment or overlay config root when set, else the
+    # home layer. Never a project layer a cloned repo ships.
+    if ( $ENV{DEVELOPER_DASHBOARD_CONFIGS} || $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ) {
+        return File::Spec->catfile( $self->{paths}->config_root, 'config.json' );
+    }
+    return File::Spec->catfile(
+        $self->{paths}->home_runtime_path, 'config', 'config.json' );
+}
+
 sub _operator_editor_choice {
     my ($self) = @_;
-    for my $file ( $self->_global_config_files ) {
-        next if !-f $file;
-        open my $fh, '<:raw', $file or next;
-        local $/;
-        my $config = eval { json_decode(<$fh>) };
-        close $fh;
-        my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
-          ? $config->{web} : {};
-        return $web if $web->{no_editor_explicit};
-    }
-    return {};
+    my $file = $self->_operator_config_file;
+    return {} if !-f $file;
+    open my $fh, '<:raw', $file or return {};
+    local $/;
+    my $config = eval { json_decode(<$fh>) };
+    close $fh;
+    my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
+      ? $config->{web} : {};
+    return $web->{no_editor_explicit} ? $web : {};
 }
 
 # _merge_hashes($left, $right)
@@ -1210,19 +1222,33 @@ sub save_global_web_settings {
     for my $key ( keys %{$result} ) {
         $cfg->{web}{$key} = $result->{$key};
     }
-    # Issue 546: persisting no_editor here is the explicit
-    # operator choice (the CLI passes it only when the flag
-    # was given), so record its provenance beside it.
-    $cfg->{web}{no_editor_explicit} = 1 if defined $args{no_editor};
-
-    my $saved = eval { $self->save_global($cfg); 1 };
-    if ( !$saved ) {
-        my $error = $@;
+    # Issue 546: the explicit choice is never the layered
+    # file's to hold; other settings stay layered.
+    $self->save_global($cfg);
+    if ( defined $args{no_editor} ) {
+        my $saved = eval {
+            my $file = $self->_operator_config_file;
+            my ( undef, $dir ) = File::Spec->splitpath($file);
+            make_path($dir) if !-d $dir;
+            my $op_lock = $self->_global_save_lock($file);
+            my $op = {};
+            if ( -f $file ) {
+                open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
+                local $/;
+                $op = eval { json_decode(<$fh>) } || {};
+                close $fh;
+                $op = {} if ref($op) ne 'HASH';
+            }
+            $op->{web} = {} if ref( $op->{web} ) ne 'HASH';
+            $op->{web}{no_editor}          = $args{no_editor} ? 1 : 0;
+            $op->{web}{no_editor_explicit} = 1;
+            $self->_write_json_atomic( $file, json_encode($op) );
+            1;
+        };
         die 'Unable to persist the explicit '
           . ( $args{no_editor} ? '--no-editor' : '--editor' )
-          . " choice: $error"
-          if defined $args{no_editor};
-        die $error;
+          . " choice: $@"
+          if !$saved;
     }
 
     return $result;
