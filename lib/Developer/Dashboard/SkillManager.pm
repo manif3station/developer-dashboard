@@ -1790,7 +1790,12 @@ sub _spawn_streaming_child_posix {
 # pipes that reach end of file end the call at once, and a
 # descendant writing forever is closed at the grace. A timeout
 # is only ever reported over a child still standing, so a
-# finished command answers with its true exit. Every ending,
+# finished command answers with its true exit. A caller that
+# ignores SIGCHLD has the child auto-reaped, so its status can
+# never arrive and waitpid answers ECHILD: that ending is still
+# an ending, the grace runs from the instant it is seen, and
+# the exit is named 255 rather than guessed at or waited for
+# forever. Every ending,
 # an error in the drain included, tears the child's whole
 # process group down before returning or rethrowing, so no
 # descendant in the group survives the call. A descendant that
@@ -1809,9 +1814,26 @@ sub _drain_streaming_command_posix {
     my ( $status, $exited_at, $timed_out );
     my $drained = eval {
         while (1) {
-            if ( !defined $status && waitpid( $pid, 1 ) == $pid ) {
-                $status    = $?;
-                $exited_at = Time::HiRes::time();
+            if ( !defined $status ) {
+                my $waited = waitpid( $pid, 1 );
+                if ( $waited == $pid ) {
+                    $status    = $?;
+                    $exited_at = Time::HiRes::time();
+                }
+                elsif ( $waited == -1 && $!{ECHILD} ) {
+                    # SIGCHLD ignored: the child has ended and been
+                    # auto-reaped, so no status exists to collect.
+                    # Decide the call from this instant exactly as
+                    # an ordinary exit is decided - grace, then the
+                    # group teardown below, and never a timeout
+                    # over a child that is already gone - with the
+                    # exit named 255, the one honest answer for a
+                    # status that cannot be read. Any other waitpid
+                    # error, an interrupted call included, simply
+                    # polls again on the next turn of the loop.
+                    $status    = 255 << 8;
+                    $exited_at = Time::HiRes::time();
+                }
             }
             last if defined $status && !$selector->count;
             last if defined $exited_at
