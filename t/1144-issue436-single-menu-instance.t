@@ -3177,7 +3177,7 @@ H10CHILD
       . "# hold is sub-millisecond and cannot be the\n"
       . "# signal: a prober watching it continuously saw\n"
       . "# no hold at all across a full staged run.\n"
-      . "for ( 1 .. 4000 ) { last if -e \$ENV{N1_GATE}; select undef, undef, undef, 0.005; }\n"
+      . "for ( 1 .. 4000 ) { last if -e \$ENV{N1_GATE}; select undef, undef, undef, 0.002; }\n"
       . "my \$t = Developer::Dashboard::GoRoutine::process_table();\n"
       . "my ( \$r ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$t->{rows} || [] };\n"
       . "my \$tok = \$r ? \$r->{start_token} : undef;\n"
@@ -3637,7 +3637,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 11 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 14 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -3775,6 +3775,77 @@ K521WORKER
     if ( $kc_helper && process_running($kc_helper) ) {
         terminate_process( $kc_helper, 'KILL' );
     }
+    _write_lock('');
+
+    # The fork window, full issue 515 discipline (Ryan, 17 Dec
+    # 2026): one census with no STOP, the family KILLed first
+    # and the worker last, lets a worker still spawning birth
+    # children all through the family KILL that no census ever
+    # named - three probe attempts left 53, 14 and 36 orphans
+    # beside a teardown reported gone. The double bursts
+    # sleepers late in the TERM grace, each pid recorded by the
+    # worker itself, so every child ever born is judged, not
+    # only the censused ones. STOP before the census, members
+    # stopped as found, re-census to quiet, then the closed
+    # family dies whole.
+    my $kf_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $kf_worker = File::Spec->catfile( $kf_dir, 'forking.pl' );
+    open my $kff, '>', $kf_worker or die "Unable to write 521 forking worker: $!";
+    print {$kff} <<'K521FORK' or die "Unable to write 521 forking worker: $!";
+use strict;
+use warnings;
+use Time::HiRes ();
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ($dir) = @ARGV;
+my $term_at;
+$SIG{TERM} = sub { $term_at = Time::HiRes::time() };
+$SIG{CHLD} = 'IGNORE';
+open my $pfh, '>>', "$dir/child-pids" or die $!;
+$pfh->autoflush(1);
+open my $rfh, '>', "$dir/worker-ready" or die $!;
+print {$rfh} "ready\n";
+close $rfh or die $!;
+while (1) {
+    if ( defined $term_at && Time::HiRes::time() - $term_at > 4.5 ) {
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        print {$pfh} "$child\n" if $child;
+        select undef, undef, undef, 0.002;
+    }
+    else {
+        select undef, undef, undef, 0.02;
+    }
+}
+K521FORK
+    close $kff or die "Unable to close 521 forking worker: $!";
+    _write_lock('');
+    my $kf = _new_runner( $kf_dir,
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $kf_worker, $kf_dir ] );
+    my $kf_pid = eval { $kf->start };
+    my $kf_ready = $kf_pid
+      && _wait_for_file( File::Spec->catfile( $kf_dir, 'worker-ready' ), 10 );
+    my $kf_started = Time::HiRes::time();
+    my $kf_stopped = $kf_ready ? eval { $kf->stop } : undef;
+    my $kf_took = Time::HiRes::time() - $kf_started;
+    select undef, undef, undef, 0.5;
+    my @kf_children = grep { /^[0-9]+$/ }
+      split /\n/, _slurp( File::Spec->catfile( $kf_dir, 'child-pids' ) );
+    ok( $kf_ready && @kf_children >= 20,
+        'issue 521: the worker burst children through the teardown window (premise)' )
+      or diag scalar(@kf_children) . ' children recorded';
+    ok( $kf_stopped && $kf_took < 60,
+        'issue 521: the forking teardown returns confirmed inside a bound' )
+      or diag "stop took $kf_took seconds";
+    my @kf_left;
+    for ( 1 .. 100 ) {
+        @kf_left = grep { process_running($_) } @kf_children;
+        last if !@kf_left;
+        select undef, undef, undef, 0.05;
+    }
+    is_deeply( \@kf_left, [],
+        'issue 521: no child born inside the census window is orphaned' )
+      or diag scalar(@kf_left) . " orphans standing: @kf_left";
+    terminate_process( $_, 'KILL' ) for @kf_left;
     _write_lock('');
 
     # The XS half, as source: the POSIX _stop must carry no
