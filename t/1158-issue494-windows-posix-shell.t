@@ -716,14 +716,21 @@ Developer::Dashboard::CommandRunner::run_command(
     source => 'sleep 5', cwd => '$home', env => {}, timeout_ms => 30000 );
 print "run returned (not the stop path)\\n";
 PERL
-    my $child_pid = fork();
-    die "Unable to fork the stopped-run child: $!" if !defined $child_pid;
-    if ( $child_pid == 0 ) {
+    # The child launches through the suite's spawn route -
+    # GoRoutine's spawn, the same route the product's own
+    # command spawns take - never a direct Perl fork, which
+    # t/246's standing guard forbids across lib and tests
+    # (build 947 caught this pin's first staging). The
+    # spawn returns the direct child's pid, so the raw
+    # wait status below keeps its signal field: the judged
+    # ground is the same as the fork staging's.
+    my $child_pid = do {
         local $ENV{TMPDIR} = $stop_tmp;
         local $ENV{PATH}   = $fakebin;
-        exec $^X, $child;
-        exit 127;
-    }
+        Developer::Dashboard::GoRoutine::spawn( [ $^X, $child ], {} );
+    };
+    die "Unable to spawn the stopped-run child: $!"
+      if !defined $child_pid || $child_pid < 1;
     my $ready = 0;
     for ( 1 .. 200 ) {
         my ($pidfile) =
