@@ -60,6 +60,14 @@ C<watchdog_last_unexpected_stop_at>, C<watchdog_last_restart_at>, and
 C<watchdog_attention_required>, so repeated collector crashes are visible
 instead of looking like silent disappearance.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/collector-watchdog.png" alt="A terminal session: d2 collector status demo.disk after its loop was killed and the watchdog restarted it, showing watchdog_restart_count 1, the unexpected-stop and restart times, and watchdog_status running." /></p>
+
+=end html
+
+Watchdog metadata standing in a collector status record after a real unexpected stop and restart.
+
 Collector status timestamps and collector log headers use the machine's local
 system time with an explicit numeric timezone offset such as C<+0100>, so the
 visible timestamps line up with cron scheduling on the same machine instead of

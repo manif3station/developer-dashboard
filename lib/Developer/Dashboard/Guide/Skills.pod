@@ -210,6 +210,14 @@ detail window that keeps the newest progress lines under the active task in
 blue and leaves failure detail lines visible in red when a manifest step stops
 with an error.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/skills-install-board.png" alt="The interactive skills install task board: fetch and layout marked OK, the Makefile dependencies task active, and the blue detail window under it keeping the newest make lines, building assets, compiling templates and bundling static files." /></p>
+
+=end html
+
+The install task board mid-run, with the rolling detail window under the active Makefile task.
+
 Installed dotted skill commands such as C<d2 demo-skill.foo> now hand
 control to the real skill command after hook processing instead of wrapping
 the main command in an extra capture layer. That keeps interactive prompting

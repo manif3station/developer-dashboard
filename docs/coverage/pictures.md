@@ -23,9 +23,11 @@ pictures. This file is the list. 100 percent is not claimed.
 
 ## The count
 
-44 units. After PR 570 (false hint removal) and this pass: 26 current,
-1 stale, 17 missing. PR 565 pending would close the workspace session
-(27 current, 16 missing) and adds a restart task board that was not in
+44 units. After PR 570 (false hint removal), this pass and the Linux
+pictures finish (all eleven queued Linux captures taken for real, and
+serve recaptured on the loopback default): 38 current, 0 stale,
+6 missing. PR 565 pending would close the workspace session
+(39 current, 5 missing) and adds a restart task board that was not in
 the 44; counting it honestly would make 45, which is a decision for the
 final re-enumeration, not a quiet edit here. PR 568 redraws the six
 diagrams and changes no count.
@@ -36,7 +38,7 @@ collector-flow, docker-compose, env-layers, namespacing-map,
 runtime-lifecycle, skills-flow. No session notes: they are drawings,
 not sessions, and PR 568 carries their generator.
 
-## Screenshots present and current (20)
+## Screenshots present and current (32)
 
 api, collector-list, csvq, docker, doctor, editor-phone,
 editor-top-chrome, editor-workspace, embedding, helper-login, init,
@@ -45,13 +47,28 @@ in this pass: built-in provider pages, not starter pages), ps1,
 ps1-extended (this pass, Linux, real indicators), rendered-page,
 runtime-error, skills, source-view (this pass, Linux, raw route body).
 
-## Stale (1)
+Taken in the Linux pictures finish, each with its session note beside
+it and each viewed before wiring: tmux-two-row (a live workspace
+session attached inside an outer tmux pane, both status rows as tmux
+drew them), skills-install-board (interactive install captured
+mid-Makefile, blue detail window standing), collector-watchdog (the
+loop killed with SIGKILL, the watchdog restart read back in status),
+websocket-live (collector log and d2.ws.status frames on a served
+page), provider-page (system-status from the really served home, the
+served fixture the direct-App attempt lacked), no-editor (the saved
+page under serve --no-editor), open-file-chooser (interactive, five
+matches), shell-completion (interactive bash, Tab twice),
+docker-dry-run (the whole document for a two-service stack with
+service files, never an excerpt), doctor-fix (staged permission drift,
+then --fix, the d2 jq picks on the command lines), housekeeper-dry-run
+(a clean rig with TMPDIR inside it, so no unrelated machine state),
+and serve recaptured (plain d2 serve, host 127.0.0.1).
 
-- serve: the session shows host 0.0.0.0 where the current default is
-  loopback. Recapture queued on a clean Linux home; until then it is
-  not credited as current, whatever its caption says.
+## Stale (0)
 
-## Missing (17), each adjudicated
+serve was recaptured on a clean Linux home and is current above.
+
+## Missing (6), each adjudicated
 
 Hardware or service blocked (5):
 
@@ -71,34 +88,15 @@ Hardware or service blocked (5):
 Pending in PR 565 (1):
 
 6. Workspace session - tmux-workspace.png there. Its status block is
-   cropped to the first row, so it does not also close the next unit.
+   cropped to the first row; the two-row unit is closed separately
+   by tmux-two-row above.
 
-Queued on Linux, not blocked (11):
-
-7. tmux two-row status block, both rows in a live session.
-8. Skills install task board and detail window. PR 565's task-board is
-   a restart board, a different surface.
-9. Collector log or status with watchdog metadata standing.
-10. Live WebSocket page or ws status.
-11. system-status or provider page in the browser. Attempted in this
-    pass through a direct App handle: the fixture returned the blank
-    missing-page editor, not the provider page, so the capture was
-    discarded rather than labelled as what it was not. Needs a served
-    fixture, and the fixture gap is worth a look in its own right.
-12. No-editor read-only page.
-13. Open-file numbered chooser (interactive).
-14. Shell completion (interactive bash or zsh).
-15. Docker compose --dry-run with a representative stack; the real
-    output on a one-service file is a long JSON document, and a
-    truncated excerpt was not dressed up as the whole.
-16. Doctor with issues standing, and --fix.
-17. Housekeeper --dry-run or upgrade --dry-run on a clean rig; on this
-    machine housekeeper lists unrelated state roots, which is machine
-    state, not a product picture.
+The eleven formerly queued Linux units are all captured above; none
+proved unstageable.
 
 ## What closes this class
 
 The Mac and Windows captures on their rigs, an ask session with an
-approved backend, the eleven Linux captures above, the serve recapture,
-and a re-enumeration at the final master. Until then the honest figure
-stands at 26 current of 44, 1 stale, 17 missing.
+approved backend, PR 565 landing, and a re-enumeration at the final
+master. Until then the honest figure stands at 38 current of 44,
+0 stale, 6 missing.

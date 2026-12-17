@@ -414,6 +414,14 @@ A page watching a collector's log is the whole pattern:
       document.getElementById('log').textContent += line + '\n';
   });
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/websocket-live.png" alt="A served dashboard page subscribed over the stream server: the demo.clock collector log arriving line by line, and d2.ws.status rows for the status, collector tail and collectors producers, each running with its receivers and uptime." /></p>
+
+=end html
+
+That pattern live: a collector log and the stream server's own status rows on one page.
+
 A page running one command to completion is the other. The
 command is one of the setup's own skill commands - the tree
 defines none for this, and the one built-in command,

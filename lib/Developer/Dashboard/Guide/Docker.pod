@@ -118,6 +118,14 @@ files do, the enabled files seed the first config pass to preserve
 ecosystem-wide auto-discovery; Compose's resulting service map still controls
 the final stack.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/docker-dry-run.png" alt="The whole d2 docker compose --dry-run config document for a two-service stack: the base compose file, the db and web service files layered after it, the command that would run, layers, precedence and the services db and web. Docker was not invoked." /></p>
+
+=end html
+
+A dry run in full: every layered file and the command that would run, with Docker never invoked.
+
 For operational actions such as C<build>, C<up>, and C<down>, layered files are
 first materialised into a temporary Compose file. The final Compose invocation
 also receives the original project directory explicitly, so relative build and
