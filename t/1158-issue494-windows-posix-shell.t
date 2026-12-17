@@ -1029,4 +1029,50 @@ a POSIX shell unrewritten while the PowerShell route keeps
 its temp-file rewrite; and that the ordinary POSIX path is
 untouched.
 
+=head1 WHY IT EXISTS
+
+Issue 468 made an unresolvable POSIX command fail honestly on
+Windows, but the machine could already carry Git's shell while
+the run path offered PowerShell only. Issue 494 therefore had
+to pin presence, precedence and delivery together. Proof 928
+showed that command text cannot safely cross the Windows argv
+join, and the review rounds then exposed the runnable-image,
+WSL launcher, quoted PATH and script-cleanup shapes. This file
+keeps those behaviours judged in one place so a later shell
+resolution change cannot quietly restore any of them.
+
+=head1 WHEN TO USE
+
+Run it when changing CommandRunner's Windows shell discovery,
+the ruled Git-for-Windows locations, out-of-band command
+delivery, temporary script cleanup, signal handling, or the
+scoping of the PowerShell construction and CLIXML inference.
+
+=head1 HOW TO USE
+
+ prove -l -b t/1158-issue494-windows-posix-shell.t
+
+The staged shells are Perl scripts, so the file skips whole on
+a real Windows host; there t/1075 is the live judge. On the
+POSIX legs the Windows dispatch, spawn and locations seams are
+doubled while the resolution, script lifecycle and run path
+under judgement remain the real code.
+
+=head1 WHAT USES IT
+
+The issue 494 branch and release proof sets run it beside
+t/1075 and t/1155. t/15-release-metadata.t judges this
+documentation, and the standing test suite guards the Windows
+run path against regression after the merge.
+
+=head1 EXAMPLES
+
+A quoted, space-bearing PATH directory yields its sh.exe ahead
+of a ruled fallback, while quoted System32 and SysWOW64
+directories are still passed over as the WSL launcher class.
+
+A stopped run is sent TERM only after the command has published
+its pid, and the pin judges both the termination status signal
+field and the absence of any temporary POSIX script afterwards.
+
 =cut
