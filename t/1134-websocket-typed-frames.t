@@ -204,9 +204,7 @@ my $COOKIE;
     $COOKIE = 'dashboard_session=' . $session->{session_id};
 }
 
-my $server  = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
-my $started = eval { $server->start; 1 };
-ok( $started, 'setup: the WebSocket server starts' );
+my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 30 );
 
 sub conn {
     my (%opts) = @_;
@@ -236,6 +234,20 @@ sub envelope {
 
 my $TRICKY = 'ws:cmd@ws389.tricky';
 my $HOLDER = 'ws:cmd@ws389.holder';
+
+# The server half needs interpreter threads: WebSocket::start
+# launches its serve loop through GoRoutine, which dies on a
+# threadless perl (the Mac leg, build 1095). The client half
+# below is Node over a fake transport and needs no threads,
+# so only these 17 cells skip here.
+SKIP: {
+    skip 'this perl is built without interpreter threads, so the WebSocket server half is not judged here', 17
+      if !$Config::Config{useithreads};
+    my $started     = eval { $server->start; 1 };
+    my $start_error = $@;
+    ok( $started, 'setup: the WebSocket server starts' );
+    diag "WebSocket server start failed: $start_error" if !$started;
+    skip 'the WebSocket server did not start, so its wire cells cannot run', 16 if !$started;
 
 # Server half, phase 1: the tricky command's output frames
 # and its genuine closing frame, on the raw wire.
@@ -308,6 +320,8 @@ my $HOLDER = 'ws:cmd@ws389.holder';
     close $c;
 }
 
+}
+
 # Client half: the served bridge in Node over a fake
 # transport that feeds crafted envelopes to route().
 my $pages = Developer::Dashboard::PageStore->new( paths => $paths );
@@ -334,7 +348,6 @@ SKIP: {
     skip 'the library was not served, so the driver cannot run', 88 if !$served;
     skip 'node is not available on this machine', 88 if !command_in_path('node');
     skip 'timeout is not available on this machine', 88 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 88 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
