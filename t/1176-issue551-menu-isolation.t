@@ -778,24 +778,30 @@ SKIP: {
           . 'no marker invented' );
 }
 
-# t/241 starts a real runner, so it must stage its own lock
-# seam: without it the enabled cells claim the machine's one
+# t/241 and t/1070 start a real runner, so each must stage
+# its own lock seam: without it the enabled cells claim the
+# machine's one
 # system menu, yielding to or clearing a standing installed
 # instance (issue 551). A source guard, because running the
 # claim itself is the harm.
 {
-    my $path = File::Spec->catfile( $Bin, '241-system-menu-runner.t' );
-    my $source = do {
-        open my $fh, '<', $path or die "read $path: $!";
-        local $/;
-        <$fh>;
-    };
-    my $seam = index( $source, 'DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK' );
-    my $load = index( $source, 'require Developer::Dashboard::SystemMenu::Runner' );
-    ok( $seam >= 0 && $load > $seam
-          && $source =~ /tempdir.*DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK/s,
-        't/241 stages its own temp lock seam before the runner '
-          . 'loads, never claiming the installed menu instance' );
+    for my $file ( '241-system-menu-runner.t',
+        '1070-system-menu-macmenu.t' )
+    {
+        my $path = File::Spec->catfile( $Bin, $file );
+        my $source = do {
+            open my $fh, '<', $path or die "read $path: $!";
+            local $/;
+            <$fh>;
+        };
+        my $seam = index( $source, 'DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK' );
+        my $load = index( $source, 'require Developer::Dashboard::SystemMenu::Runner' );
+        ok( $seam >= 0 && $load > $seam
+              && $source !~ /^use Developer::Dashboard::SystemMenu::Runner;/m
+              && $source =~ /tempdir.*DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK/s,
+            "$file stages its own temp lock seam before the runner "
+              . 'loads, never claiming the installed menu instance' );
+    }
 }
 
 done_testing();
