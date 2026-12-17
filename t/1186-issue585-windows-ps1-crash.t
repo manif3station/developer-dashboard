@@ -38,7 +38,6 @@ use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
-use Local::WebSocketProbe;
 
 my $REPO     = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
@@ -113,7 +112,10 @@ sub _fresh_home {
 # macmenu gate is t/1104's subject, the crash is this file's.
 my $fixture_home;
 {
-    $fixture_home = Local::WebSocketProbe::make_home();
+    # Own temp home, never make_home: its TempSteward daemon can
+    # inherit the harness pipe on Windows and prove never sees EOF
+    # (proof 1094: 65 passed, plan printed, three minute hang).
+    $fixture_home = '' . File::Temp->newdir( CLEANUP => 0 );
     make_path( File::Spec->catdir( $fixture_home, 'work' ) );
     my @roots = grep { -d } map { "$fixture_home/$_" } qw(projects src work);
     my $paths = Developer::Dashboard::PathRegistry->new(
