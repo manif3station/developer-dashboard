@@ -4504,9 +4504,18 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         return 4000 + scalar @spawned;
     };
     local *Developer::Dashboard::CollectorRunner::_reap_finished_loop_workers = sub { return 0 };
-    local *Developer::Dashboard::CollectorRunner::sleep = sub {
+    # Issue 508: the tick sleep must advance the real clock by the
+    # interval it is handed. Since the anchored monotonic schedule,
+    # a mock that returns at once leaves the second cycle not due
+    # unless the first cycle's work happened to take a full second,
+    # so this cell proved not-due, not suppression - and the old
+    # slice-level sleep mock died inside the first tick sleep, never
+    # reaching a second tick at all.
+    local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick = sub {
+        my ( undef, %args ) = @_;
         $sleep_calls++;
         die "stop loop\n" if $sleep_calls >= 2;
+        sleep $args{interval} if defined $args{interval} && $args{interval} > 0;
         return 0;
     };
     eval {
@@ -4524,6 +4533,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         1;
     };
     like( $@, qr/stop loop/, 'singleton overlap scheduler test stops after two ticks' );
+    is( $runner->loop_state('singleton.loop')->{ticks_due}, 2, 'singleton second tick was genuinely due, so suppression is what the next cell judges' );
     is_deeply( \@spawned, ['singleton.loop'], 'singleton loops suppress overlap while a prior worker is still active' );
 }
 
@@ -4575,9 +4585,15 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         return 5000 + scalar @spawned;
     };
     local *Developer::Dashboard::CollectorRunner::_reap_finished_loop_workers = sub { return 0 };
+    # Issue 508: sleep the handed interval for real, as the
+    # singleton cell above records - a mock that advances no clock
+    # makes the second spawn depend on the first cycle taking a
+    # full second, so a fast cycle reds this cell.
     local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick = sub {
+        my ( undef, %args ) = @_;
         $tick_sleeps++;
         die "stop loop\n" if $tick_sleeps >= 2;
+        sleep $args{interval} if defined $args{interval} && $args{interval} > 0;
         return 0;
     };
     eval {
@@ -4597,6 +4613,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         1;
     };
     like( $@, qr/stop loop/, 'multiple overlap scheduler test stops after two ticks' );
+    is( $runner->loop_state('multiple.loop')->{ticks_due}, 2, 'multiple second tick was genuinely due before the overlap cell judges it' );
     is_deeply( \@spawned, [ 'multiple.loop', 'multiple.loop' ], 'multiple loops can overlap up to their configured parallel limit' );
 }
 

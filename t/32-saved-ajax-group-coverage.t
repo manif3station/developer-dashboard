@@ -243,11 +243,16 @@ sub _read_marker_pid {
 # Output: true when the marker exists before the bounded deadline.
 sub _wait_for_marker {
     my ($path) = @_;
+    # Issue 508: wait for content, not existence. A fixture creates
+    # its marker with open '>' and only then prints the pid or the
+    # ready word, so an existence wait can return between the two
+    # and hand the caller an empty file - the grandchild liveness
+    # cell then reads an undefined pid and reds a whole run.
     my $deadline = Time::HiRes::time() + 5;
-    while ( !-e $path && Time::HiRes::time() < $deadline ) {
+    while ( !( -s $path ) && Time::HiRes::time() < $deadline ) {
         select undef, undef, undef, 0.01;
     }
-    return -e $path ? 1 : 0;
+    return -s $path ? 1 : 0;
 }
 
 # The shipped window is what production actually grants a signalled worker, so
