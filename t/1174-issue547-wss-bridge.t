@@ -549,6 +549,82 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     }
 }
 
+# The generation seam itself, as the product reaches it:
+# Web::Server->new under ssl calls generate_self_signed_cert
+# before anything serves, and its profile check ends in
+# openssl verify, which rejects an expired certificate - so
+# without the validity guard an expired dashboard pair was
+# replaced in silence inside server construction and the
+# companion proved the replacement. An existing expired pair
+# dies loudly here instead, bytes untouched; a valid pair is
+# reused untouched, and first-time generation when no pair
+# stands is unchanged.
+{
+    my ( $cert_file, $key_file ) =
+      Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return undef;
+        binmode $fh;
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes;
+    };
+    my $lay = sub {
+        my ( $file, $bytes ) = @_;
+        open my $fh, '>', $file or die $!;
+        binmode $fh;
+        print {$fh} $bytes;
+        close $fh;
+    };
+    my $generate = sub {
+        my $got = eval {
+            Developer::Dashboard::Web::Server::generate_self_signed_cert();
+        };
+        return ( $got, $@ // '' );
+    };
+
+    my %valid = map { $_ => $slurp->($_) } ( $cert_file, $key_file );
+    my ( $got, $error ) = $generate->();
+    is( $got, $cert_file,
+        'control: a valid existing pair is reused by the generation seam' )
+      or diag $error;
+    is( $slurp->($cert_file), $valid{$cert_file},
+        'control: and its certificate bytes stand unchanged' );
+    is( $slurp->($key_file), $valid{$key_file},
+        'control: and its key bytes stand unchanged' );
+
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-generation-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    $lay->( $cert_file, $slurp->($old_cert) );
+    $lay->( $key_file,  $slurp->($old_key) );
+    my %expired = map { $_ => $slurp->($_) } ( $cert_file, $key_file );
+    ( $got, $error ) = $generate->();
+    ok( !defined $got && $error ne '',
+        'issue 547: an existing expired pair fails the generation seam, never regenerated in silence' );
+    like( $error, qr/certificate \Q$cert_file\E has expired/i,
+        'issue 547: and the death names the certificate and its expiry' );
+    like( $error,
+        qr/remove \Q$cert_file\E and \Q$key_file\E to generate a new pair, or replace them with a valid pair/i,
+        'issue 547: and the death names the road out' );
+    is( $slurp->($cert_file), $expired{$cert_file},
+        'issue 547: the expired certificate bytes stand unchanged behind the death' );
+    is( $slurp->($key_file), $expired{$key_file},
+        'issue 547: and the expired key bytes stand unchanged' );
+
+    # The road out, walked: no pair standing is first-time
+    # generation, exactly as before the guard.
+    unlink $cert_file, $key_file;
+    ( $got, $error ) = $generate->();
+    is( $got, $cert_file,
+        'control: with no pair standing, first-time generation still makes one' )
+      or diag $error;
+    ok( -f $cert_file && -f $key_file,
+        'control: and both files stand' );
+}
+
 # The page, staged real: the dashboard page as the product
 # renders it, run in jsdom with the real bridge library and
 # a scripted socket, the disconnected surface read from
