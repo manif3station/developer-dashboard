@@ -37,7 +37,38 @@ use Developer::Dashboard::GoRoutine ();
 # the Windows routes carry their own tree kill and poll.
 
 if ( $^O eq 'MSWin32' ) {
-    plan skip_all => 'POSIX shell stagings; Windows routes carry their own teardown';
+    # The one Windows promise (CodeRabbit major on PR 560):
+    # Time::HiRes::alarm is unimplemented there, and a code-mode
+    # collector must still run its code, not croak before it.
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::IndicatorStore;
+    require Developer::Dashboard::PathRegistry;
+    my $w_home = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $w_home;
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+        files      => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+        paths      => $paths,
+    );
+    my $ok = eval {
+        $runner->run_once(
+            {
+                name       => 'code.windows.collector',
+                code       => 'print "code ran\n"; 1',
+                cwd        => $w_home,
+                timeout_ms => 200,
+            }
+        );
+        1;
+    };
+    ok( $ok, 'windows code mode: the collector runs, no unimplemented alarm' )
+      or diag $@;
+    done_testing();
+    exit 0;
 }
 
 my $home = tempdir( CLEANUP => 1 );
@@ -282,6 +313,60 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
     is( $exit, 0, 'job control: the command exit stands' );
     ok( _gone_within($desc), 'job control: no session survivor after the command' );
     ok( kill( 0, $bystander ), 'job control: the bystander outside the session stands' );
+}
+
+# A newline in a descendant's name must not hide it from the
+# session census, and a replacement started from a TERM handler
+# must not outlive the teardown (CodeRabbit on PR 560).
+{
+    my $fixture = File::Spec->catfile( $home, 'newline-name.pl' );
+    open my $fh, '>', $fixture or die "write $fixture: $!";
+    print {$fh} <<'FIXTURE';
+use strict;
+use warnings;
+setpgrp( 0, 0 );
+$0 = "a\nb";
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
+sleep 60;
+FIXTURE
+    close $fh;
+    my $pidfile = File::Spec->catfile( $home, 'newline.pid' );
+    my ( $out, $err, $exit, $tout )
+      = _run(qq{"$^X" "$fixture" "$pidfile" & for i in \$(seq 1 10); do [ -e $pidfile ] && break; sleep 1; done; echo done});
+    my $desc = _published($pidfile);
+    ok( $desc, 'newline name premise: the descendant published its pid' );
+    ok( _gone_within($desc), 'newline name: the census reads the whole record and ends it' );
+}
+{
+    my $fixture = File::Spec->catfile( $home, 'replacement.pl' );
+    open my $fh, '>', $fixture or die "write $fixture: $!";
+    print {$fh} <<'FIXTURE';
+use strict;
+use warnings;
+setpgrp( 0, 0 );
+my $replacement = $ARGV[1];
+$SIG{TERM} = sub {
+    system("sleep 60 & echo \$! > $replacement");
+    exit 0;
+};
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
+sleep 60;
+FIXTURE
+    close $fh;
+    my $pidfile = File::Spec->catfile( $home, 'original.pid' );
+    my $repl    = File::Spec->catfile( $home, 'replacement.pid' );
+    my ( $out, $err, $exit, $tout )
+      = _run(qq{"$^X" "$fixture" "$pidfile" "$repl" & for i in \$(seq 1 10); do [ -e $pidfile ] && break; sleep 1; done; echo done});
+    ok( _published($pidfile), 'replacement premise: the original published its pid' );
+    my $desc;
+    for ( 1 .. 40 ) { $desc = _published($repl); last if $desc; select undef, undef, undef, 0.05; }
+    ok( $desc, 'replacement premise: the TERM handler started one' );
+    ok( _gone_within($desc), 'replacement: the refreshed census ends it too' );
+    ok( kill( 0, $bystander ), 'replacement: the bystander stands' );
 }
 
 # --- The cap is bytes, decoded text included ------------------
