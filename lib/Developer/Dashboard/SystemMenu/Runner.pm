@@ -13,6 +13,9 @@ use Fcntl qw(:flock);
 use JSON::XS ();
 
 use Developer::Dashboard::GoRoutine qw(
+  channel
+  choose
+  go
   process_running
   spawn
   terminate_process
@@ -1097,139 +1100,94 @@ sub stop {
 }
 
 # _start_watched()
-# Starts the menu under its watcher for one run_with
-# service (issue 551), POSIX only: the Windows menu routes
-# carry their own lifecycle. The watcher child owns the
-# worker from the first spawn - its own child, so death,
-# reap and shutdown confirmation are the runner's standing
-# judgements, never a stranger's zombie - and holds this
-# runner's state, so a restart is the runner's own start
-# again, claim and record discipline included, never a
-# second spawn path. The first start's verdict travels back
-# over a pipe: a failure is named loudly on stderr by the
-# child and the service serves without the menu, a yield
-# keeps its watcher for the takeover, and a standing
-# worker's pid and items
-# file land in the parent's state for the service to read.
-# The child never returns into the service and never runs
-# its END blocks: it leaves by _exit with the shutdown
-# verdict as its code.
+# Starts the menu and stands its in-process watch for one
+# run_with service (issue 551), POSIX only: the Windows menu
+# routes carry their own lifecycle. The watch is a plain
+# GoRoutine on an engine thread, never a forked child (t/246)
+# and never a triggered timer: the foreground callback blocks
+# in a server loop that never pumps the engine, so the watch
+# must run while the callback simply blocks. The worker is the
+# service process's own child either way, so death, reap and
+# shutdown confirmation stay the runner's standing judgements.
+# The first start runs here, isolated: a failure is named
+# loudly on stderr and the service serves without the menu,
+# the watch retrying on bounded backoff; a yield keeps its
+# watch for the takeover. Stop and its verdict travel over
+# named channels, the one state an engine thread shares.
 # Input: runner object.
-# Output: (watcher pid, worker pid, attempted), the pids
-#         undef where none stands; no attempt at all where
-#         the platform or the fork gives no watcher.
+# Output: (watch channels, worker pid, attempted); no attempt
+#         where the platform gives no watch.
+my $_WATCH_COUNT = 0;
 sub _start_watched {
     my ($self) = @_;
     return if $^O eq 'MSWin32';
-    pipe my $reader, my $writer or return;
-    my $parent = $$;
-    my $pid    = fork;
-    if ( !defined $pid ) { close $reader; close $writer; return; }
-    if ( !$pid ) {
-        close $reader;
-        open STDOUT, '>&', \*STDERR;
-        my $code = eval { $self->_watch_worker( $parent, $writer ) };
-        $code = 2 if !defined $code;
-        require POSIX;
-        POSIX::_exit($code);
+    my $started = eval { $self->start };
+    if ( my $error = $@ ) {
+        print STDERR
+          "system menu could not start and the dashboard serves without it: $error";
+        $started = undef;
     }
-    close $writer;
-    my $line = <$reader>;
-    close $reader;
-    if ( defined $line && $line =~ /\Astarted\t([0-9]+)\t([^\n]+)\n\z/ ) {
-        $self->{menu_pid}   = $1 + 0;
-        $self->{items_file} = $2;
-        return ( $pid, $self->{menu_pid}, 1 );
-    }
-    # A yield keeps its watcher: the standing instance may
-    # end under this still-serving dashboard, and the
-    # watcher stands the menu itself then, on the same
-    # bounded backoff - the loss is not permanent for a
-    # service that yielded (issue 551 hostile read).
-    return ( $pid, undef, 1 )
-      if defined $line && ( $line eq "none\n" || $line eq "failed\n" );
-    waitpid( $pid, 0 );
-    print STDERR "system menu watcher ended without a verdict; the dashboard serves without it\n"
-      if !defined $line;
-    return ( undef, undef, 1 );
-}
-
-# _watch_worker($parent, $writer)
-# The watcher child's whole life (issue 551): the first
-# start, its verdict over the pipe, and then, while the
-# service stands, a worker that dies under it named loudly
-# on stderr and restarted with growing, bounded backoff -
-# one second, doubling to a thirty second cap, reset only
-# by a worker that stood a minute - so the loss is never
-# silent or permanent and a worker that ends every time
-# cannot spin a process every few seconds. A restart that
-# yields to a standing instance or fails is waited out on
-# the same backoff. The watch ends on TERM from the
-# service's stop, or on the service itself being gone, and
-# either way the current worker is stopped through the
-# runner's own stop before the child leaves.
-# Input: runner object, the service process id and the
-#        verdict pipe's writing end.
-# Output: exit code - 0 when the shutdown confirmed or no
-#         worker stood, 2 when it could not be confirmed.
-sub _watch_worker {
-    my ( $self, $parent, $writer ) = @_;
-    require Time::HiRes;
-    # The stop handlers stand before anything else, the
-    # verdict included (issue 551 hostile read): a service
-    # ending the instant it starts TERMs this watcher, and
-    # a handler installed only after the verdict let that
-    # TERM kill the watcher outright and orphan the worker,
-    # its record and its items file.
-    my $stopping = 0;
-    local $SIG{TERM} = sub { $stopping = 1 };
-    local $SIG{INT}  = sub { $stopping = 1 };
-    my $named_early_death = sub {
-        return if !$self->{_worker_ended_early};
+    if ( !$started && $self->{_worker_ended_early} ) {
         $self->{_worker_ended_early} = 0;
         print STDERR
           "system menu worker ended during startup; "
           . "restarting it with bounded backoff\n";
-        return;
+    }
+    my $base = 'menu-watch-' . $$ . '-' . ++$_WATCH_COUNT;
+    my $watch = { stop => "$base-stop", done => "$base-done" };
+    channel( slot => $watch->{stop}, 1 );
+    channel( slot => $watch->{done}, 1 );
+    my $ok = eval {
+        go( sub { $self->_watch_worker($watch) } );
+        1;
     };
-    my $started = eval { $self->start };
-    my $first_error = $@;
-    $named_early_death->() if !$started;
-    if ($first_error) {
-        # A recoverable first failure keeps its watcher
-        # (issue 551 reviewer round): later failures already
-        # retry on the bounded backoff, and ending the watch
-        # here made a temporary block a menu loss for the
-        # service's whole life.
-        print STDERR
-          "system menu could not start and the dashboard serves without it: $first_error";
-        print {$writer} "failed\n";
+    if ( !$ok ) {
+        print STDERR "system menu watch could not start: $@";
+        return ( undef, $started, 1 );
     }
-    elsif ($started) {
-        print {$writer} "started\t$started\t$self->{items_file}\n";
-    }
-    else {
-        # Yielded, or nothing to stand yet: the watch goes
-        # on with no worker, and the loop below retries the
-        # start on the bounded backoff, so a standing
-        # instance ending under this service is followed by
-        # this service's own menu, never a permanent loss.
-        print {$writer} "none\n";
-    }
-    close $writer;
-    my $service_gone = sub { getppid() != $parent || !process_running($parent) };
+    return ( $watch, $started, 1 );
+}
+
+# _watch_worker(\%watch)
+# The watch routine's whole life (issue 551): while the
+# service stands, a worker that dies under it named loudly on
+# stderr and restarted with growing, bounded backoff - one
+# second, doubling to a thirty second cap, reset only by a
+# worker that stood a minute - so the loss is never silent or
+# permanent and a worker that ends every time cannot spin a
+# process every few seconds. A restart that yields to a
+# standing instance or fails is waited out on the same
+# backoff. The stop channel ends the watch: the current
+# worker is stopped through the runner's own stop and the
+# verdict sent back, so no retry outlives its service.
+# Input: runner object and the watch channel names.
+# Output: none; the done channel carries 0 confirmed or 2
+#         unconfirmed.
+sub _watch_worker {
+    my ( $self, $watch ) = @_;
+    require Time::HiRes;
+    my $stopping = 0;
+    my $poll_stop = sub {
+        return 1 if $stopping;
+        my $value;
+        my $index = choose(
+            { receive => $watch->{stop}, into => \$value },
+            { default => 1 },
+        );
+        $stopping = 1 if $index == 0;
+        return $stopping;
+    };
     my $wait = sub {
         my ($seconds) = @_;
         my $until = Time::HiRes::time() + $seconds;
-        while ( !$stopping && Time::HiRes::time() < $until ) {
-            return if $service_gone->();
+        while ( !$poll_stop->() && Time::HiRes::time() < $until ) {
             Time::HiRes::sleep(0.05);
         }
         return;
     };
     my $backoff = 1;
     my $since   = Time::HiRes::time();
-    while ( !$stopping && !$service_gone->() ) {
+    while ( !$poll_stop->() ) {
         my $pid = $self->{menu_pid};
         if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
@@ -1263,48 +1221,51 @@ sub _watch_worker {
         }
         $wait->($backoff);
         $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
-        last if $stopping || $service_gone->();
+        last if $poll_stop->();
         my $restarted = eval { $self->start };
         if ( my $error = $@ ) {
             print STDERR "system menu restart failed: $error";
         }
-        $named_early_death->() if !$restarted;
+        if ( !$restarted && $self->{_worker_ended_early} ) {
+            $self->{_worker_ended_early} = 0;
+            print STDERR
+              "system menu worker ended during startup; "
+              . "restarting it with bounded backoff\n";
+        }
         $since = Time::HiRes::time() if $restarted;
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
     my $stopped    = eval { $self->stop };
-    return $had_worker && !$stopped ? 2 : 0;
+    channel( send => $watch->{done}, $had_worker && !$stopped ? 2 : 0 );
+    return;
 }
 
-# _stop_watcher($watcher)
-# Ends one run's watcher and reads its shutdown verdict:
-# TERM asks the watcher to stop the current worker through
-# the runner's own stop, and its exit code says whether
-# that shutdown confirmed. A watcher that does not leave
-# inside the bound is killed and the shutdown stands
-# unconfirmed - never reported clean on a silence.
-# Input: runner object and the watcher process id.
+# _stop_watcher(\%watch)
+# Ends one run's watch and reads its shutdown verdict: the
+# stop channel asks the watch to stop the current worker
+# through the runner's own stop, and the done channel says
+# whether that shutdown confirmed. A watch that does not
+# answer inside the bound stands unconfirmed, never reported
+# clean on a silence. The caller's $? is the caller's (t/159).
+# Input: runner object and the watch channel names.
 # Output: true when the worker shutdown confirmed.
 sub _stop_watcher {
-    my ( $self, $watcher ) = @_;
+    my ( $self, $watch ) = @_;
+    local $?;
     require Time::HiRes;
-    require POSIX;
-    kill 'TERM', $watcher;
+    channel( send => $watch->{stop}, 1 );
     my $until = Time::HiRes::time() + 40;
-    my $status;
+    my $verdict;
     while ( Time::HiRes::time() < $until ) {
-        my $done = waitpid( $watcher, POSIX::WNOHANG() );
-        if ( $done == $watcher ) { $status = $?; last; }
-        last if $done == -1;
+        my $value;
+        my $index = choose(
+            { receive => $watch->{done}, into => \$value },
+            { default => 1 },
+        );
+        if ( $index == 0 ) { $verdict = $value; last; }
         Time::HiRes::sleep(0.05);
     }
-    if ( !defined $status ) {
-        kill 'KILL', $watcher;
-        waitpid( $watcher, 0 );
-        return 0;
-    }
-    return 0 if $status != 0;
-    # The runner's state clears with the confirmation.
+    return 0 if !defined $verdict || $verdict != 0;
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
     return 1;
@@ -1328,8 +1289,8 @@ sub run_with {
 
     my ( $watcher, $started, $attempted ) = $self->_start_watched;
     if ( !$attempted ) {
-        # No watcher on this platform, or none could be
-        # forked: the start stands direct, isolated the
+        # No watch on this platform: the start stands
+        # direct, isolated the
         # same way.
         $started = eval { $self->start };
         if ( my $start_error = $@ ) {
