@@ -24,6 +24,7 @@ use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::WebSocket;
 
@@ -112,6 +113,25 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
 
+
+# The follower fixture text for a markers directory. The path
+# is embedded in generated Perl as a single-quoted string, so
+# backslashes and apostrophes in it are escaped first: a temp
+# home under a user whose name carries an apostrophe, or any
+# Windows path, must generate code that still stands.
+sub hold_fixture_text {
+    my ($markers) = @_;
+    my $quoted = $markers;
+    $quoted =~ s/([\\'])/\\$1/g;
+    return "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n"
+      . "my \$markers = '$quoted';\n"
+      . "my \$tag = \$ARGV[0] // '';\n\$tag =~ s/[^A-Za-z0-9_-]//g;\n"
+      . "open my \$m, '>', \$markers . '/started-' . \$tag or die \$!; print {\$m} \$\$; close \$m;\n"
+      . "print \"ready \$tag\\n\" if \$tag !~ /^silent/;\n"
+      . "for (1 .. 900) { last if -e \$markers . '/release-' . \$tag; select undef, undef, undef, 0.1; }\n"
+      . "print \"done \$tag\\n\";\n";
+}
+
 # Fixtures: an echo command that answers its input, in the
 # t/1061 shape, and a ticking collector, in the t/1051 shape.
 my $skill_dir = $paths->skill_root('wsfixture');
@@ -139,15 +159,34 @@ make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
     for my $name (qw(hold refusehold)) {
         my $path = File::Spec->catfile( $skill_dir, 'cli', $name );
         open my $hfh, '>', $path or die "cannot write fixture $name: $!";
-        print {$hfh} "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n"
-          . "my \$tag = \$ARGV[0] // '';\n\$tag =~ s/[^A-Za-z0-9_-]//g;\n"
-          . "open my \$m, '>', '$markers/started-' . \$tag or die \$!; print {\$m} \$\$; close \$m;\n"
-          . "print \"ready \$tag\\n\" if \$tag !~ /^silent/;\n"
-          . "for (1 .. 900) { last if -e '$markers/release-' . \$tag; select undef, undef, undef, 0.1; }\n"
-          . "print \"done \$tag\\n\";\n";
+        print {$hfh} hold_fixture_text($markers);
         close $hfh;
         chmod 0755, $path;
     }
+}
+
+# The generated fixture under a path carrying an apostrophe
+# (and, on Windows, backslashes): the same text the follower
+# fixtures are written from, run for real with its release
+# already standing, so an unescaped path reds here rather
+# than on an operator's machine.
+{
+    my $quoted_home = File::Spec->catdir( $home, "o'brien" );
+    my $quoted_markers = File::Spec->catdir( $quoted_home, 'markers' );
+    make_path($quoted_markers);
+    my $release = File::Spec->catfile( $quoted_markers, 'release-quoted' );
+    open my $rfh, '>', $release or die "cannot write release: $!";
+    close $rfh;
+    my $fixture = File::Spec->catfile( $quoted_home, 'hold' );
+    open my $ffh, '>', $fixture or die "cannot write quoted fixture: $!";
+    print {$ffh} hold_fixture_text($quoted_markers);
+    close $ffh;
+    my ( $out, $err, $exit ) = capture { system( $^X, $fixture, 'quoted' ) };
+    is( $exit, 0, 'issue 545: the follower fixture generated under an apostrophe path runs' )
+      or diag "fixture stderr: $err";
+    ok( -e File::Spec->catfile( $quoted_markers, 'started-quoted' )
+          && ( $out // '' ) =~ /done quoted/,
+        'issue 545: and marks its birth in that same apostrophe path' );
 }
 
 my $store  = Developer::Dashboard::Collector->new( paths => $paths );
@@ -464,11 +503,7 @@ sub judge_stream_revocation {
     # fix might add to tell a session-ended refusal from a
     # declaration refusal.
     SKIP: {
-        my $node;
-        for my $dir ( File::Spec->path ) {
-            my $candidate = File::Spec->catfile( $dir, 'node' );
-            if ( -x $candidate ) { $node = $candidate; last }
-        }
+        my $node = command_in_path('node');
         skip 'node is not available: the replacement follower cells are not judged here', 11
           if !$node;
         my %scenarios;
