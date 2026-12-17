@@ -1511,7 +1511,7 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_job_is_due              = sub { return 1 };
         local *Developer::Dashboard::CollectorRunner::_reap_finished_loop_workers = sub { return 0 };
-        local *Developer::Dashboard::CollectorRunner::_start_loop_worker       = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_start_loop_worker       = sub { $main::zero_ticks++; return 0 };
         local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick   = sub { return 1 };
         local *Developer::Dashboard::CollectorRunner::_settle_single_tick_workers = sub { return 1 };
         my $done = eval {
@@ -1522,7 +1522,8 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
             $r;
         };
         alarm 0;
-        ok( $done, '_run_loop_child returns bounded at interval zero' );
+        ok( $done, q{_run_loop_child returns bounded at interval zero} );
+        ok( ($main::zero_ticks || 0) <= 1, q{_run_loop_child ticks at most once at interval zero} );
     }
 
     # Tick with due=false: no worker spawned; effective interval equals the job
