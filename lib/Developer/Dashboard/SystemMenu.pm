@@ -641,10 +641,12 @@ sub _root_identity {
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
-# anything. The detail is the full captured output (stdout with
-# stderr appended, the collector store's own combined shape); the
-# hint is a summary naming the entry's status and capture time
-# with the first captured line. A collector with no capture yet
+# anything. The detail is the captured output (stdout with
+# stderr appended, the collector store's own combined shape),
+# capped at 64 KB under issue 551; the hint is a summary
+# naming the entry's status and capture time with the first
+# captured line, capped at 500 - each keeping head and tail
+# behind the named true-size marker where it stood over. A collector with no capture yet
 # gets one plain statement for both payloads. The capture is read
 # under the collector's filing name (see _filing_name_for): the
 # entry stands under its record name, and a separately-named

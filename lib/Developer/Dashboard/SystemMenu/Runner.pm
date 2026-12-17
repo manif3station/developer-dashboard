@@ -1105,7 +1105,8 @@ sub stop {
 # second spawn path. The first start's verdict travels back
 # over a pipe: a failure is named loudly on stderr by the
 # child and the service serves without the menu, a yield
-# stands no watcher, and a standing worker's pid and items
+# keeps its watcher for the takeover, and a standing
+# worker's pid and items
 # file land in the parent's state for the service to read.
 # The child never returns into the service and never runs
 # its END blocks: it leaves by _exit with the shutdown
