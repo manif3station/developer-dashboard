@@ -149,7 +149,7 @@ for my $i ( 1 .. 3 ) {
         my ( $rec, $marker ) = @_;
         return {
             name    => "col$i",
-            command => "echo run >> $counter; echo $marker",
+            command => "echo run >> col$i.runs; echo $marker",
             cwd     => $home,
             indicator =>
               { name => $rec, macmenu => 1, icon => "C$i", label => "Col $i" },
@@ -162,7 +162,7 @@ for my $i ( 1 .. 3 ) {
 my $plain_counter = File::Spec->catfile( $home, 'plain.runs' );
 my $plain_job = {
     name    => 'plainbuilds',
-    command => "echo run >> $plain_counter; echo PLAIN_MARKER",
+    command => "echo run >> plain.runs; echo PLAIN_MARKER",
     cwd     => $home,
     indicator => {
         name    => 'plain.status',
@@ -3232,6 +3232,213 @@ HAMMER
     is( $n8_direct, 'No captured result yet.',
         'direct empty evidence: no live ownership '
           . 'evidence withholds on the per-entry call too' );
+}
+
+# --- CodeRabbit 10:45 round at 0b283a1c ---------------
+#
+# Allocation-error preservation, committed identity
+# delivery, post-commit log failure, an entry record
+# disappearing during the index scan, and a stale
+# same-owner sync plan erasing terminal identity.
+
+{
+    my $detail_for = sub {
+        my ( $job, $name ) = @_;
+        my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+            config     => { collectors => [$job] },
+            indicators => [ $store->list_indicators ],
+            platform   => 'macos',
+        )->[0];
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+        return $entry{$name}{detail};
+    };
+    my $seq_lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+
+    $collectors->mark_run_started('r1');
+    my $r1_status_lock = File::Spec->catfile(
+        $collectors->collector_paths('r1')->{dir}, '.status.lock' );
+    unlink $seq_lock;        make_path($seq_lock);
+    unlink $r1_status_lock;  make_path($r1_status_lock);
+    eval {
+        $collectors->mark_run_finished( 'r1',
+            exit_code => 0, stdout => "R1\n", stderr => '' );
+    };
+    my $r1_error = $@;
+    remove_tree($seq_lock);
+    remove_tree($r1_status_lock);
+    like( $r1_error, qr/write-sequence/,
+        'allocation error: a failed run release does not '
+          . 'mask the write-sequence allocation error' );
+
+    my $r2_identity;
+    $collectors->write_result( 'r2',
+        committed_identity => \$r2_identity,
+        exit_code => 0, stdout => "R2_FIRST\n", stderr => '' );
+    my $r2_first_seq = $r2_identity->{capture_seq};
+    $collectors->write_result( 'r2',
+        committed_identity => \$r2_identity,
+        exit_code => 0, stdout => "R2_SECOND\n", stderr => '' );
+    ok( $r2_identity->{capture_seq} > $r2_first_seq
+          && $r2_identity->{capture_seq}
+          == $collectors->read_status('r2')->{capture_seq},
+        'identity delivery: a reused output scalar is '
+          . 'refreshed to the second committed capture' );
+
+    $collectors->mark_run_started('r3');
+    $collectors->mark_run_started('r3');
+    my $r3_raised = eval {
+        $collectors->mark_run_finished( 'r3',
+            committed_identity => \1,
+            exit_code => 0, stdout => "R3\n", stderr => '' );
+        1;
+    } ? 0 : 1;
+    ok( $r3_raised,
+        'identity delivery, premise held: read-only '
+          . 'identity delivery raised after the commit' );
+    is( $collectors->read_status('r3')->{active_runs}, 1,
+        'identity delivery: a post-commit delivery '
+          . 'failure does not release the other run' );
+
+    my $job_r4 = {
+        name    => 'r4',
+        command => 'echo R4_FIRST',
+        cwd     => $home,
+        indicator =>
+          { name => 'r4.status', macmenu => 1, icon => 'R', label => 'R4' },
+    };
+    $store->sync_collectors( [$job_r4] );
+    $collectors->write_job( 'r4', $job_r4 );
+    $runner->run_once($job_r4);
+    my $job_r4_second = { %{$job_r4}, command => 'echo R4_SECOND' };
+    $collectors->write_job( 'r4', $job_r4_second );
+    my $r4_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::append_log_entry = sub {
+            unlink $seq_lock;
+            make_path($seq_lock);
+            die "R4_LOG_FAILED\n";
+        };
+        eval { $runner->run_once($job_r4_second) };
+        $r4_error = $@;
+    }
+    remove_tree($seq_lock);
+    like( $r4_error, qr/R4_LOG_FAILED/,
+        'log failure, premise held: the post-commit log '
+          . 'error still reaches the caller' );
+    my ($r4_rec) =
+      grep { $_->{name} eq 'r4.status' } $store->list_indicators;
+    is( $r4_rec->{status}, 'ok',
+        'log failure: a committed zero-exit run keeps '
+          . 'its ok terminal state' );
+    is( $detail_for->( $job_r4_second, 'r4.status' ), "R4_SECOND\n",
+        'log failure: the committed identity is carried '
+          . 'even when terminal allocation then fails' );
+
+    my $job_r5a = {
+        name    => 'r5',
+        command => 'echo R5_A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r5a.status', macmenu => 1, icon => 'R', label => 'R5' },
+    };
+    my $job_r5b = {
+        %{$job_r5a},
+        command   => 'echo R5_B_RUN',
+        indicator =>
+          { name => 'r5b.status', macmenu => 1, icon => 'R', label => 'R5' },
+    };
+    $store->sync_collectors( [ $job_r5a, $job_r5b ] );
+    $collectors->write_job( 'r5', $job_r5a );
+    $runner->run_once($job_r5a);
+    $collectors->write_job( 'r5', $job_r5b );
+    $runner->run_once($job_r5b);
+    $collectors->write_job( 'r5', $job_r5a );
+    my $r5_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_r5a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $orig_build_r5 = \&Developer::Dashboard::SystemMenu::_index_build;
+    my $r5_deleted = 0;
+    my $r5_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_index_build = sub {
+            if ( !$r5_deleted ) {
+                unlink File::Spec->catfile(
+                    ( $paths->indicators_roots )[0],
+                    'r5a.status', 'status.json' );
+                $r5_deleted = 1;
+            }
+            return $orig_build_r5->(@_);
+        };
+        $r5_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$r5_summary] );
+    }
+    my %r5_entry = map { $_->{name} => $_ } @{ $r5_wire->[0]{menu} };
+    ok( $r5_deleted
+          && ( grep { $_->{name} eq 'r5b.status' }
+              $store->list_indicators ),
+        'record disappears, premise held: A vanished '
+          . 'during the scan while B record stands' );
+    is( $r5_entry{'r5a.status'}{detail}, 'No captured result yet.',
+        'record disappears: losing the bridge record '
+          . 'does not skip ownership and display B capture' );
+
+    my $job_r6a = {
+        name    => 'r6',
+        command => 'echo R6_A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r6a.status', macmenu => 1, icon => 'R', label => 'R6' },
+    };
+    my $job_r6b = {
+        %{$job_r6a},
+        command   => 'echo R6_B_RUN',
+        indicator =>
+          { name => 'r6b.status', macmenu => 1, icon => 'R', label => 'R6' },
+    };
+    $store->sync_collectors( [ $job_r6a, $job_r6b ] );
+    $collectors->write_job( 'r6', $job_r6a );
+    $runner->run_once($job_r6a);
+    my $job_r6b_new = {
+        %{$job_r6b},
+        indicator => { %{ $job_r6b->{indicator} }, label => 'R6 New' },
+    };
+    my $orig_set_r6 = \&Developer::Dashboard::IndicatorStore::set_indicator;
+    my $r6_landed = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::set_indicator = sub {
+            my ( $self, $name, %data ) = @_;
+            if ( $name eq 'r6b.status' && !$r6_landed ) {
+                $r6_landed = 1;
+                $collectors->write_job( 'r6', $job_r6b );
+                $runner->run_once($job_r6b);
+                my ($a_rec) = grep { $_->{name} eq 'r6a.status' }
+                  $store->list_indicators;
+                $orig_set_r6->( $store, 'r6a.status', %{$a_rec} );
+            }
+            return $orig_set_r6->(@_);
+        };
+        $store->sync_collectors( [$job_r6b_new] );
+    }
+    $collectors->write_job( 'r6', $job_r6a );
+    my ($r6_b_rec) =
+      grep { $_->{name} eq 'r6b.status' } $store->list_indicators;
+    ok( $r6_landed
+          && $r6_b_rec->{label} eq 'R6 New'
+          && $collectors->read_output('r6')->{combined} eq "R6_B_RUN\n",
+        'stale sync, premise held: B ran and A was '
+          . 'rewritten between sync plan and label write' );
+    is( $detail_for->( $job_r6a, 'r6a.status' ),
+        'No captured result yet.',
+        'stale sync: a same-owner label update preserves '
+          . 'the live terminal identity, so A withholds B' );
 }
 
 done_testing();
