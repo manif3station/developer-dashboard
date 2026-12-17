@@ -69,11 +69,11 @@ __END__
 
 =head1 NAME
 
-t/1186-issue592-editor-wording.t - five editor sentences true in every view
+t/1187-issue592-editor-wording.t - five editor sentences true in every view
 
 =head1 SYNOPSIS
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1186-issue592-editor-wording.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1187-issue592-editor-wording.t
 
 =head1 DESCRIPTION
 
