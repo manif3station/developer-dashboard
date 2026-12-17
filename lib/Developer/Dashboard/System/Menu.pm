@@ -492,6 +492,10 @@ anywhere in the running menu tree, or undef when the name is undefined, unknown,
 or no menu is running. This is how code outside a click callback addresses an
 item, a worker refreshing a status item from fresh state for example.
 
+  my $build = $menu->item('build');
+  $build->icon('...') if $build;
+  # undef while no menu is running, and for an unknown or undefined name.
+
 =head2 Item payloads
 
 An item's C<payloads> method reads and writes the pair the native face shows
@@ -504,6 +508,10 @@ running to return. After C<stop>, or on a command write that fails, a retained
 item's setter stores the new pair first and then dies with the helper error, so
 it returns nothing and the update is partial: the getter answers the new pair
 although no native face was ever told.
+
+  my ( $hint, $detail ) = $item->payloads;
+  $item->payloads( 'Build', 'The last build passed.' );
+  # Two values store the pair, send it to the helper, and return the item.
 
 =head1 PURPOSE
 

@@ -102,7 +102,12 @@ being absent, not every way it can be unavailable: an extension that is
 present but fails to load for any other reason has its loader error rethrown
 by L<Developer::Dashboard::HtmlEscape> on the first probe, so this method -
 and C<derive_sha256>, which probes through it - dies with that error instead
-of answering, and nothing is cached.
+of answering. The availability answer itself is not cached, because the probe
+dies before it can be stored, but that does not make a later call a fresh
+attempt: Perl keeps the failed C<require> in C<%INC>, so a later probe in the
+same process dies with an attempt-to-reload error without loading the
+extension again, even if it has since been repaired. Only a new process
+probes the repaired extension.
 
   my $accelerated =
       Developer::Dashboard::Crypto::PBKDF2->native_available;

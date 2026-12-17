@@ -231,8 +231,13 @@ dashboard-managed seeded page. The manifest file is not created, but this is
 not a read-only lookup: resolving the config root ensures that directory, so
 an absent overlay, configured or runtime config directory (and any missing
 parents) is created on the way through. The permission guarantee stops at the
-supported roots, though: an overlay is hardened owner-only and a directory
-inside a runtime layer is secured, but a C<DEVELOPER_DASHBOARD_CONFIGS> root
+supported roots, though, and on Windows it is best effort even there: an
+overlay is hardened owner-only and a directory inside a runtime layer is
+secured, but a Windows ACL update that fails on either is a loud warning, not
+a death, and the path is still returned with whatever ACL it already had, so
+a Windows caller must not read the returned path as proof of owner-only
+permissions. A POSIX chmod failure still dies. A
+C<DEVELOPER_DASHBOARD_CONFIGS> root
 outside every runtime layer is created with a plain C<make_path> and the
 securing step returns without hardening it, so it keeps whatever permissions
 the umask gave it and a caller must not rely on more.

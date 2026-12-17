@@ -755,9 +755,13 @@ this module was made to end.
 C<_pid_is_running> answers whether a runtime-managed pid is still alive, after
 opportunistic reaping, where a bare C<kill 0> would report a zombie as running.
 C<_process_exists> is the existence check under it, and on Windows it is not
-C<kill 0> at all: OpenProcess rounds a pid down to a multiple of four and a
-lingering process object still opens, so the handle, the real pid and the exit
-code are verified instead. C<_reap_child_process> reaps one direct child that has
+C<kill 0> where the Win32 API can be imported: OpenProcess rounds a pid down
+to a multiple of four and a lingering process object still opens, so the
+handle, the real pid and the exit code are verified instead. If those imports
+fail, the Windows check falls back to a bare C<kill 0> rather than dying, and
+that fallback verifies none of the three, so it can answer true for a pid
+that rounds down to a live one or for a lingering exited process. A caller
+must not read a Windows true as exact in every case. C<_reap_child_process> reaps one direct child that has
 already exited and answers whether it did. C<_pid_namespace_id> reads a process's
 pid-namespace identity from procfs, or undef, and C<_same_pid_namespace> answers
 whether a pid shares this process's namespace, so a liveness answer about it can
@@ -855,7 +859,9 @@ is never exercised.
 
 Import a helper here when a module needs to ask whether a process is running,
 start or reap a child, inspect a process through the platform's process
-interface, or replace a state file without a reader seeing a partial write.
+interface, or replace a state file with the Windows retry paths handled -
+not where a reader must never see an absent or partial file, because those
+fallbacks can expose both, as the state-file description above states.
 
 Do NOT move a helper here because two modules happen to have one with the same
 name. Some same-named helpers differ deliberately between consumers; sharing one
@@ -884,9 +890,12 @@ report a zombie as running:
         $self->_restart_collector($name);
     }
 
-Replacing a cached state file so a concurrent reader sees the whole old file or
-the whole new one, never a partial write:
+Replacing a cached state file from a prepared temporary one. Whole-old-or-
+whole-new visibility holds only where the first rename does the replacement on
+its own; the Windows fallbacks after a failed rename can leave a concurrent
+reader finding the file absent, empty or incomplete, so readers tolerate all
+three:
 
-    $self->_replace_state_file( $path, $payload );
+    $self->_replace_state_file( $temporary_path, $state_path );
 
 =cut

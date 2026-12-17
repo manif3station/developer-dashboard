@@ -1476,6 +1476,9 @@ can still answer true for a leftover collector-managed indicator, while the
 sync returns at once and deletes nothing, so an empty-job sync never clears
 those indicators. Nothing is written here.
 
+  my $jobs = $config->collectors;
+  $store->sync_collectors($jobs) if $store->collectors_need_sync($jobs);
+
 =head2 delete_indicator
 
 Takes an indicator name and an optional array reference of roots, defaulting
@@ -1489,12 +1492,19 @@ failed C<unlink> or C<rmdir> is ignored rather than reported. An empty name is
 a no-op. It always returns true, and that true confirms nothing about what was
 actually removed; a caller that needs to know must look.
 
+  $store->delete_indicator('builds');
+  $store->delete_indicator( 'builds', [ $paths->indicators_roots ] );
+
 =head2 prompt_status_icon
 
 Takes one indicator hash reference and returns the plain-text prompt glyph for
 its status. A status neither status map knows falls back to the indicator's own
 icon; the empty string is left for a missing icon, or an argument that is not a
 hash reference.
+
+  my $glyph = $store->prompt_status_icon($indicator);
+  my $own   = $store->prompt_status_icon( { status => 'unknown', icon => 'Z' } );
+  # $own is 'Z': no status map knows the status, so the record's icon stands.
 
 =head1 PURPOSE
 
