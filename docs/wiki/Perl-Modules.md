@@ -260,9 +260,11 @@ open per child until collection.
 
 ### The constructor pattern
 
-Counted by the dated textual scan whose method and snapshot stand
-in [Architecture](Architecture): 91 modules, 30 with a column-0
-`sub new`, and exactly
+Counted by the dated textual scan at
+cdf579729e1ebc447b4efce60ac4f194222feaa3, whose method is stated
+in words in [Architecture](Architecture) beside the snapshot kept
+there as hand-maintained text between markers: 91 modules, 30 with
+a column-0 `sub new`, and exactly
 7 users of the shared `PathsRegistryArg` guard - `Collector`,
 `Doctor`, `FileRegistry`, `Housekeeper`, `IndicatorStore`,
 `PageStore` and `Prompt`. So there is no central constructor

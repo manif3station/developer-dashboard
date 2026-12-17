@@ -1,7 +1,7 @@
 # Documentation coverage: modules and API (issue 555 AC2)
 
 Enumerated from code at master 413db3b91 merged into this branch, using the
-hostile enumeration method, re-run on the merged tree. This file is the list,
+hostile enumeration method, applied again on the merged tree. This file is the list,
 not just a number: every unit below can be re-counted from it.
 
 ## Rule
@@ -1389,7 +1389,7 @@ name by name, not taken from the count.
 
 - include - heading (lib/Developer/Dashboard.pm:65)
 
-## Issue 588 section 4: mechanical edges, dead modules
+## Issue 588 section 4: enumerated edges, dead modules
 
 - The module lists and edges in docs/wiki/Architecture.md are a
   dated textual scan at cdf579729, with method and limits stated on
@@ -1400,9 +1400,12 @@ name by name, not taken from the count.
   load-only mark in the snapshot was checked against source and is
   a bare or empty use. At cdf579729: 91 modules, 30 constructors,
   7 guard users, and no production reference for File, SKILLS and
-  UpdateManager. No enumerator script ships with this documentation;
-  if a standing gate is wanted it is separate pair work, and the
-  snapshot is re-derived whole at a named commit, never hand-patched.
+  UpdateManager. No enumerator script ships with this documentation
+  and there is no script to run; if a standing gate is wanted it is
+  separate pair work. The snapshot is hand-maintained text between
+  the module-snapshot markers now: when the source moves it is
+  re-derived whole by the stated method at a named commit and the
+  text edited to match, never single lists patched on their own.
 - Dead in production, documented as dead on the wiki pages:
   UpdateManager, CLI::SeededPages (a string match in InternalCLI is
   its only production reference; no live caller), the Prompt

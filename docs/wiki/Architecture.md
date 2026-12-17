@@ -5,9 +5,10 @@
 > at the commit in the verified-at line at the top of the template,
 > which the wiki sync carries into the generated page footer. The
 > module lists, constructor counts, cycles and reference edges on
-> this page are a dated textual scan of the source at that commit,
-> not hand-written lists; the method and its limits stand with the
-> snapshot at the end of this page.
+> this page are a dated textual scan of the source at that commit.
+> No enumerator stands in the tree: the snapshot at the end of this
+> page is hand-maintained text between markers now, with the method
+> and its limits stated in words beside it.
 > Where current behaviour is a defect, this page says so; it does not
 > present a defect as a design. Each module's own POD, indexed in
 > [API Reference](API-Reference), is the reference for that module.
@@ -35,8 +36,8 @@ some state lives in hashed roots. Read the lookup you care about in
 [Skills](Skills) and [Collectors](Collectors) cover their own chains.
 
 **Code layers** below are a reading aid, not a partition and not a
-dependency order. They do not call cleanly downwards. The generated
-output at the end of this page names the two-module mutual references
+dependency order. They do not call cleanly downwards. The enumerated
+snapshot at the end of this page names the two-module mutual references
 the scan finds - among them `Config` with `FileRegistry`,
 `EnvInclude` with `EnvLoader`, and `Folder` with `PathRegistry` -
 and there are longer cycles a two-module scan does not claim, such as
@@ -45,7 +46,7 @@ reaching `CLI::Suggest`, `Zipper` building a `SkillDispatcher`,
 `WebSocket` reaching `Web::App`, and `Web::Server` reaching back to
 `RuntimeManager` for its watcher. An earlier form of this page
 claimed a few named exceptions and hand-written Calls lists; both
-were untrustworthy, and the generated edges replace them.
+were untrustworthy, and the enumerated edges replace them.
 
 ## The shape at a glance
 
@@ -101,11 +102,11 @@ system menu all construct collaborators of their own, some lazily.
 Inheritance is almost absent: `Developer::Dashboard` from `Exporter`,
 and the two Starman classes from their parents.
 
-There is no central constructor contract. Mechanically counted: 30
-column-0 `sub new`, exactly 7 users of the shared `PathsRegistryArg`
+There is no central constructor contract. Enumerated at the verified
+commit: 30 column-0 `sub new`, exactly 7 users of the shared `PathsRegistryArg`
 guard, eleven or more hand-rolled refusals with their own wording,
 `PageRuntime` requiring nothing, and `SkillManager` inventing a
-registry it was not given. The generated output names them.
+registry it was not given. The enumerated snapshot names them.
 
 The composition root is `share/private-cli/_dashboard-core`, and it
 does not always reach the wiring: help and `complete` are answered
@@ -150,7 +151,7 @@ takes an optional backend and may return undef, and `Auth` needs the
 file registry too. `WriteSequence`, the standing write counter the
 collector and indicator stores share, belongs here; an earlier table
 omitted it from every layer and put several other modules in two.
-The generated list is the exhaustive one.
+The enumerated list is the exhaustive one.
 
 Pages and actions. `PageResolver` requires an actions object, stores
 it and never uses it: a dead dependency, not wiring. `ActionRunner`
@@ -185,7 +186,7 @@ producers are child processes.
 
 Skills. The dispatcher's references run well past an earlier short
 list - path registry, platform, Perl env, stream draining and
-directory entries among them; see the generated edges.
+directory entries among them; see the enumerated edges.
 `DockerCompose` is a general runtime service, not a skills module,
 and `SKILLS` is a POD-only reference, not runtime code.
 
@@ -260,16 +261,31 @@ over.
 
 ## Module lists and reference edges
 
-A dated snapshot from a textual scan at the verified commit, not a
-live inventory: code means a file minus POD, its `__END__` or
-`__DATA__` tail and full-line comments, with strings kept, so edges
-are references, not calls. An edge exists when a full package name
-is spelled; every load-only mark below is a bare or empty `use` in
-the source at that commit. Constructors are column-0 `sub new`,
-guard users spell `require_paths_arg`, production means `lib/`,
-`bin/d2`, `app.psgi` and `share/private-cli/`, and cycles listed are
-two-module only. Re-derive the whole block from source at a named
-commit rather than hand-patching single lists.
+A dated snapshot from a textual scan at the verified commit,
+cdf579729e1ebc447b4efce60ac4f194222feaa3, not a live inventory.
+No enumerator stands in the tree and there is no script to run: the
+block between the markers is hand-maintained text now, and the
+method is stated here in words so it can be re-derived rather than
+trusted. A module is a `lib/**/*.pm` file named by its path under
+`lib/`. Code means a file minus POD, its `__END__` or `__DATA__`
+tail and full-line comments, with heredoc bodies and strings kept,
+so edges are references, not calls; a name in a string counts,
+deliberately, because dynamic require targets are strings. An edge
+exists when a module's code spells another's full package name; it
+is load-only only when every spelling is a bare use, an empty use
+or a bare require, while a nonempty import list - a qw list, a
+quoted name, a parenthesised list, or one spread over several
+lines - counts as a reference, as does any spelling outside the use
+or require statement itself. Every load-only mark below is a bare
+or empty `use` in the source at that commit. Short names, aliases
+and objects handed in by a caller are invisible and are not
+claimed. Constructors are column-0 `sub new`; guard users spell
+`require_paths_arg` outside `PathsRegistryArg` itself; production
+means `lib/`, `bin/d2`, `app.psgi` and `share/private-cli/` code
+other than the module itself; and cycles listed are two-module
+only. When the source moves, re-derive the whole block by this
+method at a named commit and edit the text between the markers to
+match, naming that commit, rather than patching single lists.
 
 <!-- module-snapshot: start -->
 - Modules: 91
