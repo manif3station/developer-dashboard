@@ -275,7 +275,7 @@ __END__
 
 =head1 NAME
 
-t/1165-wiki-sync.t - pins the wiki sync against silent omission, internal leaks and restamped footers (issue 517)
+t/1166-wiki-sync.t - pins the wiki sync against silent omission, internal leaks and restamped footers (issue 517)
 
 =head1 PURPOSE
 
@@ -307,7 +307,7 @@ or a wiki template changes, and in the branch proof for issue
 
 =head1 HOW TO USE
 
-    prove -Ilib t/1165-wiki-sync.t
+    prove -Ilib t/1166-wiki-sync.t
 
 It runs the real script against the real tree into a
 temporary directory, with the branch-work flags, and needs no
