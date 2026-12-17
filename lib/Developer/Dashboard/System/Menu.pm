@@ -305,7 +305,8 @@ sub stop {
         $rt->{active} = 0;
     }
 
-    _stop();
+    die "system menu helper stop unconfirmed; its collection stands pending\n"
+      if !_stop();
     return $self;
 }
 
