@@ -40,7 +40,6 @@ use warnings;
 # surface and no judgement; the pin's ground is the
 # uncovered set only.
 
-use File::Spec ();
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::XS ();
@@ -124,6 +123,16 @@ my $spec = JSON::XS->new->decode(
 my $md = _slurp("$repo/design/issue349/spec-issue349-editor-workspace.md");
 ok( $spec && $spec->{regions}, 'premise: the JSON carrier reads' );
 ok( length $md, 'premise: the markdown specification reads' );
+
+# The judged arrays stand at their spec counts, so an
+# emptied or truncated array fails here instead of
+# passing by running no cells (the PR 503 hardening).
+is( scalar @{ $spec->{regions}{left_rail}{entries} }, 8,
+    'premise: the spec carries the eight rail entries' );
+is( scalar @{ $spec->{regions}{centre_column}{blocks} }, 5,
+    'premise: the spec carries the five centre blocks' );
+is( scalar @{ $spec->{regions}{right_guidance_panel}{elements} }, 7,
+    'premise: the spec carries the seven guidance elements' );
 
 # The markdown rail table's rows, keyed by name and tag:
 # the fresh-form row and, for TITLE and STASH, the
