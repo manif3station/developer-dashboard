@@ -191,20 +191,35 @@ terminal indicator write for a finished run holds `terminal_capture_seq`,
 generation that run committed.
 
 Capture ownership in the system menu is ordered by sequence number inside
-one domain. Three-way consistency between status, sidecar and marker is
-required only where all three stand: a carrier that does not stand does
-not vote. A numbered status whose marker value matches the `last_run`
-marker is accepted where no readable sidecar stands, and a sidecar number
-is accepted where the status carries no number. Where a numbered status
-and a sidecar both stand they must agree on number and domain, beside the
+one domain, and that ordering is a bridged-read rule: where the capture
+filed under the entry's own name settles the read and carries a non-empty
+`last_run`, the menu displays that output directly, with no status or
+sidecar agreement check at all. Only a bridged ownership check - the
+entry's capture filed under another name - judges the carriers. There,
+three-way consistency between status, sidecar and marker is required only
+where all three stand: a carrier that does not stand does not vote. A
+numbered status whose marker value matches the `last_run` marker is
+accepted where no readable sidecar stands, and a sidecar number is
+accepted where the status carries no number. Where a numbered status and
+a sidecar both stand they must agree on number and domain, beside the
 marker, and a disagreement - or a numbered status whose marker does not
-match - reads as unjudgeable rather than unnumbered. File modification
-time is the fallback in two places, not one: where both writes are
-numbered but their domains differ, the numbers saying nothing across
-domains, and where neither write is numbered. A numbered write stands
-after an unnumbered capture, and an unnumbered write before a numbered
-one. The numbering exists because causally ordered writes can share a
-quantised filesystem stamp.
+match - reads as unjudgeable rather than unnumbered. One exception stands
+ahead of the sequence order: a terminal record whose
+`terminal_capture_seq`, `terminal_capture_domain` and
+`terminal_capture_marker` all match the capture confirms that exact
+generation even where its own standing write number lies below the
+capture's, as it can where the terminal write could allocate no new
+number and kept its previous one. Otherwise file modification time is
+the fallback where both writes are numbered but their domains differ, the
+numbers saying nothing across domains, and where neither write is
+numbered; a numbered write stands after an unnumbered capture, and an
+unnumbered write before a numbered one. Choosing among several eligible
+sibling writes is a further comparison, not that one: the first eligible
+write in each counter domain is taken, and those winners are then ordered
+by file modification time, so a numbered sibling and an unnumbered one
+that both follow the capture are told apart by their stamps, the earlier
+stamp first. The numbering exists because causally ordered writes can
+share a quantised filesystem stamp.
 
 The counter update is an atomic replacement, not a promise of power-loss
 durability: under the lock the next value is written complete to a

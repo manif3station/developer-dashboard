@@ -949,12 +949,21 @@ C<warning> where it expires inside the warning window. Only the findings
 that support repair - permission, helper and shell-bootstrap - carry C<fixed>: where
 doctor is asked to fix, it says whether the repair stood, and one of those
 findings returning after a fix means the repair did not hold, so check
-the permissions and ownership outside the product. Certificate findings
-are report-only: they carry no C<fixed> field and C<d2 doctor --fix>
-leaves the certificate unchanged, so an expired, expiring or unparsable
-certificate is reported again on the next audit until the certificate
-itself is renewed or replaced - that is a certificate problem, not a
-permissions one.
+the permissions and ownership outside the product. One guarantee is
+weaker than that reads: on Windows a permission repair whose ACL update
+fails warns and carries on, and doctor reports C<fixed> as 1 without
+rechecking the ACL, so where a warning says a path could not be locked to
+owner-only, C<fixed> is no proof the permissions changed - read the
+warning and verify the permissions yourself. Certificate findings are
+report-only: they carry no C<fixed> field and C<d2 doctor --fix> leaves
+the certificate unchanged, so an expired or expiring certificate is
+reported again on the next audit until the certificate itself is renewed
+or replaced - that is a certificate problem, not a permissions one. An
+unparsable one is not necessarily a certificate problem at all: doctor
+reports it wherever its OpenSSL read of the certificate fails, so a
+missing or broken OpenSSL, or a certificate file it cannot read, draws
+the same finding for a sound certificate. Check OpenSSL is present and
+the file is readable before renewing or replacing anything.
 
   - certificate at <value> could not be parsed - cannot determine expiry
   - certificate at <value> expired <value> day(s) ago
