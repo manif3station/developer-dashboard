@@ -189,7 +189,7 @@ ok( Local::TempSteward::_owner_alive( $$, undef ),
 }
 
 SKIP: {
-    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 6
+    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 7
       if $^O ne 'MSWin32';
 
     # Exact pid, unsignallable: kill(0) cannot open the System
@@ -200,6 +200,22 @@ SKIP: {
     # STILL_ACTIVE, never a signal.
     ok( Local::TempSteward::_owner_alive( 4, undef ),
         'issue 547: the System process reads alive - the watch opens the exact pid, it does not signal it' );
+
+    # Confirmed absence is the other half (CodeRabbit,
+    # PR 557): only a pid that does not stand may read dead
+    # through a failed OpenProcess, never a live owner the
+    # watch merely may not open - the System cell above is
+    # that guard, this cell is that the guard must not
+    # swallow a real death. Freshly exited and collected,
+    # so its process object is truly gone, handle and all.
+    {
+        my ( $gone, $gone_release ) = _spawn_owner('missing');
+        _touch($gone_release);
+        _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($gone) } );
+        _collect($gone);
+        ok( !Local::TempSteward::_owner_alive( $gone, undef ),
+            'issue 547: a pid that does not stand reads dead - confirmed absence, never kept alive by the guard' );
+    }
 
     my ( $pid, $release ) = _spawn_owner('held');
     ok( Local::TempSteward::_owner_alive( $pid, undef ),

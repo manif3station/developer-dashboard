@@ -126,6 +126,32 @@ if (timers.size === 1) {
 lib.close();
 const lateClosed = [];
 lib.onstate((s) => lateClosed.push(String(s)));
+const lateClosedReplay = lateClosed.slice();
+
+// A superseded dispatch (CodeRabbit, PR 557): handler A,
+// registered before B, answers disconnected by closing the
+// library synchronously. The close publishes closed to
+// everyone; the outer disconnected dispatch must not then
+// carry its stale state on to B, which would end
+// disconnected although the bridge is closed and no retry
+// stands.
+const supersededA = [];
+const supersededB = [];
+let closeOnDisconnected = true;
+lib.onstate((s) => {
+  supersededA.push(String(s));
+  if (closeOnDisconnected && s === 'disconnected') {
+    closeOnDisconnected = false;
+    lib.close();
+  }
+});
+lib.onstate((s) => supersededB.push(String(s)));
+lib.connect({ port: 7531 });
+const doomed = sockets[sockets.length - 1];
+if (doomed) doomed.deliverClose();
+const supersededTimers = timers.size;
+const supersededLate = [];
+lib.onstate((s) => supersededLate.push(String(s)));
 
 process.stdout.write('OBS ' + JSON.stringify({
   endpoint: sockets.length ? sockets[0].url : null,
@@ -138,5 +164,9 @@ process.stdout.write('OBS ' + JSON.stringify({
   errorCloseDelay,
   lateDownReplay,
   lateOpenReplay,
-  lateClosedReplay: lateClosed,
+  lateClosedReplay,
+  supersededA,
+  supersededB,
+  supersededTimers,
+  supersededLate,
 }) + '\n');
