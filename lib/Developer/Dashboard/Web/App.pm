@@ -1275,6 +1275,7 @@ sub apps_redirect_response {
 # Output: response array reference.
 sub legacy_ajax_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params} );
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
@@ -1291,6 +1292,7 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my $ajax_file = $args{ajax_file} || '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
@@ -1309,6 +1311,7 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my $skill_name = $args{skill_name} || '';
     my $ajax_file  = $args{ajax_file}  || '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
@@ -1648,6 +1651,7 @@ sub skill_static_file_response {
 # Output: response array reference.
 sub transient_action_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
@@ -1791,6 +1795,7 @@ sub page_edit_response {
 # Output: response array reference.
 sub page_action_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $page = $self->_load_named_page( $args{id} );
     $page = $self->_page_with_runtime_state(
@@ -4475,6 +4480,7 @@ sub _build_query {
 # Output: response array reference.
 sub _legacy_ajax_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my $params = $args{params} || {};
     my $type  = $params->{type} || 'text';
     my $code;
@@ -4589,6 +4595,7 @@ sub _legacy_ajax_allowed {
 # per-user ownership tracking is added.
 sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
     $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';

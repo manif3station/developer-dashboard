@@ -147,6 +147,7 @@ sub start {
             paths        => $self->{paths},
             host         => $host,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+            no_editor    => $settings->{no_editor} ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
@@ -1672,6 +1673,12 @@ sub _route_subscription {
     # connection the gate refused holds nothing to send to).
     # _handle_send holds the whole contract.
     if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
+        if ( $cfg->{no_editor} ) {
+            my ($token) = split /\s+/, $1, 2;
+            _send_refusal( $state, $client, defined $token ? $token : '',
+                'Send refused: dashboard serve is running in read-only no-editor mode' );
+            return;
+        }
         _handle_send( $cfg, $state, $client, $1 );
         return;
     }
@@ -1764,6 +1771,19 @@ sub _route_subscription {
             $attempted =~ s/\?.*\z//s;
             _queue_subscription_refusal( $client, $attempted, $refusal );
         }
+        _flush_client( $state, $client );
+        return;
+    }
+    # Issue 546: read-only no-editor refuses every command
+    # subscription and attach by name; collector streams and
+    # the built-in status command are reads and stay.
+    if ( $cfg->{no_editor}
+        && ( $parsed->{kind} eq 'attach'
+            || ( $parsed->{kind} eq 'cmd'
+                && $parsed->{command} ne 'd2.ws.status' ) ) )
+    {
+        _queue_subscription_refusal( $client, $raw,
+            'Subscription refused: dashboard serve is running in read-only no-editor mode' );
         _flush_client( $state, $client );
         return;
     }
