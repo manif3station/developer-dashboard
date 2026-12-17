@@ -23,8 +23,19 @@ use warnings;
 # - A plain client against the TLS listener is refused
 #   without taking the loop down: the next TLS client is
 #   still served.
-# - The companion passes the serve's SSL standing through,
-#   so an HTTPS serve starts a TLS companion.
+# - The companion passes the serve's SSL standing through
+#   in the constructor call itself, so an HTTPS serve starts
+#   a TLS companion, and a certificate death in the ssl form
+#   is rethrown, never swallowed as an ordinary warning:
+#   the web must not serve believing the bridge is up.
+# - The certificate served is the certificate named: the
+#   dashboard pair by default, the explicit pair when given,
+#   judged by fingerprint. An expired certificate dies at
+#   start naming it.
+# - Live collector data travels over TLS, a large line
+#   whole, and a plain client held open wedges nothing.
+# - The page surface is a real element, id
+#   bridge-disconnected, written by the onstate handler.
 # - The bridge reconnect backs off: first retry after
 #   1000 ms, doubling on consecutive failures, capped at
 #   30000 ms, reset by a successful open. A failed or
@@ -61,9 +72,17 @@ my $JSON = JSON::PP->new->allow_nonref;
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+# IO::Socket::SSL is a product dependency (the SSL frontend
+# loads it), so its absence is a failure on every leg, never
+# a skip that reads as a pass.
 my $ssl_loaded = eval { require IO::Socket::SSL; 1 };
-plan skip_all => 'IO::Socket::SSL is not available on this machine'
-  if !$ssl_loaded;
+if ( !$ssl_loaded ) {
+    ok( 0, 'prerequisite: IO::Socket::SSL, a product dependency, loads' )
+      or diag $@;
+    done_testing();
+    exit 0;
+}
+ok( 1, 'prerequisite: IO::Socket::SSL, a product dependency, loads' );
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
 
@@ -148,10 +167,11 @@ sub _tls_handshake {
     return ( $sock, $status, \%headers, $key );
 }
 
+my %frame_buffer;
 sub _tls_recv_frame {
     my ($sock) = @_;
-    my $buffer   = '';
-    my $deadline = Time::HiRes::time() + 5;
+    my $buffer   = $frame_buffer{"$sock"} // '';
+    my $deadline = Time::HiRes::time() + 8;
     my $need = sub {
         my ($n) = @_;
         while ( length $buffer < $n ) {
@@ -177,8 +197,66 @@ sub _tls_recv_frame {
         $at  = 10;
     }
     return () if !$need->( $at + $len );
+    $frame_buffer{"$sock"} = substr( $buffer, $at + $len );
     return ( $b1 & 0x0F, substr( $buffer, $at, $len ) );
 }
+
+sub _cert_fingerprint {
+    my ($file) = @_;
+    require IO::Socket::SSL::Utils;
+    my $cert = IO::Socket::SSL::Utils::PEM_file2cert($file) or return '';
+    return IO::Socket::SSL::get_fingerprint( undef, 'sha256', $cert ) // '';
+}
+
+sub _make_pair {
+    my ( $dir, $cn, %when ) = @_;
+    require IO::Socket::SSL::Utils;
+    my ( $cert, $key ) = IO::Socket::SSL::Utils::CERT_create(
+        subject => { commonName => $cn }, %when );
+    my $cert_file = File::Spec->catfile( $dir, "$cn.crt" );
+    my $key_file  = File::Spec->catfile( $dir, "$cn.key" );
+    IO::Socket::SSL::Utils::PEM_cert2file( $cert, $cert_file );
+    IO::Socket::SSL::Utils::PEM_key2file( $key, $key_file );
+    return ( $cert_file, $key_file );
+}
+
+# A real collector, ticking, whose run carries one large
+# line past any single TLS record, so the TLS cells judge
+# live product data and the pending buffer, not a refusal.
+my $collector_runner;
+{
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::IndicatorStore;
+    my $script = File::Spec->catfile( $home, 'issue547-collector.pl' );
+    open my $fh, '>', $script or die $!;
+    print {$fh} "print qq(live-tick ), time(), qq(\n);\n";
+    print {$fh} "print q(LARGE547:), q(x) x 70000, qq(:END\n);\n";
+    close $fh;
+    my $store = Developer::Dashboard::Collector->new( paths => $paths );
+    $collector_runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => $store,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ),
+        paths => $paths,
+    );
+    my $job = { name => 'ws.issue547', command => qq{"$^X" "$script"},
+        cwd => 'home', interval => 1 };
+    $store->write_job($job);
+    my $pid;
+    {
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::CollectorRunner::sleep = sub {
+            my ($n) = @_;
+            return Time::HiRes::sleep( !defined $n ? 1 : $n < 1 ? $n : 1 );
+        };
+        $pid = $collector_runner->start_loop($job);
+    }
+    ok( $pid, 'premise: the fixture collector loop starts' );
+    Time::HiRes::sleep(2.4);
+}
+END { eval { $collector_runner->stop_loop('ws.issue547') } if $collector_runner }
 
 # Control: plain ws, no ssl, unchanged.
 {
@@ -215,26 +293,79 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     is( ref $env eq 'HASH' ? $env->{identity} // '' : '',
         'ws:collector:no-such-collector',
         'issue 547: the frame names the identity it answers' );
+    my ($dash_cert) = eval { Developer::Dashboard::Web::Server::get_ssl_cert_paths() };
+    is( $sock ? ( $sock->get_fingerprint('sha256') // '' ) : '',
+        $dash_cert ? _cert_fingerprint($dash_cert) : 'no dashboard cert',
+        'issue 547: the certificate served is the dashboard certificate, by fingerprint' );
     close $sock if $sock;
+
+    # Live collector data over TLS, large line whole.
+    my ( $live, $live_status ) = _tls_handshake($tls_port);
+    my @payloads;
+    if ($live) {
+        Local::WebSocketProbe::ws_send_text( $live, 'ws:collector:ws.issue547' );
+        my $deadline = Time::HiRes::time() + 10;
+        while ( Time::HiRes::time() < $deadline ) {
+            my ( $op, $frame ) = _tls_recv_frame($live);
+            last if !defined $op;
+            my $e = eval { $JSON->decode( $frame // '' ) };
+            push @payloads, $e->{payload}
+              if ref $e eq 'HASH' && defined $e->{payload};
+            last if ( grep { /^live-tick / } @payloads )
+              && ( grep { /^LARGE547:/ } @payloads );
+        }
+    }
+    ok( ( grep { /^live-tick \d+$/ } @payloads ) >= 1,
+        'issue 547: live collector data arrives over TLS' );
+    my ($large) = grep { /^LARGE547:/ } @payloads;
+    is( $large // '', 'LARGE547:' . ( 'x' x 70000 ) . ':END',
+        'issue 547: a 70000 byte collector line arrives whole over TLS' );
+    close $live if $live;
 }
 
-# A plain client against the TLS listener takes nothing down.
+# A plain client held open, partial garbage sent, wedges
+# nothing: the next TLS client is served while it stands.
 {
     my $plain = IO::Socket::INET->new(
         PeerAddr => '127.0.0.1', PeerPort => $tls_port,
         Proto => 'tcp', Timeout => 5,
     );
-    if ($plain) {
-        print {$plain} "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
-        my $sel = IO::Select->new($plain);
-        $sel->can_read(2);
-        close $plain;
-    }
+    print {$plain} pack( 'C*', 0x16, 0x03, 0x01, 0x00 ) if $plain;
+    my $t0 = Time::HiRes::time();
     my ( $sock, $status ) = _tls_handshake($tls_port);
     like( $status // '', qr{^HTTP/1\.1 101},
-        'issue 547: after a plain attempt the next TLS client is still served' );
+        'issue 547: with a plain client held open the next TLS client is still served' );
+    cmp_ok( ( $status // '' ) =~ m{^HTTP/1\.1 101} ? Time::HiRes::time() - $t0 : 999, '<', 8,
+        'issue 547: and inside a bound, the loop is not wedged on the held socket' );
     close $sock if $sock;
+    close $plain if $plain;
     eval { $tls_server->stop };
+}
+
+# An explicit pair is the pair served; an expired
+# certificate dies at start naming it. Staged with
+# IO::Socket::SSL::Utils, so no openssl binary is a
+# prerequisite on any leg.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( $cert, $key ) = _make_pair( $dir, 'issue547-explicit' );
+    my ( $server, $port, $ok ) = _start_on(
+        ssl => 1, ssl_cert_file => $cert, ssl_key_file => $key );
+    my ( $sock, $status ) = $ok ? _tls_handshake($port) : ();
+    is( $sock ? ( $sock->get_fingerprint('sha256') // '' ) : '',
+        _cert_fingerprint($cert),
+        'issue 547: an explicit certificate pair is the pair served, by fingerprint' );
+    close $sock if $sock;
+    eval { $server->stop };
+
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    my ( $s2, $p2, $ok2, $error2 ) = _start_on(
+        ssl => 1, ssl_cert_file => $old_cert, ssl_key_file => $old_key );
+    ok( !$ok2, 'issue 547: an expired certificate fails the start' );
+    like( $error2 // '', qr/expir|certificate/i,
+        'issue 547: the expired failure names the certificate' );
+    eval { $s2->stop };
 }
 
 # An unusable certificate dies at start, named, and the
@@ -271,41 +402,56 @@ sub _slurp {
     return $text // '';
 }
 {
-    my $root = Local::WebSocketProbe::repo_root();
-    my $rm = _slurp( File::Spec->catfile( $root, 'lib', 'Developer', 'Dashboard', 'RuntimeManager.pm' ) );
+    my $root  = Local::WebSocketProbe::repo_root();
+    my $strip = sub {
+        my ($t) = @_;
+        $t =~ s/^\s*#.*$//mg;
+        $t =~ s{//[^\n]*}{}g;
+        return $t;
+    };
+    my $rm = $strip->( _slurp( File::Spec->catfile(
+        $root, 'lib', 'Developer', 'Dashboard', 'RuntimeManager.pm' ) ) );
     my ($companion) = $rm =~ /(sub _start_websocket_companion \{.*?)(?=^sub |\z)/ms;
-    ok( length( $companion // '' ) > 0, 'premise: the companion start is read' );
-    ok( ( $companion // '' ) =~ /ssl\s*=>/,
-        'issue 547: the companion passes the serve SSL standing to the WebSocket server' );
-    my $app = _slurp( File::Spec->catfile( $root, 'lib', 'Developer', 'Dashboard', 'Web', 'App.pm' ) );
-    ok( $app =~ /D2WS\.onstate/,
-        'issue 547: the dashboard page listens for bridge state' );
-    ok( $app =~ /disconnected/i,
-        'issue 547: the page has a disconnected surface to show' );
+    $companion //= '';
+    ok( length $companion > 0,
+        'premise: the companion start is read, comments stripped' );
+    my ($ctor) = $companion =~ /WebSocket->new\s*\((.*?)\)\s*;/s;
+    ok( defined $ctor && $ctor =~ /\bssl\s*=>\s*\S/,
+        'issue 547: the companion constructor call itself passes ssl' );
+    ok( defined $ctor && $ctor =~ /\bssl\s*=>/ && $ctor !~ /\bssl\s*=>\s*[01]\b/,
+        'issue 547: and the value is the serve standing, not a constant' );
+    my ($failure) = $companion =~ /if \( !\$started \) \{(.*)\z/s;
+    $failure //= '';
+    my $rethrow_at =
+      $failure =~ /(?:\bdie\b|Carp::croak)[^;]*(?:\$error|cert)/s ? $-[0] : -1;
+    my $warn_at = index( $failure, 'warn ' );
+    ok( $failure =~ /cert/i && $rethrow_at >= 0
+          && ( $warn_at < 0 || $rethrow_at < $warn_at ),
+        'issue 547: an ssl certificate death is rethrown, never swallowed as a warning' );
+
+    my $app = $strip->( _slurp( File::Spec->catfile(
+        $root, 'lib', 'Developer', 'Dashboard', 'Web', 'App.pm' ) ) );
+    ok( $app =~ /id=(?:"|')bridge-disconnected(?:"|')/,
+        'issue 547: the page carries the bridge-disconnected element itself' );
+    my ($handler) = $app =~ /D2WS\.onstate\s*\((.*?)\n\s*\}\)\s*;/s;
+    $handler //= '';
+    ok( $handler =~ /disconnected/ && $handler =~ /bridge-disconnected/,
+        'issue 547: the onstate handler itself names the state and the element' );
+    ok( $handler =~ /(?:textContent|innerHTML|classList|style\.display|hidden)\s*(?:=|\()/,
+        'issue 547: and writes the DOM surface, not a word in a comment' );
 }
 
 # The bridge backoff, as behaviour over captured timers.
 SKIP: {
-    skip 'node is not available on this machine', 6 if !command_in_path('node');
+    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 8 if !command_in_path('node');
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-    my $out    = '';
-    {
-        my $pid = open my $fh, '-|', 'node', $driver, $lib;
-        if ($pid) {
-            my $sel = IO::Select->new($fh);
-            my $deadline = Time::HiRes::time() + 30;
-            while ( Time::HiRes::time() < $deadline && $sel->can_read(1) ) {
-                my $chunk = '';
-                my $n = sysread( $fh, $chunk, 4096 );
-                last if !$n;
-                $out .= $chunk;
-                last if $out =~ /\n/;
-            }
-            close $fh;
-        }
-    }
+    require Capture::Tiny;
+    my ($out) = Capture::Tiny::capture {
+        system( 'node', $driver, $lib );
+    };
+    $out //= '';
     my ($line) = $out =~ /^OBS (\{.*\})$/m;
     my $obs = $line ? eval { $JSON->decode($line) } : undef;
     ok( $obs, 'premise: the backoff driver reported' ) or diag $out;
@@ -320,6 +466,10 @@ SKIP: {
         'issue 547: a failed connection fires the named disconnected state' );
     is( $obs->{resetDelay} // 0, 1000,
         'issue 547: a successful open resets the delay to the first step' );
+    is( $obs->{errorCloseTimers} // -1, 1,
+        'issue 547: error followed by close arms one reconnect timer, never two' );
+    is( $obs->{errorCloseDelay} // 0, 2000,
+        'issue 547: and the delay steps once, not twice for one failure' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
@@ -367,7 +517,10 @@ The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded
 timeouts. The backoff cells drive the bridge library in
 Node over a scripted transport with captured timers, so no
-wall clock is waited out; without Node they skip by name.
+wall clock is waited out; without Node they skip by name as eight cells. IO::Socket::SSL
+is a product dependency, so its absence fails, never skips;
+explicit and expired pairs are staged with its Utils, so no
+openssl binary is a prerequisite on any leg.
 
 =head1 WHAT USES IT
 
@@ -377,8 +530,9 @@ is still owed on the proof legs and rig.
 
 =head1 EXAMPLES
 
-Red on master for the TLS handshake and data, the
-certificate death, the companion and page seams, the flat
+Red on master for the TLS handshake, live and large collector
+data, certificate identity and deaths, the held plain socket,
+the companion and DOM seams, the flat
 1000 ms delays and the missing disconnected state; the
 plain control and premises green. A listener that serves
 plain under an ssl construction reds the TLS cells, and a
