@@ -250,9 +250,27 @@ sub _windows_posix_shell_locations {
 # Output: the resolved shell path, or undef.
 sub _windows_posix_shell {
     my $resolved;
-    for my $name ( 'sh', 'bash' ) {
-        my $found = command_in_path($name);
-        if ( defined $found && $found ne '' ) { $resolved = $found; last; }
+    # On Windows only a runnable image can be selected: an
+    # extensionless file named sh is not launchable there, and
+    # the bare name stands first in the candidate order, so the
+    # PATH shape probes the .exe images and moves to the next
+    # candidate when a match is not one - falling through to
+    # the ruled locations, and to no shell at all, when the
+    # PATH offers nothing runnable. The candidate semantics
+    # follow the platform name, as Platform's own path code
+    # records, so this branch reads Platform::is_windows
+    # directly rather than the run branch's dispatch.
+    if ( Developer::Dashboard::Platform::is_windows() ) {
+        for my $name ( 'sh', 'bash' ) {
+            my $found = command_in_path("$name.exe");
+            if ( defined $found && $found ne '' ) { $resolved = $found; last; }
+        }
+    }
+    else {
+        for my $name ( 'sh', 'bash' ) {
+            my $found = command_in_path($name);
+            if ( defined $found && $found ne '' ) { $resolved = $found; last; }
+        }
     }
     if ( !defined $resolved ) {
         for my $dir ( _windows_posix_shell_locations() ) {
