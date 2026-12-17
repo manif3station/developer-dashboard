@@ -371,6 +371,69 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     eval { $s2->stop };
 }
 
+# The re-proof, loudly. _prove_ssl_pair runs again in the
+# serving setup and on the supervisor's recovery road, with
+# the digest start() proved, so a pair left expired, rotated
+# or deleted across that gap is a named certificate death,
+# never a silent adoption on loadability alone. Judged at
+# the private seam on purpose: the gap itself - between the
+# start proof and the setup inside the serving routine, or
+# between a failure and its recovery - cannot be staged from
+# outside without racing the routine, and a pin that races
+# proves the race, not the proof. The start and companion
+# deaths above and below judge the same sentinel whole.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $sentinel = Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+    my $file_digest = sub {
+        my ($file) = @_;
+        require Digest::SHA;
+        open my $fh, '<', $file or die $!;
+        binmode $fh;
+        my $sha = Digest::SHA->new(256);
+        $sha->addfile($fh);
+        close $fh;
+        return $sha->hexdigest;
+    };
+    my $prove = sub {
+        my (@args) = @_;
+        my @got = eval { Developer::Dashboard::WebSocket::_prove_ssl_pair(@args) };
+        return ( \@got, $@ // '' );
+    };
+
+    my ( $cert, $key ) = _make_pair( $dir, 'issue547-reproved' );
+    my $digest = $file_digest->($cert);
+    my ( $got, $error ) = $prove->( $cert, $key, $digest );
+    ok( $got->[0] && $got->[1] eq $digest && !$error,
+        'control: the same pair against its proved digest re-proves, context and digest returned' )
+      or diag $error;
+
+    # Left expired across the gap: the very pair start proved,
+    # digest matching, validity gone by the time setup or a
+    # recovery asks again.
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-reproved-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    ( $got, $error ) = $prove->( $old_cert, $old_key, $file_digest->($old_cert) );
+    ok( !@$got, 'issue 547: an expired pair fails the re-proof, no context adopted' );
+    like( $error, qr/^\Q$sentinel\E.*expired/is,
+        'issue 547: and it dies loudly, the certificate sentinel naming the expiry' );
+
+    # Rotated across the gap: a perfectly valid new pair is
+    # still not the pair this start proved.
+    my ( $new_cert, $new_key ) = _make_pair( $dir, 'issue547-rotated' );
+    ( $got, $error ) = $prove->( $new_cert, $new_key, $digest );
+    ok( !@$got, 'issue 547: a rotated valid pair fails the re-proof, never adopted mid-serve' );
+    like( $error, qr/^\Q$sentinel\E.*(?:not the pair|rotated)/is,
+        'issue 547: and the rotation death carries the certificate sentinel' );
+
+    ( $got, $error ) = $prove->(
+        File::Spec->catfile( $dir, 'gone.crt' ),
+        File::Spec->catfile( $dir, 'gone.key' ), $digest );
+    ok( !@$got, 'issue 547: a missing pair fails the re-proof' );
+    like( $error, qr/^\Q$sentinel\E/,
+        'issue 547: and the missing pair dies with the certificate sentinel, never a bare throw' );
+}
+
 # An unusable certificate dies at start, named, and the
 # port never serves plain behind the failure.
 {
