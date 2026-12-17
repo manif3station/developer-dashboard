@@ -73,6 +73,19 @@ An unrecognised mode name is not an error: it renders the ordinary prompt
 with compact indicator fragments, since only `extended` widens them and
 only the three tmux names leave the prompt shape.
 
+![A tmux workspace session named demo: the d2 prompt with timestamp, the demo workspace marker, the project directory and the main branch, d2 version answering 6.59 and git status showing main, and below, cropped to it, the status block's first row with the clock and disk indicators healthy and the time.](https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tmux-workspace.png)
+
+A `d2 workspace demo` session: the prompt carries the workspace, the
+directory and the branch, and the indicators stand on the status block's
+first row instead of the prompt line. Source: a real workspace session on
+Linux against a fresh demo home with two demo collectors serving, the
+shell wired with the installer's own `d2 shell bash` bootstrap, captured
+from the tmux pane 17 December 2026 and cropped to the prompt and the
+indicator row; the pane text stands beside the picture as
+`tmux-workspace-session.txt`. The demo home's tmux config set only a
+status-right clock, so no machine name stands in the picture; the
+dashboard itself edits no tmux config.
+
 ## The core project and Git indicators
 
 Beside collector indicators there are two built-in ones, `project` and

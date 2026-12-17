@@ -36,7 +36,9 @@ my $lst = d2->collector->list->(); # shells to `d2 collector list`
 ```
 
 `d2->paths` resolves in-process, the same table `d2 paths` prints:
-built-in runtime roots plus any custom alias added with `d2 path add`.
+built-in runtime roots plus any custom alias added with `d2 path add`
+(`foo` above is such an alias; an alias nobody added is simply absent
+from the table, not an error).
 Any other bareword method name starts a lazy chain that mirrors the
 CLI's own dispatch at arbitrary depth, and nothing executes until the
 chain is terminated with a call, the trailing `->()`.
@@ -106,8 +108,20 @@ env->include('foo.bar.*');    # foo.bar, plus every sub-skill nested under it
 `env` is a real second package declared inside `Developer::Dashboard`,
 not an exported sub, because Perl resolves a bareword immediately before
 `->` as a literal package name at parse time. Loading the module is what
-makes it available. See [EnvFiles](EnvFiles) for the file-native
-directive and the layer order.
+makes it available. That example assumes a skill `foo` with a nested
+`bar` is installed. The return is always an array reference, the env
+files loaded in order: a name no layer has installed is not an error,
+it loads nothing and returns an empty array reference - which is true,
+so a plain truth check on it detects nothing - and an installed skill
+with no env files returns the same empty reference. Dereference it to
+see whether any file loaded, and where installation itself must be
+checked, look for the nested directory itself - `foo/skills/bar`
+under one of the skills roots `PathRegistry`'s `skills_roots`
+returns, which is exactly where the include looks - rather than
+reading anything into this return. `SkillManager`'s `get_skill_path`
+and `list` inventory top-level skills only, so they can confirm
+`foo` but never `foo.bar`. See [EnvFiles](EnvFiles) for the
+file-native directive and the layer order.
 
 To inspect where a value came from after layered loading,
 `Developer::Dashboard::EnvAudit` records which dashboard-managed env
@@ -176,8 +190,18 @@ Points that decide real code, all from the module POD:
   its error caught by the engine and simply ends.
 - `go(sub { ... }, \%opts)` with triggers - `after`, `every`,
   `readable`, `writable`, `pid` - is a service routine. It keeps its
-  main-thread dispatch and returns a routine handle, with `status`,
-  `error`, `timeout` and `kill`.
+  main-thread dispatch and returns a routine handle, with eight methods:
+  `status`, `is_running`, `age`, `error`, `timeout`, `kill`,
+  `cancel_requested` and `is_killed`. `status` is the routine's state and
+  `is_running` is true only while that state is running; `age` is the
+  seconds from when `go` scheduled it to its finish, or to now while it is
+  unfinished; `error` is what a failed routine died with, undefined
+  otherwise. `timeout` sets a deadline in seconds, zero clearing it, and
+  returns the handle, and `kill` asks the routine to stop.
+  `cancel_requested` is true once a kill or a timeout has asked a running
+  routine to stop, so a callback that yields should check it and wind down,
+  and `is_killed` is true when the routine ended killed or timed out. Those
+  methods are the triggered form's alone.
 - A plain engine routine may block; a blocked plain routine stalls only
   itself. A triggered service routine is not covered: its callback runs
   synchronously on the main-thread dispatcher, so a callback that blocks
@@ -205,13 +229,19 @@ Points that decide real code, all from the module POD:
 
 `spawn` and its companions are a separate API for operating-system child
 processes. `spawn` takes an executable argument vector and optional
-working-directory and standard-stream paths; it does not invoke a shell.
+working-directory and standard-stream paths; the vector is never
+parsed by a shell, though on a Unix without the spawn chdir file
+action (Alpine and other musl systems) a named working directory is
+entered by a small `/bin/sh` wrapper that then execs the vector as
+given.
 Use it where a distinct process id, process isolation, or child-process
 lifecycle is required. Worker routines are not substitutes for those
 process semantics. From the module POD, with the working directory named:
 
 ```perl
-my $workspace = '/path/to/project';
+use Developer::Dashboard::GoRoutine ();
+
+my $workspace = '.';   # any directory that exists; see below for a missing one
 
 my $pid = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'sleep 1' ],
@@ -222,6 +252,16 @@ while (!Developer::Dashboard::GoRoutine::process_exited($pid)) {
 }
 my $exit = Developer::Dashboard::GoRoutine::wait_process($pid);
 ```
+
+A missing working directory is platform-dependent, so do not rely on
+`spawn` refusing it. Where the spawn file actions carry the chdir
+(glibc Linux and macOS) `spawn` dies there and no child starts. On
+Alpine and other musl systems `spawn` succeeds and returns a process
+id: the wrapper shell fails to change to the missing directory and
+exits without ever running the requested command. Either way the
+child's own result is the check that holds everywhere - collect it
+with `wait_process` and judge the exit status, rather than taking a
+returned process id as proof the command ran.
 
 The module POD's FUNCTIONS section is the reference for every public
 function in the package, exported and fully qualified alike. Read it
@@ -287,6 +327,7 @@ my $prompt = Developer::Dashboard::Prompt->new(
     paths      => $paths,
     indicators => $indicators,
 );
+binmode STDOUT, ':encoding(UTF-8)';   # the prompt carries wide characters
 print $prompt->render(jobs => 1);
 ```
 
@@ -322,6 +363,10 @@ SYNOPSIS writes a job definition, so treat the first half as a write to
 the runtime, not a read:
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Collector;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $collector = Developer::Dashboard::Collector->new(paths => $paths);
 $collector->write_job('sample', { name => 'sample', command => 'true' });
 
@@ -347,6 +392,10 @@ roots in the home directory: owner-only directories and files, and staged
 helpers against the shipped assets.
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Doctor;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $doctor = Developer::Dashboard::Doctor->new(paths => $paths);
 my $report = $doctor->run;              # audit only
 my $fixed  = $doctor->run(fix => 1);   # the SYNOPSIS form: repairs as it goes
@@ -356,12 +405,19 @@ Pages as data. `PageDocument` is the common page model for saved,
 transient encoded and provider-generated pages:
 
 ```perl
+use Developer::Dashboard::PageDocument;
+
+my $text = "===TITLE===\nDemo\n===HTML===\n<p>Hello</p>\n";
 my $page = Developer::Dashboard::PageDocument->from_instruction($text);
 my $id = $page->id;
 print $page->canonical_instruction;
 ```
 
-Rendering and `CODE*` execution are `PageRuntime`, constructed with the
+The section headers stand on their own lines, `===TITLE===` and
+`===HTML===` above; a `TITLE:` line with the rest trailing after it is
+the legacy single-section form, which takes the whole remainder as the
+title and leaves the body empty. Rendering and `CODE*` execution are
+`PageRuntime`, constructed with the
 files, paths and configured aliases; resolution from saved files and
 generated sources is `PageResolver`. See [Pages](Pages).
 
@@ -411,6 +467,7 @@ my @cmd = shell_command_argv('git status');
 
 use Developer::Dashboard::JSON qw(json_encode json_decode);
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
+my $text = 'a page instruction, or any other string';
 my $token = encode_payload($text);
 my $back  = decode_payload($token);
 ```
@@ -425,6 +482,10 @@ and stops it with the web service, and direct use is for tools
 that need a server bound to a chosen home's web settings:
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::WebSocket;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $server = Developer::Dashboard::WebSocket->new(
     paths             => $paths,
     idle_seconds      => 30,    # optional; 30 is the production default
@@ -439,7 +500,10 @@ $server->stop;             # releases the listener
 
 Construction dies without the paths registry, a bind failure dies in
 `start`, and a setup that fails or does not complete within
-`setup_seconds` is a failed start with the listener closed. To consume
+`setup_seconds` is a failed start with the listener closed. Run it where
+no dashboard is already serving, or point `web.websocket_port` in that
+home's config at a free port first: the running service holds 7531 by
+default, and the second bind dies naming the address in use. To consume
 streams rather than run a server, see [WebSocket](WebSocket).
 
 ### Code inside pages and skills
