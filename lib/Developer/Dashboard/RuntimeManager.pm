@@ -432,7 +432,13 @@ sub serve_ssl_backend_foreground {
 # last, and every member is then verified dead by pid and
 # start ticks, survivors killed again inside the bound: a
 # pid standing under different ticks is a new process and
-# is never touched. Both loops are bounded, so a member
+# is never touched. Ticks are captured once, at first
+# sight, and every kill but the child's own is gated on
+# them: a member whose ticks were never read, or whose
+# pid stands under other ticks in the last census, is
+# gone and is never killed by bare pid. The child itself
+# is unreaped, so its pid cannot have been recycled. Both
+# loops are bounded, so a member
 # wedged in the kernel delays the teardown by the bound
 # and no more.
 # Input: spawned child pid.
@@ -441,6 +447,7 @@ sub _terminate_spawned_web_child {
     my ( $self, $pid ) = @_;
     my @family = ($pid);
     my %ticks;
+    my %last;
     if ( $self->_procfs_available ) {
         kill 'STOP', $pid;
         my %known = ( $pid => 1 );
@@ -464,8 +471,9 @@ sub _terminate_spawned_web_child {
                     push @new, $kid if !$known{$kid}++;
                 }
             }
+            %last = %row_of;
             $ticks{$_} = $row_of{$_}{ticks}
-              for grep { $row_of{$_} } @family, @new;
+              for grep { $row_of{$_} && !exists $ticks{$_} } @family, @new;
             if (@new) {
                 kill 'STOP', @new;
                 push @family, @new;
@@ -481,6 +489,12 @@ sub _terminate_spawned_web_child {
         }
     }
     for my $member ( reverse @family ) {
+        next
+          if $member != $pid
+          && !( defined $ticks{$member}
+            && $last{$member}
+            && defined $last{$member}{ticks}
+            && $last{$member}{ticks} == $ticks{$member} );
         Developer::Dashboard::GoRoutine::terminate_process( $member, 'KILL' );
     }
     my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
@@ -490,7 +504,9 @@ sub _terminate_spawned_web_child {
         my %row_of = map { $_->{pid} => $_ } @{$rows};
         my @standing = grep {
             $row_of{$_}
-              && ( !defined $ticks{$_} || $row_of{$_}{ticks} == $ticks{$_} )
+              && defined $ticks{$_}
+              && defined $row_of{$_}{ticks}
+              && $row_of{$_}{ticks} == $ticks{$_}
               && $row_of{$_}{state} ne 'Z'
         } @family[ 1 .. $#family ];
         last if !@standing;
