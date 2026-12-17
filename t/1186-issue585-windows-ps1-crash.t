@@ -242,7 +242,7 @@ __END__
 
 =head1 NAME
 
-t/1185-issue585-windows-ps1-crash.t - the C ps1 engine renders or fails loudly on every platform, never crashes
+t/1186-issue585-windows-ps1-crash.t - the C ps1 engine renders or fails loudly on every platform, never crashes
 
 =head1 PURPOSE
 
@@ -277,7 +277,7 @@ original fault; a Linux-only green proves nothing about it.
 
 Run it under prove from the repository root, in a built tree:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1185-issue585-windows-ps1-crash.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1186-issue585-windows-ps1-crash.t
 
 The file stages its own homes - a collector fixture built through
 the product's own config and sync, plus hostile path and config
