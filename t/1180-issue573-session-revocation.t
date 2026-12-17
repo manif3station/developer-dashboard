@@ -28,7 +28,9 @@
 # login POST, bar the create cells at (12) whose whole point
 # is the other minting seat, every event is the product's own
 # account operation or the real d2 command, and no cell names
-# a field, a file layout or a function the fix might choose.
+# a field, a file layout or a function the fix might choose -
+# bar cell 30, which counts the ensure seats by name because
+# the cost is the contract.
 # The staged records are the legacy cell, which by definition
 # is a record in the old shape, and the live expiry cell,
 # where only the expiry time of a product-minted record is
@@ -332,6 +334,75 @@
 #    Where no symlink loop can be staged (Windows), the three
 #    loop blocks skip by name, 5, 5 and 4 cells; the readdir,
 #    listing, malformed-epoch and typo cells run everywhere.
+#
+# 25. Layer discovery is not a classifier bypass. A discovered
+#    project layer - the working directory under the project,
+#    never an environment layer - whose directory storage cannot
+#    judge never enters the roots under a directory test, so
+#    login falls through to the deeper password and a revoke and
+#    --all certify over a shadow they never saw. The copies
+#    diverge honestly (the project account created alone, the
+#    home one in a context that cannot see the project), so cell
+#    29's rotation sync cannot mask the seat, and the healthy
+#    premise proves the layer seen and governing first. Fail
+#    closed at login, loud at both commands.
+# 26. The session store's own file tests. An indeterminate
+#    nearer session copy fails closed at check time, never the
+#    deeper copy served; logout beside an indeterminate deeper
+#    copy is loud, or the cookie dead once it can be judged
+#    again - the cell 10 disjunction, a delete that ends the
+#    unjudgeable name itself credited.
+# 27. Neither listing drops a record in silence. A corrupt
+#    account beside a healthy one, a corrupt session likewise,
+#    and a users root that will not open (seamed, the refusal
+#    logged in that run) each draw a loud non-zero or the
+#    incompleteness named - the account by name, a session never
+#    by its whole id.
+# 28. The command grammar certifies no typo: remove-user of an
+#    unknown username is non-zero in words, and an extra argument
+#    after the revoke target (revoke-sessions alice --all) is
+#    loud and prints no success shape, never one user cut under
+#    a --all the operator typed. Whether that user was cut before
+#    the refusal is not pinned.
+# 29. ROTATION EVERY VISIBLE COPY (ruled, superseding the scope
+#    line at cells 14 and 17). An inherited home account, its
+#    home session live, rotated by the real add-user in the
+#    project: at home the session is dead, the old password
+#    refused and the new one works, and the new one works in the
+#    project too. Cell 11 already pins the write-root record, so
+#    the fix asked for is that record plus every other visible
+#    copy brought with it.
+# 30. THE RECHECK READ PATH ENSURES NOTHING, the Windows sweep
+#    cost pinned where Linux can measure it. The sweep and the
+#    send recheck judge every session-bound client through one
+#    path, the cookie record then the account judgement, about
+#    once a second per client; today that read ensures state
+#    directories per layer and the home runtime directory per
+#    judgement, and on Windows every ensure reaches an uncached
+#    icacls DACL read. THE CONTRACT, exact: after one warm
+#    judgement, twenty judgements of that path in a two-layer
+#    context make zero calls to either ensure seat, counted at
+#    the seats themselves with the counter witnessed first. The
+#    sweep is only observable with sockets, so the judgement path
+#    it calls is what is pinned, named so; a cache inside an
+#    ensure seat does not pass, deliberately. A revoke between
+#    judgements is seen at once, so no verdict, account or root
+#    cache past a cut passes either.
+#    Cells 25 to 30 measured at e2e65351 on this VM, twice
+#    identical: 257 cells in all, the fourteen new verdicts red -
+#    the deeper password 302 through the unjudgeable layer, both
+#    commands exit 0 over it, the deeper session served 200, the
+#    clean logout beside a session live again at 200, both
+#    listings clean at exit 0 and the skipped users root an empty
+#    array, the typo removed and the one user revoked at exit 0,
+#    the home session 200 and the old password 302 after the
+#    project rotation with the new one 401 at home, and 120 state
+#    ensures plus 40 runtime ensures inside twenty rechecks -
+#    every new premise, witness and guard green, 205 green and
+#    the same 38 socket cells skipped by name. Where no symlink
+#    loop can be staged (Windows), the two new loop blocks skip
+#    by name, 6 and 7 cells; the listing, grammar, rotation and
+#    recheck-cost cells run everywhere.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -2580,6 +2651,398 @@ SEAM
             '(24) a mistyped auth action is a non-zero error in words, never silent success' )
           or diag("exit $exit, output: $out");
     }
+
+    # =================================================================
+    # (25)-(30) The seats the classifier never reached, and the
+    # costs beside them. Cells 19 to 24 taught the record and root
+    # lookups that cannot-tell is not absent, but a layer storage
+    # cannot judge still never enters the roots at all, the session
+    # store's own get and delete still skip on a file test, both
+    # listings still drop a corrupt record in silence, the command
+    # grammar still certifies a typo and swallows an extra argument,
+    # a rotation still writes the write root alone, and the judgement
+    # the WebSocket sweep runs per client still ensures directories
+    # on a read path. Each cell below stages its healthy premise
+    # first, so what the failure hides is proven, not assumed.
+    # =================================================================
+
+    # --- (25) Layer discovery certifies nothing it never saw ------
+    # A discovered layer, never an environment one: the project
+    # stands under the home and the working directory under the
+    # project, which is the only way the ancestor walk sees it. The
+    # copies diverge honestly - the project account created while
+    # it stood alone, the home account created in a home context
+    # that cannot see the project - so the nearer copy governs with
+    # its own password and a rotation-sync fix elsewhere in this
+    # file cannot mask the seat. Then the layer directory itself
+    # cannot be judged. Discovery that greps on a directory test
+    # drops it whole: login falls through to the deeper password,
+    # and a revoke and --all exit 0 certifying over a shadow they
+    # never saw, its session and password live again on restore.
+    # Fail closed and loud is the contract; an exception out of the
+    # login is fail-closed here, as cell 19 already rules.
+  SKIP: {
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the undiscovered layer cells', 6
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $layer_over->( $home, 'proj573disc' );
+        $rt->{auth}->add_user( username => 'disc_user', password => 'disc-proj-pass-12', role => 'helper' );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'disc_user', password => 'disc-home-pass-12', role => 'helper' );
+        $rt = $layer_over->( $home, 'proj573disc' );
+        my ( $proj_code, $proj_cookie ) = login( $rt, 'disc_user', 'disc-proj-pass-12' );
+        my ($home_login) = login( $rt, 'disc_user', 'disc-home-pass-12' );
+        my @user_roots = $rt->{paths}->users_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2
+              && -f File::Spec->catfile( $user_roots[0],  'disc_user.json' )
+              && -f File::Spec->catfile( $user_roots[-1], 'disc_user.json' )
+              && $proj_code == 302 && ordinary( $rt, $proj_cookie ) == 200
+              && $home_login == 401,
+            'premise: the discovered project layer is seen when healthy - its copy governs, the deeper password refused, its session live' )
+          or diag("users: @user_roots, project login $proj_code, home login $home_login");
+
+        my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
+        my $aside     = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
+        $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
+        ok( $indeterminate->($layer_dir) && -d $aside,
+            'premise: the project layer directory cannot be judged - stat fails, not with ENOENT, the name standing' );
+
+        my @login_result;
+        my $login_ok = eval { @login_result = login( $rt, 'disc_user', 'disc-home-pass-12' ); 1 };
+        my $login_crash = $@ || '';
+        ok( !$login_ok || ( $login_result[0] || 0 ) != 302,
+            '(25) login never falls through a layer discovery cannot judge to the deeper password' )
+          or diag( "login " . ( $login_result[0] || 0 ) . ", crash: $login_crash" );
+        my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'disc_user' );
+        ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
+            '(25) a revoke beside an unjudgeable discovered layer is loud, never exit 0 certifying a shadow it never saw' )
+          or diag("exit $rev_exit, output: $rev_out");
+        my ( $all_out, $all_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $all_exit != 0 && $all_out =~ /[A-Za-z]/,
+            '(25) --all beside an unjudgeable discovered layer is loud likewise' )
+          or diag("exit $all_exit, output: $all_out");
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        is( ordinary( $rt, $proj_cookie ), 200,
+            '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (26) The session store's own file tests -------------------
+    # The account seats classify; the session get and delete still
+    # skip on -f. One session standing in both layers, the nearer
+    # copy unjudgeable, is served from the deeper one today - the
+    # nearer copy governs or nothing does. Another, its deeper
+    # copy unjudgeable, logs out clean today by deleting the nearer
+    # copy alone, and the cookie works again the moment the deeper
+    # copy can be judged. Loud, or the cookie dead, is the cell 10
+    # disjunction; a delete that ends the unjudgeable name itself
+    # is credited, so the aside is restored only while that name
+    # still stands.
+  SKIP: {
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the session store cells', 7
+          if !$loops_work;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'sg_user', password => 'sg-user-pass-1234', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'sd_user', password => 'sd-user-pass-1234', role => 'helper' );
+        my $rt = $layer_over->( $home, 'proj573sess' );
+        my ( undef, $get_cookie, $get_id ) = login( $rt, 'sg_user', 'sg-user-pass-1234' );
+        my ( undef, $del_cookie, $del_id ) = login( $rt, 'sd_user', 'sd-user-pass-1234' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        for my $id ( $get_id, $del_id ) {
+            my $nearer = File::Spec->catfile( $sess_roots[0], "$id.json" );
+            open my $fh, '<:raw', $nearer or die "Unable to read $nearer: $!";
+            local $/;
+            my $record = scalar <$fh>;
+            close $fh;
+            wfile( File::Spec->catfile( $sess_roots[-1], "$id.json" ), $record );
+        }
+        ok( @sess_roots == 2
+              && !( grep { !-f File::Spec->catfile( $sess_roots[0],  "$_.json" )
+                        || !-f File::Spec->catfile( $sess_roots[-1], "$_.json" ) } $get_id, $del_id )
+              && ordinary( $rt, $get_cookie ) == 200
+              && ordinary( $rt, $del_cookie ) == 200,
+            'premise: two sessions, a copy in each layer, both live' )
+          or diag("sessions: @sess_roots");
+
+        my $get_nearer = File::Spec->catfile( $sess_roots[0], "$get_id.json" );
+        my $get_aside  = File::Spec->catfile( $home, 'sg-session-aside.json' );
+        CORE::rename( $get_nearer, $get_aside ) or die "Unable to set the nearer session aside: $!";
+        $make_loop->($get_nearer) or die "Unable to stage the session loop: $!";
+        ok( $indeterminate->($get_nearer)
+              && -f File::Spec->catfile( $sess_roots[-1], "$get_id.json" ),
+            'premise: the nearer session copy cannot be judged, a readable deeper copy beneath it' );
+        my ( $code, $crash ) = ordinary_or_crash( $rt, $get_cookie );
+        ok( $code == 401 && $crash eq '',
+            '(26) an indeterminate nearer session copy fails closed at check time - never the deeper copy served, no exception' )
+          or diag("route $code, crash: $crash");
+        CORE::unlink($get_nearer);
+        CORE::rename( $get_aside, $get_nearer ) or die "Unable to restore the nearer session: $!";
+        is( ordinary( $rt, $get_cookie ), 200,
+            '(26) guard: the restored nearer session governs again' );
+
+        my $del_deeper = File::Spec->catfile( $sess_roots[-1], "$del_id.json" );
+        my $del_aside  = File::Spec->catfile( $home, 'sd-session-aside.json' );
+        CORE::rename( $del_deeper, $del_aside ) or die "Unable to set the deeper session aside: $!";
+        $make_loop->($del_deeper) or die "Unable to stage the deeper session loop: $!";
+        ok( $indeterminate->($del_deeper)
+              && -f File::Spec->catfile( $sess_roots[0], "$del_id.json" )
+              && ordinary( $rt, $del_cookie ) == 200,
+            'premise: the deeper session copy cannot be judged, the nearer standing and the session live' );
+        my ( $lo_code, $lo_body ) = ( 0, '' );
+        my $lo_ok = eval {
+            ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $del_cookie );
+            1;
+        };
+        my $lo_crash = $@ || '';
+        my $loud = !$lo_ok
+          || $lo_code >= 500
+          || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i );
+        if ( lstat $del_deeper ) {
+            CORE::unlink($del_deeper);
+            CORE::rename( $del_aside, $del_deeper ) or die "Unable to restore the deeper session: $!";
+        }
+        my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $del_cookie );
+        ok( $after_code == 401 || $loud,
+            '(26) logout beside an indeterminate deeper session copy is loud, or the cookie is dead once it can be judged again - never a clean redirect beside a session that works again' )
+          or diag("logout $lo_code body [$lo_body] crash [$lo_crash], session after: $after_code $after_crash");
+        is( ordinary( $rt, $get_cookie ), 200,
+            '(26) guard: the other session stands through both session-store cells' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (27) Neither listing drops a record in silence -----------
+    # Cell 22 made a sessions root that will not open loud. A record
+    # that will not decode is still skipped by both listings, and a
+    # users root that will not open is skipped whole: a clean list,
+    # exit 0, that is not the list. Loud non-zero in words, or the
+    # incompleteness named in the output - the account by its name,
+    # since its filename carries it; a session never by its whole
+    # id, which is the bearer token, so the marker alone is asked.
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        $rt->{auth}->add_user( username => 'lst_healthy', password => 'lst-healthy-12345', role => 'helper' );
+        $rt->{auth}->add_user( username => 'lst_torn',    password => 'lst-torn-pass-123', role => 'helper' );
+        my ( undef, $healthy_cookie ) = login( $rt, 'lst_healthy', 'lst-healthy-12345' );
+        my ( undef, $torn_cookie, $torn_id ) = login( $rt, 'lst_torn', 'lst-torn-pass-123' );
+        my ( $users_before,    $users_before_exit )    = run_d2_cmd( 'auth', 'list-users' );
+        my ( $sessions_before, $sessions_before_exit ) = run_d2_cmd( 'auth', 'list-sessions' );
+        my $users_root = $normalised->( $rt->{paths}->users_root );
+        my ($fragment) = $users_root =~ m{(/[^/]+/\.developer-dashboard/config/auth/users)\z};
+        ok( $users_before_exit == 0 && $sessions_before_exit == 0
+              && $users_before =~ /lst_healthy/ && $users_before =~ /lst_torn/
+              && $sessions_before =~ /lst_healthy/ && $sessions_before =~ /lst_torn/
+              && defined $fragment,
+            'premise: both accounts and both sessions list when healthy, the fragment naming the users root' )
+          or diag("users $users_before_exit: $users_before, sessions $sessions_before_exit: $sessions_before, root $users_root");
+        my $incomplete = sub {
+            return $_[0] =~ /incomplete|corrupt|unreadable|unable|could not|failed|error|invalid/i ? 1 : 0;
+        };
+        my $slurp = sub {
+            open my $fh, '<:raw', $_[0] or die "Unable to read $_[0]: $!";
+            local $/;
+            my $text = scalar <$fh>;
+            close $fh;
+            return $text;
+        };
+
+        my $acct_file    = File::Spec->catfile( $rt->{paths}->users_root, 'lst_torn.json' );
+        my $acct_healthy = $slurp->($acct_file);
+        wfile( $acct_file, "not json at all {\n" );
+        my ( $users_out, $users_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( ( $users_exit != 0 && $users_out =~ /[A-Za-z]/ )
+              || ( $users_out =~ /lst_torn/ && $incomplete->($users_out) ),
+            '(27) list-users beside a corrupt account record is loud, or names it and the incompleteness - never a clean vanish' )
+          or diag("exit $users_exit, output: $users_out");
+        wfile( $acct_file, $acct_healthy );
+
+        my $sess_file    = File::Spec->catfile( $rt->{paths}->sessions_root, "$torn_id.json" );
+        my $sess_healthy = $slurp->($sess_file);
+        wfile( $sess_file, "not json at all {\n" );
+        my ( $sess_out, $sess_exit ) = run_d2_cmd( 'auth', 'list-sessions' );
+        ok( ( $sess_exit != 0 && $sess_out =~ /[A-Za-z]/ )
+              || $incomplete->($sess_out),
+            '(27) list-sessions beside a corrupt session record is loud, or names the incompleteness - never a clean list that is not the list' )
+          or diag("exit $sess_exit, output: $sess_out");
+        wfile( $sess_file, $sess_healthy );
+
+        my ( $op_out, $op_exit, $refused_in_run );
+        {
+            local $ENV{DD573_FAIL_OPENDIR} = $fragment;
+            my $mark = length $seam_notes->();
+            ( $op_out, $op_exit ) = $seamed->( '', '',
+                sub { run_d2_cmd( 'auth', 'list-users' ) } );
+            $refused_in_run = $notes_since->($mark) =~ /^refused opendir .*users/m ? 1 : 0;
+        }
+        ok( $refused_in_run
+              && ( ( $op_exit != 0 && $op_out =~ /[A-Za-z]/ )
+                || $incomplete->($op_out) ),
+            '(27) list-users over a root it cannot open is loud on that refusal logged in that run, or names the incompleteness - never a skipped root' )
+          or diag("exit $op_exit, refused in run $refused_in_run, output: $op_out");
+        my ( $users_after,    $users_after_exit )    = run_d2_cmd( 'auth', 'list-users' );
+        my ( $sessions_after, $sessions_after_exit ) = run_d2_cmd( 'auth', 'list-sessions' );
+        ok( $users_after_exit == 0 && $sessions_after_exit == 0
+              && $users_after =~ /lst_torn/ && $sessions_after =~ /lst_torn/
+              && ordinary( $rt, $healthy_cookie ) == 200
+              && ordinary( $rt, $torn_cookie ) == 200,
+            '(27) guard: restored, both records list clean and both sessions stand' );
+    }
+
+    # --- (28) The command grammar certifies no typo ----------------
+    # Cell 24 made a mistyped action loud. A mistyped username is
+    # still a removal certified at exit 0, and an extra argument is
+    # still swallowed: revoke-sessions alice --all cuts alice alone
+    # while the operator who typed --all believes everyone was cut.
+    # Both are non-zero in words, and the extra-argument run prints
+    # no success shape. Whether alice was cut before the refusal is
+    # not pinned; saying so loudly is the whole duty.
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        $rt->{auth}->add_user( username => 'cli_alice', password => 'cli-alice-pass-12', role => 'helper' );
+        $rt->{auth}->add_user( username => 'cli_bob',   password => 'cli-bob-pass-1234', role => 'helper' );
+        my ( undef, $alice_cookie ) = login( $rt, 'cli_alice', 'cli-alice-pass-12' );
+        my ( undef, $bob_cookie )   = login( $rt, 'cli_bob',   'cli-bob-pass-1234' );
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( ordinary( $rt, $alice_cookie ) == 200 && ordinary( $rt, $bob_cookie ) == 200,
+            'premise: two live users, the command runtime already staged' );
+
+        my ( $rem_out, $rem_exit ) = run_d2_cmd( 'auth', 'remove-user', 'cli_alise' );
+        ok( $rem_exit != 0 && $rem_out =~ /[A-Za-z]/,
+            '(28) remove-user of an unknown username is a non-zero error in words, never a removal certified' )
+          or diag("exit $rem_exit, output: $rem_out");
+        my ( $extra_out, $extra_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'cli_alice', '--all' );
+        ok( $extra_exit != 0 && $extra_out =~ /[A-Za-z]/
+              && $extra_out !~ /"revoked_sessions"\s*:/,
+            '(28) an extra argument after the revoke target is loud and certifies nothing - never one user cut under a --all the operator typed' )
+          or diag("exit $extra_exit, output: $extra_out");
+        my ( $fresh, $fresh_cookie ) = login( $rt, 'cli_alice', 'cli-alice-pass-12' );
+        ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200
+              && ordinary( $rt, $bob_cookie ) == 200,
+            '(28) guard: the real account stands and logs in, the other session untouched' );
+    }
+
+    # --- (29) Rotation reaches every visible copy (ruled) ----------
+    # The scope line at cells 14 and 17 is superseded by the ruling
+    # this cell pins: rotating a password is the incident response
+    # a revoke is, so it reaches every copy the context can see, as
+    # the revoke already does. An inherited home account, its home
+    # session live, rotated by the real add-user in the project:
+    # at home the session is dead, the old password refused and the
+    # new one works, and the new one works in the project too. This
+    # cell asserts no file location after the rotation - cell 11
+    # already pins the write-root record, so the fix this file as a
+    # whole asks for is that record plus every other visible copy
+    # brought with it, none keeping the old password or epoch.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'rot_user',  password => 'rot-old-pass-1234', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'rot_stand', password => 'rot-stand-1234567', role => 'helper' );
+        my ( undef, $home_cookie )  = login( $home_rt, 'rot_user',  'rot-old-pass-1234' );
+        my ( undef, $stand_cookie ) = login( $home_rt, 'rot_stand', 'rot-stand-1234567' );
+        my $rt = $layer_over->( $home, 'proj573rot' );
+        my @user_roots = $rt->{paths}->users_roots;
+        ok( @user_roots == 2
+              && -f File::Spec->catfile( $user_roots[-1], 'rot_user.json' )
+              && !-e File::Spec->catfile( $user_roots[0], 'rot_user.json' )
+              && ordinary( $rt, $home_cookie ) == 200,
+            'premise: the account is inherited only and its home session live in the project context' )
+          or diag("users: @user_roots");
+
+        my ( $rot_out, $rot_exit ) = run_d2_cmd( 'auth', 'add-user', 'rot_user', 'rot-new-pass-4567' );
+        is( $rot_exit, 0, 'premise: the project-context rotation reports success' )
+          or diag("exit $rot_exit, output: $rot_out");
+
+        $home_rt = build_runtime($home);
+        is( ordinary( $home_rt, $home_cookie ), 401,
+            '(29) a project-context rotation cuts the inherited session in the home-rooted context too' );
+        my ($old_login) = login( $home_rt, 'rot_user', 'rot-old-pass-1234' );
+        is( $old_login, 401,
+            '(29) the old password stands in no visible copy - refused at home' );
+        my ( $new_code, $new_cookie ) = login( $home_rt, 'rot_user', 'rot-new-pass-4567' );
+        ok( $new_code == 302 && ordinary( $home_rt, $new_cookie ) == 200,
+            '(29) the new password works at home' )
+          or diag("home login with the new password: $new_code");
+        $rt = $layer_over->( $home, 'proj573rot' );
+        my ( $proj_code, $proj_cookie ) = login( $rt, 'rot_user', 'rot-new-pass-4567' );
+        ok( $proj_code == 302 && ordinary( $rt, $proj_cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(29) guard: the new password works in the project too and the stander stands' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (30) The recheck read path ensures nothing ----------------
+    # The Windows cost, pinned where Linux can measure it. The
+    # WebSocket sweep, and the send recheck beside it, judge every
+    # session-bound client through one path - the cookie record
+    # from the session store, then the account judgement - about
+    # once a second per client. Today that read resolves both root
+    # sets per judgement and ensures directories as it goes, state
+    # directories per layer and the home runtime directory, and on
+    # Windows every ensure reaches an uncached icacls DACL read,
+    # because stat there always answers 0777 and the securing walk
+    # asks anyway. THE CONTRACT, exact: after one warm judgement,
+    # twenty judgements of that same path, in a two-layer context,
+    # make zero calls to either ensure seat - a read path never
+    # ensures. The sweep itself is only observable with sockets, so
+    # the judgement path it calls is what is pinned, named so; a
+    # fix that caches inside an ensure seat does not pass, and that
+    # is deliberate, since the seat is the write-shaped work a read
+    # has no business entering. Freshness is guarded behind it: a
+    # revoke between judgements is seen at once, so caching the
+    # verdict, the account or the roots past a cut fails here.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'cost_user', password => 'cost-user-pass-12', role => 'helper' );
+        my ( undef, $cookie ) = login( $home_rt, 'cost_user', 'cost-user-pass-12' );
+        my $rt = $layer_over->( $home, 'proj573cost' );
+        my $judge = sub {
+            my $session = $rt->{sessions}->from_cookie( $cookie, remote_addr => $REMOTE );
+            return $session && $rt->{auth}->session_stands($session) ? 1 : 0;
+        };
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $config_root = $rt->{paths}->config_root;
+        ok( @sess_roots == 2 && $judge->(),
+            'premise: two layers, and the warm judgement the sweep path makes stands' )
+          or diag("sessions: @sess_roots");
+
+        my %ensures;
+        {
+            my $orig_state = \&Developer::Dashboard::PathRegistry::_ensure_state_dir;
+            my $orig_dir   = \&Developer::Dashboard::PathRegistry::_ensure_dir;
+            no warnings 'redefine';
+            local *Developer::Dashboard::PathRegistry::_ensure_state_dir = sub {
+                $ensures{state}++;
+                return $orig_state->(@_);
+            };
+            local *Developer::Dashboard::PathRegistry::_ensure_dir = sub {
+                $ensures{dir}++;
+                return $orig_dir->(@_);
+            };
+            $rt->{paths}->_ensure_state_dir( $sess_roots[0] );
+            $rt->{paths}->_ensure_dir($config_root);
+            ok( ( $ensures{state} || 0 ) >= 1 && ( $ensures{dir} || 0 ) >= 1,
+                'premise: the counter sees both ensure seats when they are entered deliberately' )
+              or diag( 'state ' . ( $ensures{state} || 0 ) . ', dir ' . ( $ensures{dir} || 0 ) );
+
+            %ensures = ();
+            my $stood = 0;
+            $stood += $judge->() for 1 .. 20;
+            ok( $stood == 20 && !( $ensures{state} || 0 ) && !( $ensures{dir} || 0 ),
+                '(30) twenty session rechecks after the warm one ensure no state directory and no runtime directory - the read path never ensures' )
+              or diag( "stood $stood of 20, state ensures " . ( $ensures{state} || 0 )
+                  . ', runtime ensures ' . ( $ensures{dir} || 0 ) );
+        }
+        $rt->{auth}->revoke_sessions('cost_user');
+        ok( !$judge->(),
+            '(30) guard: a revoke between judgements is seen at once - nothing about the verdict is cached past a cut' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -3356,12 +3819,28 @@ than certifying what a file test skipped, a readdir error is never an
 empty root, list-sessions is never silently incomplete, login over a
 non-string epoch repairs it and stands or fails in words and never
 redirects with a dead session, and a mistyped auth action is a
-non-zero error. The header records the
+non-zero error. The seats the classifier never reached are pinned
+beside them: a discovered layer storage cannot judge fails login
+closed and makes a revoke and --all loud rather than certifying a
+shadow they never saw, an indeterminate nearer session copy is
+never served from the deeper one and logout beside an indeterminate
+deeper copy is loud or leaves the cookie dead, neither listing
+drops a corrupt record or a root it cannot open in silence, an
+unknown removal and an extra revoke argument are loud and certify
+nothing, and rotation reaches every visible copy, so a project
+rotation cuts the home session and the old password at home while
+the new password works in both contexts. The recheck the sweep runs
+per client is a read path and ensures nothing: after one warm
+judgement, twenty judgements make zero calls to either ensure seat,
+which on Windows is an uncached icacls read apiece, with a revoke
+between judgements still seen at once. That cell counts the ensure
+seats by name, the one mechanism this file names, because the cost
+is the contract. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
 session is minted by a real login bar the create cells, so the file
-pins behaviour and names no mechanism the fix might choose.
+pins behaviour and otherwise names no mechanism the fix might choose.
 
 =head1 WHY IT EXISTS
 
