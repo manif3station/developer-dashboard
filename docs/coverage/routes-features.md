@@ -201,8 +201,9 @@ while a top-level leaf gets no tooltip, its hint shows nowhere and
 Option is never checked on its button, so Option-clicking it runs the
 click only where a click stands and opens no detail window. The 550
 text fixes and false hint picture removal merged in PR 570 at master
-143c6e3a; this list stands recomposed on that master, the menu wording
-taken from the merged text entire.
+143c6e3a; this list was recomposed on that master, the menu wording
+taken from the merged text entire, and stands recomposed again on
+master 4fa789cf4 (see Overlaps below).
 
 ## Collectors, indicators, providers, actions
 
@@ -274,9 +275,17 @@ row entire, not a blend of the two wordings. The merges between the
 413db3b9 enumeration and that master - CLI examples and exit notes, the
 error catalogue, and the menu docs - changed documentation and help
 text, no route or feature behaviour, so the denominators stand.
-PR 565 (lifecycle pictures) and PR 568 (diagrams) touch picture
-files and Prompt-Modes, Runtime and diagnostics pages; this branch does not
-redraw diagrams or claim their pictures. Re-enumerate at the final master
+This list then recomposed onto master 4fa789cf4. The merges since
+143c6e3a - the diagram redraw (PR 568), the showcase pages, the
+module and underscore references (PR 561 among them), the lifecycle
+and pictures pass (PR 565) and the maintainer and operator reference
+(PR 578) - changed documentation, pictures, the wiki sync script and
+its test, no route or feature behaviour, so the denominators here
+stand again; the pictures list carries its own moved figure. The one
+textual conflict was the Runtime guide, where the merged task board
+and this branch's doctor-fix and housekeeper pictures had landed in
+the same spot: all three stand, doctor-fix beside doctor. This branch
+does not redraw diagrams. Re-enumerate at the final master
 after pending code branches land; verified-at lines on HTTP-API and
 All-Functionality are restamped to 413db3b9 in this pass, other authored
 pages keep their own stamps until re-verified.
