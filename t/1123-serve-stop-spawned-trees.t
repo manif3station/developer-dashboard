@@ -5513,6 +5513,14 @@ package main;
     my @sleepers;
     my %matched;
     my $titled = 1;
+    # The plain serve is a real script named d2, never a
+    # $0 rewrite: assigning $0 overwrites the argv and
+    # environ area, destroying the runtime-root marker the
+    # tokenless judgement reads (test 440). A real tokenless
+    # starter is pre-title, so its marker stands intact;
+    # the fixture must stand the same way.
+    my $plain_d2 = File::Spec->catfile( $home, 'wscratch', 'd2' );
+    _write( $plain_d2, "sleep 120;\n" );
     for my $title (
         'vim d2 serve', "d2 serve --port=$port",
         "d2 serve --port $port", 'd2 serve' )
@@ -5521,7 +5529,9 @@ package main;
         # marker in their initial environ, as the launcher
         # marks a real serve before exec.
         my $spid = Developer::Dashboard::GoRoutine::spawn(
-            [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
+            $title eq 'd2 serve'
+              ? [ $PERL, $plain_d2, 'serve' ]
+              : [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
             { process_group => 1,
               env => { %ENV,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
@@ -5543,7 +5553,12 @@ package main;
             # leaves behind.
             my $cmd = _cmdline_of($spid);
             $cmd =~ s/\s+$//;
-            if ( $cmd eq $title ) {
+            # The plain serve carries its real command line
+            # from exec, perl and script path included, so
+            # its readiness is that whole line, not a title.
+            my $want = $title eq 'd2 serve'
+              ? "$PERL $plain_d2 serve" : $title;
+            if ( $cmd eq $want ) {
                 $seen_title = 1;
                 last;
             }
