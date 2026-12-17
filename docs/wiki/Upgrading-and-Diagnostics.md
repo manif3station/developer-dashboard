@@ -101,7 +101,33 @@ it stands.
 d2 stop
 ```
 
-Run that from home first. Then, before deleting anything, find every
+Before that first stop, check `DEVELOPER_DASHBOARD_RUNTIME_LAYERS`.
+The page runtime sets it for handler children, so an ordinary shell
+usually has it unset, but where your shell - or a service unit or
+startup file of your own - carries it, write its entries down first:
+one directory per line, taken exactly as written and put before the
+home and ancestor layers a command discovers, so an entry can name a
+layer outside every project tree you are about to search. Those
+entries join the list below, to be backed up and removed with the
+rest. `printf '%s\n' "$DEVELOPER_DASHBOARD_RUNTIME_LAYERS"` shows it
+on Linux and macOS, `$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS` in
+PowerShell.
+
+Run that first `d2 stop` from home with the variable still as you
+found it - putting the same value into your shell first, where the
+setting stood only in a unit or startup file - so the root the chain
+ends at, an environment-supplied layer where that is what it ends at,
+is stopped too. Then clear the
+variable for every stop that follows
+(`unset DEVELOPER_DASHBOARD_RUNTIME_LAYERS`, or in PowerShell, where
+it was set, `Remove-Item Env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS`) and
+run `d2 stop` from home again. Clearing it is not optional tidiness:
+entries are not checked for existence, so a chain naming a directory
+you have since moved aside still carries that stale path, duplicates
+removed, and a stop can resolve to the path that is no longer there
+instead of the layer in front of you.
+
+Then, before deleting anything, find every
 project layer - nothing keeps a list of them, so search your project
 trees for `.developer-dashboard/` and `.d2/` now, while the dashboard
 is still there to show you where they stand - and run `d2 stop` again
@@ -117,8 +143,10 @@ the long name is the root a command there resolves to, so that stop sees
 only its loops; a collector started while only `.d2/` existed is recorded
 under `.d2/`'s own hashed state root and is not found. Stop that second
 layer separately, before deleting anything: move `.developer-dashboard/`
-aside under another name, run `d2 stop` from that same directory so it
-resolves to `.d2/`, then move `.developer-dashboard/` back. A directory
+aside under another name, run `d2 stop` from that same directory with
+`DEVELOPER_DASHBOARD_RUNTIME_LAYERS` still cleared, so it resolves to
+`.d2/` rather than to a stale long-name entry an inherited chain
+carried, then move `.developer-dashboard/` back. A directory
 holding only `.d2/` needs no such step - it is already the root its stop
 resolves to.
 
@@ -131,9 +159,10 @@ your saved pages, config, skills, helper accounts or certificates back,
 and do the same for any project layer whose data you want: each project's
 `.developer-dashboard/` and `.d2/` can hold project-specific
 configuration, pages and installed skills, and a repo-local
-`.developer-dashboard.json` is configuration too. Step 4 deletes those
-layers as well as the home runtime, which is why the search above comes
-first: a layer the search missed is a layer neither stopped nor backed
+`.developer-dashboard.json` is configuration too; do the same for any
+environment-supplied entry you wrote down that is none of those.
+Step 4 deletes those layers as well as the home runtime, which is why
+the search above comes first: a layer the search missed is a layer neither stopped nor backed
 up. Deleting any of those trees deletes that data, and no step below
 can undo it.
 
@@ -268,10 +297,18 @@ on Windows) are not cleaned up by the installers and can be deleted.
 - Every project layer: each `.developer-dashboard/` and `.d2/` you created
   in a project, and any repo-local `.developer-dashboard.json`. Nothing
   keeps a list of them, and the dashboard never scans for them: a command
-  resolves its layers from the current directory and its ancestors, up
-  to your home directory or, outside it, the project root, so a layer
-  nowhere above where you stand is one it never sees. Only you know where
-  they all are. Search your project trees rather than assuming.
+  takes any `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` entries first, then the
+  home layers, then the layers of the current directory and its
+  ancestors, up to your home directory or, outside it, the project root,
+  so a layer nowhere above where you stand is one it never sees unless
+  that variable named it. Only you know where they all are. Search your
+  project trees and check the entries you wrote down in step 1 rather
+  than assuming: delete each such entry that still stands and is not
+  already covered above, having first looked inside it and confirmed it
+  is a dashboard runtime layer - entries are taken exactly as written,
+  with no check on the name, so a mistyped entry can point at a directory
+  that is not the dashboard's to delete. Remove the variable's setting
+  itself from any startup file or service unit where you put it.
 - Hashed state under the temp tree:
   `<tmp>/<user>/developer-dashboard/state/`, one hashed root per runtime
   layer, holding collector and indicator state, sessions and the macOS
@@ -304,7 +341,8 @@ system-level, or nobody recorded them:
   a certificate you trusted in an operating system or browser trust
   store (the product never installs one there, so only a hand-added trust
   can stand), browser cookies for the dashboard origin, shell history,
-  and any project layer your search missed.
+  any project layer your search missed, and any
+  environment-supplied layer you never wrote down.
 - Skills' own side effects: system packages, Node or Python dependencies
   and Docker images a skill's manifests installed while it was being
   installed. Uninstalling a skill removes its directory, not those.
@@ -312,7 +350,8 @@ system-level, or nobody recorded them:
 Verify the removal the plain way: a new shell starts without error,
 `d2` is not found, nothing listens on the web or WebSocket ports you used
 (7890 and 7531 by default), and `~/.developer-dashboard` and `~/.d2`
-are both gone.
+are both gone, as is every environment-supplied entry you meant to
+remove.
 
 ## Diagnostics: d2 doctor
 
