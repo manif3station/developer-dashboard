@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 41 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 44 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4253,8 +4253,12 @@ K521DEAF
         }
         ok( $ready && !$first,
             'issue 521: a retained teardown with a reaped worker stands (premise)' );
-        ok( !grep { $_->[0] == $pid } @signalled,
+        ok( !( grep { $_->[0] == $pid } @signalled ),
             'issue 521: the retry never signals the reaped worker pid' );
+        ok( $second,
+            'issue 521: the recycled-worker retry finishes the retained teardown' );
+        ok( $k_gone_within->( $child, 5 ),
+            'issue 521: the retained child ends before cleanup' );
         terminate_process( $child, 'KILL' ) if $child && process_running($child);
         _write_lock('');
     }
@@ -4354,6 +4358,7 @@ K521DEAF
         return ( undef, undef );
     };
     my $k_idiom   = 0;
+    my $k_branch  = '';
     my ( $k_kill_at, $k_branch_end );
     while (
         $k_tail =~ /for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*0\s*;\s*\1\s*<\s*(\d+)\s*;\s*(?:\1\+\+|\+\+\1|\1\s*\+=\s*1)\s*\)\s*\{/g
@@ -4379,6 +4384,7 @@ K521DEAF
           unless $branch =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)\s*;(.*)/s
           && $1 =~ /waitpid\(\s*pid\s*,/;
         $k_idiom   = 1;
+        $k_branch  = $branch;
         $k_kill_at     = index( $k_tail, 'SIGKILL', $close );
         $k_branch_end  = $branch_close;
         last;
@@ -4394,6 +4400,9 @@ K521DEAF
     push @k_blocking, 'bare wait' if $k_tail =~ /\bwait\s*\(/;
     is_deeply( \@k_blocking, [],
         'issue 521: no blocking wait in the POSIX stop, the reap after SIGKILL included' );
+    ok( $k_branch !~ /\bwhile\s*\(/
+          && ( $k_branch !~ /\bfor\s*\(/ || $k_branch =~ /\bfor\s*\([^;]*;[^;]*<\s*\d+/ ),
+        'issue 521: the post-KILL reap polls to a finite bound, never while' );
 }
 
 done_testing;
