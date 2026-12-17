@@ -50,6 +50,22 @@ Run a page action:
 
   d2 action run system-status paths
 
+A trusted command action run in the background is supervised
+until it ends, its timeout expires, or the supervisor is
+stopped. On a timeout or a stop the whole command is ended,
+not only the shell that started it: on POSIX the command runs
+in its own process group and that group is sent TERM, given a
+brief grace, and then KILL where it still stands, and on
+Windows the process tree is ended. A pipeline, a background
+job or a helper the command spawned therefore does not linger
+after the action is timed out or stopped, holding a port or a
+log open. A command that finishes normally is different, on
+purpose: a background job it leaves running stays running, so
+an action can still start something lasting by starting it
+and exiting cleanly. A process that deliberately detaches
+into a new session has left supervision and is not ended
+either way.
+
 Bookmark documents use the original separator-line format with directive
 headers such as C<TITLE:>, C<STASH:>, C<HEAD:>, C<HTML:>, and C<CODE1:>.
 C<HEAD:> accepts trusted raw HTML and inserts it inside the rendered document's
