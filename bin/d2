@@ -893,11 +893,18 @@ in full. The switchboard intercepts only exact C<--help> and C<-h>,
 so C<d2 ask --hel> reaches the ask command's own, different, usage
 text.
 
-Two exceptions. C<d2 housekeeper> and C<d2 docker compose> take no
+Three exceptions. C<d2 housekeeper> and C<d2 docker compose> take no
 abbreviations and pass unknown options through silently;
-housekeeper ignores them entirely. The native C<d2 ps1> parser
-emulates the same family, including abbreviations, any case, a
-single dash, and both C<no-> and C<no_> negation.
+housekeeper ignores them entirely. C<d2 workspace> has no
+Getopt::Long parser at all: it recognises only the exact tokens
+C<-c>, C<-C>, C<-d> and C<--docker>, so C<--DOCKER> does not enable
+Docker mode and no abbreviation works there. The native C<d2 ps1>
+parser emulates the same family, including abbreviations, any case,
+a single dash, and both C<no-> and C<no_> negation, with one seam:
+the negation prefix itself is case-sensitive and must be lower case,
+so C<--NO-COLOR> is rejected as an unknown option rather than
+turning colour off, while C<--no-COLOR> works and a full option name
+such as C<--NO-INDICATORS> still matches in any case.
 
 Some catalogued spellings are inert, and the catalogue now says so
 where they stand: collector stop and restart parse C<--host>,
@@ -916,8 +923,9 @@ in a command's arguments, alias targets included. Because help wins
 at any position it swallows a legitimate positional: a collector or
 page literally named help cannot be named that way, and C<d2 ask
 help> can never ask that question. Delegated exceptions: help after
-C<d2 of grep> goes to the search tool, and docker compose arguments
-after the operation word belong to Compose.
+C<d2 of grep> goes to the search tool, and a help word after the
+docker compose operation word goes to Compose; the dashboard
+selectors are still consumed there, as the next section states.
 
 =head2 The built-in grep, Compose globals and command files
 
@@ -929,7 +937,10 @@ C<--line-regexp>, C<--fixed-strings>, C<--extended-regexp>,
 C<--line-number>, C<--with-filename>, C<--no-messages>, C<--quiet>,
 C<--silent> and C<--text>, with C<=value> forms where a value is
 taken. Short options C<e d r R i v w x F E n H s q a I> may be
-bundled, with C<-ePATTERN> and C<-dMODE>. Also C<-->, C<-> for
+bundled, with C<-ePATTERN> and C<-dMODE> only when the whole joined
+token is letters: C<-eerror42> is reported as an unsupported option,
+so a pattern holding digits or punctuation takes C<-e error42> or
+C<--regexp=error42>. Also C<-->, C<-> for
 standard input, pattern and path arguments, C<--binary-files> taking
 text, binary or without-match, and C<-d> taking read, skip or
 recurse. Any other option is reported as unsupported rather than
@@ -939,8 +950,16 @@ Before the Compose operation word, C<d2 docker compose> itself
 consumes and reorders C<-f>, C<--file>, C<--project-directory>, C<-p>,
 C<--project-name>, C<--env-file>, C<--profile>, C<--ansi>,
 C<--progress> and C<--parallel>, all value-taking with C<=> forms and
-C<-pNAME>, and C<--> starts the operation arguments. Everything after
-the operation word belongs to Compose.
+C<-pNAME>. The dashboard selectors are a different parser and they
+permute: C<--addon>, C<--mode>, C<--service>, C<--project>,
+C<--dry-run> and C<--no-dry-run> are consumed wherever they stand
+before a C<-->, the operation word included, so C<d2 docker compose
+up --dry-run> is the dashboard dry run and never reaches Compose.
+To hand such a word to Compose, put C<--> before the operation word:
+C<d2 docker compose -- up --dry-run> passes everything after the
+C<--> through verbatim and drops the C<--> itself. A C<--> after the
+operation word is passed to Compose literally. Apart from the
+selectors, everything after the operation word belongs to Compose.
 
 A directory-backed custom command runs the first of F<run>, F<run.pl>,
 F<run.ps1>, F<run.cmd>, F<run.bat>, F<run.sh> and F<run.bash> that it
@@ -964,9 +983,10 @@ C<JAVA_HOME> and C<JDK_HOME> for Java source lookup.
 The complete silent list, so scripts are not surprised: an unknown or
 missing action after collector, indicator, config, auth, page or
 action is a silent no-op exiting 0; bare C<d2 docker> prints its own
-usage text and exits 0; C<d2 serve E<lt>any-wordE<gt>> ignores the
-word and serves; C<d2 version> ignores its arguments unless they ask
-for help; init, encode, decode, doctor and housekeeper ignore extra
+usage text and exits 0; C<d2 serve> dispatches C<logs> to the web
+logs and C<workers N> to the worker setting, and any other,
+unrecognised word is ignored and it serves; C<d2 version> ignores its
+arguments unless they ask for help; init, encode, decode, doctor and housekeeper ignore extra
 arguments; C<d2 path complete-cdr> with no index defaults to 0. The
 query commands join all non-file words into one query, and C<.> and
 C<$d> alone mean the whole input. C<d2 cpan> parses no options, so a
@@ -976,7 +996,9 @@ such as C<d2 log -t collector [name]> still runs; C<d2 collector log
 [name]> is the spelling to use.
 
 Per-command hooks live in F<cli/E<lt>cmdE<gt>/> or F<cli/E<lt>cmdE<gt>.d/>,
-and when both exist the plain directory wins. Doctor is the one
+and when both exist in the same runtime layer the plain directory
+wins in that layer only: a plain directory in one layer and a F<.d>
+directory in another both run. Doctor is the one
 command whose per-command hook output is not streamed, so its JSON
 stays clean. Hook standard input is F</dev/null>; per-command hooks
 get the arguments without the command word, main-gate hooks the full

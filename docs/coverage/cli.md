@@ -274,7 +274,9 @@ file) are not positionals under the rule.
    help cannot be named that way, and `d2 ask help` can never ask
    that question.
 5. Delegated help exceptions: of grep forwards help to the search
-   tool; docker compose after the operation word belongs to Compose.
+   tool; a help word after the docker compose operation word goes
+   to Compose, though the dashboard selectors are still consumed
+   there (below).
 6. Version ignoring its arguments, unless they ask for help. There
    is no --version and no -v anywhere.
 7. The `--` terminator.
@@ -320,9 +322,17 @@ so scripts should spell options in full.
 Exceptions. Housekeeper and docker compose set pass_through,
 no_getopt_compat and no_auto_abbrev, so no abbreviations there and
 unknown options pass through silently; housekeeper ignores them
-entirely. The ps1 native C parser emulates the same family:
-abbreviations, case-insensitive, single dash, and no- and no_
-negation.
+entirely. Workspace has no Getopt::Long parser at all
+(split_workspace_change_dir_args in CLI/Ticket.pm): only the exact
+tokens -c, -C, -d and --docker are recognised, so --DOCKER does not
+enable Docker mode and `d2 workspace demo -C --DOCKER` dies saying
+-C requires -d/--docker. The ps1 native C parser emulates the same
+family: abbreviations, case-insensitive, single dash, and no- and
+no_ negation, with one seam: the negation prefix is matched
+case-sensitively (starts_with is strncmp), so --NO-COLOR is rejected
+as an unknown option rather than turning colour off, --no-COLOR
+works, and a full name such as --NO-INDICATORS still matches in any
+case because the full name is tried first.
 
 ## Native Windows grep parser (16 long, 16 short)
 
@@ -333,7 +343,10 @@ product units. Long: --regexp, --directories, --binary-files,
 --line-regexp, --fixed-strings, --extended-regexp, --line-number,
 --with-filename, --no-messages, --quiet, --silent, --text, with
 =value forms where a value is taken. Short: e d r R i v w x F E n H s
-q a I, bundled, with -ePATTERN and -dMODE. Plus `--`, `-` for
+q a I, bundled, with -ePATTERN and -dMODE only when the whole joined
+token is letters (the token test is -[A-Za-z]+): -eerror42 is
+reported as an unsupported option, so a pattern holding digits or
+punctuation takes -e error42 or --regexp=error42. Plus `--`, `-` for
 standard input, pattern and path slots, --binary-files taking text,
 binary or without-match, and -d taking read, skip or recurse. Any
 other option is reported as unsupported rather than searched with
@@ -346,12 +359,21 @@ routing exception.
 Before the operation word, the wrapper itself consumes and reorders
 -f/--file/--file=, --project-directory with or without =, -p and
 --project-name (including -pNAME), --env-file, --profile, --ansi,
---progress and --parallel, all value-taking with = forms, and `--`,
-which starts the operation arguments. Other dash-leading words before
-the operation are carried as global arguments. The 6 dashboard
-selectors (--addon, --mode, --service, --project, --dry-run,
---no-dry-run) are the canonical units above; everything after the
-operation word belongs to Compose.
+--progress and --parallel, all value-taking with = forms. Other
+dash-leading words before the operation are carried as global
+arguments. The 6 dashboard selectors (--addon, --mode, --service,
+--project, --dry-run, --no-dry-run) are the canonical units above,
+and they are parsed first, by GetOptionsFromArray over the whole
+argument list, so they permute: each is consumed wherever it stands
+before a `--`, after the operation word included. Probed with the
+same Configure settings: up --dry-run leaves only up and takes the
+dashboard dry-run branch, and up --service web -d leaves up -d. The
+escape is `--` before the operation word: `d2 docker compose -- up
+--dry-run` stops selector parsing, and _compose_argument_parts then
+drops the `--` and passes the rest verbatim. A `--` after the
+operation word is not dropped; it is passed to Compose literally.
+Apart from the selectors, everything after the operation word
+belongs to Compose.
 
 ## Skill version fallback, runners, suffixes, shell
 
@@ -377,7 +399,9 @@ Unknown or missing action after collector, indicator, config, auth,
 page or action: silent no-op, exit 0. Bare `d2 docker` prints usage
 and exits 0 (its own usage text, which differs from catalogue help;
 the docker help branch behind it is shadowed by help routing).
-`d2 serve <any-word>` ignores the word and serves. `d2 version
+`d2 serve` dispatches logs to the web logs and workers N to the
+worker setting (both catalogued above); any other, unrecognised word
+is ignored and it serves. `d2 version
 <anything>` ignores it unless it asks for help. Init, encode, decode,
 doctor and housekeeper ignore extra arguments. `d2 path complete-cdr`
 with no index defaults to 0. There is no skills update action and no
@@ -397,8 +421,10 @@ the inputs that change a CLI invocation.
 
 ## Hooks
 
-Main gate hooks/ and per-command cli/<cmd>/ or cli/<cmd>.d/; when
-both per-command directories exist the plain directory wins. A file
+Main gate hooks/ and per-command cli/<cmd>/ or cli/<cmd>.d/; the
+plain directory suppresses the .d directory only within the same
+runtime layer (_command_hook_roots decides per layer), so a plain
+directory in one layer and a .d directory in another both run. A file
 named run is skipped. [[STOP]] semantics differ per gate: at the main
 gate it stops the invocation with exit 1, in a per-command chain it
 only ends the chain and the command still runs. RESULT and
@@ -452,8 +478,9 @@ Also logs as a core command word, and complete's dead second branch.
 
 ## Named-excluded: installers, scripts, CI and tooling
 
-Excluded from the public denominator and from the wiki, each with its
-reason. Installer CI routes: install.sh --jenkins (anything else
+Excluded from the public denominator, each with its reason; the
+installer and CI material is carried by the operator reference
+instead (below). Installer CI routes: install.sh --jenkins (anything else
 exits 2, no --help) and install.ps1 -Jenkins, case-insensitive,
 anywhere in the arguments, other arguments silently ignored, or
 DD_INSTALL_JENKINS=1; with DD_INSTALL_OS_OVERRIDE,
@@ -461,9 +488,12 @@ DD_INSTALL_DEBIAN_VERSION_ID, DD_INSTALL_UBUNTU_VERSION_ID,
 DD_INSTALL_JENKINS, DD_INSTALL_JENKINS_JAVA,
 DD_INSTALL_JENKINS_LIST_DIR and DD_INSTALL_JENKINS_AGENT_ROOT. Reason:
 CI machinery, not user or technical product documentation; the
-supported install routes are in the wiki Setup page. Whether an
-operator-facing installer reference should exist at all is a ruling
-for Ryan, recorded here rather than decided by silence.
+supported install routes are in the wiki Setup page. Ryan has since
+ruled that an operator-facing reference does exist: the wiki
+Operator-Reference page (PR 578) carries the installer CI routes,
+the proof legs, the coverage gate and the repository scripts, so
+these units are excluded from the public CLI denominator only, not
+left undocumented.
 
 App.psgi takes no arguments; DEVELOPER_DASHBOARD_WEB_HOST and _PORT are
 documented in its POD and the wiki HTTP-API page. Makefile.PL
@@ -484,7 +514,7 @@ flags on Linux). Reason: maintainer tooling, not shipped, not wiki.
 and dispatched forms, 169 canonical option spellings across 41
 parsers, 95 positional slots, 24 special-form groups, 32 native grep
 spellings per grep form, the Compose wrapper globals, one
-Getopt::Long family with two exceptions, 6 core-only commands
+Getopt::Long family with three exceptions, 6 core-only commands
 name-excluded, the dead units named, and the installer and tooling
 units name-excluded with reasons. User-facing text for everything
 supported stands in the bin/d2 manual and the help catalogue, which
