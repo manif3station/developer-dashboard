@@ -15,7 +15,13 @@ use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
+use Cwd qw(getcwd);
+use Developer::Dashboard::Collector ();
+use Developer::Dashboard::CollectorRunner ();
+use Developer::Dashboard::FileRegistry ();
 use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::PathRegistry ();
+use Developer::Dashboard::Platform ();
 use Local::TempSteward ();
 
 # Issue 547, the Windows hang cause: a circular wait in the
@@ -315,6 +321,141 @@ SKIP: {
     }
 }
 
+
+# The other Windows teardown this branch's proof met
+# (proof 1085, t/1059): every cell green, the plan printed,
+# then exit 255 with no death line. _terminate_loop_workers
+# runs taskkill through capture { system @taskkill } with no
+# local $? and reads neither status nor output, so a tree
+# kill that fails on any process in the subtree - the
+# ordinary case for a churning collector, even when the
+# target died - leaves its 255 in the caller's $?. In an END
+# teardown Test::Builder then reads that as the file's own
+# exit. This is the tree's DD-585 lesson in the one stop
+# that escaped it; every sibling kill already carries the
+# guard, and the t/159 sweep never saw this one because its
+# setter regex requires a parenthesis after system.
+#
+# Staged, not raced: a fake taskkill first on PATH that
+# records its arguments and exits 255 without killing,
+# exactly the failing tree kill, and a real worker that
+# ignores TERM where TERM is a signal, so on POSIX both
+# taskkill sites (tree kill and escalation) stand in the
+# road. Off Windows the Windows road runs under the
+# standing $OS_NAME simulation, so the cell reds on every
+# leg today, not only the leg that happened to fire it; on
+# real Windows the fake is a batch file, as t/09 stages it.
+# The contract: a stop never decides its caller's exit
+# status - $? stands exactly as the caller left it, not
+# merely reset to zero - and the worker is still stopped.
+{
+    my $home = File::Spec->catdir( $SCRATCH, 'stop-status-home' );
+    make_path($home);
+    my $cwd = getcwd();
+    local $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home            => $home,
+        workspace_roots => [ File::Spec->catdir( $home, 'projects' ) ],
+    );
+    my $runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+        files      => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        paths      => $paths,
+    );
+
+    my $real_windows = $^O eq 'MSWin32';
+    my $fake_bin     = File::Spec->catdir( $home, 'fake-windows-bin' );
+    make_path($fake_bin);
+    my $args_file = File::Spec->catfile( $home, 'taskkill.args' );
+    my $taskkill  = File::Spec->catfile( $fake_bin,
+        $real_windows ? 'taskkill.bat' : 'taskkill' );
+    open my $tfh, '>', $taskkill or die "write $taskkill: $!";
+    if ($real_windows) {
+        print {$tfh} "\@echo off\r\n";
+        print {$tfh} 'echo %* >> "' . $args_file . "\"\r\n";
+        print {$tfh} "exit /b 255\r\n";
+    }
+    else {
+        print {$tfh} "#!/bin/sh\n";
+        print {$tfh} "printf '%s\\n' \"\$*\" >> \"$args_file\"\n";
+        print {$tfh} "exit 255\n";
+    }
+    close $tfh;
+    chmod 0755, $taskkill;
+
+    # A worker standing until killed, its TERM handler in
+    # place before the stop begins, so the staging never
+    # depends on which signal lands first.
+    my $spawn_worker = sub {
+        my ($name) = @_;
+        my $ready = File::Spec->catfile( $home, "$name.ready" );
+        my $code  = join( "\n",
+            '$SIG{TERM} = "IGNORE";',
+            'open my $fh, ">", $ENV{READY} or die $!;',
+            'print {$fh} "$$\n"; close $fh;',
+            'select undef, undef, undef, 90;',
+        );
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', $code ],
+            {   env    => { %ENV, READY => $ready },
+                stdout => File::Spec->catfile( $home, "$name.out" ),
+                stderr => File::Spec->catfile( $home, "$name.err" ),
+            } );
+        push @children, $pid;
+        _wait_until( 15, sub { -f $ready } );
+        return $pid;
+    };
+
+    my $worker = $spawn_worker->('windows-road');
+    my $after;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        local $ENV{PATH} =
+          join( $real_windows ? ';' : ':', $fake_bin, ( $ENV{PATH} // '' ) );
+        $? = 7 << 8;
+        $runner->_terminate_loop_workers( { $worker => 1 } );
+        $after = $?;
+    }
+
+    # The poison is judged by the cell below, then cleared:
+    # left standing it would decide this file's own exit,
+    # which is the defect itself, not evidence for it.
+    $? = 0;
+    my $taskkill_args = '';
+    if ( open my $afh, '<', $args_file ) {
+        local $/;
+        $taskkill_args = <$afh> // '';
+        close $afh;
+    }
+    like( $taskkill_args, qr{/PID \Q$worker\E /T /F},
+        'premise: the staged failing taskkill ran, naming the worker tree' );
+    ok( _wait_until( 10,
+            sub { Developer::Dashboard::GoRoutine::process_exited($worker) } ),
+        'issue 547: the worker is still stopped when the tree kill fails' );
+    is( $after, 7 << 8,
+        'issue 547: a stop never decides its caller exit status - $? stands exactly as left, taskkill 255 and all' );
+    _collect($worker);
+
+    SKIP: {
+        skip 'the POSIX stop road is judged on a real POSIX leg', 2
+          if $real_windows;
+        my $posix_worker = $spawn_worker->('posix-road');
+        $? = 7 << 8;
+        $runner->_terminate_loop_workers( { $posix_worker => 1 } );
+        my $posix_after = $?;
+        $? = 0;
+        ok( _wait_until( 10,
+                sub { Developer::Dashboard::GoRoutine::process_exited($posix_worker) } ),
+            'control: the POSIX stop still stops a TERM-ignoring worker' );
+        is( $posix_after, 7 << 8,
+            'control: and leaves $? exactly as its caller left it' );
+        _collect($posix_worker);
+    }
+
+    chdir $cwd or die "chdir $cwd: $!";
+}
+
 # Teardown inline and bounded: anything still standing is
 # killed by name, so this file can never be the hang it pins.
 _collect($children[0]) while @children;
@@ -336,7 +477,10 @@ exact-pid, STILL_ACTIVE discipline: an owner that exited while
 its process handle is still held reads dead, its steward exits
 and releases the registered directory inside a bound, and a
 live process that cannot be signalled still reads alive. POSIX
-controls hold the standing road.
+controls hold the standing road. It also pins the other
+Windows teardown the 547 proof met: a collector stop whose
+taskkill tree kill fails must leave the caller exit status
+exactly as it found it.
 
 =head1 WHY IT EXISTS
 
@@ -379,6 +523,9 @@ Red on Windows before the fix: the held exited owner reads
 alive, the steward stands past its bound, the directory is
 never released, and the System process reads dead. Green
 after: all four turn, with nothing collected until every cell
-has stood with the handle held.
+has stood with the handle held. The stop-status cell reds on
+every leg before its guard - a staged taskkill exiting 255
+leaves 65280 in the caller $? - and turns green when the
+stop carries the same local $? as every sibling kill.
 
 =cut
