@@ -16,7 +16,7 @@ highest precedence and no env file can replace them. See also
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
-| `DEVELOPER_DASHBOARD_BOOKMARKS` | The path registry | Overrides the dashboards roots alone. A leading `$HOME` or `~` is expanded, an empty value is ignored, the directory is created where missing, and the layered saved dashboards collapse to this one directory. It moves no runtime root: skill bookmarks stay with their skills, and saved Ajax handlers still stand under the runtime root, not here |
+| `DEVELOPER_DASHBOARD_BOOKMARKS` | The path registry | Overrides the dashboards roots alone. A leading `$HOME` or `~` is expanded - `$HOME` only alone or before a forward slash, so on Windows write `$HOME/bookmarks`, never the backslash form, which does not expand and is treated as a relative path - an empty value is ignored, the directory is created where missing, and the layered saved dashboards collapse to this one directory. It moves no runtime root: skill bookmarks stay with their skills, and saved Ajax handlers still stand under the runtime root, not here |
 | `DEVELOPER_DASHBOARD_CONFIGS` | The path registry | Overrides the config directory |
 | `DEVELOPER_DASHBOARD_CHECKERS` | The config loader | Limits enabled collector or checker jobs to a colon-separated list of names |
 | `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` | The web app | Allows browser execution of transient token, action and older Ajax payloads. Only the exact values `1`, `true`, `yes` or `on`, case insensitive and untrimmed, turn it on; anything else, a trailing space included, leaves it off. Read what off does and does not mean. It gates the token and some transient paths; it does not mean only saved bookmark files execute. Provider and skill CODE runs by default, a provider body is Template Toolkit with EVAL_PERL on, and a root-editor instruction carrying `BOOKMARK:` is prepared and its CODE runs even where a query-string instruction is not saved. The trust boundary is who may reach the editor and write configuration, not this variable alone. See [Security](Security) |
@@ -30,7 +30,7 @@ highest precedence and no env file can replace them. See also
 | `DEVELOPER_DASHBOARD_STATE_ROOT` | The path registry | Moves the base directory runtime state roots are created under, instead of a per-user directory under the system temporary area. A leading home reference is expanded. Set it the same way for every command of one runtime, or the commands will not find each other's state |
 | `ANTHROPIC_API_KEY` | `d2 ask` | The Anthropic key for the Claude backend, preferred over the `claude` config domain. With no key, the local `claude` command is the fallback, and image attachments need the key |
 | `NOVA_API_KEY` | `d2 ask` | The plain bearer key the Amazon Nova backend requires. It is not an AWS credential |
-| `DEVELOPER_DASHBOARD_LIFETIME_PID` | Process supervision, the runtime manager and collector loops | Ties a runtime's lifetime to the process that started it. A starter opts in by exporting its own pid before starting the runtime; every process the runtime starts inherits it, and the web, the supervisor and the loops end themselves once that pid is seen dead, which is what a starter that can be killed without ever running a stop needs. An ordinary user never sets it, so a runtime started from a shell outlives that shell exactly as before. A value that is not a positive whole number, or that names the reading process itself, reads as no owner at all |
+| `DEVELOPER_DASHBOARD_LIFETIME_PID` | Process supervision, the runtime manager and collector loops | Ties a runtime's lifetime to the process that started it. A starter opts in by exporting its own pid before starting the runtime; every process the runtime starts inherits it, and the supervisor and the loops end themselves once that pid is seen dead, and the web is ended by a separate watcher process started for it, which is what a starter that can be killed without ever running a stop needs. That watcher is best effort, not a guarantee: where it fails to spawn, the failure is logged and the web still starts, so with no collector supervisor running either, the web process can remain after its owner dies. An ordinary user never sets it, so a runtime started from a shell outlives that shell exactly as before. A value that is not a positive whole number, or that names the reading process itself, reads as no owner at all |
 | `DD_STATE_ROOT_USER` | The path registry and the native prompt engine | The username state roots are namespaced by, read first in the chain before `USER`, `LOGNAME`, `USERNAME` and the account record, with characters outside letters, digits, dot, underscore and hyphen replaced by underscores. Set it only to keep one runtime's state apart under a name of your choosing, and set it the same way for every command of that runtime, or the commands will not find each other's state. Never use `0` as the name: Perl reads `0` as false and falls through to `USER`, while the native prompt engine reads it as a name standing, so with `DD_STATE_ROOT_USER=0` the prompt looks under `0` and the runtime writes under your username, and the prompt misses the runtime's indicators however consistently the value is set |
 | `DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY` | The skill manager | Any true value skips registering an installed skill's source in the root `ddfile`. The installer sets it itself for dependent and nested installs, which must not register; setting it yourself installs a skill without recording where it came from, so a later reinstall from the `ddfile` will not bring it back |
 
@@ -182,8 +182,8 @@ set list below alone, and twelve names stand in both lists.
 | `PERL5LIB` | The env loader, child environments, installers | Perl library paths. Layered files merge it rather than replacing an exported value, and children get the current tree in front |
 | `PERL5OPT` | The command runner and runtime manager | Perl switches a child would inherit; readiness polling allows for a slower start under them |
 | `PERL_LOCAL_LIB_ROOT` | The PowerShell bootstrap and `install.ps1` | One of the five local::lib names read and rendered back as assignments, beside `PATH` and `PERL5LIB`; a container use is one use, not its class |
-| `PERL_MB_OPT` | The PowerShell bootstrap and `install.ps1` | The Module::Build local::lib options, read and refreshed the same way |
-| `PERL_MM_OPT` | The PowerShell bootstrap and `install.ps1` | The MakeMaker local::lib options, the same |
+| `PERL_MB_OPT` | The PowerShell bootstrap and `install.ps1` | The Module::Build local::lib options, read beside them but scalar: refreshed by direct assignment, not list-merged |
+| `PERL_MM_OPT` | The PowerShell bootstrap and `install.ps1` | The MakeMaker local::lib options, likewise scalar and replaced outright |
 | `OBJC_DISABLE_INITIALIZE_FORK_SAFETY` | The platform | The macOS fork-safety guard for serving processes. A serve entry that had to set it re-execs so it is born under the protection; other commands set nothing |
 | `SERVER_STARTER_PORT` | The Starman handler | Its presence swaps in the Server::Starter pre-fork class, exactly as the stock handler does |
 | `TMUX` | The prompt and shell bootstraps | Whether the shell is inside tmux. The tmux probe is skipped entirely when it is not |
@@ -218,7 +218,6 @@ environment name.
 | `LC_CTYPE` | The workspace container route | Set to `C.UTF-8` for the container workspace session |
 | `LC_ALL` | `install.sh` | Set to `C` for individual `sort` runs inside the installer, so list order does not depend on the host locale. Never exported to your shell |
 | `NONINTERACTIVE` | `install.sh` on macOS | Set to `1` for the Homebrew bootstrap script alone, where Homebrew is missing and the installer bootstraps it, so that script asks no questions |
-
 | `TZ` | The collector runner | Set to `UTC` locally for one conversion; collector timestamps and cron otherwise use machine local time |
 | `GOCACHE` | The platform | Set locally to a dashboard cache directory when a Go hook runs |
 | `GOMODCACHE` | The platform | The Go module cache, set the same way |
@@ -229,10 +228,10 @@ environment name.
 | `OBJC_DISABLE_INITIALIZE_FORK_SAFETY` | The platform | Set to `YES` on macOS where no value stands, before the re-exec |
 | `PATH` | Child environments and the installer | Children get the current Perl in front; the installer puts its own bin first |
 | `PERL5LIB` | Child environments, wrappers and the installer | The safe library ordering, written back for children |
-| `HOME` | The entrypoints | Supplied from `USERPROFILE`, or `HOMEDRIVE` and `HOMEPATH`, where no `HOME` stands |
+| `HOME` | The entrypoints | Supplied where no `HOME` stands, and the two entrypoints differ: `bin/d2` supplies it from `USERPROFILE` alone, while the private core helper also falls back to `HOMEDRIVE` plus `HOMEPATH`. That is only who sets the variable: home resolution in the path registry tries the drive and path pair itself either way, so a command can find its home layer with `HOME` still unset in its environment |
 | `PERL_LOCAL_LIB_ROOT` | The PowerShell bootstrap | Rendered back as an assignment, list entries merged |
-| `PERL_MB_OPT` | The PowerShell bootstrap | Rendered back the same way |
-| `PERL_MM_OPT` | The PowerShell bootstrap | Rendered back the same way |
+| `PERL_MB_OPT` | The PowerShell bootstrap | A scalar option string, not a list: rendered as a direct assignment that replaces the live value, with no list merge |
+| `PERL_MM_OPT` | The PowerShell bootstrap | Likewise scalar: a direct assignment replacing the live value, never list-merged |
 
 ## Read, set nowhere, effective if exported: `_PORT`
 

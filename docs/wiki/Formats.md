@@ -55,7 +55,7 @@ colon-dashes-colon whole line - no `---`, no headings - so a `---` or
 heading page can show rail states the product parser would not give it.
 On save the server canonicalises a saved page and drops unknown sections
 and earlier duplicates, so what the editor showed is not always what
-lands. Write the canonical form and all three agree. Tab seeding is
+lands. Write the canonical form, with ordinary unpadded CODE suffixes, and all three agree: a canonical page carrying `CODE01` is the exception, since the product parser accepts it while the rail still reports `CODE1` as missing, and adding `CODE1` beside it creates two blocks of unspecified relative order (the CODE row below). Tab seeding is
 narrower than a sequence: after TITLE it seeds BOOKMARK, or HTML where
 BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
 is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
@@ -157,7 +157,7 @@ replaces the earlier section of that name rather than adding to it, a
 name the page model does not know is carried nowhere, and a document
 with no headings at all is refused. Saving through the editor or
 `d2 page save` writes the canonical separator form back, so the
-heading form is a way in, not a second format to maintain.
+heading form is a way in, not a second format to maintain. One loss rides on that conversion: a heading-form body may hold a standalone `---` line, which the heading parser keeps, but saving writes separator form, where that line is a section break - on reload the text after it is read as further chunks and can be discarded. Keep standalone `---` lines out of bodies in either form.
 
 Older JSON page files are migrated, not read in place, and the
 migration is wider and more destructive than that sounds. Any
@@ -201,9 +201,14 @@ Rules that bite:
   source.
 - The `Ajax` helper in a CODE block requires `jvar`, and should name its
   file: `Ajax( jvar => 'window.x', file => 'name.json', ... )` stores a
-  stable saved handler at `/ajax/name.json` (see
+  stable saved handler (see
   [HTTP and API Routes](HTTP-API)), where the page source is saved or
-  skill and the page carries an id. With `data => { ... }` the supplied
+  skill and the page carries an id. The URL depends on the source: a
+  saved page gets `/ajax/name.json?type=text`, while a skill page
+  with no custom route is prefixed with the skill name - a skill
+  named `foo` gets `/ajax/foo/name.json?type=text`, not
+  `/ajax/name.json` - and a skill with a custom route gets that
+  route's path instead. With `data => { ... }` the supplied
   `code` is rendered as a template first. Omitting `code` only builds the
   URL for `dashboards/ajax/name`; nothing checks a handler exists there,
   so a missing one fails when the browser calls it, not when the page
