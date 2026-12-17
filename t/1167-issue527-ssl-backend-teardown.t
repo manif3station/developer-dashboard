@@ -99,7 +99,15 @@ my $mixed_program = q{
     my ($pids_file) = @ARGV;
     my $worker = fork();
     die "fork: $!" if !defined $worker;
-    if ( !$worker ) { $SIG{TERM} = 'IGNORE'; sleep 1 while 1; }
+    if ( !$worker ) {
+        $SIG{TERM} = 'IGNORE';
+        open my $ready, '>', "$pids_file.worker-ready" or die $!;
+        print {$ready} "ready\n";
+        close $ready;
+        sleep 1 while 1;
+    }
+    for ( 1 .. 300 ) { last if -f "$pids_file.worker-ready"; select undef, undef, undef, 0.05; }
+    die "worker never ready" if !-f "$pids_file.worker-ready";
     open my $fh, '>', $pids_file or die $!;
     print {$fh} "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
       . " worker_pgid=" . getpgrp($worker) . "\n";
@@ -116,6 +124,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my $grouped = $mode eq 'stop-group';
         my $pid = _spawn_backend( $dir, $grouped, $grouped );
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
         my $t0 = Time::HiRes::time();
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
         _spew( "$dir/result",
@@ -128,6 +137,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         );
         die "mixed backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
         my $t0 = Time::HiRes::time();
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
         _spew( "$dir/result",
@@ -262,6 +272,7 @@ sub _run_helper {
     is( $worker_pgid,  $backend, 'group premise: the worker stands in that group' );
     ok( $stopper_pgid && $stopper_pgid != $backend,
         'group premise: the stopper stands outside it' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
     my $returned = _wait_file( "$dir/result", 25 );
     ok( $returned, 'group: _stop_ssl_backend returns, it does not hang' )
       or diag('no result inside 25 s; the teardown is still standing');
@@ -286,6 +297,7 @@ sub _run_helper {
     my ($stopper_pgid) = $record =~ /stopper_pgid=(\d+)/;
     ok( $backend_pgid && $stopper_pgid && $backend_pgid == $stopper_pgid,
         'shared premise: the backend truly shares the caller group' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
     my $returned = _wait_file( "$dir/result", 25 );
     ok( $returned,
         'shared: the caller stands and reports the teardown, its group was never signalled' )
@@ -304,6 +316,7 @@ sub _run_helper {
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker),
         'mixed premise: both pids are live and recorded' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
     ok( _wait_file( "$dir/result", 25 ), 'mixed: the teardown returns' );
     ok( _wait_dead( $backend, 5 ), 'mixed: the master that took TERM is down' );
     ok( _wait_dead( $worker, 5 ),
