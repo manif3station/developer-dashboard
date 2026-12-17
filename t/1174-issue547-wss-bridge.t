@@ -23,11 +23,13 @@ use warnings;
 # - A plain client against the TLS listener is refused
 #   without taking the loop down: the next TLS client is
 #   still served.
-# - The companion passes the serve's SSL standing through
-#   in the constructor call itself, so an HTTPS serve starts
-#   a TLS companion, and a certificate death in the ssl form
-#   is rethrown, never swallowed as an ordinary warning:
-#   the web must not serve believing the bridge is up.
+# - The companion reads the serve's SSL standing
+#   (DEVELOPER_DASHBOARD_WEB_SSL, set by the foreground
+#   roads before the companion starts), so an HTTPS serve
+#   starts a TLS companion, and a certificate death in the
+#   ssl form is rethrown, never swallowed as an ordinary
+#   warning: the web must not serve believing the bridge
+#   is up. Staged real below, judged on the wire.
 # - The certificate served is the certificate named: the
 #   dashboard pair by default, the explicit pair when given,
 #   judged by fingerprint. An expired certificate dies at
@@ -35,7 +37,9 @@ use warnings;
 # - Live collector data travels over TLS, a large line
 #   whole, and a plain client held open wedges nothing.
 # - The page surface is a real element, id
-#   bridge-disconnected, written by the onstate handler.
+#   bridge-disconnected: visible with text while the bridge
+#   is disconnected, cleared on a successful open. Staged
+#   real below, the rendered page in jsdom.
 # - The bridge reconnect backs off: first retry after
 #   1000 ms, doubling on consecutive failures, capped at
 #   30000 ms, reset by a successful open. A failed or
@@ -46,10 +50,11 @@ use warnings;
 # expired or untrusted wss certificate before JavaScript
 # sees a reason, so the page can show disconnected, never
 # why; the named certificate failure is the start-side
-# death. The companion and page cells read source at their
-# seams; the real-serve and real-browser evidence belongs
-# to the branch proof and rig, and a Linux green here is
-# not that evidence.
+# death. The companion is staged through RuntimeManager
+# in the fixture home and the page through the product's
+# own rendering in jsdom; a whole background serve and a
+# real browser still belong to the branch proof and rig,
+# and a Linux green here is not that evidence.
 
 use Config ();
 use Digest::SHA qw(sha1);
@@ -393,52 +398,169 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     eval { $server->stop };
 }
 
-# The companion and the page, at their seams.
-sub _slurp {
-    my ($path) = @_;
-    open my $fh, '<', $path or return '';
-    my $text = do { local $/; <$fh> };
-    close $fh;
-    return $text // '';
-}
+# The companion, staged real: a RuntimeManager in this
+# fixture home under the SSL standing the foreground roads
+# set, its companion started through the product's own
+# call, and the port judged by a real TLS client. No source
+# is read here.
 {
-    my $root  = Local::WebSocketProbe::repo_root();
-    my $strip = sub {
-        my ($t) = @_;
-        $t =~ s/^\s*#.*$//mg;
-        $t =~ s{//[^\n]*}{}g;
-        return $t;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::FileRegistry;
+    my $make_manager = sub {
+        return Developer::Dashboard::RuntimeManager->new(
+            config      => $config,
+            files       => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+            paths       => $paths,
+            runner      => $collector_runner,
+            app_builder => sub { die "no web server is built in the companion cells\n" },
+        );
     };
-    my $rm = $strip->( _slurp( File::Spec->catfile(
-        $root, 'lib', 'Developer', 'Dashboard', 'RuntimeManager.pm' ) ) );
-    my ($companion) = $rm =~ /(sub _start_websocket_companion \{.*?)(?=^sub |\z)/ms;
-    $companion //= '';
-    ok( length $companion > 0,
-        'premise: the companion start is read, comments stripped' );
-    my ($ctor) = $companion =~ /WebSocket->new\s*\((.*?)\)\s*;/s;
-    ok( defined $ctor && $ctor =~ /\bssl\s*=>\s*\S/,
-        'issue 547: the companion constructor call itself passes ssl' );
-    ok( defined $ctor && $ctor =~ /\bssl\s*=>/ && $ctor !~ /\bssl\s*=>\s*[01]\b/,
-        'issue 547: and the value is the serve standing, not a constant' );
-    my ($failure) = $companion =~ /if \( !\$started \) \{(.*)\z/s;
-    $failure //= '';
-    my $rethrow_at =
-      $failure =~ /(?:\bdie\b|Carp::croak)[^;]*(?:\$error|cert)/s ? $-[0] : -1;
-    my $warn_at = index( $failure, 'warn ' );
-    ok( $failure =~ /cert/i && $rethrow_at >= 0
-          && ( $warn_at < 0 || $rethrow_at < $warn_at ),
-        'issue 547: an ssl certificate death is rethrown, never swallowed as a warning' );
+    my $port = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    my $manager = $make_manager->();
+    my $started;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+        $started = eval { $manager->_start_websocket_companion };
+    }
+    ok( $started, 'premise: the companion starts under the SSL standing' )
+      or diag $@;
+    my ( $sock, $status ) = _tls_handshake($port);
+    like( $status // '', qr{^HTTP/1\.1 101},
+        'issue 547: an SSL serve companion serves wss itself, judged on the wire' );
+    my ($dash_cert) = eval { Developer::Dashboard::Web::Server::get_ssl_cert_paths() };
+    is( $sock ? ( $sock->get_fingerprint('sha256') // '' ) : '',
+        $dash_cert ? _cert_fingerprint($dash_cert) : 'no dashboard cert',
+        'issue 547: and with the dashboard certificate, by fingerprint' );
+    close $sock if $sock;
+    eval { $manager->_stop_websocket_companion };
 
-    my $app = $strip->( _slurp( File::Spec->catfile(
-        $root, 'lib', 'Developer', 'Dashboard', 'Web', 'App.pm' ) ) );
-    ok( $app =~ /id=(?:"|')bridge-disconnected(?:"|')/,
-        'issue 547: the page carries the bridge-disconnected element itself' );
-    my ($handler) = $app =~ /D2WS\.onstate\s*\((.*?)\n\s*\}\)\s*;/s;
-    $handler //= '';
-    ok( $handler =~ /disconnected/ && $handler =~ /bridge-disconnected/,
-        'issue 547: the onstate handler itself names the state and the element' );
-    ok( $handler =~ /(?:textContent|innerHTML|classList|style\.display|hidden)\s*(?:=|\()/,
-        'issue 547: and writes the DOM surface, not a word in a comment' );
+    # The dashboard pair itself expired, in its own place:
+    # the companion start must die naming the certificate,
+    # never warn and leave the web serving believing the
+    # bridge is up, and nothing may serve plain behind it.
+    my ( $cert_file, $key_file ) =
+      Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+    my %kept;
+    for my $file ( $cert_file, $key_file ) {
+        open my $fh, '<', $file or die $!;
+        local $/;
+        $kept{$file} = <$fh>;
+        close $fh;
+    }
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-companion-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    for my $pair ( [ $old_cert, $cert_file ], [ $old_key, $key_file ] ) {
+        open my $in, '<', $pair->[0] or die $!;
+        local $/;
+        my $bytes = <$in>;
+        close $in;
+        open my $out, '>', $pair->[1] or die $!;
+        print {$out} $bytes;
+        close $out;
+    }
+    my $port2 = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port2 } );
+    my $manager2 = $make_manager->();
+    my $lived;
+    my $death = '';
+    {
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+        $lived = eval { $manager2->_start_websocket_companion; 1 };
+        $death = $@ // '';
+    }
+    ok( !$lived,
+        'issue 547: an expired dashboard certificate kills the companion start, not swallowed' );
+    like( $death, qr/expir|certificate/i,
+        'issue 547: and the death names the certificate' );
+    my $plain = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port2,
+        Proto => 'tcp', Timeout => 2,
+    );
+    ok( !$plain, 'issue 547: nothing serves plain behind the companion death' );
+    close $plain if $plain;
+    eval { $manager2->_stop_websocket_companion };
+    for my $file ( $cert_file, $key_file ) {
+        open my $fh, '>', $file or die $!;
+        print {$fh} $kept{$file};
+        close $fh;
+    }
+}
+
+# The page, staged real: the dashboard page as the product
+# renders it, run in jsdom with the real bridge library and
+# a scripted socket, the disconnected surface read from
+# the document itself. jsdom staging follows t/1124:
+# DD_JSDOM_NODE_MODULES, or node_modules beside the root.
+{
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::PageStore;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::Web::App;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $app   = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+        config   => $config,
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+    );
+    my $r = $app->handle(
+        path => '/', remote_addr => '127.0.0.1',
+        headers => { host => '127.0.0.1' },
+    );
+    my $body = $r->[2];
+    if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    ok( $r->[0] == 200 && length( $body // '' ) > 0,
+        'premise: the real dashboard page serves through the product road' );
+
+    my $modules = $ENV{DD_JSDOM_NODE_MODULES};
+    if ( !$modules ) {
+        my $repo_modules = File::Spec->catfile( $Bin, '..', 'node_modules' );
+        $modules = $repo_modules
+          if -d File::Spec->catfile( $repo_modules, 'jsdom' );
+    }
+  SKIP: {
+        skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 5
+          if !command_in_path('node') || !$modules;
+        my $dir       = tempdir( CLEANUP => 1 );
+        my $page_file = File::Spec->catfile( $dir, 'page.html' );
+        open my $fh, '>', $page_file or die $!;
+        print {$fh} $body;
+        close $fh;
+        my $root   = Local::WebSocketProbe::repo_root();
+        my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-dom-driver.js' );
+        my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
+        require Capture::Tiny;
+        my $out;
+        {
+            local $ENV{NODE_PATH} = $modules;
+            ($out) = Capture::Tiny::capture {
+                system( 'node', $driver, $page_file, $lib );
+            };
+        }
+        $out //= '';
+        my ($line) = $out =~ /^OBS (\{.*\})$/m;
+        my $obs = $line ? eval { $JSON->decode($line) } : undef;
+        ok( $obs, 'premise: the DOM driver ran the real page' ) or diag $out;
+        $obs ||= {};
+        like( $obs->{endpoint} // '', qr{^wss://},
+            'premise: the page itself constructed a wss socket' );
+        ok( $obs->{afterFailure} && $obs->{afterFailure}{exists},
+            'issue 547: the bridge-disconnected element stands in the real DOM' );
+        ok( $obs->{visibleAfterFailure},
+            'issue 547: a failed socket shows it, visible with text' )
+          or diag $JSON->encode( $obs->{afterFailure} // {} );
+        ok( $obs->{afterOpen} && $obs->{afterOpen}{exists}
+              && !$obs->{visibleAfterOpen},
+            'issue 547: a successful open clears it again' )
+          or diag $JSON->encode( $obs->{afterOpen} // {} );
+    }
 }
 
 # The bridge backoff, as behaviour over captured timers.
@@ -515,7 +637,10 @@ library reconnect, and as the TDD pins for issue 547.
 
 The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded
-timeouts. The backoff cells drive the bridge library in
+timeouts; the companion is staged through RuntimeManager
+in the fixture home, and the page as the product renders
+it in jsdom (DD_JSDOM_NODE_MODULES, the t/1124 pattern;
+without that staging the five DOM cells skip by name). The backoff cells drive the bridge library in
 Node over a scripted transport with captured timers, so no
 wall clock is waited out; without Node they skip by name as eight cells. IO::Socket::SSL
 is a product dependency, so its absence fails, never skips;
@@ -532,7 +657,7 @@ is still owed on the proof legs and rig.
 
 Red on master for the TLS handshake, live and large collector
 data, certificate identity and deaths, the held plain socket,
-the companion and DOM seams, the flat
+the staged companion and DOM, the flat
 1000 ms delays and the missing disconnected state; the
 plain control and premises green. A listener that serves
 plain under an ssl construction reds the TLS cells, and a
