@@ -748,6 +748,17 @@ sub _start_web_windows_background {
         # accepts, and nothing when netstat sees the listener.
         my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
         if (@listener_pids) {
+            # Issue 546: a listener outside the spawned
+            # family is another serve's, never this one's to
+            # adopt or record under this caller's config
+            # scope - the POSIX staging verdict, on Windows.
+            my @foreign = $self->_foreign_listener_pids( $pid, @listener_pids );
+            if (@foreign) {
+                $self->_terminate_spawned_web_child($pid);
+                die "Dashboard web service staging failed on $host:$port: the port is held by process(es) "
+                  . join( ', ', @foreign )
+                  . " that are not part of this serve - a previous serve's processes still hold it\n";
+            }
             # See _start_web_background: record the master pid, never a
             # worker an enumeration happens to list first.
             my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
@@ -6400,7 +6411,11 @@ sub _foreign_listener_pids {
         # feeds. The platform's own process listing carries
         # the parentage the descent walk needs; fall back to
         # it, with the same positive-evidence discipline.
-        return () if is_windows();
+        if ( is_windows() ) {
+            $rows = $self->_windows_process_tree_rows;
+            return () if !$rows;
+        }
+        else {
         local $?;
         my ( $stdout, undef, $exit_code ) = capture {
             system 'ps', '-eo', 'pid=,ppid=';
@@ -6414,6 +6429,7 @@ sub _foreign_listener_pids {
         }
         return () if !@ps_rows;
         $rows = \@ps_rows;
+        }
     }
     my %in_table = map { $_->{pid} => 1 } @{$rows};
     my %children_of;
