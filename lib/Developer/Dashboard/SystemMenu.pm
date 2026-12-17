@@ -1867,7 +1867,15 @@ carrying the face and non-zero bucket title above, with one live entry per
 listed collector whose text is the status glyph, the icon and the real
 label in full - the extended prompt's composition, not the default compact
 C<d2 ps1> line's - beside that entry's click, hint and detail. On the
-live menu the click runs that collector once, the hint rides the
+live menu the click runs that collector once where a persisted job
+stands for it: the handler re-reads the job store and returns
+before any run where no job stands (or the job under that name is
+another collector's), so a listed collector that has never run and
+that no loop has persisted a job for - a manual collector before
+its first run is the plain case - does nothing when clicked, rather
+than running from configuration. A scheduled loop persists its job
+when it starts, and a run persists its own, so in ordinary
+use the gap is the never-run collector, not the scheduled one. The hint rides the
 entry as its tooltip, and Option-clicking opens the full detail
 window while running nothing; no submenu stands on a collector
 entry, because a submenu would swallow the click.

@@ -417,9 +417,19 @@ it shows in the strip exactly as it shows on the prompt.
 =end html
 
 The entries are interactive. Clicking an entry runs that
-entry's collector once, on demand: the run is the collector's
+entry's collector once, on demand, where a persisted job
+stands for it: the run is the collector's
 own command or code, and it changes neither the collector's
-schedule nor its configuration. When the run completes, the
+schedule nor its configuration. The click re-reads the job
+store rather than the configuration, so a listed collector
+that has never run and that no loop has persisted a job for -
+a manual collector before its first run is the plain case -
+does nothing when clicked. A scheduled loop persists its job
+when it starts, and a run persists its own, so in ordinary
+use the gap is the never-run collector, not the scheduled
+one; run it once from
+the command line and the entry's click stands from then on.
+When the run completes, the
 entry updates at once, in place, presenting the fresh
 result exactly as a rebuilt menu would present it: the
 entry's text recomposed from the new capture, with the

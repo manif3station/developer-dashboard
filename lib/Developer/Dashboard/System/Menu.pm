@@ -480,9 +480,17 @@ Load the module after the Dashboard XS bundle is built. Call C<menu> to obtain
 the process-local menu object, then call C<run> with an array reference of menu
 item definitions. Each item is a hash reference with required C<name> and
 C<icon> scalar values and optional C<click>, C<click_stay>, or nested C<menu>
-items, and optional C<hint> and C<detail> text on a leaf entry: the
-hint shows as the entry's tooltip and Option-clicking the entry
-opens the detail, running nothing. A nested C<menu> may be an array reference or a hash reference with
+items, and optional C<hint> and C<detail> text on a leaf entry.
+Those two payloads are macOS behaviour: there the hint shows as the
+entry's tooltip (the detail's first line where no hint stands), and
+Option-clicking an entry carrying a hint or a detail opens the
+detail window, running nothing. A leaf with a C<click> but neither
+payload records no detail, so an Option-click on it falls through
+and runs the click exactly as a plain click does - Option is only a
+detail key where a payload stands. The Windows and Linux helpers
+implement neither payload: the fields travel in the protocol and
+are ignored there, so no tooltip or detail window stands on those
+platforms. A nested C<menu> may be an array reference or a hash reference with
 C<items> and an optional default C<click_stay> value. Names must be unique in
 the complete menu tree. A menu entry cannot define both C<menu> and C<click>.
 
