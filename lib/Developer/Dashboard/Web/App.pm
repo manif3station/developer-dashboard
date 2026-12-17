@@ -5567,7 +5567,14 @@ named arguments drawn from the normalised request - C<path>, C<query>,
 C<method>, C<headers>, C<body> and C<remote_addr>, plus the route's own captured
 values where it has them - and each returns one response array reference of
 status code, content type, body and an optional headers hash reference. None of
-them writes to a socket.
+them writes to a socket. The examples below share one normalised request
+and read the response the same way:
+
+  my %request = (
+      path => '/', query => '', method => 'GET', body => '',
+      headers => { host => '127.0.0.1' }, remote_addr => '127.0.0.1',
+  );
+  my ( $status, $type, $body, $headers ) = @{ $app->status_response(%request) };
 
 =head2 authorize_request, dispatch_request
 
@@ -5581,6 +5588,10 @@ answer, or the login challenge. C<dispatch_request> routes one already
 authorised request to the method below that owns its path, custom skill routes
 last, and answers a plain 404 when nothing owns it. A saved-page id that fails
 containment is refused before any C</app> route runs.
+
+  my $refusal = $app->authorize_request(%request);
+  return $refusal if $refusal;          # undef means authorised
+  my $response = $app->dispatch_request(%request);
 
 =head2 login_response, logout_response, authorized_login_redirect_response
 
@@ -5596,6 +5607,11 @@ that reaches C</login> already authorised, with nothing left to log in to, by
 redirecting it to the dashboard home route rather than dead-ending the
 loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
 
+  my $login  = $app->login_response(
+      %request, method => 'POST', body => $form_body );
+  my $logout = $app->logout_response(%request);
+  my $home   = $app->authorized_login_redirect_response(%request);  # 302
+
 =head2 root_response, apps_redirect_response, status_response
 
 C<root_response> is the C</> route: a saved index redirect, the blank editor, a
@@ -5604,6 +5620,10 @@ and transient-token refusals applied where they belong.
 C<apps_redirect_response> is the C</apps> compatibility redirect to
 C</app/index>. C<status_response> is C</system/status>, the collector and page
 status payload as JSON, reusing the cached body when the payload is unchanged.
+
+  my $root   = $app->root_response(%request);
+  my $apps   = $app->apps_redirect_response(%request);   # 302 to /app/index
+  my $status = $app->status_response(%request);          # JSON body
 
 =head2 legacy_ajax_response, legacy_ajax_file_response, skill_ajax_file_response, prefixed_ajax_file_response
 
@@ -5619,6 +5639,14 @@ preferring the longest matching skill prefix and falling back to the nested
 saved file when no skill-local handler exists. Running a handler runs a child
 process; that is the side effect these four exist for.
 
+  my $ajax    = $app->legacy_ajax_response(%request);
+  my $saved   = $app->legacy_ajax_file_response(
+      %request, ajax_file => 'status.pl' );
+  my $skill   = $app->skill_ajax_file_response(
+      %request, skill_name => 'foo', ajax_file => 'status.pl' );
+  my $prefixed = $app->prefixed_ajax_file_response(
+      %request, ajax_path => 'foo/status.pl' );
+
 =head2 jquery_js_response, websocket_js_response, marked_js_response, tiff_js_response, favicon_response, loading_image_response
 
 The assets the dashboard serves itself. C<jquery_js_response> and
@@ -5633,6 +5661,13 @@ prefers a layered F<others/favicon.ico> override over the bundled icon.
 C<loading_image_response> answers C</loading.webp> with a 200, an image content
 type and an empty body.
 
+  my $jquery    = $app->jquery_js_response(%request);
+  my $websocket = $app->websocket_js_response(%request);
+  my $marked    = $app->marked_js_response(%request);   # shim, not Markdown
+  my $tiff      = $app->tiff_js_response(%request);     # shim, no decoding
+  my $favicon   = $app->favicon_response(%request);
+  my $loading   = $app->loading_image_response(%request);  # 200, empty body
+
 =head2 static_file_response, prefixed_static_file_response, skill_static_file_response
 
 C<static_file_response> takes an asset C<type> and C<file> and serves that asset
@@ -5645,6 +5680,13 @@ Every one of them passes the resolved path through the containment check before
 opening it, so a symlink or a parent component cannot walk out of the public
 tree.
 
+  my $asset    = $app->static_file_response(
+      %request, type => 'css', file => 'app.css' );
+  my $prefixed = $app->prefixed_static_file_response(
+      %request, type => 'css', file => 'foo/app.css' );
+  my $skill    = $app->skill_static_file_response(
+      %request, skill_name => 'foo', type => 'css', file => 'app.css' );
+
 =head2 skill_route_response, transient_action_response
 
 C<skill_route_response> takes a C<skill_name> and a C<route> and executes a route
@@ -5652,6 +5694,11 @@ an installed skill provides under its own namespace, answering 400 when either
 is empty. C<transient_action_response> is the POST C</action> route for encoded
 and token-backed actions; a token-backed action is refused outright when
 transient URL tokens are not allowed, rather than being decoded first.
+
+  my $route  = $app->skill_route_response(
+      %request, skill_name => 'foo', route => 'report' );
+  my $action = $app->transient_action_response(
+      %request, method => 'POST', body => $encoded_action );
 
 =head2 page_source_response, page_edit_response, page_edit_post_response, page_action_response
 
@@ -5668,6 +5715,13 @@ confirmation that the edit was persisted. C<page_action_response> also takes
 an C<action_id>, loads the page with its runtime state, prepares it, and runs that named action with
 the query and body parameters merged.
 
+  my $source = $app->page_source_response( %request, id => 'welcome' );
+  my $editor = $app->page_edit_response( %request, id => 'welcome' );
+  my $saved  = $app->page_edit_post_response(
+      %request, id => 'welcome', method => 'POST', body => $form_body );
+  my $ran    = $app->page_action_response(
+      %request, id => 'welcome', action_id => 'refresh' );
+
 =head2 ajax_singleton_stop_response
 
 Terminates one saved-ajax singleton worker, named by the C<singleton> request
@@ -5678,6 +5732,9 @@ any singleton by name, including one a different user started. Singleton names
 are page-defined identifiers, not per-user secrets, and within this tool's
 local-first, small-trusted-circle model that cross-user interference between
 authenticated helpers is accepted rather than tracked.
+
+  my $stopped = $app->ajax_singleton_stop_response(
+      %request, query => 'singleton=watcher' );   # 204, standing or not
 
 =head1 PURPOSE
 

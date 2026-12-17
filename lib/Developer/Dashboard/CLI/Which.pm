@@ -341,7 +341,8 @@ printing the inspection output.
 
 =head2 run_which_command
 
-  my $code = run_which_command( command => 'which', args => \@argv );
+  my $code = Developer::Dashboard::CLI::Which::run_which_command(
+      command => 'which', args => \@argv );
 
 Runs d2 which. Command must be which and args an array reference holding
 exactly one target, with an optional --edit; any other shape dies with the

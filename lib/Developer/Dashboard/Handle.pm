@@ -297,8 +297,11 @@ Developer::Dashboard::Handle - in-process proxy for the dashboard/d2 CLI
 
 =head1 DESCRIPTION
 
-The object C<d2()> returns. C<paths> resolves in process, the same table the
-command line prints, with no subprocess. Everything else is a lazy chain: a
+The object C<d2()> returns. C<paths> resolves in process, with no
+subprocess: the built-in and configuration-backed aliases, not quite the
+whole table the command line prints, since C<d2 path list> also loads
+skill-provided C<Folder::__list__> aliases this registry never registers.
+Everything else is a lazy chain: a
 bareword method name starts one, further names extend it, underscores become
 hyphens, and nothing executes until the chain is terminated with a call. An
 unterminated chain is inert in boolean, numeric and string context and says so
@@ -327,8 +330,10 @@ L<Developer::Dashboard>, which memoises one handle per directory.
 
   my $aliases = $handle->paths;
 
-Takes no argument and returns this handle's resolved path aliases, the same
-inventory d2 path list prints, resolved in process from the handle's own
+Takes no argument and returns this handle's resolved path aliases: the
+built-in and configuration-backed inventory, which can be narrower than
+C<d2 path list>, whose skill C<Folder::__list__> aliases are not registered
+here. It is resolved in process from the handle's own
 registry and cached on the handle, so repeated calls return the one hash
 reference rather than resolving again.
 

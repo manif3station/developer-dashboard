@@ -1216,7 +1216,11 @@ spawn and is completed with the worker's own identity after it, so no crash
 leaves a worker no record names. Returns the worker process id, or undef when
 nothing stands, a worker that ended inside the claim window included. A
 runner already active dies, and a marker, record, arbiter or spawn failure
-unwinds the claim and the worker before dying with the reason.
+unwinds the claim and the worker before dying with the reason - as far as
+the unwind can be confirmed. Where a rollback shutdown cannot confirm the
+worker's exit, the worker pid, its items file and the claim are left standing
+rather than cleared under a worker that may still run, and the caller
+retries C<stop> to finish it.
 
 =head2 stop
 

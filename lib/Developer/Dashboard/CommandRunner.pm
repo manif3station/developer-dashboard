@@ -692,6 +692,10 @@ truth, and polled against a deadline; expiry terminates the whole subtree. A
 spawn or wait failure dies. Returns the exit code and the timed-out flag, the
 code being C<124> on expiry.
 
+  my ( $exit, $timed_out ) =
+    Developer::Dashboard::CommandRunner::await_windows_command(
+        $pidfile, 5000, @shell_argv );   # native Windows only
+
 =head2 spawn_windows_command
 
 Takes the shell command argument list and starts it with the asynchronous form
@@ -700,12 +704,17 @@ waiting. The command inherits the caller's already-redirected stdout and
 stderr, so its output is still captured. Returns that designator, or a value
 below one when the spawn fails.
 
+  my $designator =
+    Developer::Dashboard::CommandRunner::spawn_windows_command(@shell_argv);
+
 =head2 record_command_pid
 
 Takes a pid-file path and a process id and publishes the id through the same
 pid-file contract the POSIX launcher writes for itself, so signal forwarding
 and subtree termination read one source of truth on every platform. A write or
 close failure dies. Returns true.
+
+  Developer::Dashboard::CommandRunner::record_command_pid( $pidfile, $pid );
 
 =head2 command_launcher_argv
 
@@ -714,11 +723,17 @@ argument list of a small uninstrumented Perl launcher that records its own pid
 in that file before execing the command. That keeps the native spawn path fast
 under coverage while making the command subtree addressable. Nothing is run.
 
+  my @argv = Developer::Dashboard::CommandRunner::command_launcher_argv(
+      $pidfile, @command_argv );
+
 =head2 command_pid_from_file
 
 Takes a pid-file path and returns the positive pid recorded there, or undef
 when the path is empty, the file is absent or unreadable, or its content is not
 a positive integer.
+
+  my $pid = Developer::Dashboard::CommandRunner::command_pid_from_file($pidfile);
+  # undef when nothing usable is recorded
 
 =head2 await_command_pid
 
@@ -726,6 +741,8 @@ Takes a pid-file path and waits briefly, in bounded steps, for the
 native-spawned launcher to record its pid, closing the startup race where an
 immediate timeout or stop signal could arrive before the subtree became
 addressable. Returns the pid, or undef when the bound runs out.
+
+  my $pid = Developer::Dashboard::CommandRunner::await_command_pid($pidfile);
 
 =head2 forward_command_signal
 
@@ -736,6 +753,11 @@ semantics of the process that received the external stop request by re-raising
 the signal on itself, exiting with 128 plus the signal number if that returns.
 It never returns to its caller.
 
+  # In a signal handler only: this ends the command subtree, removes
+  # the files, and then ends this process with the same signal.
+  Developer::Dashboard::CommandRunner::forward_command_signal(
+      $pidfile, 'TERM', 15, @temp_files );
+
 =head2 exit_code_from_status
 
 Takes a raw C<$?>-style wait status, or undef, and returns a non-negative exit
@@ -743,9 +765,12 @@ code: 128 plus the signal number when the command was killed by a signal, so a
 crashed or killed run is never mistaken for a successful one, otherwise the
 child's own exit code.
 
+  my $code = Developer::Dashboard::CommandRunner::exit_code_from_status($?);
+
 =head2 run_command
 
-  my ( $stdout, $stderr, $exit_code, $timed_out ) = run_command(
+  my ( $stdout, $stderr, $exit_code, $timed_out ) =
+    Developer::Dashboard::CommandRunner::run_command(
       source => $command, cwd => $dir, env => \%env, timeout_ms => $ms );
 
 Runs one shell command string and captures it. Source is the command, cwd

@@ -2081,7 +2081,12 @@ aliases laid over it, so a skill alias wins a name clash.
 =head2 save_skill_path_alias
 
 C<< $config->save_skill_path_alias(\@segments, $alias, $path, %opts) >>
-saves one path alias inside an installed skill's own configuration.
+saves one path alias for an installed skill, never in that skill's own
+configuration: the write goes to the nearest git-free parent ancestor's
+configuration, nested under the remaining skill segments, or, where no such
+ancestor stands - a top-level skill included - to the writable global
+configuration under C<skills>. Inspect that file, not the skill's, for what
+was stored.
 C<@segments> names the skill, C<$alias> is the trailing alias name and
 C<$path> the target. C<%opts> may carry C<create> and C<mode> for lazy
 creation; with C<create> the stored leaf is a metadata hash, otherwise a bare
@@ -2092,8 +2097,13 @@ path cannot be resolved.
 
 =head2 save_skill_file_alias
 
-The same contract as C<save_skill_path_alias>, for the skill's
-C<file_aliases> instead of its C<path_aliases>.
+The same contract as C<save_skill_path_alias>, the parent-or-global write
+target included, for the skill's C<file_aliases> instead of its
+C<path_aliases>.
+
+  my $saved = $config->save_skill_file_alias(
+      ['foo'], 'notes', '/srv/foo/notes.txt' );
+  # { name => 'foo.notes', path => '/srv/foo/notes.txt' }
 
 =head2 save_global_file_alias
 

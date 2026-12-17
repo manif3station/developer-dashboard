@@ -175,6 +175,8 @@ module answer from, so a later layer overriding a key is the one named, and it
 is synced back into the environment marker so a child process inherits the
 same provenance.
 
+  Developer::Dashboard::EnvAudit->record( 'MY_KEY', $value, $env_file );
+
 =head2 clear
 
   Developer::Dashboard::EnvAudit->clear;

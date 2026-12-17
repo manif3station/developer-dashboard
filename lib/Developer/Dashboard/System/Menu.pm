@@ -595,6 +595,8 @@ same name.
 
 Returns the item's name.
 
+  my $name = $item->name;   # 'build'
+
 =head2 icon
 
 With no argument returns the item's icon. With exactly one value, sets it
@@ -611,9 +613,13 @@ with C<payloads() takes exactly two values>.
 
 Returns the owning menu object.
 
+  my $menu = $item->menu;
+
 =head2 remove
 
 Removes this item from its menu by name and returns the item itself.
+
+  my $removed = $item->remove;   # the item, no longer standing in the menu
 
 =head1 EXAMPLES
 

@@ -257,7 +257,8 @@ position so dotted path names do not appear among command candidates.
 
 =head2 complete
 
-  my @candidates = complete( words => \@words, index => $index );
+  my @candidates = Developer::Dashboard::CLI::Complete::complete(
+      words => \@words, index => $index );
 
 Takes a hash: words, the array reference of command-line words typed so far,
 and index, the position being completed; both are required, and a words value
@@ -267,7 +268,10 @@ providers. Returns, in order and without duplicates, the candidates for that
 position that start with the current word: top-level and skill commands first,
 then help targets, workspace aliases and sessions, collector names, the
 docker development pair, or the command's subcommands, with the accepted
-options added when the current word starts with a hyphen. Nothing is run.
+options added when the current word starts with a hyphen. The command being
+completed is never executed, but completion is not process-free: the live
+providers can run subprocesses - workspace completion asks tmux for its
+session names - and a provider failure propagates to the caller.
 
 =for comment FULL-POD-DOC START
 

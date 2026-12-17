@@ -420,8 +420,11 @@ Removes stale dashboard temp state and dashboard-owned temp files, rotates
 collector logs and sweeps expired sessions. Min_age_seconds is how old a
 thing must be before it is removed, 3600 by default, and anything that is
 not a non-negative integer dies. Now_epoch fixes the clock for the log
-rotation, and a true dry_run reports exactly what a real run would scan,
-remove and rotate without touching anything on disk. Returns a hash
+rotation, and a true dry_run reports what a real run would scan, remove and
+rotate without removing a cleanup target, rotating log contents or deleting
+a session record. That is the whole guarantee: the lookups on the way can
+still create state directories and runtime records, and log rotation opens
+its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
 reference: ok, happened_at, the age and dry-run flag used, scanned counts by
 kind, the removed items and their count.
 

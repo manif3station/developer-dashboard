@@ -203,7 +203,7 @@ temporary file, and executes it using an argv list.
 
 =head2 run_upgrade
 
-  my $code = run_upgrade( args => \@argv );
+  my $code = Developer::Dashboard::CLI::Upgrade::run_upgrade( args => \@argv );
 
 Runs d2 upgrade. Args is a required array reference, and the only argument
 accepted is a lone --dry-run; anything else dies with the usage text. A dry

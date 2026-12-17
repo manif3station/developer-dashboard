@@ -502,7 +502,8 @@ action parsing inline.
 
 =head2 run_skills_command
 
-  my $code = run_skills_command( command => $name, args => \@argv );
+  my $code = Developer::Dashboard::CLI::Skills::run_skills_command(
+      command => $name, args => \@argv );
 
 Runs d2 skills. Command and an args array reference are required. The first
 argument picks install, uninstall, enable, disable, list, usage or the

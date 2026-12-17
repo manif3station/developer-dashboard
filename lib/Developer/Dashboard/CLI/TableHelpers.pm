@@ -132,12 +132,19 @@ Takes named C<alias>, C<stored>, C<resolved> and C<status> strings, any of them
 omittable, and returns the formatted one-row table text an alias add or update
 prints, with Alias, Stored, Resolved and Status columns.
 
+  print mutation_table(
+      alias => 'notes', stored => '~/notes', resolved => $path,
+      status => 'saved' );
+
 =head2 removal_table
 
 Takes named C<alias> and C<removed> values and returns the formatted one-row
 table text an alias removal prints. A true C<removed> reads C<yes> and
 C<removed>; a false one reads C<no> and C<no-change>, so an idempotent removal
 of an alias that was never there says so instead of claiming a change.
+
+  print removal_table( alias => 'notes', removed => 1 );  # yes, removed
+  print removal_table( alias => 'notes', removed => 0 );  # no, no-change
 
 =head2 build_paths
 

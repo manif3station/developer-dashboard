@@ -1818,7 +1818,11 @@ that puts any of this on a screen is L<Developer::Dashboard::SystemMenu::Runner>
   my $wire = Developer::Dashboard::SystemMenu->wire_items( \@items );
 
 Class method taking an array reference of menu items, dying when given
-anything else, and returning the plain-data form the native worker is handed.
+anything else, and returning in-process menu definitions, callbacks and all:
+a summary entry's C<click> is a code reference, so this is not plain data
+and not what crosses to the worker. The runner serialises
+C<items_for_platform> output as JSON for the worker instead; callbacks
+never cross that boundary.
 A summary item - one carrying counts and a menu - becomes its name, its title
 as the icon, and one entry per menu member with name, icon text, click, hint
 and detail payloads captured from the collector records. Any other item
@@ -1853,9 +1857,13 @@ route in, and an empty array when none opted in. On windows and ubuntu the
 top-level indicators configuration governs: entries enabled for that
 platform and present in the states become name and icon items, in
 configuration order. No indicators configuration, and any other platform,
-return an empty array. A malformed configuration or state - a duplicate
-name, a non-boolean selector, a missing name or icon - dies naming it rather
-than standing half a menu.
+return an empty array. The validation is the platform's own. On windows and
+ubuntu a malformed configuration or state - a duplicate name, a non-boolean
+selector, a missing name or icon - dies naming it rather than standing half
+a menu. Macos is narrower: a mistyped collector, name, indicator hash or
+C<macmenu> selector still dies, but a duplicate record name is skipped after
+its first entry, and an opted-in collector with no configured or recorded
+icon stands with an empty one.
 
 =head1 PURPOSE
 

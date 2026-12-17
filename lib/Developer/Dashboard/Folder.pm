@@ -316,7 +316,11 @@ Configure and resolve compatibility folders.
 
 Any other bareword method name is resolved as a named folder, so
 C<< Developer::Dashboard::Folder->some_alias >> returns a directory path string
-rather than calling a declared subroutine. Three legacy names are not
+rather than calling a declared subroutine. Resolution starts before any
+alias table: a name that is already an absolute path, or a directory that
+exists as spelled relative to the current directory, is returned as it
+stands, so an existing F<./notes> shadows a configured C<notes> alias.
+Three legacy names are not
 subroutines at all: C<runtime_root> (C<dd>), C<bookmarks_root>
 (C<bookmarks>) and C<config_root> (C<configs>). After those come the fixed
 accessors C<home>, C<tmp>, C<dd>, C<bookmarks>, C<configs> and C<postman>,
@@ -332,8 +336,10 @@ so it is an open set.
   my $dir = Developer::Dashboard::Folder->postman;
 
 Takes no argument and returns the postman directory under the configs
-directory, creating it first when it does not exist, so the path returned is
-always a directory the caller can write into. It is a declared method,
+directory, creating it first when it does not exist. Existence is all that
+is checked: a directory already standing without write permission is
+returned unchanged, so the caller still handles its own write failures.
+It is a declared method,
 so AUTOLOAD never sees the name.
 
 =for comment FULL-POD-DOC START

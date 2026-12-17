@@ -620,6 +620,8 @@ Returns C<EVENT_MASK>, the unsigned inotify bit mask covering writes, attribute
 changes, creation, deletion and renames - the mutations that can invalidate a
 snapshot, and no others.
 
+  my $mask = $watch->event_mask;   # 0x00000fce
+
 =head2 last_error
 
 Returns the diagnostic for the most recent watcher setup or read failure, or

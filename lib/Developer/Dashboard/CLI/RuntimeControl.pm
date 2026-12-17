@@ -598,7 +598,8 @@ Follow output places the web stream first, then collector streams alphabetically
 
 =head2 run_runtime_command
 
-  my $code = run_runtime_command( command => $name, args => \@argv,
+  my $code = Developer::Dashboard::CLI::RuntimeControl::run_runtime_command(
+      command => $name, args => \@argv,
       runtime => $runtime, config => $config, collectors => $collectors );
 
 Dispatches the runtime control commands. Every argument named above is

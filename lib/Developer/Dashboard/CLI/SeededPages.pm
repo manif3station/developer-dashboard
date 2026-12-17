@@ -222,6 +222,10 @@ so there is no id it can resolve: every call dies with C<Unknown seeded page
 id> and the id it was given. It stands so the seeding call sites keep one
 shape if shipped pages return.
 
+  my $page = eval {
+      Developer::Dashboard::CLI::SeededPages::page_for_id('welcome') };
+  # $page is undef and $@ names the unknown id: nothing is seeded now
+
 =head2 seed_manifest_path
 
 Takes named arguments with a required C<paths> registry, and dies without one.
@@ -242,11 +246,17 @@ outside every runtime layer is created with a plain C<make_path> and the
 securing step returns without hardening it, so it keeps whatever permissions
 the umask gave it and a caller must not rely on more.
 
+  my $manifest = Developer::Dashboard::CLI::SeededPages::seed_manifest_path(
+      paths => $paths );   # a path, whether or not the file stands
+
 =head2 known_managed_page_md5s
 
 Takes a seeded bookmark id and returns the md5 digests that identify shipped
 dashboard-managed copies of that page. The current release seeds no pages, so
 the list is always empty.
+
+  my @md5s = Developer::Dashboard::CLI::SeededPages::known_managed_page_md5s(
+      'welcome' );   # empty in the current release
 
 =head2 is_known_managed_page_md5
 
@@ -254,6 +264,9 @@ Takes named arguments C<id> and C<md5> and answers whether that digest belongs
 to a shipped dashboard-managed copy that may be refreshed automatically. With
 no seeded pages in the current release it always returns C<0>, an empty digest
 included, so no saved page is ever treated as a managed copy on this evidence.
+
+  my $managed = Developer::Dashboard::CLI::SeededPages::is_known_managed_page_md5(
+      id => 'welcome', md5 => $digest );   # 0 in the current release
 
 =head2 ensure_seeded_page
 

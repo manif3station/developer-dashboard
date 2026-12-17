@@ -115,7 +115,8 @@ prints nothing and still succeeds.
 
 =head2 run_source_command
 
-  my $code = run_source_command( command => 'source', args => \@argv );
+  my $code = Developer::Dashboard::CLI::Source::run_source_command(
+      command => 'source', args => \@argv );
 
 Runs d2 source --files, the only form there is. Command and an args array
 reference are required; a command other than source, unparseable options or

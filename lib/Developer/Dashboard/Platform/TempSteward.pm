@@ -441,6 +441,8 @@ temporary directory, the same one the harness steward established and in the sam
 entry format, so either steward's sweep reads the other's entries correctly.
 Nothing is created.
 
+  my $root = Developer::Dashboard::Platform::TempSteward::registry_root();
+
 =head2 steward_main
 
 The steward process body, run in the child C<register> spawns and not called by
@@ -452,6 +454,14 @@ then polls until the owner is gone, releases that owner's registered directories
 and returns. A directory still held when its owner dies is left standing, being
 the suite's living work rather than the dead owner's leftover; that suite's next
 registration sweep is its reaper.
+
+  # The child register spawns, in shape - product code never calls this
+  # directly; the owner arrives through the environment alone.
+  #   DD_PRODUCT_STEWARD_CHILD=1
+  #   DD_PRODUCT_STEWARD_OWNER_PID=<owner pid>
+  #   DD_PRODUCT_STEWARD_OWNER_STARTTIME=<owner start time>
+  #   perl -MDeveloper::Dashboard::Platform::TempSteward -e
+  #     'Developer::Dashboard::Platform::TempSteward::steward_main()'
 
 =head2 register
 

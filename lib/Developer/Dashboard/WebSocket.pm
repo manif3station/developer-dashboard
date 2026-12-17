@@ -3624,7 +3624,9 @@ setup outcome before returning 1. A server already running returns 1 at
 once. A listener that cannot bind dies naming the host and port. A setup that
 fails, or does not answer within setup_seconds, dies with that error after
 cancelling the generation and shutting the listener down, so a failed start
-never leaves a bound port or a serving routine behind.
+never leaves a bound port behind. The routine is not joined, though: one
+still inside a blocked setup exits only when setup returns and it observes
+the cancellation, and a setup that never returns keeps its waitgroup count.
 
 =head2 stop
 

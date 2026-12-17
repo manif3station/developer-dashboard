@@ -3365,7 +3365,17 @@ and every operation below drops into that registry. Values cross by the same
 transport the named verbs use, and the waiting rules are the same: a wait on the
 main thread services the dispatch, a wait inside a routine stalls nothing but
 that routine. A handle that is not one dies rather than addressing some other
-channel.
+channel. The six methods together:
+
+  my $ch = channel(2);            # two slots
+  $ch->send('job')->send(undef);   # send returns the handle, so sends chain
+  my $slots = $ch->capacity;       # 2
+  my $queued = $ch->size;          # snapshot: the queued values
+  my $open = $ch->is_closed;       # 0
+  $ch->close;
+  my ( $job,  $got )  = $ch->receive;   # 'job', true
+  my ( $sent, $more ) = $ch->receive;   # undef, true: undef was sent
+  my ( $end,  $live ) = $ch->receive;   # undef, false: closed and drained
 
 =head2 send
 
