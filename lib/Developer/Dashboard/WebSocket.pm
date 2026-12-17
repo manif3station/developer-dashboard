@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
+use Encode ();
 use Errno ();
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
@@ -59,7 +60,11 @@ my $NEXT_SERVER_ID = 0;
 #        when omitted, the same production window) and optional
 #        setup_seconds (how long start() waits for the serving
 #        routine's first setup outcome before reporting the start
-#        as failed; 5 when omitted).
+#        as failed; 5 when omitted) and optional
+#        liveness_seconds (issue 549: how long an open connection
+#        may receive nothing before it is dropped and its slot
+#        and producers reclaimed; 45 when omitted, the production
+#        bound, with the ping and heartbeat beat at a third).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -73,6 +78,9 @@ sub new {
     my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
     die "setup_seconds must be a non-negative number\n"
       if $setup !~ /\A\d+(?:\.\d+)?\z/;
+    my $liveness = defined $args{liveness_seconds} ? $args{liveness_seconds} : 45;
+    die "liveness_seconds must be a non-negative number\n"
+      if $liveness !~ /\A\d+(?:\.\d+)?\z/;
     my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
     my $self = bless {
         id           => $id,
@@ -80,6 +88,7 @@ sub new {
         idle_seconds => $idle + 0,
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
+        liveness_seconds => $liveness + 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -150,6 +159,7 @@ sub start {
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
+            liveness_seconds => $self->{liveness_seconds},
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -471,7 +481,10 @@ sub _handle_send {
             "Send refused: the command for '$form' has ended" );
         return;
     }
-    my $bytes = $payload . "\n";
+    # Issue 549: the send verb is a text frame, decoded once at
+    # the frame boundary; the command receives its UTF-8 bytes,
+    # and the queue bound counts those bytes.
+    my $bytes = Encode::encode_utf8($payload) . "\n";
     if ( length($bytes) > INPUT_QUEUE_MAX
         || length( $producer->{in_queue} // '' ) + length($bytes) > INPUT_QUEUE_MAX )
     {
@@ -1051,7 +1064,7 @@ sub _serve_loop {
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
-        _guard( 'liveness',      sub { _tick_liveness($state) } );
+        _guard( 'liveness',      sub { _tick_liveness( $cfg, $state ) } );
         if ( $state->{dirty} ) {
             # The dirty flag clears only on a publish the channel
             # accepted: a dropped snapshot leaves the registry owed,
@@ -1132,7 +1145,11 @@ sub _accept_clients {
             subs        => {},
             ended_subs  => {},
             last_sent_at => time(),
-            liveness_seq => 0,
+            # Issue 549: the last-received clock, stamped at
+            # accept and on every frame, pong included.
+            last_received_at => Time::HiRes::time(),
+            last_ping_at     => undef,
+            liveness_seq     => 0,
         };
     }
     return;
@@ -1234,6 +1251,7 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
+    $client->{last_received_at} = Time::HiRes::time();
     _flush_client( $state, $client );
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
@@ -1322,9 +1340,37 @@ sub _source_authority {
     return $authority;
 }
 
+# _decode_file_text($bytes)
+# Issue 549, the one decode at the file boundary: output files
+# and logs are bytes, the wire is text, so a line is decoded as
+# UTF-8 exactly once here and the utf8 JSON encoder encodes it
+# exactly once. Valid text arrives as itself; an invalid
+# sequence becomes U+FFFD by named rule, with the valid text
+# around it intact, never a death and never mojibake.
+# Input: byte string.
+# Output: character string.
+sub _decode_file_text {
+    my ($bytes) = @_;
+    return Encode::decode( 'UTF-8', $bytes, Encode::FB_DEFAULT() );
+}
+
+# _disk_name($name)
+# A collector name as it stands on disk: identities are character
+# strings from the decoded text frame, and the filesystem carries
+# their UTF-8 bytes, named here rather than left to whatever
+# encoding a syscall would guess.
+# Input: collector name character string.
+# Output: byte string.
+sub _disk_name {
+    my ($name) = @_;
+    return Encode::encode_utf8($name);
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
-# text and binary messages go to the subscription router, a close is
+# text messages go to the subscription router decoded once
+# (issue 549; invalid UTF-8 closes with 1007, binary stays
+# unjudged bytes), a close is
 # answered with a close and drops the client, a ping is answered
 # with a pong. Fragmented messages are accumulated until their
 # final fragment.
@@ -1341,6 +1387,7 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
+        $client->{last_received_at} = Time::HiRes::time();
         if ( $opcode == 8 ) {     # close
             _queue_frame( $client, 8, '' );
             _flush_client( $state, $client );
@@ -1351,7 +1398,7 @@ sub _consume_frames {
             _queue_frame( $client, 10, $payload );
             next;
         }
-        next if $opcode == 10;    # pong: nothing to do
+        next if $opcode == 10;    # pong: the stamp above is its whole job
         if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
             if ( $opcode != 0 ) {
                 $client->{frag_opcode} = $opcode;
@@ -1363,10 +1410,25 @@ sub _consume_frames {
             }
             $client->{frag_data} .= $payload;
             next if !$fin;
-            my $message = $client->{frag_data};
+            my $message  = $client->{frag_data};
+            my $kind     = $client->{frag_opcode};
             $client->{frag_opcode} = undef;
             $client->{frag_data}   = '';
-            _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
+            # Issue 549: a binary message is bytes, never UTF-8
+            # judged, and this protocol carries no binary verb,
+            # so it is received and left at that. A text message
+            # is decoded once, strictly: invalid UTF-8 is the
+            # RFC's invalid payload, closed with 1007, never
+            # routed as mojibake.
+            next if defined $kind && $kind == 2;
+            my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
+            if ( !defined $text ) {
+                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                _flush_client( $state, $client );
+                _drop_client( $cfg, $state, $client );
+                return;
+            }
+            _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
             my $fd = $client->{fd};
             return if !defined $fd || !$state->{clients}{$fd};
         }
@@ -1479,6 +1541,10 @@ sub _queue_frame {
 sub _queue_text {
     my ( $client, $text ) = @_;
     $client->{last_sent_at} = time();
+    # The envelope arrives as JSON bytes already; a bare
+    # character string (a protocol error naming a non-ASCII
+    # token) is encoded once, here at the wire.
+    $text = Encode::encode_utf8($text) if Encode::is_utf8($text);
     _queue_frame( $client, 1, $text );
     return;
 }
@@ -1576,27 +1642,54 @@ sub _flush_pending {
     return;
 }
 
-# _tick_liveness($state)
-# The connection heartbeat (item 87): a connection that has had
-# no frame queued to it for 15 seconds receives one liveness
+# _tick_liveness($cfg, $state)
+# Issue 549 first: an open connection that has received nothing
+# for liveness_seconds (45 in production) is dropped on the
+# usual drop path, so its subscriptions leave their producers,
+# empty producers take their idle stamp, and the slot returns,
+# inside the bound plus one loop tick. A protocol ping rides a
+# third of the bound of received silence; a browser pongs it
+# itself, and any frame at all restamps the clock, so a healthy
+# idle page stands and a busy one is never pinged into a drop.
+# The connection heartbeat (item 87) stays beside it: a
+# connection that has had no frame queued to it for the same
+# beat (15 seconds in production) receives one liveness
 # envelope under the reserved ws:liveness identity, its payload
 # an object carrying a per-connection rising sequence number.
 # Any other traffic resets the clock (every queue stamps
 # last_sent_at), so a busy connection never sees a beat, and the
 # reserved identity is never a subscription - it sits outside
 # the subscription grammar, so no client can subscribe to it.
-# A client can therefore treat 45 seconds of total silence as a
-# stale connection. Only established connections are beaten on:
+# A client can therefore treat the bound of total silence as a
+# stale connection and close it itself. Only established connections are beaten on:
 # a socket still in its handshake phase is not in the frame
 # protocol yet.
 # Input: serving state.
 # Output: nothing.
 sub _tick_liveness {
-    my ($state) = @_;
-    my $now = time();
+    my ( $cfg, $state ) = @_;
+    my $bound = $cfg->{liveness_seconds};
+    $bound = 45 if !defined $bound;
+    my $beat = $bound / 3;
+    my $now  = Time::HiRes::time();
     for my $client ( values %{ $state->{clients} } ) {
         next if $client->{phase} ne 'open';
-        next if $now - ( $client->{last_sent_at} // $now ) < 15;
+        my $received = $client->{last_received_at};
+        if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
+            _drop_client( $cfg, $state, $client );
+            next;
+        }
+        if ( $beat > 0
+            && defined $received
+            && $now - $received >= $beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+        {
+            $client->{last_ping_at} = $now;
+            _queue_frame( $client, 9, '' );
+            _flush_client( $state, $client );
+            next if !$state->{clients}{ $client->{fd} };
+        }
+        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
@@ -1851,7 +1944,7 @@ sub _route_subscription {
     }
     if ( !$producer ) {
         if ( $parsed->{kind} eq 'collector' ) {
-            my $job = eval { $collectors->read_job( $parsed->{name} ) };
+            my $job = eval { $collectors->read_job( _disk_name( $parsed->{name} ) ) };
             if ( !$job ) {
                 _queue_subscription_refusal( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
                 _flush_client( $state, $client );
@@ -2114,6 +2207,7 @@ sub _status_row {
 # Output: pid or undef.
 sub _collector_loop_pid {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     return undef if !-f $state_file;
     open my $fh, '<:raw', $state_file or return undef;
@@ -2244,7 +2338,7 @@ sub _payload_rows {
 sub _new_collector_producer {
     my ( $cfg, $parsed ) = @_;
     my $file = File::Spec->catfile(
-        $cfg->{paths}->collector_dir( $parsed->{name} ),
+        $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
         'combined',
     );
     my $producer = {
@@ -2253,7 +2347,7 @@ sub _new_collector_producer {
         identity      => $parsed->{identity},
         file          => $file,
         log_file      => File::Spec->catfile(
-            $cfg->{paths}->collector_dir( $parsed->{name} ),
+            $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
             'log',
         ),
         subscribers   => {},
@@ -2588,7 +2682,7 @@ sub _log_recent_lines {
     }
     my @lines = map { @{$_} } @blocks;
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
-    return @lines;
+    return map { _decode_file_text($_) } @lines;
 }
 
 # _read_collector_content($producer)
@@ -2625,7 +2719,7 @@ sub _content_lines {
     my @lines = split /\n/, $content, -1;
     pop @lines if @lines && $lines[-1] eq '';
     for (@lines) { s/\r\z// }
-    return @lines;
+    return map { _decode_file_text($_) } @lines;
 }
 
 # _poll_collector($producer)
@@ -2688,9 +2782,11 @@ sub _poll_tail {
     $producer->{content_observed} = 1;
     my $data = $producer->{partial} . $bytes;
     my @lines = split /\n/, $data, -1;
+    # The held partial stays bytes: a character split across
+    # polls is decoded only once its line stands whole.
     $producer->{partial} = pop @lines;
     for (@lines) { s/\r\z// }
-    return @lines;
+    return map { _decode_file_text($_) } @lines;
 }
 
 # _note_output_read_failure($producer)
@@ -2980,7 +3076,7 @@ sub _tick_command {
     if ( length( $producer->{partial} // '' ) ) {
         my $tail = $producer->{partial};
         $tail =~ s/\r\z//;
-        _broadcast( $state, $producer, $tail, 1 );
+        _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
     _broadcast( $state, $producer,
@@ -3011,6 +3107,7 @@ sub _tick_command {
 # Output: true when the loop is running.
 sub _collector_running {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     if ( -f $state_file ) {
         if ( open my $fh, '<:raw', $state_file ) {

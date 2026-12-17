@@ -126,7 +126,9 @@
 // reserved ws:liveness identity when a connection has been
 // quiet for 15 seconds; any frame at all resets this library's
 // clock, and 45 seconds of silence marks the connection stale
-// through onstate until the next frame clears it.
+// through onstate and closes it (issue 549), so the standing
+// reconnect replaces it instead of a half-open socket standing
+// for ever.
 (function (global) {
   'use strict';
 
@@ -342,6 +344,16 @@
     if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
       stale = true;
       fireState('stale');
+      // Issue 549: a stale socket is closed, never left
+      // permanent. The close runs the standing close path,
+      // so the library reconnects on its usual timer, the
+      // subscriptions replay, and the states run stale,
+      // close, reconnecting, reconnected. A handler that
+      // answered the stale state by closing the library
+      // leaves no socket standing here.
+      if (socket && socket.readyState === 1) {
+        try { socket.close(); } catch (err) {}
+      }
     }
   }
 
