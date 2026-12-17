@@ -1005,9 +1005,15 @@ SIGNAL_PERL
             'backend process receives explicit executable arguments and its internal endpoint' );
         is( $spawned[0][1]{process_group}, 1, 'backend process is isolated in a managed process group' );
         is( $spawned[1][0][0], $^X, 'backend watchdog runs under the same perl' );
-        is( $spawned[1][0][-4], '-e', 'backend watchdog runs an inline program' );
-        is( $spawned[1][0][-2], $$, 'backend watchdog watches the frontend process' );
-        is( $spawned[1][0][-1], 4243, 'backend watchdog watches the spawned backend process' );
+        # Positions are named from the -e marker, never counted
+        # from the end: issue 527 added the recorded start ticks
+        # after the backend pid, and the next argument must not
+        # break these cells again.
+        my @watchdog_argv = @{ $spawned[1][0] };
+        my ($e_at) = grep { $watchdog_argv[$_] eq '-e' } 0 .. $#watchdog_argv;
+        ok( defined $e_at, 'backend watchdog runs an inline program' );
+        is( $watchdog_argv[ $e_at + 2 ], $$, 'backend watchdog watches the frontend process' );
+        is( $watchdog_argv[ $e_at + 3 ], 4243, 'backend watchdog watches the spawned backend process' );
         is_deeply( $spawned[1][1], {}, 'backend watchdog is spawned without process-group isolation' );
         is_deeply( $terminated[0], [ 4243, 'TERM' ], 'frontend shutdown terminates the managed backend process' );
     }
