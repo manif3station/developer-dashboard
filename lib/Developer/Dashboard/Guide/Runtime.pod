@@ -51,14 +51,25 @@ rather than leaving half a serve standing. Where procfs can be read -
 Linux, in practice - the child is stopped before its family is counted,
 every worker found is stopped as it is found, and the count repeats
 until nobody new appears twice running, so a worker forked while the
-start was being abandoned cannot slip past the cleanup and hold the web
-port after the failure. The closed family is then killed, workers
-first, and checked dead by process id and start time, so a recycled id
-is never touched and the foreign holders that caused the refusal are
-never signalled. Both loops are bounded - ten seconds to close the
-family, five to verify it - so a process wedged in the kernel delays
-the failure by the bound and no more. If the family cannot be proved
-closed inside that bound, the command says so before it dies:
+start was being abandoned is caught with the rest rather than left
+holding the web port after the failure. That reach has edges: a worker
+already outside the sampled ancestry when the count ran, or one that
+appears after the count expires, is not signalled by this cleanup. The
+collected family is then killed, workers first. A member other than
+the child itself is gated on the process id and start time the last
+count read, and the foreign holders that caused the refusal are never
+signalled. That gate reads a snapshot, so a narrow window remains: an
+id recycled between that count and its signal can expose the
+replacement process to the signal, with the members standing stopped
+across the window keeping it narrow. Both loops are bounded - ten
+seconds to close the family, five to check it dead, killing survivors
+again inside that check - but the bounds are the loops' alone, not the
+whole teardown's: the wait for the child between them blocks, so a
+child wedged in the kernel can delay the failure beyond both. The
+check is an attempt, not a confirmation: a member still standing when
+its five seconds expire is left standing, with no warning for that
+alone. The warning belongs to closure: if the family cannot be proved
+closed, the command says so before it dies:
 C<Dashboard web staging cleanup incomplete: the spawned child's family
 did not close inside the census bound, so a late worker may still
 stand>. Take that warning at its word and check for a surviving worker
