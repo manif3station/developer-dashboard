@@ -540,7 +540,8 @@ SKIP: {
     my $a_standing  = $ICON{$recovery};
     my ( $revert_tab, @revert_snapshot, $revert_timing,
         $revert_not_target, $revert_a_clean, @a_revert_window );
-    for my $attempt ( 1 .. 6 ) {
+    my @revert_attempt_log;
+    for my $attempt ( 1 .. 12 ) {
         my ($r) = Local::WebSocketProbe::ws_handshake($port);
         align_tick();
         my @drained = recv_frames( $a, 0.05 );
@@ -572,8 +573,15 @@ SKIP: {
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int($reverted_at)
           && $snapshot_at <= $reverted_at;
+        push @revert_attempt_log,
+          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f',
+          $attempt, $flip_at - int($flip_at),
+          $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
+          scalar(@snapshot), $reverted_at - int($flip_at);
         if ( !$revert_timing ) {
-            close $r; recv_frames( $a, 1.2 ); next;
+            close $r;
+            $a_standing = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_standing;
+            next;
         }
         $revert_tab       = $r;
         @revert_snapshot  = @snapshot;
@@ -581,7 +589,8 @@ SKIP: {
         last;
     }
     ok( $revert_tab && $revert_timing,
-        'premise: flip, subscription, snapshot and flip-back inside one tick second' );
+        'premise: flip, subscription, snapshot and flip-back inside one tick second' )
+      or diag join( ' | ', @revert_attempt_log );
     ok( $revert_not_target,
         'premise: alpha was not already at the flipped row in tab A' );
     ok( $revert_a_clean,
