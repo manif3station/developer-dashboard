@@ -3637,7 +3637,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 10 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 11 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -3674,6 +3674,9 @@ else {
     $SIG{TERM} = sub {
         terminate_process( $helper_pid, 'TERM' );
         wait_process($helper_pid);
+        open my $mfh, '>', "$dir/stopped-clean" or die $!;
+        print {$mfh} "clean\n";
+        close $mfh or die $!;
         exit 0;
     };
 }
@@ -3712,8 +3715,23 @@ K521WORKER
       && _wait_for_file( $kw_helper_file, 10 );
     my ($kw_helper) = _slurp($kw_helper_file) =~ /([0-9]+)/;
     kill 'STOP', $kw_helper if $kw_helper;
-    ok( $kw_ready && $kw_helper && process_running($kw_helper),
-        'issue 521: a TERM-deaf worker stands with its helper child stopped (premise)' );
+    # The premise is load-bearing, not assumed: the helper must
+    # stand stopped in the process table, state T, still the
+    # worker's own child, before the teardown is judged - a
+    # helper merely running, or already orphaned, stages a
+    # different shape than the one this pin names.
+    my $kw_row;
+    for ( 1 .. 100 ) {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        ($kw_row) = grep { $_->{pid} && $kw_helper && $_->{pid} == $kw_helper }
+          @{ $table->{rows} || [] };
+        last if $kw_row && ( $kw_row->{state} // '' ) eq 'T';
+        select undef, undef, undef, 0.05;
+    }
+    ok( $kw_ready && $kw_row && ( $kw_row->{state} // '' ) eq 'T'
+          && $kw_row->{ppid} && $kw_row->{ppid} == $kw_pid,
+        'issue 521: the helper stands stopped, state T, still the worker child (premise)' )
+      or diag 'helper row: ' . ( $kw_row ? "state=$kw_row->{state} ppid=$kw_row->{ppid} worker=$kw_pid" : 'absent' );
     require Time::HiRes;
     my $kw_started = Time::HiRes::time();
     my $kw_stopped = eval { $kw->stop };
@@ -3752,6 +3770,8 @@ K521WORKER
       or diag "cooperative stop took $kc_took seconds";
     ok( $kc_helper && $k_gone_within->( $kc_helper, 5 ),
         'issue 521: the cooperative helper ends with its worker' );
+    ok( _slurp( File::Spec->catfile( $kc_dir, 'stopped-clean' ) ) eq "clean\n",
+        'issue 521: the cooperative stop ran the worker TERM handler, not the KILL step' );
     if ( $kc_helper && process_running($kc_helper) ) {
         terminate_process( $kc_helper, 'KILL' );
     }
@@ -3764,10 +3784,25 @@ K521WORKER
     my ($k_stop) = $k_xs =~ /\n_stop\(\)\n(.*?)\nOUTPUT:/s;
     ok( defined $k_stop && $k_stop =~ /WaitForSingleObject\(process, 5000\)/,
         'issue 521: the XS stop is read whole, Windows bound and all (premise)' );
-    unlike( $k_stop // '', qr/waitpid\(\s*pid\s*,\s*NULL\s*,\s*0\s*\)/,
+    # Mutation-resistant, not keyword-shaped: comments and
+    # strings are stripped first, so a comment naming the fix
+    # cannot pass it, and the cells judge the POSIX tail alone -
+    # the code after the Windows branch - for the actual calls
+    # in their actual order: a WNOHANG wait on the helper pid
+    # inside a bounded loop, then a SIGKILL to that same pid.
+    my $k_code = $k_stop // '';
+    $k_code =~ s{/\*.*?\*/}{}gs;
+    $k_code =~ s{//[^\n]*}{}g;
+    $k_code =~ s{"(?:\\.|[^"\\])*"} {""}gx;
+    my ($k_posix) = $k_code =~ /unlock_helper\(\);.*?\#else\n(.*?)\#endif/s;
+    unlike( $k_posix // '', qr/waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*0\s*\)/,
         'issue 521: the POSIX helper stop carries no unbounded blocking wait' );
-    ok( ( $k_stop // '' ) =~ /WNOHANG/ && ( $k_stop // '' ) =~ /SIGKILL/,
-        'issue 521: the POSIX helper stop polls to a bound and escalates to KILL' );
+    my $k_poll = ( $k_posix // '' ) =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)/
+      ? $-[0] : -1;
+    my $k_kill = ( $k_posix // '' ) =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)/ ? $-[0] : -1;
+    ok( $k_poll >= 0 && $k_kill > $k_poll
+          && ( $k_posix // '' ) =~ /(?:for|while)\s*\([^)]*(?:<|deadline|tries|attempt|elapsed|bound)/i,
+        'issue 521: the POSIX stop polls the helper in a bounded loop, then KILLs that pid' );
 }
 
 done_testing;
