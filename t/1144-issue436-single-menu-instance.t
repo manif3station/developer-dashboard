@@ -3801,20 +3801,39 @@ K521WORKER
     # cannot walk an unbounded wait past this cell.
     unlike( $k_posix // '', qr/\bwait(?:pid)?\s*\([^,)]*(?:,[^,)]*)?,\s*0\s*\)|\bwait\s*\(/,
         'issue 521: the POSIX helper stop carries no unbounded blocking wait' );
-    # Contiguous, not scattered: one span must carry the whole
-    # discipline in order - a bounded loop, the WNOHANG wait on
-    # the helper pid inside its reach, then the SIGKILL to that
-    # same pid close behind it. Calls standing in unrelated
-    # corners of the tail, or a loop that bounds something
-    # else, do not compose a bounded stop.
-    ok( ( $k_posix // '' ) =~ /
-          (?:for|while)\s*\([^)]*(?:<|deadline|tries|attempt|elapsed|bound)[^)]*\)
-          .{0,600}?
-          waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)
-          .{0,600}?
-          kill\(\s*pid\s*,\s*SIGKILL\s*\)
-        /isx,
-        'issue 521: one contiguous span polls the helper bounded, then KILLs that pid' );
+    # The named idiom, brace-matched: the contract is a bounded
+    # for or while loop whose own braced body carries the
+    # WNOHANG wait on the helper pid, with the SIGKILL to that
+    # same pid standing after the loop closes - the escalation
+    # the bound exists to reach. Distance alone cannot say the
+    # wait stands inside the loop that bounds it, so the body
+    # is matched brace by brace and judged on its own text. A
+    # fix in another shape - a helper function, a deadline
+    # without a loop - is a contract change through Ryan first,
+    # never a silent pass here.
+    my $k_tail = $k_posix // '';
+    my $k_idiom = 0;
+    while ( $k_tail =~ /(?:for|while)\s*\(([^)]*(?:<|deadline|tries|attempt|elapsed|bound)[^)]*)\)\s*\{/gi ) {
+        my $k_open = pos($k_tail) - 1;
+        my $k_depth = 0;
+        my $k_close;
+        for my $k_i ( $k_open .. length($k_tail) - 1 ) {
+            my $k_ch = substr( $k_tail, $k_i, 1 );
+            $k_depth++ if $k_ch eq '{';
+            $k_depth-- if $k_ch eq '}';
+            if ( $k_depth == 0 ) { $k_close = $k_i; last; }
+        }
+        next if !defined $k_close;
+        my $k_body = substr( $k_tail, $k_open, $k_close - $k_open + 1 );
+        my $k_after = substr( $k_tail, $k_close + 1 );
+        if ( $k_body =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)/
+               && $k_after =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)/ ) {
+            $k_idiom = 1;
+            last;
+        }
+    }
+    ok( $k_idiom,
+        'issue 521: the bounded loop body itself polls the helper, KILL after it closes' );
 }
 
 done_testing;
