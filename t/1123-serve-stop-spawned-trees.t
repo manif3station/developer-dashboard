@@ -4824,6 +4824,111 @@ package main;
     }
 }
 
+# Issue 515: the abandoned staging's teardown orphans
+# workers forked inside its own census. Build 962 test
+# 455 red on a quiet ARM64 box, and the manufacture
+# replicated it bare: two starman workers ppid 1 in
+# accept, holding the web port through a 90-second watch.
+# _terminate_spawned_web_child censuses the family once,
+# KILLs in reverse with the master last, waits only the
+# child and verifies nothing, so a worker forked during
+# or after the census - starman still starting its
+# workers, or respawning one while the master stands -
+# is invisible to it and holds the port forever. The
+# cell manufactures that window deterministically: a
+# master holding the listen socket and forking workers
+# every few milliseconds, each inheriting the socket.
+# The teardown must leave no orphan in any attempt, must
+# not touch a foreign listener, and must return bounded.
+{
+    require Developer::Dashboard::RuntimeManager;
+    my $o_home = Local::WebSocketProbe::make_home();
+    File::Path::make_path( File::Spec->catdir( $o_home, 'wscratch' ) );
+    my $master_script =
+      File::Spec->catfile( $o_home, 'wscratch', 'orphan515-master.pl' );
+    _write( $master_script, <<'MASTER' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+use POSIX ();
+my ( $port, $marker ) = @ARGV;
+$SIG{CHLD} = 'IGNORE';
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1',
+    LocalPort => $port,
+    Listen    => 5,
+    Proto     => 'tcp',
+    ReuseAddr => 1,
+) or POSIX::_exit(1);
+if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
+my $until = Time::HiRes::time() + 60;
+while ( Time::HiRes::time() < $until ) {
+    my $w = fork;
+    if ( defined $w && !$w ) { Time::HiRes::sleep(60); POSIX::_exit(0); }
+    Time::HiRes::sleep(0.002);
+}
+POSIX::_exit(0);
+MASTER
+    # A foreign listener standing through every attempt.
+    my $f_port  = Local::WebSocketProbe::free_port();
+    my $f_count = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-count.txt' );
+    my $f_ready = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ready.txt' );
+    my $f_log   = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ear.log' );
+    my $f_pid   = _spawn_self( $o_home, $f_log,
+        DD1123_CHILD => 'foreign-ear', DD1123_PORT => $f_port,
+        DD1123_COUNT => $f_count,     DD1123_READY => $f_ready );
+    my $f_dl = time() + 20;
+    while ( time() < $f_dl && !-e $f_ready ) { Time::HiRes::sleep(0.25); }
+    ok( -e $f_ready && _listener_pids($f_port),
+        'issue 515: the foreign listener stood before the teardowns (premise)' );
+    my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my ( $orphaned, $premises, $slowest ) = ( 0, 0, 0 );
+    for my $try ( 1 .. 6 ) {
+        my $o_port = Local::WebSocketProbe::free_port();
+        my $marker =
+          File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.bound" );
+        my $log =
+          File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.log" );
+        my $master = spawn(
+            [ $PERL, $master_script, $o_port, $marker ],
+            { env => _child_env($o_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($master);
+        my $dl = time() + 20;
+        while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
+        Time::HiRes::sleep(0.3);
+        my @before = _listener_pids($o_port);
+        $premises++ if @before >= 10;
+        my $t0 = Time::HiRes::time();
+        $rm->_terminate_spawned_web_child($master);
+        my $elapsed = Time::HiRes::time() - $t0;
+        $slowest = $elapsed if $elapsed > $slowest;
+        my $settle = time() + 2;
+        while ( _listener_pids($o_port) && time() < $settle ) {
+            Time::HiRes::sleep(0.1);
+        }
+        my @after = _listener_pids($o_port);
+        if (@after) {
+            $orphaned++;
+            diag( sprintf 'issue 515: attempt %d left %d orphan(s): %s',
+                $try, scalar @after,
+                join( ', ',
+                    map { "pid=$_ ppid=" . ( _ppid_of($_) // '?' ) } @after ) );
+            kill 'KILL', @after;
+        }
+    }
+    ok( $premises == 6,
+        'issue 515: every manufactured family stood whole before its teardown (premise)' );
+    ok( $orphaned == 0,
+        'issue 515: no worker forked inside the census was orphaned on the port' );
+    ok( $slowest < 30,
+        'issue 515: the teardown returned bounded in every attempt' );
+    ok( !process_exited($f_pid) && _listener_pids($f_port),
+        'issue 515: the foreign listener was never touched' );
+    _kill_pairs( [ _pair( $f_pid, 'orphan515:ear' ) ] );
+}
+
 # Issue 384, the residue reading (CodeRabbit finding
 # 4916794763): where the bind record could not be
 # published, the staging reads the port table and
