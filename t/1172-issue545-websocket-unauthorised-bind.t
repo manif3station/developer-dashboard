@@ -24,7 +24,7 @@ use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct is_real_windows);
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::WebSocket;
 
@@ -502,12 +502,48 @@ sub judge_stream_revocation {
     # so the pins hold behaviour and name no protocol field a
     # fix might add to tell a session-ended refusal from a
     # declaration refusal.
+    # Node discovery, test-side: command_in_path_direct keeps
+    # Windows PATHEXT (node.exe, never an extensionless namesake),
+    # but off Windows Platform's resolver accepts the first
+    # regular file, executable or not. Walk the directories here
+    # and continue past a non-executable Unix candidate, so an
+    # early A/node data file cannot hide the runnable B/node.
+    # The product resolver's -f-only contract is wider than this
+    # ticket and is named to Ryan, not changed from a test pass.
+    my $find_runnable_node = sub {
+        for my $dir ( File::Spec->path ) {
+            next if !defined $dir || $dir eq '' || $dir eq '.';
+            local $ENV{PATH} = $dir;
+            my $candidate = command_in_path_direct('node');
+            next if !$candidate;
+            return $candidate if is_real_windows() || -x $candidate;
+        }
+        return undef;
+    };
     SKIP: {
-        my $node = command_in_path('node');
-        skip 'node is not available: the replacement follower cells are not judged here', 11
+        skip 'executable-bit PATH shape is Unix only', 1 if is_real_windows();
+        my $early = File::Spec->catdir( $home, 'node-early' );
+        my $late  = File::Spec->catdir( $home, 'node-late' );
+        make_path( $early, $late );
+        for my $dir ( $early, $late ) {
+            my $path = File::Spec->catfile( $dir, 'node' );
+            open my $nfh, '>', $path or die "cannot write node candidate: $!";
+            print {$nfh} "#!/bin/sh\nexit 0\n";
+            close $nfh;
+        }
+        chmod 0644, File::Spec->catfile( $early, 'node' );
+        chmod 0755, File::Spec->catfile( $late,  'node' );
+        local $ENV{PATH} = join( $Config::Config{path_sep}, $early, $late );
+        is( $find_runnable_node->(), File::Spec->catfile( $late, 'node' ),
+            'issue 545: node discovery continues past a non-executable PATH candidate' );
+    }
+    SKIP: {
+        my $node = $find_runnable_node->();
+        skip 'node is not available: the replacement follower cells are not judged here', 14
           if !$node;
         my %scenarios;
-        for my $name (qw(silent promoted declaration timeout)) {
+        for my $name (qw(silent promoted declaration timeout
+                         rollback1 rollback2 rollback3 rollback4 rollback5)) {
             my $session = $sessions->create(
                 username => 'ws-helper', remote_addr => '127.0.0.1' );
             $scenarios{$name} = {
@@ -571,6 +607,19 @@ sub judge_stream_revocation {
         like( $decl->{aResolved} // '', qr/done firstref/,
             'control: the first call completes on its own run after the refused declaration' )
           or diag explain $decl;
+        my $rollback = $obs{send_refusal_rollback} || {};
+        ok( $rollback->{firstStood} && $rollback->{secondStood}
+              && $rollback->{silent} && $rollback->{ended}
+              && $rollback->{sendBeforeSweep},
+            'premise: an accepted silent replacement drew a send refusal after logout, before the revocation sweep' )
+          or diag explain $rollback;
+        ok( $rollback->{bRejected},
+            'premise: the replacement call itself rejects on that road' )
+          or diag explain $rollback;
+        ok( $rollback->{aRejected}
+              && ( $rollback->{aRejected}{kind} // '' ) ne 'timeout',
+            'issue 545: a send refusal does not roll back an accepted replacement or leave its follower pending' )
+          or diag explain $rollback;
         my $timeout = $obs{timeout_call} || {};
         is( ( $timeout->{aRejected} || {} )->{kind}, 'timeout',
             'control: a call carrying its own timeout still settles on it' )

@@ -257,6 +257,57 @@ async function main() {
     lib.close();
   }
 
+  // CodeRabbit architecture finding: a send refusal must not
+  // adjudicate whether a replacement declaration succeeded.
+  // The silent replacement is accepted while the session stands;
+  // the session then ends and a send to that replacement is
+  // refused at the send, before the revocation sweep. That
+  // refusal carries refusal_kind send and no session-ended
+  // marker today, and the watch treats any refusal as a
+  // declaration failure: it drops itself and rolls the pointer
+  // back, so the later sweep notice naming the replacement
+  // never reaches the follower. Attempts repeat only where the
+  // sweep wins the race, judged from the wire order itself, so
+  // the pin never passes on the other ordering.
+  {
+    let record = null;
+    for (let attempt = 1; attempt <= 5 && !record; attempt++) {
+      const sc = cfg.scenarios['rollback' + attempt];
+      const frames = [];
+      const lib = freshLib(sc, frames);
+      const identity = 'follower5' + attempt;
+      const first = 'firstrollback' + attempt;
+      const second = 'silentrollback' + attempt;
+      const a = settle(lib.runCommand('wsfixture.hold ' + first, { identity }));
+      const firstStood = await waitFor(() => fs.existsSync(marker('started-' + first)), 10000);
+      const b = settle(lib.runCommand('wsfixture.hold ' + second, { identity }));
+      const secondStood = await waitFor(() => fs.existsSync(marker('started-' + second)), 10000);
+      await sleep(600);
+      const silent = !frames.some((f) => f.indexOf(second) >= 0);
+      const ended = endSession(sc);
+      const sent = lib.send(
+        'ws:cmd:' + identity + ':wsfixture.hold?' + second, 'hello');
+      const bSettled = await awaitSettle(b, 10000);
+      const aSettled = await awaitSettle(a, 4000);
+      const envelopes = frames.map((f) => {
+        try { return JSON.parse(f); } catch (err) { return null; }
+      }).filter(Boolean);
+      const sendAt = envelopes.findIndex(
+        (e) => e.kind === 'refusal' && e.refusal_kind === 'send');
+      const sweepAt = envelopes.findIndex((e) => e.session_ended);
+      const sendBeforeSweep = sent && sendAt >= 0
+        && (sweepAt < 0 || sendAt < sweepAt);
+      if (sendBeforeSweep || attempt === 5) {
+        record = { check: 'send_refusal_rollback', attempt, firstStood,
+          secondStood, silent, ended, sent, sendAt, sweepAt,
+          sendBeforeSweep, aSettled, aRejected: a.rec.rejected,
+          aResolved: a.rec.resolved, bSettled, bRejected: b.rec.rejected };
+      }
+      lib.close();
+    }
+    obs(record);
+  }
+
   // Control: a call carrying its own timeout still settles on
   // it, so the follower pins judge the no-timeout road only.
   {
