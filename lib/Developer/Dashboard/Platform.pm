@@ -562,6 +562,22 @@ sub shell_command_argv {
     die "Unsupported shell '$shell'\n";
 }
 
+# _command_candidate_ok($candidate)
+# Issue 575: the one judgement for a PATH candidate. On Unix a
+# command is a regular file the effective uid can execute, so a
+# non-executable file earlier in PATH never shadows the real tool.
+# On Windows executability is extension and ACL, not a mode bit:
+# the PATHEXT candidate list already carries that rule, and a
+# regular file from it stands.
+# Input: candidate path.
+# Output: boolean.
+sub _command_candidate_ok {
+    my ($candidate) = @_;
+    return 0 if !-f $candidate;
+    return 1 if is_windows();
+    return -x $candidate ? 1 : 0;
+}
+
 # command_in_path($name)
 # Resolves a command name from PATH using PATHEXT semantics on Windows when needed.
 # Input: bare command name.
@@ -583,7 +599,7 @@ sub command_in_path {
     # resolver at all.
     if ( $name =~ m{[\\/]} ) {
         for my $candidate ( _path_candidates($name) ) {
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
@@ -596,7 +612,7 @@ sub command_in_path {
         next if !defined $dir || $dir eq '';
         next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
         for my $candidate ( _path_candidates( File::Spec->catfile( $dir, $name ) ) ) {
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
