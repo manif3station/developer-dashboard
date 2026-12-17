@@ -144,6 +144,7 @@ require Time::HiRes;
 print {$fh} "$$ ", Time::HiRes::time(), "\n";
 close $fh;
 if ( $mode eq 'dying' ) { sleep 2; exit 1; }
+if ( $mode eq 'instant' ) { exit 0; }
 while (1) { sleep 1; }
 WORKER
     return ( [ $^X, $worker, $entries, $mode ], $entries );
@@ -633,6 +634,168 @@ SKIP: {
     is( $entry{exact}{detail}, $exact,
         'exact cap: a detail standing exactly at 64 KB is byte '
           . 'exact, no marker' );
+}
+
+# --- CodeRabbit round: recoverable failure, early death ------
+SKIP: {
+    skip 'runner lifecycle cells stage POSIX processes', 11
+      if $^O eq 'MSWin32';
+
+    # A lock failure that clears under a serving dashboard is
+    # recoverable: later failures already retry on the bounded
+    # backoff, so the first failure ending the watcher made a
+    # temporary block a menu loss for the service's whole life.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        make_path($lock);
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        ok( -d $lock, 'recovery premise: the lock record path is blocked' );
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $result, $entered );
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    rmdir $lock or die "unblock $lock: $!";
+                    $entered = _wait_entries( $entries, 1, 30 );
+                    return 'served';
+                } );
+            };
+        };
+        is( $result, 'served',
+            'recovery: the dashboard serves over the first failure' );
+        like( $stderr, qr/menu/i,
+            'recovery: the first failure is loud on stderr' );
+        ok( $entered,
+            'recovery: once the lock path clears, the watcher stands '
+              . 'the menu inside 30 seconds, the loss is not permanent' );
+        ok( _all_gone( _entries($entries) ),
+            'recovery cleanup: no worker stands after the service' );
+        ok( _record_clear($lock),
+            'recovery cleanup: no instance record claims a worker' );
+    }
+
+    # A worker that ends during startup reads to the start as
+    # none standing, exactly as a yield does. Retrying that
+    # silently on backoff for ever is the silent loss the
+    # ticket rules out: the early death must be named.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'instant' );
+        my $result;
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    _wait_entries( $entries, 1, 20 );
+                    sleep 8;
+                    return 'served';
+                } );
+            };
+        };
+        my @pids = _entries($entries);
+        ok( @pids >= 1,
+            'early death premise: the worker entered and ended at once' );
+        is( $result, 'served',
+            'early death: the dashboard serves over it' );
+        like( $stderr, qr/ended|died|exited|early|startup/i,
+            'early death: a worker ending during startup is named '
+              . 'on stderr, never retried silently for ever' )
+          or diag "stderr: $stderr";
+        ok( _all_gone(@pids),
+            'early death cleanup: no worker stands after the service' );
+        ok( _record_clear($lock),
+            'early death cleanup: no instance record claims a worker' );
+    }
+}
+
+# --- CodeRabbit round: the hint cap is bytes ------------------
+# Captured output is bytes, but the hint is composed with the
+# entry status, and a decoded record can carry a multibyte
+# status: a utf8-flagged hint under 500 characters can stand
+# well over 500 bytes. The ruling was bytes, marker included,
+# with the true byte count.
+{
+    require Encode;
+    my $bytes_of = sub {
+        my ($v) = @_;
+        return utf8::is_utf8($v) ? Encode::encode( 'UTF-8', $v ) : $v;
+    };
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $collectors = Developer::Dashboard::Collector->new(
+        files => $files, paths => $paths );
+    my %status = (
+        wide      => "\x{4e2d}" x 300,
+        smallwide => "\x{4e2d}" x 10,
+    );
+    for my $name ( sort keys %status ) {
+        $collectors->write_job( $name, {
+            name => $name, command => 'true', cwd => $home,
+            indicator => { macmenu => 1, icon => 'W' },
+        } );
+        $collectors->write_result( $name,
+            exit_code => 0, stdout => "LINE\n", stderr => '' );
+    }
+    my %expected = map {
+        $_ => $status{$_} . ' - captured '
+          . $collectors->read_output($_)->{last_run} . ': LINE'
+    } keys %status;
+    ok( length( $expected{wide} ) < 500
+          && length( $bytes_of->( $expected{wide} ) ) > 700,
+        'byte cap premise: the composed hint stands under 500 '
+          . 'characters and well over 500 bytes' )
+      or diag 'chars ' . length( $expected{wide} ) . ' bytes '
+      . length( $bytes_of->( $expected{wide} ) );
+
+    my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+        config => { collectors => [
+            map { { name => $_, indicator => { macmenu => 1, icon => 'W' } } }
+              sort keys %status
+        ] },
+        indicators => [
+            map { { name => $_, icon => 'W', status => $status{$_} } }
+              sort keys %status
+        ],
+        platform => 'macos',
+    );
+    my $wire = Developer::Dashboard::SystemMenu->wire_items($items);
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    my $hint_bytes = $bytes_of->( $entry{wide}{hint} );
+    cmp_ok( length($hint_bytes), '<=', 500 + 200,
+        'byte cap: a decoded multibyte hint is capped at the 500 '
+          . 'byte order, marker included, not by characters' )
+      or diag 'hint bytes: ' . length($hint_bytes);
+    like( $hint_bytes, qr/@{[ length( $bytes_of->( $expected{wide} ) ) ]}/,
+        'byte cap: the marker carries the true byte count, '
+          . 'never the character count' );
+    ok( eval { Encode::decode( 'UTF-8', $hint_bytes, Encode::FB_CROAK() ); 1 },
+        'byte cap: the capped hint still decodes whole' );
+    is( $bytes_of->( $entry{smallwide}{hint} ),
+        $bytes_of->( $expected{smallwide} ),
+        'byte cap under the bound: a multibyte hint is exact, '
+          . 'no marker invented' );
+}
+
+# t/241 starts a real runner, so it must stage its own lock
+# seam: without it the enabled cells claim the machine's one
+# system menu, yielding to or clearing a standing installed
+# instance (issue 551). A source guard, because running the
+# claim itself is the harm.
+{
+    my $path = File::Spec->catfile( $Bin, '241-system-menu-runner.t' );
+    my $source = do {
+        open my $fh, '<', $path or die "read $path: $!";
+        local $/;
+        <$fh>;
+    };
+    my $seam = index( $source, 'DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK' );
+    my $load = index( $source, 'require Developer::Dashboard::SystemMenu::Runner' );
+    ok( $seam >= 0 && $load > $seam
+          && $source =~ /tempdir.*DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK/s,
+        't/241 stages its own temp lock seam before the runner '
+          . 'loads, never claiming the installed menu instance' );
 }
 
 done_testing();
