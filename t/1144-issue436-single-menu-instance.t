@@ -1629,8 +1629,26 @@ my $slurp = sub {
 };
 my $orig_complete
   = Developer::Dashboard::SystemMenu::Runner->can('_complete_instance_record');
+my $orig_write
+  = Developer::Dashboard::SystemMenu::Runner->can('_write_instance_record');
 {
     no warnings 'redefine';
+    # The marker is captured where it is written, under the
+    # arbiter and before the spawn: a fast worker, or a
+    # driver starved after spawning, can publish before the
+    # completion seam is reached, and a snapshot taken there
+    # would read the completed record as the marker and
+    # reject a valid publication.
+    *Developer::Dashboard::SystemMenu::Runner::_write_instance_record = sub {
+        my ( $self, $record ) = @_;
+        my $ok = $orig_write->(@_);
+        if ( $ok && $record =~ /\Aspawning / ) {
+            my $lock_path = $self->_instance_lock_path;
+            $event{marker}       = $slurp->($lock_path);
+            $event{marker_inode} = ( stat $lock_path )[1] // '';
+        }
+        return $ok;
+    };
     *Developer::Dashboard::SystemMenu::Runner::_complete_instance_record = sub {
         $event{fallback}++;
         return $orig_complete->(@_);
@@ -1638,9 +1656,7 @@ my $orig_complete
     *Developer::Dashboard::SystemMenu::Runner::_record_completed_by_worker = sub {
         my ( $self, $pid, $mode ) = @_;
         my $lock_path = $self->_instance_lock_path;
-        $event{worker_pid}   = $pid;
-        $event{marker}       = $slurp->($lock_path);
-        $event{marker_inode} = ( stat $lock_path )[1] // '';
+        $event{worker_pid} = $pid;
         for ( 1 .. 600 ) {
             if ( $self->_record_completed_now( $pid, $mode ) ) {
                 $event{record}          = $slurp->($lock_path);
