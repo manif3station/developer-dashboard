@@ -223,6 +223,7 @@ int
 _stop()
 PREINIT:
     const char *json = "{\"op\":\"stop\"}\n";
+    int stopped = 1;
 #ifdef _WIN32
     HANDLE process = NULL;
 #else
@@ -270,12 +271,23 @@ CODE:
             kill(pid, SIGKILL);
             for (int tries = 0; tries < 50; tries++) {
                 pid_t rc = waitpid(pid, NULL, WNOHANG);
-                if (rc == pid || (rc < 0 && errno == ECHILD)) break;
+                if (rc == pid || (rc < 0 && errno == ECHILD)) {
+                    reaped = 1;
+                    break;
+                }
                 usleep(100000);
+            }
+            if (!reaped) {
+                /* A reap that times out is not success: the
+                   pid stands remembered for a later stop. */
+                lock_helper();
+                helper_pid = pid;
+                unlock_helper();
+                stopped = 0;
             }
         }
     }
 #endif
-    RETVAL = 1;
+    RETVAL = stopped;
 OUTPUT:
     RETVAL
