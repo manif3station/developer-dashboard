@@ -453,6 +453,88 @@ __END__
 
 Developer::Dashboard::System::Menu - native system-menu adapter
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::System::Menu;
+
+  my $menu = menu();
+  my $text = 'The last build passed.';
+  $menu->run( [
+      { name => 'build', icon => 'B', hint => 'Build', detail => $text,
+        click => sub {
+            my ($clicked) = @_;
+            my $item = $menu->item('build');
+            my ( $hint, $detail ) = $item->payloads;
+            $clicked->icon('...');
+        } },
+  ] );
+  # run blocks until the menu stops and the item registry is gone by
+  # the time it returns, so item lookups belong in a click callback or
+  # another control path that runs while the menu is active.
+
+=head1 DESCRIPTION
+
+C<menu> is the one export, and it returns the process-local menu object. The
+native helper and the XS entry points behind it are private: this Perl face, the
+menu object and its item objects, is all a caller touches, and the platform
+differences live on the far side of a platform-neutral JSON protocol. Item
+definitions are validated before anything native is asked - a name and an icon
+are required, C<hint>, C<detail>, C<click>, C<click_stay> and a nested C<menu> are
+the only other settings, an unknown setting dies, names are unique across the
+whole tree, and an entry cannot carry both a submenu and a click.
+
+=head1 METHODS
+
+=head2 item
+
+Takes a menu item name and returns the live item object registered under it
+anywhere in the running menu tree, or undef when the name is undefined, unknown,
+or no menu is running. This is how code outside a click callback addresses an
+item, a worker refreshing a status item from fresh state for example.
+
+  my $build = $menu->item('build');
+  $build->icon('...') if $build;
+  # undef while no menu is running, and for an unknown or undefined name.
+
+=head2 Item payloads
+
+An item's C<payloads> method reads and writes the pair the native face shows
+beside the icon. With no argument it returns the current hint and detail, either
+of which may be undef. With exactly two, each a defined plain scalar, it stores
+both, sends the pair to the helper, and returns the item; any other count dies.
+Unlike the icon, a removed item is not refused, because the pair is the item's
+stored data as well as its native face - but the setter still needs the helper
+running to return. After C<stop>, or on a command write that fails, a retained
+item's setter stores the new pair first and then dies with the helper error, so
+it returns nothing and the update is partial: the getter answers the new pair
+although no native face was ever told.
+
+  my ( $hint, $detail ) = $item->payloads;
+  $item->payloads( 'Build', 'The last build passed.' );
+  # Two values store the pair, send it to the helper, and return the item.
+
+=head2 run
+
+  $menu->run( \@settings );
+
+Stands the native menu and serves it until it is stopped or the native side
+ends. Settings is a required array reference of item hash references, each
+with a name and icon and optionally a click, a code reference or plain text, or a child menu, never
+both, plus hint, detail and click_stay; an unknown key, a missing or empty
+name, a duplicate name anywhere in the tree and a menu-and-click item all die
+before anything starts. Calling run on a menu already active dies. While it
+stands, native events are dispatched to the items' handlers. Returns the
+menu object when the loop ends, every item marked removed; an error inside
+the loop stops the native side and propagates.
+
+=head2 stop
+
+  $menu->stop;
+
+Takes no argument. Marks this menu's runtime inactive, so its run loop ends,
+and stops the native side when it is running. Returns the menu object, and is
+safe on a menu that never ran.
+
 =head1 PURPOSE
 
 Provides the Perl-facing API for creating and controlling a native operating
@@ -525,6 +607,42 @@ requests shutdown when the Dashboard runtime stops. The process is spawned
 through the GoRoutine child-process API, but no routine drives the menu:
 the foreground web service blocks in its server loop and never pumps the
 engine, so a timer routine would never fire. The XSUBs are registered in the existing Dashboard XS bundle.
+
+=head1 ITEM METHODS
+
+C<Developer::Dashboard::System::Menu::Item> is the object for one menu item.
+Its C<menu> and C<remove> are the item's own, not the menu's methods of the
+same name.
+
+=head2 name
+
+Returns the item's name.
+
+  my $name = $item->name;   # 'build'
+
+=head2 icon
+
+With no argument returns the item's icon. With exactly one value, sets it
+through the owning menu and returns that call's result. Any other arity dies
+with C<icon() takes exactly one value>.
+
+=head2 payloads
+
+With no argument returns the two-element list C<($hint, $detail)>. With
+exactly two values, sets both through the owning menu. Any other arity dies
+with C<payloads() takes exactly two values>.
+
+=head2 menu
+
+Returns the owning menu object.
+
+  my $menu = $item->menu;
+
+=head2 remove
+
+Removes this item from its menu by name and returns the item itself.
+
+  my $removed = $item->remove;   # the item, no longer standing in the menu
 
 =head1 EXAMPLES
 

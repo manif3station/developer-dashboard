@@ -84,6 +84,72 @@ Developer Dashboard - a home for day-to-day development
 
 6.59
 
+=head1 SYNOPSIS
+
+  d2 init
+  d2 doctor
+  d2 collector list
+
+  use Developer::Dashboard;
+
+  my $dir = d2->paths->{reports};
+  my $out = d2->collector->list->();
+
+=head1 DESCRIPTION
+
+This module is the front door in both directions. Its POD is the product manual
+that follows, and its code is the small Perl face a program loads to reach the
+same runtime the command line resolves: the C<d2()> handle, the concurrency
+functions, and the env include entry point. Everything else in the distribution
+is reached through those, or through the command line; no caller needs to build a
+path registry, a file registry and a config loader to answer one question.
+
+=head1 FUNCTIONS
+
+=head2 import
+
+Called by C<use Developer::Dashboard>, and not usually called directly. It takes
+an optional list of exported symbol names, installs the concurrency syntax filter
+in the importing source file, and exports C<d2> together with that module's public
+functions into the requesting package. Loading the module is also what makes the
+C<env> package below available.
+
+  use Developer::Dashboard;            # d2 and the concurrency functions
+  # or, naming the exported symbol wanted:
+  use Developer::Dashboard qw(d2);
+
+=head2 d2
+
+Takes no argument and returns a runtime handle scoped to the current working
+directory: the same runtime, project-root discovery and configured path aliases
+the command line resolves from there, callable in process. It is memoised per
+directory, so repeated calls from one directory reuse the handle instead of
+rebuilding its registry. Paths resolve in process; any other bareword method
+starts a lazy command chain that runs nothing until it is terminated with a call.
+L<Developer::Dashboard::Guide::Embedding> carries the worked form.
+
+  my $handle = d2();
+  my $paths  = $handle->paths;   # this directory's resolved path aliases
+  my $again  = d2();             # the same memoised handle, not a rebuild
+
+=head2 include
+
+  my $loaded = env->include($spec);
+
+C<env> is a real second package declared in this file, because Perl resolves a
+bareword immediately before an arrow as a literal package name at parse time
+whatever subroutines exist, so it cannot be an exported function like C<d2>. Its
+one method takes a dotted skill path, optionally suffixed with C<.*> for every
+skill nested under it, loads that skill's env files with every resulting variable
+namespaced under the skill's path, and returns an ordered array reference of the
+files loaded. It is the Perl env file counterpart of the include directive a
+plain env file can use, and L<Developer::Dashboard::Guide::EnvFiles> describes
+the resolution and namespacing in full.
+
+  # In a .env.pl file, after "use Developer::Dashboard;":
+  my $loaded = env->include('foo.bar');    # that skill's env files, in order
+  env->include('foo.bar.*');               # and every skill nested under it
+
 =head1 INTRODUCTION
 
 Developer Dashboard brings the everyday tools of local development into one

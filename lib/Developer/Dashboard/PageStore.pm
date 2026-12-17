@@ -781,6 +781,11 @@ Manage saved and transient pages.
 
 =for comment FULL-POD-DOC START
 
+=head2 read_saved_entry
+
+Takes a page id and returns the raw saved bookmark entry from disk, unparsed,
+from the root that holds it. Dies when no root holds that id.
+
 =head1 PURPOSE
 
 This module persists and lists saved dashboard pages under the runtime dashboards tree. It turns page IDs into concrete bookmark files, writes edited pages back to disk, and provides the saved-page inventory used by the browser and CLI page commands.

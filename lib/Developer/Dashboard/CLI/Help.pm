@@ -601,6 +601,83 @@ __END__
 
 Developer::Dashboard::CLI::Help - canonical command help and action metadata
 
+=head1 SYNOPSIS
+
+  my @commands = Developer::Dashboard::CLI::Help::command_names();
+  my $overview = Developer::Dashboard::CLI::Help::overview_text();
+  my $help     = Developer::Dashboard::CLI::Help::help_text('docker', 'compose');
+  my @actions  = Developer::Dashboard::CLI::Help::actions_for('path');
+  my @options  = Developer::Dashboard::CLI::Help::options_for('api', 'add');
+
+=head1 DESCRIPTION
+
+Plain functions over one command catalogue, no object and no exports. The
+catalogue is the single place a built-in command's usage, purpose, actions and
+options are written down, so the help an operator reads, the completion a shell
+offers and the dispatch a helper performs cannot describe three different
+command lines. Nothing here runs a command or touches the filesystem.
+
+=head1 FUNCTIONS
+
+=head2 command_names
+
+Takes no argument and returns the ordered list of canonical names backed by a
+managed internal CLI helper, with C<version> last, that one being answered
+without a helper of its own.
+
+=head2 aliases
+
+Takes no argument and returns a hash reference mapping each compatibility alias
+to the canonical helper name it dispatches to - the same mapping helper dispatch
+uses, not a second copy of it, so help can never offer an alias dispatch would
+refuse.
+
+=head2 overview_text
+
+  my $text = overview_text();
+
+Takes no argument. Returns the top-level help string: the d2 usage line, then
+every built-in command in sorted order with its usage and description from
+the catalogue, and a closing line pointing at per-command --help.
+
+=head2 actions_for
+
+  my @actions = actions_for($command);
+
+Takes a command name, alias spellings included, and returns its action names
+in catalogue order. An undefined, empty or unknown command, or one with no
+actions, returns an empty list rather than dying.
+
+=head2 options_for
+
+  my @options = options_for( $command, $action );
+
+Takes a command name and an optional action name, and returns the option
+tokens that form accepts, always ending with -h and --help. An undefined or
+empty command returns an empty list; an unknown form still returns just the
+two help tokens, since the catalogue lookup simply finds nothing.
+
+=head2 help_text
+
+  my $text = help_text( $command, $action );
+
+Renders help for one command, or for one of its actions when the optional
+second argument is given, a nested catalogue entry taking precedence over a
+plain action entry. Returns the help string. A missing command name, an
+unknown command and an unknown action each die naming what was asked for.
+
+=head2 help_request
+
+  my ( $command, $action ) = help_request( command => $name, args => \@argv );
+
+Decides whether an invocation is asking for help before the command runs.
+Takes a command name and an args array reference, dying if args is not one.
+Recognises -h, --help, a leading help word and a trailing help word, and
+returns the canonical command with any action path named before the help
+token. Returns an empty list when no help was requested, when the command is
+missing, and when the tokens belong to a delegated external CLI or a skill
+command, whose own help must receive them.
+
 =head1 PURPOSE
 
 Provides the shared command catalog used to render explicit help and to keep

@@ -146,7 +146,8 @@ sub install {
 # Input: one or more Git URLs, shorthand GitHub names, owner/repo shorthands,
 # or direct local checked-out repository paths.
 # Output: hash ref with batch success status, original sources, and individual
-# install results, or an error hash that includes completed results.
+# install results; a failure error hash whose results include the earlier
+# attempts and the failed one; or, with no source left, a bare error hash.
 sub install_many {
     my ( $self, @sources ) = @_;
     @sources = grep { defined && $_ ne '' } @sources;
@@ -3554,6 +3555,162 @@ target skills root. Either guard failing aborts the install with an explicit
 refusal instead of removing or writing outside the skills tree.
 
 =for comment FULL-POD-DOC START
+
+=head1 METHODS
+
+=head2 install_progress_tasks
+
+Takes no argument and returns an array reference of the ordered progress task
+hashes, each an C<id> and a C<label>, one skill install reports against: fetching
+the source, preparing the layout, then each dependency manifest kind in turn.
+
+  my $tasks = $manager->install_progress_tasks;
+
+=head2 dependency_progress_tasks_for_skill_path
+
+Takes an installed skill root and returns only the dependency tasks that skill's
+manifest files on disk actually call for, in install order, so a board never
+shows a step that will not run.
+
+  my $tasks = $manager->dependency_progress_tasks_for_skill_path(
+      $skill_path );
+
+=head2 install_progress_tasks_for_sources
+
+Class method taking skill source strings in the order they will be installed,
+empty ones skipped, and returning the source-level progress tasks for a
+multi-skill install or a bare update-all run, one per source.
+
+  my $tasks =
+      Developer::Dashboard::SkillManager
+          ->install_progress_tasks_for_sources( 'example', 'other' );
+
+=head2 install_many
+
+Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
+repository shorthands, or direct local checked-out repository paths - and
+installs or reinstalls them in the order given. Returns a hash reference with
+the batch status, the sources and the individual results. That C<sources>
+field is the filtered list, not the arguments as given: undefined and empty
+sources are dropped before anything runs, so C<install_many('', 'example')>
+reports C<example> alone, in the success hash and the failure hash alike. No source
+left after empty ones are dropped returns an error hash reference carrying the
+error alone, with no results. A source that fails stops the batch and returns
+an error hash reference whose results hold the earlier completed attempts and
+the failed attempt itself, so a partial batch is never reported as nothing
+having happened.
+
+  my $result = $manager->install_many( 'example', 'other' );
+  warn $result->{error} if $result->{error};
+
+=head2 install_from_ddfiles
+
+Takes a directory, defaulting to the current one, and installs or reinstalls
+every source listed in its F<ddfile> and then its F<ddfile.local>, in that order,
+so a local entry can override a shared one. Returns a hash reference describing
+the manifest-driven operations, or an error hash reference when the directory
+carries neither file or a manifest's install fails.
+
+  my $result = $manager->install_from_ddfiles($directory);
+
+=head2 install_registered_skills
+
+Takes no argument and reinstalls or updates every source the home runtime
+F<ddfile> lists. Returns a hash reference describing the operations, or an error
+hash reference when that root registry is missing, when it lists no skills, or
+when an install fails - three different answers, because they need three
+different things from the operator.
+
+  my $result = $manager->install_registered_skills;
+
+=head2 registered_skill_sources
+
+Takes no argument and returns the installable source strings the home root
+F<ddfile> lists, comments and blank lines left out, or an empty list when there
+is no such file.
+
+  my @sources = $manager->registered_skill_sources;
+
+=head2 enable, disable, is_enabled
+
+C<enable> and C<disable> take a skill name and remove or write its disabled
+marker, disabling without uninstalling, and return a hash reference with the
+status, the enabled flag and the skill's metadata. A missing name, a skill that
+is not installed, or a marker that cannot be written or removed returns an error
+hash reference naming it. C<is_enabled> answers the boolean alone: true only for
+an installed skill carrying no disabled marker.
+
+  $manager->disable('example');
+  my $on = $manager->is_enabled('example');
+  $manager->enable('example');
+
+=head2 usage
+
+Takes a skill name and returns a hash reference of that installed skill's detailed
+usage metadata, disabled skills included, since asking what a disabled skill
+offers is how an operator decides whether to enable it. A missing name or an
+uninstalled skill returns an error hash reference.
+
+  my $usage = $manager->usage('example');
+
+=head2 new
+
+  my $manager = Developer::Dashboard::SkillManager->new(%args);
+
+Builds a skill manager. Paths is the registry to work over; without one a
+registry is built from HOME, USERPROFILE or the password entry, dying when
+no home directory can be found, with no workspace or project roots. Progress
+is an optional progress reporter, skip_tests is kept as a boolean, and
+clone_branch names the branch installs clone. Returns the manager.
+
+=head2 install
+
+  my $result = $manager->install($source);
+
+Installs one skill source - a Git address, a shorthand name or a local
+checked-out directory - into the skills root, then registers it in the home
+gitignore and, unless DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY is set, in the
+root ddfile. Returns the install result hash reference with the registration
+details added. A missing source and every failure along the way return a
+hash reference with an error key instead of dying, the first failure being
+the one returned.
+
+=head2 uninstall
+
+  my $result = $manager->uninstall($repo_name);
+
+Removes one installed skill, disabled ones included, and unregisters its
+ddfile source. Returns a hash reference with success, the repo name, a
+message and what was unregistered. A missing name, a skill that is not
+installed, a resolved path outside every skills root - which is refused
+rather than removed - a removal that fails and a failed unregistration each
+return an error hash reference.
+
+=head2 update
+
+  my $result = $manager->update($repo_name);
+
+Pulls one installed skill's Git repository fast-forward only, then prepares
+its layout and installs its dependencies again. Returns a hash reference
+with success, the repo name, a message and the skill's metadata. A missing
+name, an uninstalled skill, a pull that fails, its STDERR carried in the
+error, and a dependency failure each return an error hash reference; a
+diverged checkout is never merged or reset here.
+
+=head2 list
+
+  my $skills = $manager->list;
+
+Takes no argument and returns an array reference of metadata hash references,
+one per installed skill, disabled skills included, in installed-root order.
+
+=head2 get_skill_path
+
+  my $dir = $manager->get_skill_path( $repo_name, %args );
+
+Takes a skill repo name and returns its installed root directory, the
+deepest layer that has it. Include_disabled true also answers for a disabled
+skill. A missing name or no such skill returns undef.
 
 =head1 PURPOSE
 

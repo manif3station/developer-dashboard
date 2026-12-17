@@ -657,6 +657,147 @@ __END__
 Developer::Dashboard::CommandRunner - spawn, poll, signal, and terminate a
 collector-owned external command process
 
+=head1 SYNOPSIS
+
+  my ( $stdout, $stderr, $exit, $timed_out ) =
+    Developer::Dashboard::CommandRunner::run_command(
+      source     => 'echo hi',
+      cwd        => $dir,
+      env        => \%env,
+      timeout_ms => 5000,
+    );
+
+=head1 DESCRIPTION
+
+Plain functions, no object and no exports: call them fully qualified.
+C<run_command> is the whole spawn, capture, timeout and cleanup flow for one
+collector-owned shell command. The rest are its building blocks, public because
+the collector runner's signal forwarders call them directly and because the
+pid-file contract between the launcher, the timeout and the signal handler is
+only testable at that grain. A command that outlives its timeout, or whose
+owner is stopped, loses its whole subtree on both POSIX and Windows, and a
+signal death never reads as a successful exit.
+
+=head1 FUNCTIONS
+
+=head2 await_windows_command
+
+Takes a pid-file path, a timeout in milliseconds and the shell command argument
+list. Native Windows only: Perl's alarm emulation is dispatched only at
+operation boundaries there, so the timeout that guards the POSIX path never
+interrupts a synchronous C<system> and a hung command would outlive it. The
+shell is therefore spawned asynchronously, published through the same pid file
+the POSIX launcher writes for itself so signal forwarding keeps one source of
+truth, and polled against a deadline; expiry terminates the whole subtree. A
+spawn or wait failure dies. Returns the exit code and the timed-out flag, the
+code being C<124> on expiry.
+
+  my ( $exit, $timed_out ) =
+    Developer::Dashboard::CommandRunner::await_windows_command(
+        $pidfile, 5000, @shell_argv );   # native Windows only
+
+=head2 spawn_windows_command
+
+Takes the shell command argument list and starts it with the asynchronous form
+of C<system>, which returns the new process designator at once instead of
+waiting. The command inherits the caller's already-redirected stdout and
+stderr, so its output is still captured. Returns that designator, or a value
+below one when the spawn fails.
+
+  my $designator =
+    Developer::Dashboard::CommandRunner::spawn_windows_command(@shell_argv);
+
+=head2 record_command_pid
+
+Takes a pid-file path and a process id and publishes the id through the same
+pid-file contract the POSIX launcher writes for itself, so signal forwarding
+and subtree termination read one source of truth on every platform. A write or
+close failure dies. Returns true.
+
+  Developer::Dashboard::CommandRunner::record_command_pid( $pidfile, $pid );
+
+=head2 command_launcher_argv
+
+Takes a pid-file path and the shell command argument list, and returns the
+argument list of a small uninstrumented Perl launcher that records its own pid
+in that file before execing the command. That keeps the native spawn path fast
+under coverage while making the command subtree addressable. Nothing is run.
+
+  my @argv = Developer::Dashboard::CommandRunner::command_launcher_argv(
+      $pidfile, @command_argv );
+
+=head2 command_pid_from_file
+
+Takes a pid-file path and returns the positive pid recorded there, or undef
+when the path is empty, the file is absent or unreadable, or its content is not
+a positive integer.
+
+  my $pid = Developer::Dashboard::CommandRunner::command_pid_from_file($pidfile);
+  # undef when nothing usable is recorded
+
+=head2 await_command_pid
+
+Takes a pid-file path and waits briefly, in bounded steps, for the
+native-spawned launcher to record its pid, closing the startup race where an
+immediate timeout or stop signal could arrive before the subtree became
+addressable. Returns the pid, or undef when the bound runs out.
+
+  my $pid = Developer::Dashboard::CommandRunner::await_command_pid($pidfile);
+
+=head2 forward_command_signal
+
+Takes a command pid-file path, a signal name, its numeric POSIX value and any
+further temporary files the run owns. It terminates the command subtree,
+removes the pid file and those temporary files, then preserves the signal
+semantics of the process that received the external stop request by re-raising
+the signal on itself, exiting with 128 plus the signal number if that returns.
+It never returns to its caller.
+
+  # In a signal handler only: this ends the command subtree, removes
+  # the files, and then ends this process with the same signal.
+  Developer::Dashboard::CommandRunner::forward_command_signal(
+      $pidfile, 'TERM', 15, @temp_files );
+
+=head2 exit_code_from_status
+
+Takes a raw C<$?>-style wait status, or undef, and returns a non-negative exit
+code: 128 plus the signal number when the command was killed by a signal, so a
+crashed or killed run is never mistaken for a successful one, otherwise the
+child's own exit code.
+
+  my $code = Developer::Dashboard::CommandRunner::exit_code_from_status($?);
+
+=head2 run_command
+
+  my ( $stdout, $stderr, $exit_code, $timed_out ) =
+    Developer::Dashboard::CommandRunner::run_command(
+      source => $command, cwd => $dir, env => \%env, timeout_ms => $ms );
+
+Runs one shell command string and captures it. Source is the command, cwd
+the directory to run in, env an optional hash reference of extra environment
+values, and timeout_ms the bound, 30000 by default. The dashboard child
+environment is layered in, PERL5OPT and HARNESS_PERL_SWITCHES are removed,
+and the caller's working directory and $? are restored whatever happens. On
+Windows a resolved POSIX shell takes the command as written, through a
+temporary script file; otherwise PowerShell runs it, an inline perl -e going
+through a temporary file so its quoting survives. Returns STDOUT, STDERR,
+the exit code and a timed-out flag: a timeout terminates the process tree
+and reports 124 on the POSIX route, and a Windows command PowerShell could
+not resolve reports 255 rather than the 0 its plumbing produced. A cwd that
+cannot be entered or restored dies, after the run's temporary files are
+removed.
+
+=head2 terminate_command_process
+
+  Developer::Dashboard::CommandRunner::terminate_command_process($pid);
+
+Takes a process id and ends that process and its tree, returning 1. An
+undefined, non-numeric or non-positive pid is a no-op that also returns 1.
+On POSIX it sends TERM to the process group and the process, waits briefly,
+then KILLs what is left and reaps it. On Windows it runs taskkill over the
+tree and, for a child the spawn registry tracks, polls until that child is
+collected. The caller's $? is left as it was.
+
 =head1 PURPOSE
 
 Runs one shell command as an owned child process with captured stdout/
