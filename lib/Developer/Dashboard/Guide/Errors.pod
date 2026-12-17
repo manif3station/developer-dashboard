@@ -70,8 +70,14 @@ and synopsis and exit 1; the unknown command also gets, on standard error,
 C<< Unknown d2 command '<value>'. >> with a C<Did you mean:> list where a
 close name exists. A main-gate hook printing the literal C<[[STOP]]>
 marker on standard error refuses the invocation with exit 1 and the hook's
-own words visible. A skill command that returns an error prints it to
-standard error and exits 1. C<install.sh> failures exit 1.
+own words visible. A dotted skill command whose dispatch returns an error
+prints it to standard error and exits 1. C<d2 skills uninstall> reports an
+error result differently: uninstalling a skill that is not installed exits
+1 without printing the reason to standard error, the default table on
+standard output shows only the status C<error>, and C<-o json> puts the
+detailed C<error> field on standard output, so a script that needs the
+reason asks for json and reads standard output. C<install.sh> failures
+exit 1.
 
 =item C<2> - a usage error in skills install, a partial Docker failure, a bad installer argument
 
@@ -87,8 +93,13 @@ exits 2 before installing anything.
 =item C<124> - a collector timed out
 
 Recorded as the collector's exit code, not usually the exit code of a
-command you ran. A collector that runs past its timeout is ended and its
-status, indicator and log carry 124. Raise the timeout or make the
+command you ran. A collector that runs past its timeout is ended, its
+status and log carry 124, and a configured indicator reports the status
+C<error>, not the numeric code. The code alone is not proof of a deadline,
+because the collector command can itself exit 124 before its timeout: the
+runner sets the C<timed_out> flag in the collector's status, shown as
+C<timed_out=1> in the log, only where it enforced the deadline, so check
+that flag first. Where the flag stands, raise the timeout or make the
 collector faster; a collector timing out every run is not collecting.
 
 =item C<128 + signal> - a child was killed by a signal
@@ -126,10 +137,14 @@ there is that tool's verdict, and its output stands beside it.
 =back
 
 Two limits worth knowing before scripting against this. Option parsing is
-not uniform: where a command checks its parser, a bad option prints the
-parser's own C<< Unknown option: <value> >> and then the command's usage
-and fails; where it does not check, the parser's warning is printed and
-the command carries on with the options it did understand. C<d2 ps1> has
+not uniform: where a command checks its parser, a rejected option prints
+the parser's own warning first - C<< Unknown option: <value> >> is only
+one shape, beside a missing argument or an invalid value - and the
+command then fails, some commands printing their usage and others a
+command-specific error with no usage at all, as C<d2 ask> does with
+C<Unable to parse ask options>; where a command does not check, the
+parser's warning is printed and the
+command carries on with the options it did understand. C<d2 ps1> has
 its own compiled parser, whose option messages are in the warnings below,
 and it likewise renders a prompt from what it understood rather than
 leaving your shell without one. And the Windows installer is PowerShell:
@@ -143,11 +158,19 @@ messages:
 
   - Unknown d2 command '<value>'.
   - Skill '<value>' not found.
-  - Skill '<value>' is disabled. Enable it with: d2 skills enable <value>
   - Command '<value>' not found in skill '<value>'.
 
 each followed by a C<Did you mean:> list of C<d2> commands where a close
-name exists. The usage lines for the lifecycle, log, which and upgrade
+name exists. An installed skill that is disabled is not a suggestion
+case and carries no such list; its message is the name, a blank line and
+the way to enable it:
+
+  Skill '<value>' is disabled.
+
+  Enable it with:
+    d2 skills enable <value>
+
+The usage lines for the lifecycle, log, which and upgrade
 commands:
 
   - Usage: d2 <value> [web|collector [name]] [-o json|table]
@@ -176,7 +199,7 @@ cross-site Origin or Referer. A failed login re-renders the login page at
 
 =head1 Warnings, verbatim
 
-A warning is printed to standard error and the work carries on, usually in a reduced form: a filesystem watcher disabled means changes are picked up by polling or on restart instead of at once, a companion that did not start means live streams are absent while pages still serve, and an owner-only warning on Windows means the file stands with wider permissions than intended and is yours to tighten. None of these is silent, and none should be read as success without the reduction it names.
+A warning is printed to standard error and the work usually carries on, in a reduced form: a filesystem watcher disabled means changes are picked up by polling or on restart instead of at once, a companion that did not start means live streams are absent while pages still serve, and an owner-only warning on Windows means the file stands with wider permissions than intended and is yours to tighten. Two messages in and beside this list do not carry on. C<websocket serving: setup failed three times running; serving is down> is the last word of the WebSocket serving loop: after three failed restart setups the loop ends and live streams stay down, whatever the pages still do. And C<Out of memory> from the compiled prompt engine is no warning at all, so it stands in the exit codes above rather than in this list: it is printed to standard error and the prompt process exits 255. None of these is silent, and none should be read as success without the reduction it names.
 
   - Auth: unable to upgrade legacy password record for <value> (<value>);
     record left unchanged
@@ -204,7 +227,6 @@ A warning is printed to standard error and the work carries on, usually in a red
   - Option <value> does not take an argument
   - Option <value> is ambiguous (<value>)
   - Option <value> requires an argument
-  - Out of memory
   - reading a child handle failed: <system error>
   - reading a ready child handle failed: <system error>
   - Saved nav snapshot watch disabled: <value>
@@ -264,8 +286,7 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 403 {
            "status" : "forbidden"
         }
-  - 403 Transient token URLs are disabled. Save the page as a bookmark
-    file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.
+  - 403 Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.
   - 404 Action not found
   - 404 Ajax handler not found
   - 404 Not Found
@@ -368,7 +389,8 @@ Fix the command, action or arguments and run it again; C<d2 help> and the usage 
   - Unable to write <value>: <system error>
   - Unknown action '<value>'
   - Unknown action '<value>' for d2 command '<value>'
-  - Unknown api action: <value> Usage: d2 api [ls|add|rm]
+  - Unknown api action: <value>
+    Usage: d2 api [ls|add|rm]
   - Unknown API key '<value>'
   - Unknown collector '<value>'
   - Unknown d2 command '<value>'
@@ -716,18 +738,18 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
   - Unable to remove stale <value> <value>
   - Unable to remove stale <value> <value>: <system error>
   - Unable to rename <value> to <value>: <system error>
-  - Unable to resolve installed skill path for '<value><value>
+  - Unable to resolve installed skill path for '<value>'
   - Unable to rewind <value> file <value>: <system error>
   - Unable to truncate <value> file <value>: <system error>
   - Unable to write <value> file <value>: <system error>
   - Unable to write <value>: <system error>
-  - Unsupported blessed value of class '<value><value><value>
+  - Unsupported blessed value of class '<value>' at <value>: config-derived data may carry plain values and booleans only
   - Unsupported collectors option '<value>'
   - Unsupported ISO-8601 timestamp <value>
   - Unsupported load_global option '<value>'
   - Unsupported merged option '<value>'
   - Unsupported path_aliases option '<value>'
-  - Unsupported reference of type '<value><value><value>
+  - Unsupported reference of type '<value>' at <value>: config-derived data may carry plain values and booleans only
   - Unsupported runtime environment scope '<value>'
   - Unsupported web_settings option '<value>'
   - Unterminated block comment in <value>
@@ -740,7 +762,7 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
 
 =head2 Collectors, indicators and the prompt
 
-Read C<d2 collector status> and C<d2 collector log> for the collector named; a schedule, mode or template message is a config fix, a timeout or non-zero recorded exit is the collector command itself. Prompt errors come from the compiled ps1 engine and name the file or option it refused.
+Read C<d2 collector status> and C<d2 collector log> for the collector named; a schedule, mode or template message is a config fix. Do not put a non-zero recorded exit down to the collector command before reading the log, because the runner can fail after the command has succeeded: a command that exits 0 with non-empty output its indicator icon template cannot use - plain text where the template requires collector stdout JSON, for example - has the template error appended to its standard error and its recorded exit changed to 255, while a command that already failed keeps its own code beside the appended error. That is a runner and template failure to fix in the collector's configuration, not a command failure. A recorded 124 needs the C<timed_out> flag checked the same way, as the exit codes above set out. Prompt errors come from the compiled ps1 engine and name the file or option it refused.
 
   - CloseHandle import failed
   - Collector '<value>' did not stop after TERM and KILL
@@ -1202,8 +1224,8 @@ Check the source, branch and name, that the skill is installed and enabled, and 
   - Unable to update root ddfile <value>: <system error>
   - Unable to write <value>: <system error>
   - Unable to write disabled marker for skill '<value>': <system error>
-  - Unknown skills action: <value> Usage: d2 skills
-    [install|uninstall|enable|disable|list|usage]
+  - Unknown skills action: <value>
+    Usage: d2 skills [install|uninstall|enable|disable|list|usage]
   - Usage: d2 <skill-name>.<command> [args...]
   - Usage: d2 skills disable <repo-name>
   - Usage: d2 skills disable <repo-name> [-o json|table]
@@ -1269,7 +1291,7 @@ A refusal frame names the grammar, login or subscription problem and the connect
   - Handshake refused: <value>
   - handshake_seconds must be a non-negative number
   - idle_seconds must be a non-negative number
-  - Protocol error: invalid frame - '<value><value>
+  - Protocol error: invalid frame - '<value>' is not a supported operation
   - Protocol error: invalid frame - a send frame must name an identity
   - Send refused: '<value>' takes no input
   - Send refused: the command for '<value>' has ended
