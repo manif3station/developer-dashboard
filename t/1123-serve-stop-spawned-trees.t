@@ -1077,10 +1077,14 @@ sub _http_status {
     # that accepts and stays silent must not block the
     # readiness polls past the bound their callers set.
     my $sel      = IO::Select->new($sock);
-    my $deadline = time() + 3;
+    # One second, not three (issue 479, visiting hostile
+    # read): the polls retry every half second, so a silent
+    # peer eating three seconds a read starves the very
+    # clocks that judge it.
+    my $deadline = Time::HiRes::time() + 1;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
-        my $remain = $deadline - time();
+        my $remain = $deadline - Time::HiRes::time();
         last if $remain <= 0;
         last if !$sel->can_read($remain);
         my $buf;
@@ -1455,6 +1459,7 @@ sub _await_staging {
     my $started     = Time::HiRes::time();
     my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
     my $quiet_since = $started;
+    my $last_beat   = $started;
     my $poll        = 0;
     while (1) {
         my $ready = $ready_test->();
@@ -1469,6 +1474,28 @@ sub _await_staging {
         next if $poll % $sample_every;
         my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
         my $now = Time::HiRes::time();
+        # A heartbeat at least once per bound (issue 479,
+        # visiting hostile read): a long wait says where it
+        # stands, so silence never ends one without a verdict
+        # in the console.
+        if ( $now - $last_beat >= $bound ) {
+            $last_beat = $now;
+            diag( sprintf
+                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %ds',
+                $port, $now - $started, $bound, 3 * $bound );
+        }
+        # Dead is dead (issue 479, visiting hostile read):
+        # the CLI exited and nothing stands on its port, so
+        # no neighbour master's liveness may hold the wait to
+        # the cap. A background CLI exits only on its staging
+        # verdict, and a foreground CLI is the serve itself,
+        # so an exited CLI over a clear port has nothing
+        # still starting. Readiness is rechecked first.
+        if ( process_exited($cli) && !_listener_pids($port) ) {
+            $ready = $ready_test->();
+            return $ready if $ready;
+            return undef;
+        }
         if ( $fp ne $last ) {
             $last        = $fp;
             $quiet_since = $now;
@@ -1499,23 +1526,24 @@ sub _await_serve_ready {
 # One settle reading for a serve start racing a stop, the
 # ready arms the default-port loop and the issue 479 pins
 # both call. Left when a new master holds the web port, or
-# the CLI has exited with no new masters and a listener
+# the CLI has exited with a listener
 # surviving on either port - the CLI's exit settles the
 # attempt only when nothing of the start survives on
 # either port (CodeRabbit finding 4915493076): a worker
 # can outlive its master on the web port, and a survivor
 # on the realtime port is a leftover of the start all the
-# same. Clean when the CLI has exited with no new masters
-# and both ports clear, and unsettled otherwise - a CLI
-# standing, a foreign listener beside it, or a new master
-# standing past the CLI's exit has settled nothing yet.
+# same. Clean when the CLI has exited and both ports
+# clear: a neighbour master off both ports is box-wide
+# noise and never blocks clean (issue 479, visiting
+# hostile read). Unsettled otherwise - a CLI standing
+# has settled nothing yet.
 sub _serve_settle_state {
     my ( $web_port, $ws_port, $before, $cli ) = @_;
     my $after = _masters();
     my @new = grep { !$before->{$_} } keys %$after;
     my %held = map { ( $_ => 1 ) } _listener_pids($web_port);
     return 'left' if grep { $held{$_} } @new;
-    if ( process_exited($cli) && !@new ) {
+    if ( process_exited($cli) ) {
         my %held_ws = map { ( $_ => 1 ) } _listener_pids($ws_port);
         return ( %held || %held_ws ) ? 'left' : 'clean';
     }
