@@ -13,8 +13,9 @@ use warnings;
 #   1. Public subs. Every lib/**/*.pm, named sub declarations owned
 #      by the package standing at that point, indented declarations
 #      and declarations sharing a line with a package statement or
-#      another statement included (a named sub is a package sub
-#      however it is laid out), heredoc bodies skipped
+#      another statement, or split across lines, included (a named
+#      sub is a package sub however it is laid out), comment text
+#      and heredoc bodies skipped
 #      (PageRuntime generates Perl programs whose subs are not its
 #      own), documented by name in that module's own POD (a heading
 #      or item, C<...>, a method, fully qualified or plain call, or
@@ -34,7 +35,9 @@ use warnings;
 #      named as "<command> <action>" in the Help catalogue or the
 #      bin/d2 POD. Internal foreground commands and skills _exec
 #      are excluded by name below.
-#   4. CLI options. Every GetOptionsFromArray specification in lib
+#   4. CLI options. Every GetOptionsFromArray specification, and
+#      every specification passed through the CLI::Paths wrapper
+#      _get_options_from_array, in lib
 #      and in the public _dashboard-core sections (a "!" boolean
 #      also owes its --no- spelling), the manual option literals in
 #      bin/d2, CLI::Ticket and CLI::Upgrade, and the ps1 option
@@ -128,6 +131,136 @@ sub _relative {
     return $path;
 }
 
+# One delimited span starting at $index, which stands on the opening
+# delimiter: the index just past its close, or the end of the line if
+# it does not close there. Paired delimiters nest; a backslash steps
+# over the next character.
+sub _span_end {
+    my ( $text, $index ) = @_;
+    my %paired = ( '{' => '}', '(' => ')', '[' => ']', '<' => '>' );
+    my $open   = substr $text, $index, 1;
+    my $close  = $paired{$open} // $open;
+    my $depth  = 1;
+    $index++;
+    while ( $index < length $text ) {
+        my $char = substr $text, $index, 1;
+        $index++;
+        if ( $char eq '\\' ) { $index++; next }
+        if ( $close ne $open && $char eq $open ) { $depth++; next }
+        if ( $char eq $close ) {
+            $depth--;
+            return $index if $depth <= 0;
+        }
+    }
+    return $index;
+}
+
+# Perl code with its comments removed, line by line so a shape this
+# scanner misreads can cost one line and never the file. A hash
+# outside a token is a comment in Perl, the $# last-index sigil
+# aside, so the tokens that can carry a hash are stepped over whole:
+# quoted strings, the q family, m, s, tr and y with the delimiters
+# this codebase uses, and a bare slash pattern where a term can
+# stand (after =~, an opening bracket, an operator or a keyword
+# such as split, never after a term, where a slash is division).
+# Their text stays in the output; only the comment goes. Without
+# this, "# example; sub phantom { 1 }" enumerated a public sub Perl
+# never defines, and a trailing comment did the same. A hash inside
+# a token shape not named here truncates its own line, which is the
+# stated limit of a scanner that is not a Perl parser.
+sub _code_without_comments {
+    my ($text) = @_;
+    my @lines;
+    for my $line ( split /\n/, $text, -1 ) {
+        my ( $out, $index ) = ( '', 0 );
+        while ( $index < length $line ) {
+            my $rest = substr $line, $index;
+            my $char = substr $line, $index, 1;
+            my $before = substr $line, 0, $index;
+            if ( $char eq '#' && $before !~ /\$\z/ ) { last }
+            if ( $char eq q{'} || $char eq q{"} || $char eq q{`} ) {
+                my $end = _span_end( $line, $index );
+                $out .= substr $line, $index, $end - $index;
+                $index = $end;
+                next;
+            }
+            if (   $before !~ /[\w\$\@%*]\z/
+                && $before !~ /(?:->|::)\z/
+                && $rest =~ /\A(qq|qw|qr|qx|q|m|s|tr|y)([\{\(\[<\/!#|])/ )
+            {
+                my ( $operator, $delimiter ) = ( $1, $2 );
+                my $end = _span_end( $line, $index + length $operator );
+                if ( $operator =~ /\A(?:s|tr|y)\z/ && $end < length $line ) {
+                    if ( $delimiter =~ /[\{\(\[<]/ ) {
+                        $end++ while $end < length $line && substr( $line, $end, 1 ) =~ /\s/;
+                        $end = _span_end( $line, $end ) if $end < length $line;
+                    }
+                    else {
+                        while ( $end < length $line ) {
+                            my $inside = substr $line, $end, 1;
+                            $end++;
+                            last if $inside eq $delimiter;
+                            $end++ if $inside eq '\\';
+                        }
+                    }
+                }
+                $out .= substr $line, $index, $end - $index;
+                $index = $end;
+                next;
+            }
+            if ( $char eq '/' ) {
+                my $significant = $before;
+                $significant =~ s/\s+\z//;
+                if (   $significant eq ''
+                    || $significant =~ /[=~\(\,\[\{;!&|?:+\-*%<>^]\z/
+                    || $significant =~ /\b(?:return|if|unless|while|until|split|grep|and|or|not|print|say|die|warn)\z/ )
+                {
+                    my $end = _span_end( $line, $index );
+                    $out .= substr $line, $index, $end - $index;
+                    $index = $end;
+                    next;
+                }
+            }
+            $out .= $char;
+            $index++;
+        }
+        push @lines, $out;
+    }
+    return join "\n", @lines;
+}
+
+# The heredoc tags one code line opens. A quoted tag may be spaced
+# from the arrows; an unquoted tag stands against them in Perl and
+# may be any case, <<eof as much as <<PERL. Case alone cannot be
+# widened, though: $value<<shift_count is a shift, and reading it
+# as a heredoc would swallow every declaration until a line that
+# never comes. So an unquoted tag counts only where a term can
+# stand, never straight after a term (a variable, a number, a
+# closing bracket or quote, a ++ or --). A bareword before the
+# arrows is a keyword or a call taking the heredoc, as in
+# "return <<eof" and "sprintf <<eof". Comment text is already out
+# of the line, so a C<< ... >> in a comment opens nothing.
+sub _heredoc_tags {
+    my ($line) = @_;
+    my @tags;
+    while ( $line =~ /<<~?/g ) {
+        my $start = $-[0];
+        my $rest  = substr $line, pos $line;
+        if ( $rest =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/ ) {
+            push @tags, $1 // $2;
+            next;
+        }
+        next if $rest !~ /\A([A-Za-z_]\w*)/;
+        my $tag    = $1;
+        my $before = substr $line, 0, $start;
+        $before =~ s/\s+\z//;
+        next
+          if $before =~ /(?:\$\#?[\w:]+|[\@%][\w:]*|\d|[\)\]\}'"`]|\+\+|--)\z/;
+        push @tags, $tag;
+    }
+    return @tags;
+}
+
 # Split one Perl source into code and POD. With skip_heredocs, heredoc
 # bodies leave the code too: generated-script text is not the module's
 # own declarations. The environment face keeps them, because a
@@ -137,7 +270,7 @@ sub _split_pod {
     my ( @code, @pod, @heredoc );
     my ( $in_pod, $ended ) = ( 0, 0 );
     for my $line ( split /\n/, $text ) {
-        if ( @heredoc && !$ended ) {
+        if ( $skip_heredocs && @heredoc && !$ended ) {
             my $stripped = $line;
             $stripped =~ s/\A\s+|\s+\z//g;
             shift @heredoc if $stripped eq $heredoc[0];
@@ -150,10 +283,8 @@ sub _split_pod {
         # settled before the line is filed, in one step.
         $in_pod = $line =~ /\A=cut\b/ ? 0 : 1 if $line =~ /\A=[a-zA-Z]/;
         push @{ $in_pod ? \@pod : \@code }, $line;
-        if ( $skip_heredocs && !$in_pod ) {
-            while ( $line =~ /<<~?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Z_]\w*))/g ) {
-                push @heredoc, $1 // $2 // $3;
-            }
+        if ( $skip_heredocs && !$in_pod && $line =~ /<</ ) {
+            push @heredoc, _heredoc_tags( _code_without_comments($line) );
         }
     }
     return ( join( "\n", @code ), join( "\n", @pod ) );
@@ -209,7 +340,12 @@ sub _sub_documented {
 # in declaration order. Layout does not make a named sub private, so
 # a declaration is taken wherever a statement can start: at the start
 # of a line, indented or not, or after a semicolon or a brace on the
-# same line. A one-declaration-per-line scan that stopped at the
+# same line, and the whitespace between the keyword and the name may
+# carry newlines and a comment, because Perl allows both and a
+# line-by-line scan let "sub" on one line and its name on the next
+# past the denominator and the missing list alike. Comment text is
+# removed first (see _code_without_comments), so a declaration
+# shaped example in a comment defines no unit. A scan that stopped at the
 # package statement would let "package Probe; sub new_probe { ... }"
 # past the floor and the missing list alike, and the same went for a
 # second sub after a closing brace. A fully qualified declaration
@@ -223,21 +359,20 @@ sub _sub_documented {
 # under the wrong owner rather than not at all.
 sub _public_subs {
     my ($code) = @_;
+    $code = _code_without_comments($code);
     my ( @subs, %seen );
     my $package = '?';
-    for my $line ( split /\n/, $code ) {
-        while (
-            $line =~ /(?:\A|[;{}])\s*
-                      (?:package\s+([\w:]+)
-                        |sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gx
-          )
-        {
-            if ( defined $1 ) { $package = $1; next }
-            my ( $owner, $name ) = $2 =~ /\A(?:(.+)::)?([A-Za-z_]\w*)\z/;
-            $owner //= $package;
-            next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$owner\0$name"}++;
-            push @subs, [ $owner, $name ];
-        }
+    while (
+        $code =~ /(?:\A|^|[;{}])\s*
+                  (?:package\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)
+                    |sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gxm
+      )
+    {
+        if ( defined $1 ) { $package = $1; next }
+        my ( $owner, $name ) = $2 =~ /\A(?:(.+)::)?([A-Za-z_]\w*)\z/;
+        $owner //= $package;
+        next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$owner\0$name"}++;
+        push @subs, [ $owner, $name ];
     }
     return @subs;
 }
@@ -271,6 +406,27 @@ sub _public_subs {
       'my $anonymous = sub { return 1 };',
       '# sub in_comment { return 1 }',
       'package Probe::Versioned 1.2; sub versioned { return 1 }',
+      '# example; sub phantom_comment { return 1 }',
+      'my $trailing = 1; # note; sub phantom_trailing { return 1 }',
+      q{my $hash = "# not a comment"; sub after_quoted_hash { return 1 }},
+      q{my $single = '#'; sub after_single_hash { return 1 }},
+      'my $last = $#items; sub after_last_index { return 1 }',
+      q{my $matched = $line =~ /\A[;#]/; sub after_regex_hash { return 1 }},
+      'sub',
+      '    split_line { return 1 }',
+      'sub # the name follows on the next line',
+      '    after_comment_name { return 1 }',
+      'package',
+      '    Probe::SplitPackage;',
+      'sub split_package_sub { return 1 }',
+      'my $lower = <<eof;',
+      '    sub in_lowercase_heredoc { return 1 }',
+      'eof',
+      'my $squiggly = <<~sql;',
+      '      sub in_indented_heredoc { return 1 }',
+      '    sql',
+      'my $mask = $value<<shift_probe;',
+      'sub after_shift { return 1 }',
       '';
     my ($code) = _split_pod( $fixture, 1 );
     is_deeply(
@@ -280,10 +436,19 @@ sub _public_subs {
             'Probe::SameLine::same_line',    'Probe::SameLine::after_close',
             'Probe::SameLine::after_statement',
             'Probe::Elsewhere::qualified',   'Probe::Versioned::versioned',
+            'Probe::Versioned::after_quoted_hash',
+            'Probe::Versioned::after_single_hash',
+            'Probe::Versioned::after_last_index',
+            'Probe::Versioned::after_regex_hash',
+            'Probe::Versioned::split_line',
+            'Probe::Versioned::after_comment_name',
+            'Probe::SplitPackage::split_package_sub',
+            'Probe::SplitPackage::after_shift',
         ],
-        'gate probe: indented declarations and declarations sharing a line '
-          . 'with a package or another statement are caught, POD, heredoc, '
-          . 'private, boilerplate, anonymous and comment ones are not'
+        'gate probe: indented, same-line and line-split declarations are '
+          . 'caught, a quoted, regex or last-index hash hides none of them, '
+          . 'and POD, heredoc in any case, private, boilerplate, anonymous '
+          . 'and comment ones are not units, nor is a shift a heredoc'
     );
 }
 
@@ -355,6 +520,16 @@ my @core_sections;
     $_->{text} = join "\n", @{ $_->{lines} } for @core_sections;
 }
 
+# The internal list filters the action and option faces, so it is an
+# exclusion list like every other one here: each name must still be
+# a dispatch section, or a removed internal command would leave a
+# stale exclusion standing and the list would rot into an allowlist.
+{
+    my %sections = map { $_->{command} => 1 } @core_sections;
+    my @stale = grep { !$sections{$_} } sort keys %internal_commands;
+    is_deeply( \@stale, [], 'internal commands: no stale exclusion' ) or diag "@stale";
+}
+
 # ---- 3. CLI actions -------------------------------------------------
 
 {
@@ -386,12 +561,19 @@ my @core_sections;
 
 # ---- 4. CLI options -------------------------------------------------
 
-# Every GetOptionsFromArray( ... ) block in one source, parentheses
-# balanced with quoted strings stepped over.
+# Every option specification block in one source, parentheses
+# balanced with quoted strings stepped over. CLI::Paths does not
+# call GetOptionsFromArray at its call sites: it passes its
+# specifications to _get_options_from_array, which forwards them,
+# so a scan for the direct name alone saw only the forwarding call
+# and a Paths-only option would have left the inventory unchanged.
+# Both names are taken, and comment text is removed first so a
+# call shaped example in a comment specifies nothing.
 sub _getopt_blocks {
     my ($text) = @_;
+    $text = _code_without_comments($text);
     my @blocks;
-    while ( $text =~ /GetOptionsFromArray\s*\(/g ) {
+    while ( $text =~ /(?:GetOptionsFromArray|_get_options_from_array)\s*\(/g ) {
         my $start = pos($text);
         my ( $depth, $index ) = ( 1, $start );
         while ( $index < length $text && $depth > 0 ) {
@@ -416,21 +598,57 @@ sub _getopt_blocks {
     return @blocks;
 }
 
+# The option names one source specifies, a "!" boolean owing its
+# --no- spelling too.
+sub _option_names_in {
+    my ($source) = @_;
+    my %options;
+    for my $block ( _getopt_blocks($source) ) {
+        while ( $block =~ /'([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?|:[sif][\@\%]?)?'\s*=>/g ) {
+            my ( $names, $kind ) = ( $1, $2 // '' );
+            for my $name ( split /\|/, $names ) {
+                $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
+                $options{"--no-$name"} = 1 if $kind eq '!' && length($name) > 1;
+            }
+        }
+    }
+    return \%options;
+}
+
+# The wrapper call site carries the specifications, the forwarding
+# call carries none, and a comment example specifies nothing. The
+# literal backslash string in the direct call is there on purpose:
+# the quote scanner steps over the character a backslash escapes,
+# so in '\\' the first backslash steps over the second and the
+# closing quote is the close, in either quote style. A scanner
+# that missed that close would swallow the specifications after it.
+is_deeply(
+    [   sort keys %{
+            _option_names_in(
+                join "\n",
+                q{_get_options_from_array( \@argv, 'paths-only=s' => \$paths_only, 'c|create:s' => \$create );},
+                q{return Getopt::Long::GetOptionsFromArray(@_);},
+                q{# _get_options_from_array( \@argv, 'phantom=s' => \$phantom );},
+                q{GetOptionsFromArray( \@argv, 'first=s' => '\\\\', 'after-backslash=s' => \$after, 'dry-run!' => \$dry );},
+                q{GetOptionsFromArray( \@argv, 'quoted=s' => "\\\\", 'after-double=s' => \$double );},
+            )
+        }
+    ],
+    [   qw(--after-backslash --after-double --create --dry-run --first
+          --no-dry-run --paths-only --quoted -c)
+    ],
+    'gate probe: wrapper and direct specifications are enumerated, a '
+      . 'literal backslash string hides none of them, and a comment '
+      . 'example specifies nothing'
+);
+
 {
     my %options;
     my @sources = ( map { $module_parts{$_}{code} } @modules );
     push @sources, map { $_->{text} }
       grep { !$internal_commands{ $_->{command} } } @core_sections;
     for my $source (@sources) {
-        for my $block ( _getopt_blocks($source) ) {
-            while ( $block =~ /'([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?|:[sif][\@\%]?)?'\s*=>/g ) {
-                my ( $names, $kind ) = ( $1, $2 // '' );
-                for my $name ( split /\|/, $names ) {
-                    $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
-                    $options{"--no-$name"} = 1 if $kind eq '!' && length($name) > 1;
-                }
-            }
-        }
+        $options{$_} = 1 for keys %{ _option_names_in($source) };
     }
     # Manual parsers: option literals compared against an argument.
     my @manual = (
@@ -481,8 +699,9 @@ sub _configuration_keys_in {
         my $chain = $1;
         while ( $chain =~ /\{([^{}]*)\}/g ) {
             my $inside = $1;
-            $keys{ $1 // $2 // $3 } = 1
-              if $inside =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
+            if ( $inside =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/ ) {
+                $keys{ $1 // $2 // $3 } = 1;
+            }
         }
     }
     return sort keys %keys;
