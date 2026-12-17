@@ -148,7 +148,11 @@ sub run_command {
     # output, a CLIXML error record on stderr - is a command that did
     # not run, so the run records as a failure carrying the command's
     # own stderr, never as a success for a later step to convert.
-    if ( is_windows() && !$exit_code
+    # Issue 494: the inference belongs to the PowerShell route alone.
+    # Where a POSIX shell was resolved the run took that shell, and a
+    # command whose own stderr carries the CLIXML shape, exiting 0,
+    # records the success it was - the shell ran it.
+    if ( is_windows() && !defined $windows_posix_shell && !$exit_code
         && ( !defined $stdout || $stdout eq '' )
         && defined $stderr
         && $stderr =~ /#< CLIXML/
