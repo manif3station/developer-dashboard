@@ -215,7 +215,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // closing is reported for the displaced
         // presentation: its window never closed. The
         // successor is presented deferred, scheduled in
-        // the default run-loop mode, so it lands after
+        // the default and event-tracking run-loop modes -
+        // a click-stay Option press arrives inside menu
+        // tracking, and a default-only deferral would
+        // leave the old detail standing until the menu
+        // closed (issue 550) - so it lands after
         // this arrival's own turn and the order the
         // selections arrived in is the order they are
         // presented in. The selection presented is the
@@ -231,7 +235,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         [self performSelector:@selector(presentDeferredDetail:)
                    withObject:deferred
                    afterDelay:0.0
-                      inModes:@[ NSDefaultRunLoopMode ]];
+                      inModes:@[ NSDefaultRunLoopMode, NSEventTrackingRunLoopMode ]];
         return;
     }
     [self presentDetailForName:(name ?: @"") text:(detail ?: @"") report:NO];
