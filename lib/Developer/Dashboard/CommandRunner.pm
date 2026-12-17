@@ -235,46 +235,35 @@ sub _teardown_command_group {
 # the launcher session, where a group teardown cannot reach it;
 # the session is the launcher's own, so its members are exactly
 # the command's survivors and no bystander outside it can match.
-# Linux reads procfs; other POSIX hosts read ps.
+# Membership is judged by getsid(2) through the native layer:
+# Darwin ps reports a masked session pointer, never the numeric
+# id (proof 1037). The pid list comes from procfs where it stands
+# and ps elsewhere.
 # Input: session id integer.
 # Output: list of member pids, the caller never included.
 sub _session_pids {
     my ($sid) = @_;
-    my @members;
+    require Developer::Dashboard::GoRoutine;
+    my @pids;
     if ( -d '/proc' ) {
-        for my $stat ( glob('/proc/[0-9]*/stat') ) {
-            open my $fh, '<', $stat or next;
-            my $line = <$fh>;
-            CORE::close $fh;
-            next if !defined $line;
-            # comm can carry spaces and parens; the fields after
-            # the final paren are state, ppid, pgrp, session.
-            next if $line !~ /\A(\d+) \(.*\) \S+ \d+ \d+ (\d+) /;
-            push @members, $1 if $2 == $sid;
-        }
+        @pids = map { m{/proc/(\d+)\z} ? $1 : () } glob('/proc/[0-9]*');
     }
     else {
-        my $table = `ps -axo pid=,sess= 2>/dev/null`;
-        for my $line ( split /\n/, defined $table ? $table : '' ) {
-            push @members, $1 if $line =~ /\A\s*(\d+)\s+(\d+)\s*\z/ && $2 == $sid;
-        }
+        my $table = `ps -axo pid= 2>/dev/null`;
+        @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
     }
-    return grep { $_ > 1 && $_ != $$ } @members;
+    return grep {
+        $_ > 1 && $_ != $$ && Developer::Dashboard::GoRoutine::process_session($_) == $sid
+    } @pids;
 }
 
 # _own_session()
-# The caller's own session id, from procfs where it stands and ps
-# elsewhere; POSIX::getsid is not a Perl POSIX macro.
+# The caller's own session id through the native getsid.
 # Input: none.
 # Output: session id integer, or 0 where it cannot be read.
 sub _own_session {
-    if ( open my $fh, '<', '/proc/self/stat' ) {
-        my $line = <$fh>;
-        CORE::close $fh;
-        return $1 if defined $line && $line =~ /\A\d+ \(.*\) \S+ \d+ \d+ (\d+) /;
-    }
-    my $sess = `ps -o sess= -p $$ 2>/dev/null`;
-    return ( defined $sess && $sess =~ /(\d+)/ ) ? $1 : 0;
+    require Developer::Dashboard::GoRoutine;
+    return Developer::Dashboard::GoRoutine::process_session($$);
 }
 
 # _teardown_command_session($pid)

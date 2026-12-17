@@ -3280,6 +3280,18 @@ offers pidfd and the validate-and-signal step uses it) and
 C<token_source> (a string naming where the start tokens come
 from on this platform).
 
+=head2 process_session
+
+Not exported. One process's session id through getsid(2) (issue
+552). Darwin ps reports a masked session pointer, never the
+numeric id, so the syscall is the one true source on every POSIX
+host.
+
+Takes: a process id.
+
+Returns: the session id integer, or 0 where the process is gone
+or the platform has no sessions (Windows).
+
 =head1 ROUTINE HANDLE METHODS
 
 A C<go> call with triggers returns a handle object of
