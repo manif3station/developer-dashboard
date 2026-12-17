@@ -74,7 +74,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 14 if !$started;
+    skip 'server did not start', 16 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -169,9 +169,51 @@ SKIP: {
     ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @bin_envs ),
         'a binary frame is never UTF-8 judged and the connection stands' );
     close $bin;
+    # Measured: a protocol ping arrives on the beat, and the
+    # drop lands at the bound, not at once and not for ever.
+    my ($raw) = Local::WebSocketProbe::ws_handshake($port);
+    my $t0 = Time::HiRes::time();
+    my ( $ping_at, $drop_at, $buf ) = ( undef, undef, '' );
+    require IO::Select;
+    my $sel = IO::Select->new($raw);
+    while ( Time::HiRes::time() - $t0 < 14 ) {
+        if ( $sel->can_read(0.2) ) {
+            my $chunk = '';
+            my $n = sysread( $raw, $chunk, 16384 );
+            if ( !defined $n || $n == 0 ) { $drop_at = Time::HiRes::time() - $t0; last }
+            $buf .= $chunk;
+            while ( length($buf) >= 2 ) {
+                my ( $b1, $b2 ) = unpack( 'CC', substr( $buf, 0, 2 ) );
+                my $len = $b2 & 0x7F;
+                my $head = 2;
+                if ( $len == 126 ) { last if length($buf) < 4; $len = unpack( 'n', substr( $buf, 2, 2 ) ); $head = 4 }
+                elsif ( $len == 127 ) { last if length($buf) < 10; $len = unpack( 'N', substr( $buf, 6, 4 ) ); $head = 10 }
+                last if length($buf) < $head + $len;
+                $ping_at //= Time::HiRes::time() - $t0 if ( $b1 & 0x0F ) == 9;
+                substr( $buf, 0, $head + $len ) = '';
+            }
+        }
+    }
+    ok( defined $ping_at && $ping_at < 6, 'a protocol ping rides the liveness beat, measured' );
+    ok( defined $drop_at && $drop_at >= 5 && $drop_at < 12,
+        'the drop lands at the bound, measured, not at once' );
+    close $raw;
 }
 
 $server->stop if $server && $started;
+
+SKIP: {
+    require Developer::Dashboard::Platform;
+    skip 'node is not available', 2
+      if !Developer::Dashboard::Platform::command_in_path('node');
+    my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
+    my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
+    my $out = qx(node $driver $lib 2>/dev/null);
+    my $obs = eval { JSON::PP->new->decode($out) } // {};
+    ok( $obs->{staleClosed}, 'client half: a stale socket is closed, never permanent' );
+    ok( ( $obs->{sockets} // 0 ) >= 2, 'client half: and the library reconnects' );
+}
+
 done_testing();
 
 __END__
@@ -191,11 +233,11 @@ liveness bound, ponging idle sockets kept.
 Raw bytes double-encoded through the utf8 JSON encoder, and no
 last-received clock made a dead socket permanent.
 
-=head1 WHEN TO USE IT
+=head1 WHEN TO USE
 
 When changing WebSocket text handling or liveness.
 
-=head1 HOW TO USE IT
+=head1 HOW TO USE
 
 prove -Ilib -Iblib/lib -Iblib/arch t/1177-issue549-websocket-unicode-liveness.t
 
