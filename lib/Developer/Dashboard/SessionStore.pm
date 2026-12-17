@@ -6,6 +6,8 @@ use warnings;
 our $VERSION = '6.59';
 
 use Crypt::URandom qw(urandom);
+use Errno qw(ENOENT);
+use Fcntl qw(:mode);
 use File::Spec;
 use POSIX qw(strftime);
 
@@ -47,6 +49,7 @@ sub create {
     # judge and every cut can end. No standing account, or none with an
     # epoch, means no epoch field, and the session fails closed at check time.
     my $epoch = $args{session_epoch};
+    $epoch = undef if ref $epoch;
     $epoch = $self->_account_session_epoch($username)
       if !defined $epoch || $epoch eq '';
     my $record = {
@@ -123,6 +126,25 @@ sub delete {
     return 1;
 }
 
+# _path_judgement($path)
+# Judges one record path three ways (issue 573), the same classifier Auth
+# applies: present as a regular file, absent, or indeterminate. ENOENT
+# alone is absent; any other stat failure, and a standing name that is not
+# a regular file, is cannot-tell, which a file test would have read as
+# absent.
+# Input: record file path string.
+# Output: state string, plus the failure in words when indeterminate.
+sub _path_judgement {
+    my ($path) = @_;
+    my @stat = stat $path;
+    if ( !@stat ) {
+        my $errno = $! + 0;
+        my $error = "$!";
+        return $errno == ENOENT ? ('absent') : ( 'indeterminate', $error );
+    }
+    return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
+}
+
 # _account_session_epoch($username)
 # Reads the session epoch of the standing account in the effective lookup
 # order, for create(). The first record that stands governs, exactly as
@@ -137,7 +159,12 @@ sub _account_session_epoch {
     $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
     for my $root ( $self->{paths}->users_roots ) {
         my $file = File::Spec->catfile( $root, "$safe.json" );
-        next if !-f $file;
+        my ($state) = _path_judgement($file);
+        next if $state eq 'absent';
+        # Cannot-tell governs here as it does in Auth (issue 573): a nearer
+        # copy storage cannot judge yields no epoch, never the deeper
+        # record's, so the session is born without one and fails closed.
+        return if $state eq 'indeterminate';
         my $user = eval {
             open my $fh, '<:raw', $file or die "Unable to read account record: $!";
             local $/;
@@ -163,11 +190,34 @@ sub list_records {
     my %seen;
     my @records;
     for my $root ( $self->{paths}->sessions_roots ) {
-        opendir my $dh, $root or next;
-        while ( my $entry = readdir $dh ) {
+        my $dh;
+        if ( !opendir $dh, $root ) {
+            my $errno = $! + 0;
+            my $error = "$!";
+            # ENOENT alone is an absent root (issue 573). Any other refusal
+            # dies loud: this listing is what an operator reads before
+            # trusting a cut, and a clean list that is not the list is
+            # worse than no list at all.
+            die "Unable to open the sessions root $root ($error): the session listing would be incomplete\n"
+              if $errno != ENOENT;
+            next;
+        }
+        while (1) {
+            $! = 0;
+            my $entry = readdir $dh;
+            if ( !defined $entry ) {
+                my $error = "$!";
+                die "Unable to read the sessions root $root ($error): the session listing would be incomplete\n"
+                  if $!;
+                last;
+            }
             next if $entry !~ /\A.+\.json\z/ || $seen{$entry}++;
             my $file = File::Spec->catfile( $root, $entry );
-            next if !-f $file;
+            my ( $state, $error ) = _path_judgement($file);
+            next if $state eq 'absent';
+            # The record is not named: its filename is the whole session id.
+            die "Unable to judge a session record in $root ($error): the session listing would be incomplete\n"
+              if $state eq 'indeterminate';
             my $record = eval {
                 open my $fh, '<:raw', $file or die "Unable to read session record: $!";
                 local $/;
