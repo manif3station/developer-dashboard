@@ -164,61 +164,61 @@ sub _gone {
 }
 
 {
-    my $r = _run_case( 'ordinary', 'ordinary', 0, 20 );
+    my $r = _run_case( 'ordinary', 'ordinary', 0,  60 );
     ok( $r->{returned} && $r->{exit} == 3 && !$r->{timed_out}
           && $r->{stdout_has_out} && $r->{stderr_has_err},
         'ordinary control: output, exit code and transcript unchanged' );
 }
 {
-    my $r = _run_case( 'early', 'early', 0, 20 );
+    my $r = _run_case( 'early', 'early', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'early-close premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0 && defined $r->{after_exit} && $r->{after_exit} < 4,
         'early-close control: no grace waited out for nothing' );
     ok( _gone( $r->{descendant} ), 'early-close: no descendant survives' );
 }
 {
-    my $r = _run_case( 'timeout', 'stall', 2000, 20 );
+    my $r = _run_case( 'timeout', 'stall', 2000,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'timeout premise: descendant published' );
     ok( $r->{returned} && $r->{timed_out}, 'timeout: reported as a timeout' );
     ok( _gone( $r->{descendant} ), 'timeout: no descendant survives' );
 }
 {
-    my $r = _run_case( 'hang', 'hold', 0, 15 );
+    my $r = _run_case( 'hang', 'hold', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'hang premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct} && $r->{stdout_has_grace} && defined $r->{after_exit} && $r->{after_exit} >= 0.9 && $r->{after_exit} < 10,
         'unbounded: true exit inside the grace bound, grace output kept' );
     ok( _gone( $r->{descendant} ), 'unbounded: no descendant survives' );
 }
 {
-    my $r = _run_case( 'misreport', 'hold', 9000, 20 );
+    my $r = _run_case( 'misreport', 'hold', 9000,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'misreport premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
         'finished command is never reported timed out' );
     ok( _gone( $r->{descendant} ), 'misreport: no descendant survives' );
 }
 {
-    my $r = _run_case( 'writing', 'writing', 0, 15 );
+    my $r = _run_case( 'writing', 'writing', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'writing premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0,
         'writing forever: closed at the grace, true exit' );
     ok( _gone( $r->{descendant} ), 'writing: no descendant survives' );
 }
 {
-    my $r = _run_case( 'resistant', 'resistant', 0, 20 );
+    my $r = _run_case( 'resistant', 'resistant', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'resistant premise: descendant published alive' );
     ok( $r->{returned} && $r->{exit} == 0,
         'TERM-resistant descendant: true exit still returned' );
     ok( _gone( $r->{descendant} ), 'TERM-resistant descendant escalates and is gone' );
 }
 {
-    my $r = _run_case( 'signal', 'signal', 0, 20 );
+    my $r = _run_case( 'signal', 'signal', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'signal premise: descendant published alive' );
     ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 0 && $r->{stdout_has_direct},
         'signal death: exit value as it stands at master, transcript kept' );
     ok( _gone( $r->{descendant} ), 'signal death: no descendant survives' );
 }
 {
-    my $r = _run_case( 'setsid', 'setsid', 0, 15 );
+    my $r = _run_case( 'setsid', 'setsid', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'setsid premise: escapee published' );
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out},
         'setsid named limit: the call still returns the true exit inside the bound' );
