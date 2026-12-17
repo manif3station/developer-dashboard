@@ -97,9 +97,9 @@ while ( $page =~ /id="([\w-]+)"/g ) { $ids{$1} = 1 }
 my @ids = sort keys %ids;
 
 SKIP: {
-    skip 'the library or the header script was not served', 16
+    skip 'the library or the header script was not served', 24
       if $library !~ /D2WS/ || !defined $header_script;
-    skip 'node is not available on this machine', 16 if !command_in_path('node');
+    skip 'node is not available on this machine', 24 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
     my $write = sub {
@@ -136,8 +136,18 @@ SKIP: {
                             { prog => 'gamma', status => '&#128187;', alias => 'A&B' },
                             { prog => 'delta', status => '&#X2705;', alias => 'D' },
                             { prog => 'eps', status => '&#x2705', alias => 'E' },
-                            { prog => 'zeta', status => 'OK', alias => '&#x2705;' },
+                            { prog => 'zeta', status => 'OK', alias => '&#x1F433;' },
                             { prog => 'eta', status => '&#x23F8;&#xFE0F;', alias => 'H' },
+                            { prog => 'theta', status => 'OK', alias => '&#128051;' },
+                            { prog => 'iota', status => 'OK', alias => '&#x23F8;&#xFE0F;' },
+                            { prog => 'kappa', status => 'OK', alias => 'W&#x1F433;' },
+                            { prog => 'lambda', status => 'OK', alias => '&copy;' },
+                            { prog => 'mu', status => 'OK', alias => '&#xD800;' },
+                            { prog => 'nu', status => 'OK', alias => '&#x110000;' },
+                            { prog => 'xi', status => 'OK', alias => '&#0;' },
+                            { prog => 'omicron', status => 'OK', alias => '<img src=x onerror=pwn()>' },
+                            { prog => 'pi', status => 'OK', alias => '&#X1F433;' },
+                            { prog => 'rho', status => 'OK', alias => '&#x1F433' },
                         ],
                     },
                 },
@@ -161,7 +171,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 15 if !$facts;
+        skip 'the driver produced no facts', 23 if !$facts;
         my $html = $facts->{top_html} // '';
         ok( $html ne '', 'premise: the top status area painted' );
         ok( $html !~ /<img\b/, 'status data makes no img element' );
@@ -180,7 +190,34 @@ SKIP: {
         like( $html, qr/&#x23F8;&#xFE0F;/, 'the paused two-entity icon renders whole' );
         like( $html, qr/&amp;#X2705;/, 'capital X is not the product shape and is escaped' );
         like( $html, qr/&amp;#x2705(?!;)/, 'a semicolon-less entity is escaped' );
-        like( $html, qr/id="status-zeta">OK&amp;#x2705;/, 'an entity in the alias is data, escaped' );
+        # Ryan's ruling, 17 Dec 2026: an alias that is nothing
+        # but numeric character references - anchored, the
+        # whole alias, decimal or lowercase-x hex, semicolon
+        # required, every code point a real character - renders
+        # as those characters, in both paints. That is the
+        # product's own whale alias (t/14, unchanged). Anything
+        # else in an alias is text: mixed text and entity,
+        # named entities, markup, handlers, and numeric shapes
+        # naming no character stay escaped whole.
+        like( $html, qr/id="status-zeta">OK&#x1F433;<\/span>/,
+            'an anchored hex alias renders as its character, never literal text' );
+        like( $html, qr/id="status-theta">OK&#128051;<\/span>/,
+            'an anchored decimal alias renders as its character' );
+        like( $html, qr/id="status-iota">OK&#x23F8;&#xFE0F;<\/span>/,
+            'an alias of anchored references only renders whole' );
+        like( $html, qr/id="status-kappa">OKW&amp;#x1F433;<\/span>/,
+            'mixed text and entity in an alias is text, escaped whole' );
+        like( $html, qr/id="status-lambda">OK&amp;copy;<\/span>/,
+            'a named entity in an alias is text, escaped' );
+        ok( $html =~ qr/id="status-mu">OK&amp;#xD800;<\/span>/
+              && $html =~ qr/id="status-nu">OK&amp;#x110000;<\/span>/
+              && $html =~ qr/id="status-xi">OK&amp;#0;<\/span>/,
+            'surrogate, out-of-range and zero references name no character and stay escaped' );
+        like( $html, qr/id="status-omicron">OK&lt;img/,
+            'markup with a handler in an alias stands as escaped text' );
+        ok( $html =~ qr/id="status-pi">OK&amp;#X1F433;<\/span>/
+              && $html =~ qr/id="status-rho">OK&amp;#x1F433<\/span>/,
+            'capital X and semicolon-less aliases are not the anchored shape' );
         like( $html, qr/A&amp;B/, 'the alias ampersand itself is escaped, bound to its field' );
         ok( @{ $facts->{errors} } == 0, 'behaviour: no console errors' )
           or diag join( "\n", @{ $facts->{errors} } );
@@ -198,6 +235,34 @@ SKIP: {
                     code      => 'return 0;',
                     cwd       => 'home',
                     indicator => { icon => '<img src=x onerror=pwn()>&' },
+                },
+                {   name      => 'whale',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { alias => '&#x1F433;' },
+                },
+                {   name      => 'mixed',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { alias => 'W&#x2705;' },
+                },
+                {   name      => 'named',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { alias => '&copy;' },
+                },
+                {   name      => 'surrogate',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { alias => '&#xD800;' },
                 },
                 {   name      => 'sleeper',
                     code      => 'return 0;',
@@ -229,6 +294,12 @@ SKIP: {
         'server first paint: an ordinary alias ampersand is escaped' );
     like( $span // '', qr/&lt;img/,
         'server first paint: the hostile icon stands as escaped text' );
+    ok( ( $span // '' ) =~ /&#x1F433;/ && ( $span // '' ) !~ /&amp;#x1F433;/,
+        'server first paint: the anchored whale alias renders, t/14 shape' );
+    like( $span // '', qr/W&amp;#x2705;/,
+        'server first paint: mixed text and entity in an alias is escaped whole' );
+    ok( ( $span // '' ) =~ /&amp;copy;/ && ( $span // '' ) =~ /&amp;#xD800;/,
+        'server first paint: named and surrogate aliases stay escaped' );
 }
 
 done_testing();
