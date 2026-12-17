@@ -54,7 +54,7 @@ use Developer::Dashboard::Web::App;
 # (exactly 3 skips on Windows, where exit cells red until a
 # native exit-code read exists); the JS cells judge wherever
 # node stands, bounded by the driver's own watchdog rather than
-# a GNU timeout binary (exactly 7 skips without node, named in
+# a GNU timeout binary (exactly 10 skips without node, named in
 # the skip line). A leg that skips a cell has not judged it.
 #
 # Missed delta: one shared collectors producer, and a new
@@ -115,6 +115,34 @@ use Developer::Dashboard::Web::App;
 # subscription, a held snapshot owed on recovery, a full
 # broadcast, or per-subscription rows all pass; the premises
 # therefore never require the new tab to have been sent empty.
+#
+# Transient revert, the second hostile read's owed cell at
+# 3beea6b3: a non-lone new tab is sent a fresh snapshot while
+# the shared baseline stays old, and rows carry prog, alias and
+# status alone, so a row that moves and moves back inside one
+# tick second is byte-identical to the baseline at the tick.
+# Alpha flips, a new tab subscribes and holds the flipped row,
+# alpha flips back before the tick, the tick diffs identical
+# rows and broadcasts nothing for ever - the new tab stranded
+# on the flipped row, a fast collector's ordinary shape. The
+# cell is behaviour only, and that decides its premises: a fix
+# that sends the baseline snapshot to a non-lone new tab never
+# shows it the flipped row at all, so no premise may require
+# the snapshot to carry the flip. An attempt is accepted on
+# timing alone - alpha not already at the target in tab A's own
+# picture, A clean of the flipped row before the subscription
+# (the tick had not intervened), and flip, subscription,
+# snapshot landing and flip-back all inside the one integer
+# tick second, the snapshot received before the flip-back is
+# made. The snapshot's content is recorded in diag, never
+# asserted: at 3beea6b3 it is the fresh flipped row, which is
+# why the cell reds there, and under a baseline-snapshot fix
+# it is the standing row, which is why it passes. Judgement is
+# final truth alone: the new tab's cumulative picture and tab
+# A's picture both stand at the reverted row, full set intact,
+# without reload. A fix owing a full broadcast when a snapshot
+# differed from the baseline, or per-subscription rows, passes
+# the same way.
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -318,7 +346,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 38 if !$started;
+    skip 'server did not start', 43 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -468,6 +496,82 @@ SKIP: {
         'tab A is never wiped across the subscribe-during-empty window' )
       or diag 'wipe frames: ' . join( ' | ', @a_late_window );
     close $late;
+
+    # B1a. The transient revert inside one tick second. Alpha
+    # stands at $recovery on the baseline; it flips, a new tab
+    # subscribes and its snapshot lands, alpha flips back, all
+    # before the tick diffs. Acceptance is timing alone, never
+    # snapshot content (see the header): a baseline-snapshot
+    # fix never shows the new tab the flipped row.
+    my $flip_target = $recovery eq 'ok' ? 'error' : 'ok';
+    my $a_standing  = $ICON{$recovery};
+    my ( $revert_tab, @revert_snapshot, $revert_timing,
+        $revert_not_target, $revert_a_clean, @a_revert_window );
+    for my $attempt ( 1 .. 6 ) {
+        my ($r) = Local::WebSocketProbe::ws_handshake($port);
+        align_tick();
+        my @drained = recv_frames( $a, 0.05 );
+        $a_standing = alpha_status_in(@drained) // $a_standing;
+        $revert_not_target = $a_standing eq $ICON{$recovery}
+          && $a_standing ne $ICON{$flip_target};
+        my $flip_at = Time::HiRes::time();
+        flip_alpha($flip_target);
+        my @pre = recv_frames( $a, 0.08 );
+        $revert_a_clean = !carries_alpha( $ICON{$flip_target}, @pre );
+        if ( !$revert_not_target || !$revert_a_clean
+            || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.60
+            || int( Time::HiRes::time() ) != int($flip_at) )
+        {
+            flip_alpha($recovery);
+            close $r; recv_frames( $a, 1.2 ); next;
+        }
+        my $subscribed_at = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_text( $r, 'ws:collectors' );
+        my @snapshot = wait_frames( $r, 3, sub {
+            grep { ref $_->{payload} eq 'HASH'
+                  && ref $_->{payload}{hash} eq 'HASH' } envelopes(@_);
+        } );
+        my $snapshot_at = Time::HiRes::time();
+        flip_alpha($recovery);
+        my $reverted_at = Time::HiRes::time();
+        $revert_timing = scalar(@snapshot)
+          && int($flip_at) == int($subscribed_at)
+          && int($flip_at) == int($snapshot_at)
+          && int($flip_at) == int($reverted_at)
+          && $snapshot_at <= $reverted_at;
+        if ( !$revert_timing ) {
+            close $r; recv_frames( $a, 1.2 ); next;
+        }
+        $revert_tab       = $r;
+        @revert_snapshot  = @snapshot;
+        @a_revert_window  = @pre;
+        last;
+    }
+    ok( $revert_tab && $revert_timing,
+        'premise: flip, subscription, snapshot and flip-back inside one tick second' );
+    ok( $revert_not_target,
+        'premise: alpha was not already at the flipped row in tab A' );
+    ok( $revert_a_clean,
+        'premise: tab A clean of the flipped row before the new tab subscribed' );
+    my $revert_converged = sub {
+        my $rows = picture_rows( @revert_snapshot, @_ );
+        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
+          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
+          && defined $rows->{beta}{status};
+    };
+    my @revert_after = !$revert_tab || $revert_converged->()
+      ? ()
+      : wait_frames( $revert_tab, 6, $revert_converged );
+    ok( $revert_tab && $revert_converged->(@revert_after),
+        'a tab subscribing on a transient row converges when it reverts inside the tick second' )
+      or diag 'snapshot the new tab was sent: '
+      . join( ' | ', @revert_snapshot )
+      . ' ; frames after the revert: ' . join( ' | ', @revert_after );
+    push @a_revert_window, recv_frames( $a, 0.4 ) if $revert_tab;
+    $a_standing = alpha_status_in(@a_revert_window) // $a_standing;
+    is( $a_standing, $ICON{$recovery},
+        'tab A picture stands at the reverted row' );
+    close $revert_tab if $revert_tab;
 
     # B2. A set change with a third tab inside the tick window,
     # then legitimate deletion: the empty guard must not block
@@ -643,7 +747,7 @@ SKIP: {
 
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this leg: JS cells NOT judged here', 7 if !command_in_path('node');
+    skip 'node is not available on this leg: JS cells NOT judged here', 10 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
@@ -684,6 +788,24 @@ SKIP: {
     $r = $c->{rejected} || {};
     ok( ( $r->{kind} // '' ) eq 'error',
         'JS: unreadable text with exit_code 1 still rejects error, precedence held' );
+    $c = $obs{unknownFields} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output
+          && !$r->{hasExitCode} && !$r->{hasSignal},
+        'JS: both fields present and null rejects error under the success text, output kept, no code invented' )
+      or diag $JSON->encode($c);
+    $c = $obs{unknownWire} || {};
+    $r = $c->{rejected} || {};
+    ok( ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{message} // '' ) =~ /exit status could not be read/,
+        'JS: the real unknown-status closing rejects error naming the unread status' )
+      or diag $JSON->encode($c);
+    $c = $obs{fieldless} || {};
+    ok( $c->{settles} == 1 && ( $c->{resolved} // '' ) eq $output && !$c->{rejected},
+        'JS: a fieldless legacy closing still resolves as before' )
+      or diag $JSON->encode($c);
     $c = $obs{timeout} || {};
     $r = $c->{rejected} || {};
     ok( ( $r->{kind} // '' ) eq 'timeout' && ( $r->{output} // '' ) eq $output,
@@ -762,6 +884,12 @@ text, unreadable precedence text, error and timeout guards
 stand green. At implementation head 04fe8d6a the
 subscribe-during-empty convergence assertion fails alone: the
 empty guard stood in the tick, so the new tab was queued the
-empty snapshot and the recovered tick sent it nothing.
+empty snapshot and the recovered tick sent it nothing. The
+unknown-status JS cells red against the 04fe8d6a library, which
+resolved a both-null closing as success. At 3beea6b3 the
+transient-revert convergence assertion fails alone: the new tab
+was sent the fresh flipped row, the row reverted inside the tick
+second byte-identical to the baseline, and the tick sent it
+nothing.
 
 =cut

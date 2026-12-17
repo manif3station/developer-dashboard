@@ -31,6 +31,7 @@ function loadLibrary() {
 }
 const END = "Command 'runfix.lines' finished - stream ended";
 const ERR = "Command 'runfix.lines' finished - output could not be read, stream ended";
+const UNKNOWN = "Command 'runfix.lines' finished - exit status could not be read, stream ended";
 async function runCase(name, closing, options) {
   const lib = loadLibrary();
   lib.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -70,6 +71,12 @@ setTimeout(() => { obs('driverError', { message: 'driver watchdog: 30 seconds' }
   await runCase('signalled', { exit_code: null, signal: 9 });
   await runCase('unreadable0', { exit_code: 0, signal: null, payload: ERR });
   await runCase('unreadable1', { exit_code: 1, signal: null, payload: ERR });
+  // Unknown status (Ryan's ruling): both fields present and
+  // null. Once under the success text, so the fields alone
+  // decide, and once under the real wire text the server sends.
+  await runCase('unknownFields', { exit_code: null, signal: null });
+  await runCase('unknownWire', { exit_code: null, signal: null, payload: UNKNOWN });
+  await runCase('fieldless', {});
   await runCase('timeout', null, { timeoutMs: 120 });
   obs('done', { ok: true });
   process.exit(0);
