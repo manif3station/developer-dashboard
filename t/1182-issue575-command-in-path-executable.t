@@ -271,6 +271,26 @@ SKIP: {
     }
 }
 
+# The simulation repair, hostile read: Platform's own rule is that a
+# branch touching the real filesystem keys off the real OS, never the
+# simulated one. On real Windows with $OS_NAME localized to linux -
+# t/84's standing shape - -x is extension-based, so applying the Unix
+# mode judgement there loses extensionless and .ps1 candidates that
+# _path_candidates deliberately still offers.
+SKIP: {
+    skip 'simulated-Linux-on-real-Windows cells: only a real MSWin32 leg can judge them', 2
+      if !$real_windows;
+    local $Developer::Dashboard::Platform::OS_NAME = 'linux';
+    my $d    = dir('sim');
+    my $stub = stage( $d, 'python', 0755 );
+    my $ps1  = stage( $d, 'tool.ps1', 0755 );
+    local $ENV{PATH} = $d;
+    is( command_in_path('python'), $stub,
+        'real Windows under a linux simulation still resolves an extensionless PATH stub' );
+    is( command_in_path('tool'), $ps1,
+        'real Windows under a linux simulation still resolves a PATHEXT .ps1 candidate' );
+}
+
 done_testing();
 
 __END__
