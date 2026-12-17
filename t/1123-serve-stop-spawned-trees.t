@@ -1354,29 +1354,194 @@ sub _staging_fingerprint {
     return join( '|', @parts );
 }
 
-# The HTTP readiness wait for a serve this staging launched:
-# _http_status is polled as _await_http polls it, but the
-# bound is a no-progress bound judged by the fingerprint,
-# sampled every fourth poll. Returns 1 when the serve
-# answers, 0 when the bound passes with the staging showing
-# no progress at all.
-sub _await_serve_ready {
-    my ( $home, $log, $port, $cli, $before, $bound ) = @_;
+# Issue 479, second design round: the liveness ground.
+# Activity alone cannot tell a dead staging from one parked
+# in its startup's own wait - alive, holding its descriptors,
+# no log growth, no record, no ticks - and cover build 42
+# convicted the companion-start staging in exactly that
+# phase. The liveness arm therefore samples the whole staged
+# tree from /proc, recomputed at each sample: the CLI, every
+# master new since the launch, and all of their descendants,
+# recursively, because a parked parent is only explained by
+# the descendant it waits on. A member is explained-alive
+# when it is runnable or in uninterruptible sleep, or when
+# it sleeps in a wait the staging itself explains. A zombie
+# explains nothing, and neither does a stopped process or a
+# tree whose members are all gone. A process that vanishes
+# mid-scan counts as no liveness for that process, never a
+# die. This file skips whole off Linux, so the arm never runs
+# where there is no /proc.
+sub _staging_liveness {
+    my ( $cli, $before ) = @_;
+    my $masters = _masters();
+    my ( %table, %children );
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        my ($pid) = $dir =~ m{/(\d+)$};
+        next if !$pid;
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        next if @f < 2;
+        $table{$pid} = { state => $f[0], ppid => $f[1] };
+        push @{ $children{ $f[1] } }, $pid;
+    }
+    my %tree;
+    my @queue = ( $cli, grep { !$before->{$_} } keys %$masters );
+    while (@queue) {
+        my $pid = shift @queue;
+        next if !$pid || $tree{$pid} || !$table{$pid};
+        $tree{$pid} = 1;
+        push @queue, @{ $children{$pid} || [] };
+    }
+    for my $pid ( keys %tree ) {
+        my $state = $table{$pid}{state};
+        return 1 if $state eq 'R' || $state eq 'D';
+        next if $state ne 'S';
+        my $wchan = q{};
+        if ( open my $fh, '<', "/proc/$pid/wchan" ) {
+            $wchan = do { local $/; <$fh> } || q{};
+            close $fh;
+            $wchan =~ s/\s+\z//;
+        }
+        # A kernel that withholds the wait channel does not
+        # make a sleeping member dead: the cap, not this arm,
+        # is what bounds a park whose shape cannot be read.
+        return 1 if $wchan eq q{} || $wchan eq '0' || $wchan eq '-';
+        if ( $wchan =~ /do_wait|kernel_wait|wait_task/ ) {
+            # Waiting on a child explains the parent only
+            # while that child stands in the staged tree.
+            return 1 if grep { $tree{$_} } @{ $children{$pid} || [] };
+            next;
+        }
+        # The staging's own sleeping shapes: its sleeps and
+        # retries (a nanosleep, and the poll a select-sleep
+        # parks in - the wait channel cannot tell that poll
+        # from a listener's, which is the honesty limit the
+        # cap exists for), a futex or condition wait inside a
+        # threaded member, a poll, select or epoll on the
+        # listener and the pipes and sockets the startup
+        # drives, the blocking reads and writes on those same
+        # descriptors, an accept, and a file lock. A pause or
+        # a signal wait is none of these and explains nothing.
+        return 1
+          if $wchan =~ /nanosleep|hrtimer|futex|poll|select|epoll|accept|locks_|flock|file_lock|pipe_|skb_|sock_|tcp_|unix_|inet_/;
+    }
+    return 0;
+}
+
+# The one two-clock judgement both staging phases call, so
+# the pins that drive it cover what both phases run and no
+# second copy can drift. Each phase supplies its own
+# readiness test and its own bound; this helper owns the
+# clocks. The activity clock keeps the first round's
+# judgement: a whole bound with no change in the staging
+# fingerprint and no explained liveness convicts, so a dead
+# launch still fails inside the original bound. The cap
+# clock bounds what liveness alone may hold: three times
+# the bound in total, never reset by activity or liveness,
+# so a wedged-but-alive staging is closed at the cap and
+# the wait is never open-ended. Neither clock convicts on a
+# stale reading: when either closes, readiness is rechecked
+# first, and a serve that answers at the recheck is ready
+# whatever the scan that crossed the clock saw. Returns the
+# readiness test's true value, or undef when a clock closes
+# over a staging that still does not answer.
+sub _await_staging {
+    my ( $home, $log, $port, $cli, $before, $bound, $sample_every, $ready_test ) = @_;
+    my $started     = Time::HiRes::time();
     my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
-    my $quiet_since = time();
+    my $quiet_since = $started;
     my $poll        = 0;
     while (1) {
-        return 1 if _http_status($port);
+        my $ready = $ready_test->();
+        return $ready if $ready;
+        if ( Time::HiRes::time() - $started >= 3 * $bound ) {
+            $ready = $ready_test->();
+            return $ready if $ready;
+            return undef;
+        }
         Time::HiRes::sleep(0.5);
         $poll++;
-        next if $poll % 4;
-        my $fp = _staging_fingerprint( $home, $log, $port, $cli, $before );
+        next if $poll % $sample_every;
+        my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
+        my $now = Time::HiRes::time();
         if ( $fp ne $last ) {
             $last        = $fp;
-            $quiet_since = time();
+            $quiet_since = $now;
         }
-        return 0 if time() - $quiet_since >= $bound;
+        my $cap_closed      = $now - $started >= 3 * $bound;
+        my $activity_closed = $now - $quiet_since >= $bound;
+        next if !$cap_closed && !$activity_closed;
+        next if !$cap_closed && _staging_liveness( $cli, $before );
+        $ready = $ready_test->();
+        return $ready if $ready;
+        return undef;
     }
+}
+
+# The HTTP readiness wait for a serve this staging launched:
+# _http_status is polled as _await_http polls it, under the
+# shared two-clock judgement, the fingerprint sampled every
+# fourth poll. Returns 1 when the serve answers, 0 when a
+# clock closes over a staging that still does not.
+sub _await_serve_ready {
+    my ( $home, $log, $port, $cli, $before, $bound ) = @_;
+    my $ready = _await_staging(
+        $home, $log, $port, $cli, $before, $bound, 4,
+        sub { _http_status($port) ? 1 : undef } );
+    return $ready ? 1 : 0;
+}
+
+# One identification reading: the master this launch can be
+# tied to at this moment, or undef while the process-table
+# scan and the serve's own state record are still settling.
+# The tie rules are the window's own and unchanged by issue
+# 479; only the clock that judges the window is shared.
+sub _identified_master {
+    my ( $home, $port, $cli, $before ) = @_;
+    my $after = _masters();
+    my @new = grep { !$before->{$_} } keys %$after;
+    my %held = map { ( $_ => 1 ) } _listener_pids($port);
+    my @own = grep { $held{$_} } @new;
+    # The candidate must also be tied to this launch
+    # (CodeRabbit finding 4909684058's round, 4910254163):
+    # the CLI process itself (the foreground form), its child
+    # while it stands, or the master this home's own state
+    # record corroborates - the record is written by the
+    # serve this CLI launched, into the home only that serve
+    # uses, and survives the detached serve's reparenting. A
+    # foreign master that binds the port inside the window
+    # meets none of the three.
+    my $state0 = _web_state($home);
+    my @tied = grep {
+        my $cand = $_;
+        $cand == $cli
+          || ( _ppid_of($cand) || 0 ) == $cli
+          || ( $state0 && $state0->{pid} && $state0->{port}
+            && $state0->{port} == $port
+            && $state0->{pid} == $cand )
+    } @own;
+    return $tied[0] if @tied == 1;
+    # The serve's own record: the pid the fixture home's web
+    # state names IS the serve's master - the state writer
+    # records the master pid itself - and the state is this
+    # home's, keyed to its own runtime, with its port the
+    # port this serve was started on. Accept the recorded
+    # pid itself when it stands among the new masters or
+    # holds this port; its parent is not the master, and
+    # after the CLI exits that parent can be the init
+    # process (CodeRabbit finding 4911214255).
+    my $state = _web_state($home);
+    if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
+        my $spid = $state->{pid};
+        return $spid if grep { $_ == $spid } @new;
+        return $spid if $held{$spid} && _alive( $spid, _start_token($spid) );
+    }
+    return undef;
 }
 
 sub _start_serve {
@@ -1395,70 +1560,17 @@ sub _start_serve {
         # readiness by seconds under load. Another master
         # starting anywhere on the box inside the window
         # must not be adopted as this serve's, and descent
-        # from the CLI process cannot settle it - a
-        # detached serve is reparented away from its CLI
-        # before identification runs. Issue 479: the window
-        # is a no-progress window, judged by the staging
-        # fingerprint like the HTTP wait - it closes after
-        # 30 seconds in which nothing about the staging
-        # changed, and stays open while the settle is
-        # demonstrably still arriving.
-        my $last_fp     = _staging_fingerprint( $home, $log, $port, $cli, $before );
-        my $quiet_since = time();
-        while ( !defined $master ) {
-            my $after = _masters();
-            my @new = grep { !$before->{$_} } keys %$after;
-            my %held = map { ( $_ => 1 ) } _listener_pids($port);
-            my @own = grep { $held{$_} } @new;
-            # The candidate must also be tied to this
-            # launch (CodeRabbit finding 4909684058's
-            # round, 4910254163): the CLI process itself
-            # (the foreground form), its child while it
-            # stands, or the master this home's own state
-            # record corroborates - the record is written
-            # by the serve this CLI launched, into the
-            # home only that serve uses, and survives the
-            # detached serve's reparenting. A foreign
-            # master that binds the port inside the window
-            # meets none of the three.
-            my $state0 = _web_state($home);
-            my @tied = grep {
-                my $cand = $_;
-                $cand == $cli
-                  || ( _ppid_of($cand) || 0 ) == $cli
-                  || ( $state0 && $state0->{pid} && $state0->{port}
-                    && $state0->{port} == $port
-                    && $state0->{pid} == $cand )
-            } @own;
-            if ( @tied == 1 ) { $master = $tied[0]; last; }
-            # The serve's own record: the pid the fixture
-            # home's web state names IS the serve's master
-            # - the state writer records the master pid
-            # itself - and the state is this home's, keyed
-            # to its own runtime, with its port the port
-            # this serve was started on. Accept the
-            # recorded pid itself when it stands among the
-            # new masters or holds this port; its parent is
-            # not the master, and after the CLI exits that
-            # parent can be the init process (CodeRabbit
-            # finding 4911214255).
-            my $state = _web_state($home);
-            if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
-                my $spid = $state->{pid};
-                if ( grep { $_ == $spid } @new ) { $master = $spid; last; }
-                if ( $held{$spid} && _alive( $spid, _start_token($spid) ) ) {
-                    $master = $spid;
-                    last;
-                }
-            }
-            my $fp = _staging_fingerprint( $home, $log, $port, $cli, $before );
-            if ( $fp ne $last_fp ) {
-                $last_fp     = $fp;
-                $quiet_since = time();
-            }
-            last if time() - $quiet_since >= 30;
-            Time::HiRes::sleep(0.5);
-        }
+        # from the CLI process cannot settle it - a detached
+        # serve is reparented away from its CLI before
+        # identification runs. Issue 479: the window is
+        # judged by the same two clocks as the HTTP wait, the
+        # one shared judgement both phases call - 30 seconds
+        # with no activity and no explained liveness, or 90
+        # seconds in total - sampled every iteration, with
+        # the tie rechecked before either clock convicts.
+        $master = _await_staging(
+            $home, $log, $port, $cli, $before, 30, 1,
+            sub { _identified_master( $home, $port, $cli, $before ) } );
         if ( defined $master ) {
             _note_pid($master);
         }
@@ -1468,7 +1580,7 @@ sub _start_serve {
             # left standing to answer the next section's
             # readiness on the shared port, and the staging
             # is reported not ready.
-            diag("serve $tag: master identification unverifiable inside 30 seconds without staging progress");
+            diag("serve $tag: master identification unverifiable inside the two-clock staging judgement");
             _run_form( $home, "$tag-ident-stop", 'stop' );
             $ready = 0;
         }
