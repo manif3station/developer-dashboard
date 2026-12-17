@@ -364,6 +364,25 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
     ok( $ecode == 200 && _count('action.runs') == $before_editor + 1,
         'operator --editor beats repo-local true: the action executes' )
       or diag "code=$ecode body=$ebody count=" . _count('action.runs');
+    # No explicit flag: a fresh global keeps the existing
+    # merge, so repo true wins.
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fconfig = Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $repo );
+    is( $fconfig->web_settings->{no_editor}, 1,
+        'no explicit flag: fresh global keeps the merge and repo true wins' );
+    # A repo cannot spoof provenance: its explicit marker
+    # is ignored against the operator choice, and stripped
+    # from a no-flag merged view.
+    _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false,"no_editor_explicit":true}}\n|, 0644 );
+    ok( !$fconfig->merged->{web}{no_editor_explicit},
+        'repo no_editor_explicit spoof is ignored with no operator choice' );
+    $op_config->save_global_web_settings( no_editor => 1 );
+    is( $op_config->web_settings->{no_editor}, 1,
+        'repo spoof cannot cancel the explicit operator --no-editor' );
 }
 
 # WebSocket command subscription, live server both ways.
