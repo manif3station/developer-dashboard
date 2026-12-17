@@ -12,6 +12,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use IO::Socket::INET;
 use Test::More;
 use Time::HiRes ();
 use URI::Escape qw(uri_escape);
@@ -617,6 +618,57 @@ SKIP: {
         'a relative config root from another directory is not reused' )
       or diag "recorded=$recorded current=$current";
     chdir $home or die "chdir $home: $!";
+
+    # Ryan's ruling, start_web level: a running listener
+    # that does not satisfy the request dies loudly there,
+    # before any platform start path. It is never adopted
+    # and never recorded as the caller's scope - on
+    # Windows the start path cleaned the mismatched state,
+    # spawned a child that could not bind, adopted the
+    # standing listener and wrote the caller's config_root
+    # over it, defeating the guard; on POSIX the state was
+    # cleaned before the loud staging failure. The
+    # listener here is real: this process holds the port,
+    # and the state and pid files name it.
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0,
+        Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $listener->sockport;
+    my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+        ssl => 0, status => 'running', pid => $$,
+        config_root => $paths->config_root );
+    $manager->_write_web_state( \%state );
+    $files->write( 'web_pid', "$$\n" );
+    is( $manager->start_web( host => '127.0.0.1', port => $port,
+            workers => 1, ssl => 0 ),
+        $$, 'start_web control: a satisfying listener is returned, nothing spawned' );
+    $state{config_root} = $launch_root;
+    $manager->_write_web_state( \%state );
+    my $seen = $manager->running_web;
+    ok( $seen && $seen->{pid} == $$ && $seen->{config_root} eq $launch_root,
+        'start_web premise: the mismatched listener stands and is discovered' );
+    open my $sfh, '<:raw', $state_file or die "read $state_file: $!";
+    my $state_before = do { local $/; <$sfh> };
+    close $sfh;
+    my $returned = eval {
+        $manager->start_web( host => '127.0.0.1', port => $port,
+            workers => 1, ssl => 0 );
+    };
+    my $error = $@ // '';
+    ok( !defined $returned && $error =~ /config/i,
+        'start_web: a listener under another config directory dies loudly by name' )
+      or diag "returned=" . ( $returned // 'undef' ) . " error=$error";
+    my $state_after;
+    if ( open my $afh, '<:raw', $state_file ) {
+        $state_after = do { local $/; <$afh> };
+        close $afh;
+    }
+    ok( defined $state_after && $state_after eq $state_before
+          && ( $files->read('web_pid') // '' ) =~ /^$$\s*\z/,
+        'start_web: the mismatched state stands unchanged, never cleaned or recorded as caller scope' )
+      or diag "state=" . ( $state_after // 'gone' );
+    close $listener;
 }
 
 done_testing();
