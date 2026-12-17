@@ -1,0 +1,585 @@
+<!-- verified-at: 6609f4149659ece044556828bbef156e329c1d8c -->
+# GoRoutine in Perl
+
+> Authored in the repository under docs/wiki. Verified from the code
+> at the verified commit named in the footer of this page: the
+> `Developer::Dashboard::GoRoutine` POD and code, the C and XS engine
+> under `xlib/`, and the source guard that keeps direct Perl `fork()`
+> out of the distribution. Every program on this page was run live
+> against that code, and the output shown is the output it printed.
+> The repository is the source of truth, and the module's own POD,
+> indexed in [API Reference](API-Reference), is the reference for
+> arguments, return values and exceptions.
+
+**Developer Dashboard carries its own port of the Go goroutine model,
+written for Perl.** You start a routine with `go`. Routines talk
+through named channels. You wait on several channels at once with
+`choose`, wait for a crew with a `waitgroup`, and cancel work through
+a `context`. Underneath is a concurrency engine written in C, inside
+the distribution's one XS bundle. No separate distribution to install,
+no Perl `threads` module in your code, no `fork()` that stops working
+the moment the program reaches Windows.
+
+This is not a costume. A plain routine runs genuinely in parallel,
+on its own native operating system thread, carrying its own Perl
+interpreter cloned and owned by the C engine. A routine can sleep,
+block on a socket or chew through CPU work and it stalls nothing but
+itself. Here is the whole claim in one small program: ten routines,
+each sleeping for a second.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+use Time::HiRes qw(time);
+
+my $started = time;
+for my $i (1 .. 10) {
+    go sub { sleep 1; channel(send => 'done', $i) };
+}
+my @done = sort { $a <=> $b }
+    map { channel(receive => 'done') } 1 .. 10;
+wait_all();
+printf "routines: %s\n", join ' ', @done;
+printf "elapsed: about %.1f seconds, not ten\n", time - $started;
+```
+
+```text
+routines: 1 2 3 4 5 6 7 8 9 10
+elapsed: about 1.1 seconds, not ten
+```
+
+Ten seconds of sleeping, done in about one. That is the point of the
+whole page, and everything below is the machinery that makes it
+ordinary.
+
+## Why Perl needed this
+
+Perl has never had a comfortable answer to "do these things at the
+same time, on every platform".
+
+- **`fork()`** is elegant on Unix and simply not a native idea on
+  Windows, where Perl emulates it with threads and a long list of
+  caveats. A product that runs on Linux, macOS and Windows cannot
+  build its collectors, services and tools on it.
+- **Perl's own `threads`** machinery is heavy and complicated to use
+  directly: thread objects to manage, shared variables to mark, and
+  shared state as the path of least resistance, which is exactly how
+  concurrent code interferes with itself.
+- **Event loops** make everything share one thread and one rule: never
+  block. One slow callback, one blocking read, one library that sleeps,
+  and the whole program stands still.
+
+Go solved the shape of this problem beautifully: cheap-looking
+routines, channels instead of shared memory, a select statement,
+wait groups and contexts. Developer Dashboard took that shape
+seriously and built it for Perl, in C, under a plain Perl API. The
+Go proverb holds here in full: do not communicate by sharing memory;
+share memory by communicating. There is no shared state between
+routines at all. An earlier form of this engine offered a `share`
+function; the parallel engine retired it, because Go has no
+equivalent and shared state is how routines interfere with each other.
+
+## The Go shape, in Perl
+
+| Go | Developer Dashboard |
+| --- | --- |
+| `go f(args)` | `go greet('Perl')` or `go sub { ... }` |
+| `ch := make(chan T)` | Nothing to make: the name is the channel, and first use creates it |
+| `ch <- v` | `channel(send => 'jobs', $value)` |
+| `v := <-ch` | `my $value = channel(receive => 'jobs')` |
+| `make(chan T, n)` | `channel(slot => 'jobs', $n)`, changeable at any time |
+| `close(ch)` | `channel(close => 'jobs')` |
+| `select` | `choose(...)`, with receive cases, send cases and a default |
+| `sync.WaitGroup` | `waitgroup(add / done / wait => 'crew')` |
+| `context.Context` | `context(...)`: cancel, cause, timeout, deadline, values, done channel |
+| Waiting in `main` | `wait_all()`, plus a bounded drain at normal process exit |
+| `os/exec` | `spawn(\@argv, \%options)` and the native process API |
+| Timers and readiness | Triggered routines: `after`, `every`, `readable`, `writable`, `pid` |
+
+Two deliberate differences are worth naming proudly, because they are
+Perl-shaped rather than Go copied blindly. Channels, waitgroups and
+contexts are **named**: no channel variable has to be captured in a
+closure or threaded through every call, because the name is the
+channel. And what a channel carries is decided by the value's kind,
+so plain data, code references, open handles and database handles
+each cross on sensible terms, set out below.
+
+The functions are exported by `use Developer::Dashboard::GoRoutine`,
+and importing `Developer::Dashboard` makes them available with no
+import list at all. See [Perl Modules](Perl-Modules) and
+[Embedding](Embedding) for the wider ways in.
+
+## Routines
+
+A plain `go` starts a Perl callback in parallel and returns nothing.
+That is by design, and it is the Go shape: there is no handle, no
+process id and no name to wait on. Waiting for one routine is
+receiving on a channel it sends on when it finishes; waiting for a
+set is a waitgroup; waiting for everything is `wait_all()`;
+cancellation travels through a context. A plain routine that dies has
+its error caught by the engine and simply ends, so work that can fail
+in a way the caller must hear about should send its result, or its
+failure, on a channel.
+
+The named-call form reads the way Go reads. A small source filter
+rewrites it while the importing file compiles, with the arguments
+evaluated in the caller first:
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+
+sub greet {
+    my ($name) = @_;
+    channel(send => 'greetings', "hello, $name");
+}
+
+go greet('Perl');
+print channel(receive => 'greetings'), "\n";
+wait_all();
+```
+
+```text
+hello, Perl
+```
+
+What a routine captures crosses with it as a copy, not as the variable
+itself: what the routine changes stays inside the routine, and results
+come back through a channel. Inside a routine, Perl `exit` is scoped
+to that routine: it unwinds the routine instead of terminating the
+whole process. `exit` in the main interpreter keeps its normal
+meaning.
+
+`wait_all()` waits until every finite routine started before the call
+has finished. Repeating routines are services, not tasks, and are not
+waited for. At normal process exit an `END` block drains outstanding
+finite routines first, with a 30 second bound, so a routine that was
+started but never waited for still runs before the process ends.
+
+## Channels
+
+A channel is a named queue. With no slot set it is Go's unbuffered
+channel: a send waits until a receiver takes the value hand to hand.
+`channel(slot => 'name', $n)` sets how many values the queue holds,
+and the size is dynamic: it can be raised or lowered at any time, even
+while sends and receives are under way. Closing a channel wakes every
+waiter; receivers drain what is queued, in order, and then receive an
+undefined value. A send on a closed channel, a second close and a
+negative slot all die loudly at the call site.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+
+channel(slot => 'jobs', 2);
+go sub {
+    channel(send => 'jobs', { id => $_, status => 'done' })
+        for 1 .. 3;
+    channel(close => 'jobs');
+};
+while (defined(my $job = channel(receive => 'jobs'))) {
+    print "job $job->{id}: $job->{status}\n";
+}
+wait_all();
+```
+
+```text
+job 1: done
+job 2: done
+job 3: done
+```
+
+Take care with spelling: no name is ever wrong, so a misspelt name is
+simply a second, empty channel, and a receive on it waits for a send
+that uses the same misspelling.
+
+### What a channel carries
+
+This is where a Perl port has to do work Go never faces, because each
+routine has its own interpreter and no value can simply be pointed at
+from both sides. Values cross between interpreters as bytes, through
+the module's own transport codec, and the C registry only ever holds
+bytes: it never touches a value owned by another interpreter.
+
+- **Plain data crosses by value.** Scalars, nested structures and
+  objects built from them are copied node by node, blessings kept,
+  shared references and cycles keeping their identity. Byte strings,
+  UTF-8 strings and numbers stay distinct. Later changes on either
+  side do not cross, and damaged bytes are refused rather than guessed
+  at.
+- **A code reference crosses as a snapshot** taken at send time,
+  rebuilt at the receiver with the values its closed-over variables
+  held when it was sent. Work itself can be sent on a channel. A code
+  reference with no Perl body, such as an XSUB, or one that cannot be
+  deparsed, dies at the send.
+- **A handle crosses as the same open stream**, never a copy of it:
+  the descriptor is duplicated into the engine's registry, buffered
+  data is flushed first, and the receiver shares the stream's position
+  and connection, in the sender's class where there was one. A socket
+  crosses as the same connection.
+- **A database handle never crosses itself.** It stays in the
+  interpreter that opened it and the receiver gets a proxy; method
+  calls are marshalled back to the owner and executed against the live
+  handle, so a `prepare` through the proxy returns a statement-handle
+  proxy in its turn. A call chain that would wait on an interpreter
+  already blocked in the same chain dies as a deadlock instead of
+  hanging.
+
+## Choose: select, in plain English
+
+`choose` waits on several channel operations at once and proceeds with
+the first one that becomes ready. It is Go's select statement under a
+name that clashes with nothing in Perl. A receive case delivers its
+value through an `into` reference as part of the choose itself; a send
+case names its channel and value; a default case makes the whole thing
+non-blocking. When several cases are ready at the same moment there is
+no fixed bias between them: over repeated calls each ready case fires
+its fair share, as in Go.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+
+go sub { sleep 2; channel(send => 'slow', 'tock') };
+go sub { channel(send => 'fast', 'tick') };
+
+my ($fast, $slow);
+my $fired = choose(
+    { receive => 'fast', into => \$fast },
+    { receive => 'slow', into => \$slow },
+);
+print $fired == 0 ? "fast won: $fast\n" : "slow won: $slow\n";
+print 'then: ', channel(receive => 'slow'), "\n";
+wait_all();
+```
+
+```text
+fast won: tick
+then: tock
+```
+
+## Wait groups
+
+A waitgroup is a named counter for one set of routines. Add one per
+routine before it starts, each routine marks itself done as it
+finishes, and the wait returns when the counter reaches zero. A
+counter driven below zero dies loudly at the call site, as a negative
+WaitGroup counter does in Go.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+
+channel(slot => 'reports', 3);
+for my $name (qw(alpha beta gamma)) {
+    waitgroup(add => 'crew');
+    go sub {
+        sleep 1;
+        channel(send => 'reports', "$name finished");
+        waitgroup(done => 'crew');
+    };
+}
+waitgroup(wait => 'crew');
+print "$_\n" for sort map { channel(receive => 'reports') } 1 .. 3;
+print "the whole crew is done\n";
+```
+
+```text
+alpha finished
+beta finished
+gamma finished
+the whole crew is done
+```
+
+The reports are sorted before printing on purpose. One consequence of
+genuine parallelism is worth knowing: output printed by routines
+running at the same time interleaves, so routines that must present
+output in order should pass it through a channel to one place that
+prints it. That is not a defect to apologise for; it is what running
+at the same time means.
+
+## Contexts: cancellation, deadlines and values
+
+A named context carries three things down a chain of routines:
+cancellation, deadlines and request-scoped values. The family is
+complete in Go's shape: `background` and `todo` roots, `with_cancel`,
+`with_cancel_cause`, `with_timeout`, `with_deadline`, `without_cancel`,
+`cancel`, `err`, `cause`, `deadline`, `after` (Go's `AfterFunc`, with a
+stop function) and `set` / `get` values that a child reads up the
+derivation chain. Cancelling a parent cancels everything derived from
+it; the cascade never runs up. Every context has a done channel, the
+channel named with the reserved `:done` suffix, so a routine can watch
+for cancellation with a plain receive or a `choose` case, using the
+machinery it already has.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+
+context(background => 'root');
+context(with_timeout => 'job', parent => 'root', seconds => 1);
+go sub {
+    my $beats = 0;
+    while (!defined context(err => 'job')) {
+        $beats++;
+        select undef, undef, undef, 0.2;
+    }
+    channel(send => 'result',
+        "stopped after $beats beats: " . context(err => 'job'));
+};
+print channel(receive => 'result'), "\n";
+wait_all();
+```
+
+```text
+stopped after 5 beats: deadline
+```
+
+Cancellation is cooperative, exactly as in Go: a routine watches its
+context and stops itself, and a routine that never looks is never
+forced. Context deadlines are closed by the engine itself, from its
+own sweeper thread, whether or not any Perl code is pumping an event
+loop at the time.
+
+## Timers, sockets and processes
+
+A `go` with triggers is a service routine. It keeps a main-thread
+dispatch, driven by a C event loop that waits on timers, IO readiness
+and process exit, and it returns a handle with `status`, `is_running`,
+`age`, `error`, `kill`, `cancel_requested`, `is_killed` and `timeout`.
+
+| Trigger | Fires |
+| --- | --- |
+| `after => $seconds` | Once, that long after the call |
+| `every => $seconds` | Each time the interval passes, until killed, failed or the process exits |
+| `readable => $fh_or_fd` | When the handle or descriptor is ready to read; sockets on Windows |
+| `writable => $fh_or_fd` | When it is ready to write |
+| `repeat => 1` | Keeps an IO trigger registered after it fires |
+| `pid => $pid` | When the named process exits |
+
+Triggers can be combined: the callback runs when any of them fires.
+The C loop waits with `poll` on Unix and `select` on Windows, on a
+monotonic clock, and collects due routines before any callback runs,
+so a callback that registers or cancels other routines cannot corrupt
+the lists it was dispatched from. The web frontend's SSL stepping runs
+as one repeating routine of exactly this kind.
+
+Blocking work, though, does not need a trigger at all. A plain routine
+can simply block, because it has a thread and an interpreter of its
+own. Here a routine blocks in a socket `accept` while the main program
+carries on and connects to it:
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine;
+use IO::Socket::INET;
+
+my $server = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 1, Proto => 'tcp',
+) or die $!;
+my $port = $server->sockport;
+
+go sub {
+    my $client = $server->accept or die $!;
+    my $line = <$client>;
+    chomp $line;
+    channel(send => 'heard', $line);
+};
+
+my $client = IO::Socket::INET->new(
+    PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp',
+) or die $!;
+print $client "hello from the main program\n";
+close $client;
+print 'routine heard: ', channel(receive => 'heard'), "\n";
+wait_all();
+```
+
+```text
+routine heard: hello from the main program
+```
+
+And when the work must be a separate operating system process rather
+than a routine inside this one, `spawn` starts it natively: literal
+argument strings with no shell in between, `posix_spawn` on Unix and
+`CreateProcess` on Windows, with working directory, environment,
+stream redirection, a stdin pipe and process-group options.
+`process_running`, `process_exited`, `wait_process`, `write_stdin`,
+`close_stdin` and `terminate_process` cover the life cycle, with the
+Windows side keeping one handle per child until it is collected, so a
+finished child's real exit code survives in the POSIX zombie shape
+callers rely on.
+
+```perl
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(go wait_all spawn wait_process);
+$| = 1;
+
+my $alarm = go sub { print "timer fired\n" }, { after => 0.2 };
+wait_all();
+print 'timer routine: ', $alarm->status, "\n";
+
+my $pid = spawn([ $^X, '-e', 'print "child process ready\n"' ], {});
+print 'child exit status: ', wait_process($pid), "\n";
+```
+
+```text
+timer fired
+timer routine: done
+child process ready
+child exit status: 0
+```
+
+## How it works
+
+```text
+  Your Perl code
+  go   channel   choose   waitgroup   context   spawn
+    |        |        |          |          |        |
+    v        v        v          v          v        v
+  +------------------------------------------------------+
+  | Developer::Dashboard::GoRoutine (Perl)              |
+  | the API, the named-call source filter, the transport |
+  | codec that turns values into bytes and back          |
+  +------------------------------------------------------+
+    |                        |                     |
+    v                        v                     v
+  C engine core            C event loop        C process layer
+  (xlib/)                  (xlib/)             (xlib/)
+  native threads,          timers, IO          posix_spawn,
+  cloned interpreters,     readiness,          CreateProcess,
+  channel, waitgroup       process exit,       pipes, signals,
+  and context registries,  monotonic clock     process table
+  deadline sweeper
+```
+
+- **The engine core is C.** Native operating system threads are created
+  and joined inside the XS layer, `pthread_create` on Unix and
+  `CreateThread` on Windows, each carrying a Perl interpreter the
+  engine clones through the C API and owns. No Perl code ever sees a
+  thread: nothing loads a `threads` module, creates a thread object or
+  marks a variable shared. Because each routine has its own interpreter,
+  there is no single interpreter for routines to queue behind;
+  CPU-bound routines run on separate threads and can use separate
+  cores, subject to the machine and the operating system.
+- **The registries are C too.** Named channels with their queues,
+  dynamic slots and close state, waitgroup counters and context
+  chains live behind native mutexes and condition variables
+  (pthreads on Unix, critical sections and condition variables on
+  Windows). A waiting routine sleeps in the kernel on a condition
+  variable; it does not spin. A `choose` wakes on a change to any of
+  the channels its cases name, not on one channel in turn.
+- **Bytes are the only thing that crosses.** The Perl layer encodes a
+  value on send and decodes it on receive, with a codec that keeps no
+  state of its own, so a cloned routine encodes and decodes entirely
+  inside its own interpreter. Engine allocations and their frees are
+  made under the engine owner's recorded context, so an allocation and
+  its free always meet in the same pool, whichever routine performs
+  them.
+- **Service routines have their own C loop.** Timers, IO readiness and
+  process-exit triggers are waited on in C and dispatched on the main
+  thread. A channel wait on the main thread services that dispatch
+  while it waits, so a timer routine still fires, including the send
+  or the close the wait is waiting for.
+- **Routine-local `exit`** is done by intercepting the exit op in the
+  op dispatcher for the duration of one callback, which catches every
+  `exit` call whenever the code was compiled.
+
+## What it replaces, in this product
+
+This is not a demonstration piece kept in a drawer. It is how Developer
+Dashboard itself runs. The runtime manager supervises collector and
+web-service processes through the native process API; collector workers
+are launched and managed through the same API; the web frontend steps
+its SSL work from one repeating routine. See [Architecture](Architecture)
+for where GoRoutine sits in the whole, and [Runtime](Runtime) and
+[Collectors](Collectors) for the services it carries.
+
+The migration is enforced, not merely intended. A source guard test,
+`t/246-no-direct-perl-fork.t`, scans the distribution's Perl modules,
+scripts and tests and fails on any executable direct `fork()` call,
+and rejects stale fork-based descriptions in the collector supervisor
+as well. Every concurrent path in the product goes through the routine
+or process API above, chosen by whether the work needs a routine
+inside this process or an operating system process of its own. That is
+what lets one codebase run the same way on Linux, macOS and Windows;
+[Platform Differences](Platform-Differences) lists the few places the
+platforms still genuinely differ.
+
+## The honest limits
+
+Proud and true means naming the edges.
+
+- **A routine is not as cheap as a goroutine.** Go's runtime
+  multiplexes many goroutines onto fewer threads. Here each plain
+  routine is one native thread carrying one cloned Perl interpreter,
+  so a routine costs a thread and an interpreter clone, and the clone
+  costs more as the program has more loaded. This engine is built for
+  real work in sensible numbers - collectors, connections, jobs - not
+  for millions of tiny routines. Routine start-up is also serialised
+  through the engine registry while the interpreter is cloned; the
+  parallelism is in the running, not in the starting.
+- **It needs a Perl built with interpreter threads.** The engine owns
+  the threading, but cloning an interpreter through the C API requires
+  that support in the Perl itself. On a Perl built without it, a plain
+  `go` dies at the call site saying it could not start an engine
+  thread, rather than pretending to run in parallel.
+- **Triggered callbacks must be short.** The blocking guarantee belongs
+  to plain routines. A triggered service callback is invoked
+  synchronously on the main thread, so one that blocks in an ordinary
+  read or sleep prevents the other triggered callbacks from running
+  until it returns. Keep triggered callbacks short, and hand blocking
+  work to a plain routine or to `spawn`.
+- **Cancellation is cooperative.** A routine that never looks at its
+  context is never forced, a running routine cannot be interrupted
+  safely from outside, and an opaque XS or C call that never returns
+  cannot be torn down safely. The same is true in Go; it is still worth
+  saying plainly.
+- **Nothing is shared, and copies are copies.** Captures and channel
+  values cross by value, so large structures cost an encode and a
+  decode, and a routine changing its copy changes nothing for anyone
+  else. The transport carries a closed set of shapes and refuses the
+  rest by name: XSUB code references, code that cannot be deparsed,
+  handles with no descriptor and unsupported types die at the send.
+  A code snapshot reads the closure pad through core `B`, whose layout
+  is specific to the Perl version in use. Database handle proxies pass
+  method calls only, not attribute access, and the owner services calls
+  while it waits.
+- **There is no whole-program deadlock detector.** Two routines each
+  waiting on a channel only the other can feed will wait, as they would
+  in most languages. The bounded drain at exit stops a stuck routine
+  hanging process exit for ever, and the database proxy chain detects
+  its own deadlock, but channel discipline is the program's job. Named
+  channels make that discipline readable; they do not do it for you.
+- **Platform edges remain platform edges.** On Windows an IO trigger is
+  for sockets, `terminate_process` supports `TERM` and `KILL` mapped to
+  native termination because POSIX signal handlers are unavailable, and
+  a spawned child reports as existing until it is collected. Waiting
+  for a child already reaped returns 255, because no exit code survives
+  to report.
+
+None of that dims the centre of it. Perl code in Developer Dashboard
+starts parallel work with one word, talks through channels, selects,
+waits and cancels in Go's shape, blocks where blocking is the honest
+thing to do, and runs the same on every supported platform, on a C
+engine built for the purpose. That was worth building, and it is worth
+using.
+
+## See also
+
+[API Reference](API-Reference) for the module's own POD, the reference
+for every function and handle method; [Perl Modules](Perl-Modules) and
+[Embedding](Embedding) for using the modules from your own code;
+[Architecture](Architecture) for where the engine sits;
+[Runtime](Runtime), [Collectors](Collectors) and
+[WebSocket](WebSocket) for the services it carries; and
+[Platform Differences](Platform-Differences) for the platform edges.
