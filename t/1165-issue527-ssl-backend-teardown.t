@@ -1,0 +1,320 @@
+use strict;
+use warnings;
+
+# Issue 527 pins: POSIX SSL backend teardown escalates.
+#
+# At master 5ce23b0f2 _stop_ssl_backend sent one TERM to one
+# pid and waited without a bound, and the watchdog polled ten
+# seconds after its TERM and exited either way. Replicated
+# live: a TERM-resistant backend held the stopper inside the
+# call for the whole observation window and returned only
+# after an external KILL, and the watchdog logged
+# backend_alive=1 and left the backend orphaned. The backend
+# is spawned in its own process group (a Starman), so its
+# workers rode on the master's forwarding alone.
+#
+# These pins stage the teardown in stopper subprocesses, so a
+# hang reds a cell instead of hanging the suite: a normal
+# child and a graceful TERM handler unchanged, a resistant
+# backend and its resistant worker down bounded, a resistant
+# backend sharing the caller's group killed without taking
+# the caller, a dead and reaped pid a no-op, and the watchdog
+# leaving no orphan. Windows is skipped by design: TERM and
+# KILL there are both native termination over the Job Object
+# tree, and this issue leaves Windows unchanged.
+
+use FindBin qw($Bin);
+use File::Spec;
+use File::Temp qw(tempdir);
+use Time::HiRes ();
+
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::Web::Server ();
+
+sub _spew {
+    my ( $file, $content ) = @_;
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} $content;
+    close $fh;
+}
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return '';
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return defined $content ? $content : '';
+}
+
+sub _wait_file {
+    my ( $file, $seconds ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while ( Time::HiRes::time() < $deadline ) {
+        return 1 if -f $file && -s $file;
+        select undef, undef, undef, 0.1;
+    }
+    return -f $file && -s $file ? 1 : 0;
+}
+
+# A backend that never handles TERM. With a worker it forks
+# one, equally resistant, in its own process group when the
+# spawn gave it one. It records both pids only when it stands
+# ready, so no cell leans on an unrecorded premise.
+my $backend_program = q{
+    my ( $pids_file, $with_worker ) = @ARGV;
+    $SIG{TERM} = 'IGNORE';
+    my $worker = 0;
+    if ($with_worker) {
+        $worker = fork();
+        die "fork: $!" if !defined $worker;
+        if ( !$worker ) { sleep 1 while 1; }
+    }
+    open my $fh, '>', $pids_file or die $!;
+    print {$fh} "backend=$$ worker=$worker\n";
+    close $fh;
+    sleep 1 while 1;
+};
+
+sub _spawn_backend {
+    my ( $dir, $grouped, $with_worker ) = @_;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', $backend_program, "$dir/backend-pids", $with_worker ? 1 : 0 ],
+        $grouped ? { process_group => 1 } : {},
+    );
+    die "backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
+    return $pid;
+}
+
+# Helper modes: this file re-invoked as a stopper or a
+# frontend, so the teardown under judgement runs in its own
+# process and the suite only ever waits with a deadline.
+if ( @ARGV && $ARGV[0] eq '--helper' ) {
+    my ( undef, $mode, $dir ) = @ARGV;
+    if ( $mode eq 'stop-group' || $mode eq 'stop-shared' ) {
+        my $grouped = $mode eq 'stop-group';
+        my $pid = _spawn_backend( $dir, $grouped, $grouped );
+        _spew( "$dir/stopper-pid", "$$\n" );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
+    elsif ( $mode eq 'frontend' ) {
+        $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
+        my $pid = _spawn_backend( $dir, 1, 1 );
+        Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
+        _spew( "$dir/frontend-done", "$$\n" );
+
+        # Exit at once: the frontend disappearing is the trigger.
+    }
+    exit 0;
+}
+
+use Test::More;
+
+plan skip_all => 'POSIX teardown escalation; Windows termination is native and unchanged'
+  if $^O eq 'MSWin32';
+
+sub _alive {
+    my ($pid) = @_;
+    return 0 if !$pid;
+    return 0 if !kill 0, $pid;
+    if ( open my $fh, '<', "/proc/$pid/stat" ) {
+        my $stat = <$fh>;
+        close $fh;
+        return 0 if defined $stat && $stat =~ /\) Z /;
+    }
+    return 1;
+}
+
+sub _wait_dead {
+    my ( $pid, $seconds ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while ( Time::HiRes::time() < $deadline ) {
+        return 1 if !_alive($pid);
+        select undef, undef, undef, 0.1;
+    }
+    return _alive($pid) ? 0 : 1;
+}
+
+sub _pids {
+    my ($dir) = @_;
+    my $text = _slurp("$dir/backend-pids");
+    my ($backend) = $text =~ /backend=(\d+)/;
+    my ($worker)  = $text =~ /worker=(\d+)/;
+    return ( $backend || 0, $worker || 0 );
+}
+
+sub _cleanup {
+    my (@pids) = @_;
+    kill 'KILL', $_ for grep { $_ && _alive($_) } @pids;
+}
+
+# The stopper stands in its own process group, so even a
+# teardown that wrongly signals the caller's group can take
+# only the stopper, never this suite.
+sub _run_helper {
+    my ( $mode, $dir ) = @_;
+    return Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+          File::Spec->catfile( $Bin, '1165-issue527-ssl-backend-teardown.t' ),
+          '--helper', $mode, $dir ],
+        { process_group => 1 },
+    );
+}
+
+# Control: a normal child stops at once, no grace burned.
+{
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 60' ], {} );
+    ok( _alive($pid), 'control premise: the normal child stands' );
+    my $t0 = Time::HiRes::time();
+    Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+    my $elapsed = Time::HiRes::time() - $t0;
+    ok( !_alive($pid), 'control: the normal child is down' );
+    cmp_ok( $elapsed, '<', 4, 'control: a child that takes TERM burns no grace' );
+}
+
+# Graceful: a backend that handles TERM and needs a moment
+# to finish is allowed to finish, not killed under it.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $program = q{
+        $SIG{TERM} = sub {
+            open my $fh, '>', $ARGV[0] or die $!;
+            print {$fh} "term handled\n";
+            close $fh;
+            sleep 1;
+            exit 0;
+        };
+        open my $ready, '>', $ARGV[1] or die $!;
+        print {$ready} "ready\n";
+        close $ready;
+        sleep 1 while 1;
+    };
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', $program, "$dir/term", "$dir/ready" ], {} );
+    ok( _wait_file( "$dir/ready", 15 ), 'graceful premise: the handler stands' );
+    Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+    ok( !_alive($pid), 'graceful: the backend is down' );
+    is( _slurp("$dir/term"), "term handled\n",
+        'graceful: TERM was handled by the backend itself' );
+}
+
+# The grouped resistant backend and its worker: bounded,
+# both down, the stopper unharmed.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-group', $dir );
+    ok( _wait_file( "$dir/backend-pids", 20 ), 'group premise: backend and worker stand' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && $worker && _alive($backend) && _alive($worker),
+        'group premise: both pids are live and recorded' );
+    my $returned = _wait_file( "$dir/result", 25 );
+    ok( $returned, 'group: _stop_ssl_backend returns, it does not hang' )
+      or diag('no result inside 25 s; the teardown is still standing');
+    my ($elapsed) = _slurp("$dir/result") =~ /elapsed=([0-9.]+)/;
+    cmp_ok( $elapsed || 999, '<', 20, 'group: the teardown is bounded' );
+    ok( _wait_dead( $backend, 5 ), 'group: the resistant backend is down' );
+    ok( _wait_dead( $worker, 5 ),  'group: its resistant worker is down with it' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# A resistant backend sharing the caller's group: the
+# escalation must verify the group before it signals one,
+# so the backend dies and the caller stands to report it.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-shared', $dir );
+    ok( _wait_file( "$dir/backend-pids", 20 ), 'shared premise: the backend stands' );
+    my ($backend) = _pids($dir);
+    my $returned = _wait_file( "$dir/result", 25 );
+    ok( $returned,
+        'shared: the caller stands and reports the teardown, its group was never signalled' )
+      or diag('no result inside 25 s; hung, or the caller was taken with its group');
+    ok( _wait_dead( $backend, 5 ), 'shared: the resistant backend is down' );
+    _cleanup( $backend, $stopper );
+}
+
+# A dead and reaped pid is a no-op, never a signal at
+# whatever the pid may mean by now.
+{
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'exit 0' ], {} );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $t0 = Time::HiRes::time();
+    my $ok = eval { Developer::Dashboard::Web::Server::_stop_ssl_backend($pid); 1 };
+    ok( $ok, 'reaped: stopping a dead and reaped pid does not die' ) or diag($@);
+    cmp_ok( Time::HiRes::time() - $t0, '<', 4, 'reaped: and it burns no grace' );
+}
+
+# The watchdog: the frontend disappears, and no orphan
+# stands - not the backend, not its worker.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    _run_helper( 'frontend', $dir );
+    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog premise: the frontend stood and left' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && $worker, 'watchdog premise: backend and worker recorded' );
+    ok( _wait_dead( $backend, 25 ), 'watchdog: the resistant backend is not orphaned' );
+    ok( _wait_dead( $worker, 5 ),   'watchdog: its worker is down with it' );
+    _cleanup( $backend, $worker );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1165-issue527-ssl-backend-teardown.t - pins bounded, escalating POSIX SSL backend teardown (issue 527)
+
+=head1 PURPOSE
+
+Pin that SSL backend teardown on POSIX never hangs and never
+orphans: a TERM-resistant backend and its worker come down
+inside a bound through _stop_ssl_backend, a resistant backend
+sharing the caller's process group dies without the caller's
+group being signalled, a dead and reaped pid is a no-op, and
+the watchdog leaves no orphan when the frontend disappears.
+A normal child and a graceful TERM handler stand unchanged.
+
+=head1 WHY IT EXISTS
+
+At master 5ce23b0f2 the helper sent one TERM to one pid and
+waited without a bound, and the watchdog polled ten seconds
+and exited either way, logging backend_alive=1 in the live
+replication. A wedged backend hung frontend shutdown forever
+or survived as an orphan holding its port.
+
+=head1 WHEN TO USE
+
+Run it whenever _stop_ssl_backend, the SSL watchdog or the
+process termination primitives change, and in the branch
+proof for issue 527 and its follow-ups.
+
+=head1 HOW TO USE
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1165-issue527-ssl-backend-teardown.t
+
+The teardown runs in stopper subprocesses in their own
+process groups, so a hang or a wrong group signal reds a
+cell instead of taking the suite. Windows is skipped:
+termination there is native over the Job Object tree.
+
+=head1 WHAT USES IT
+
+The issue 527 branch proof and the standing suite.
+
+=head1 EXAMPLES
+
+A teardown that drops the KILL escalation reds the group and
+watchdog cells by deadline; one that signals a group without
+verifying it reds the shared cell, because the caller never
+stands to report.
+
+=cut
