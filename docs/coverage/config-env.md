@@ -54,7 +54,8 @@ a wiki page, so this list lives outside docs/wiki/ on purpose.
 | Aliases, api.json, routes.json flat and typed | 23 |
 | Manifests, env files, saved page directives | 20 |
 | Supported config total | 159 |
-| Injection, provider page meta (unsupported) | 15 |
+| Bookmark document fields in `page.meta` | 5 names, already counted as `ICON`, `HEAD`, `CODE<n>` |
+| Injection, provider runtime meta (unsupported) | 10 |
 | Injection, indicator spread (unsupported) | 6 |
 | Product environment, supported | 74, plus dead `_PORT` |
 | Standard and third-party environment read | 41 |
@@ -288,31 +289,59 @@ reference: `# include <skill.path>` and `<skill.path.*>` landing as
 block comments, leading `~`, `$NAME`, `${NAME:-default}`,
 `${Func():-default}`, no `export` prefix, PERL5LIB special merge.
 
-## Injection: provider page meta, 15, unsupported
+## Bookmark document fields in page.meta, 5 names, not injection
 
-from_hash passes the whole hash; the resolver overwrites only
-meta.source_kind. Documented in the reference as they behave,
-unsupported, none validated as configuration. DECISION FOR MICHAEL:
-`meta.codes`, `meta.head` and `meta.icon` - support and document as a
-feature, or refuse; until then they stand unsupported. The rest
-should be refused or stay recorded unsupported. Not effective from a
-provider: source_format, raw_url, runtime_outputs, runtime_errors.
+These are the bookmark files inside the dashboards folder, and they
+are not to be changed. A bookmark is one plain-text file per page at
+`dashboards/<id>` under a runtime layer (a skill carries its own at
+`<skill>/dashboards/<id>`; `DEVELOPER_DASHBOARD_BOOKMARKS` moves the
+runtime root), the file name being the page id itself with no suffix
+added. Its canonical form is `NAME: body` sections separated by the
+long separator line (`---` alone also breaks a section; a heading
+form, `=== NAME ===`, is read too), the sections being TITLE, ICON,
+HEAD, BOOKMARK, NOTE (DESCRIPTION in the heading form only), STASH,
+HTML and CODE<n>. PageDocument from_instruction parses that file into
+the one page document: ICON lands as `meta.icon`, HEAD as
+`meta.head`, and each CODE<n> as one `meta.codes` entry carrying its
+`id` and Perl `body`, in numeric order. Saving writes exactly those
+fields back out as the same sections, so the file, the editor and the
+document are one format, not three. The three directives are already
+counted in the supported 159 above; the five hash names below are the
+same units in document shape and are not counted again.
+
+`providers[].page` in config.json is that same page document given as
+an object instead of a file - from_hash builds it, the resolver
+overwrites only `meta.source_kind` - so the document's own icon, head
+and code blocks stand there and behave as they do in a bookmark.
+That is the document being the document, not a separate configuration
+setting and not injection; the hand-written home of a page you mean
+to keep and edit is still its bookmark file in dashboards/.
 
 1. `meta.codes`
 2. `meta.codes[].body`
 3. `meta.codes[].id`
 4. `meta.head`
 5. `meta.icon`
-6. `meta.raw_instruction`
-7. `meta.render_route`
-8. `meta.edit_route`
-9. `meta.source_route`
-10. `meta.form_action`
-11. `meta.skill_path`
-12. `meta.skill_layers`
-13. `meta.skill_name`
-14. `meta.skill_route_id`
-15. `meta.request_context`
+
+## Injection: provider runtime meta, 10, unsupported
+
+The rest of `page.meta` is the runtime's own space, passed through
+whole because from_hash takes the whole hash. Documented in the
+reference as they behave, unsupported, none validated as
+configuration; they should be refused or stay recorded unsupported.
+Not effective from a provider: source_format, raw_url,
+runtime_outputs, runtime_errors.
+
+1. `meta.raw_instruction`
+2. `meta.render_route`
+3. `meta.edit_route`
+4. `meta.source_route`
+5. `meta.form_action`
+6. `meta.skill_path`
+7. `meta.skill_layers`
+8. `meta.skill_name`
+9. `meta.skill_route_id`
+10. `meta.request_context`
 
 ## Injection: indicator spread, 6, unsupported
 

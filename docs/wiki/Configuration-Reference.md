@@ -294,13 +294,18 @@ The `page` object carries `id`, `title` (`Untitled` when unset),
 when unset, replaced by the route's mode when rendered), `tags` and
 `inputs` (arrays carried in the page hash, read by no renderer
 today), `state`, `layout` (whose `layout.body` is the rendered
-body), `actions`, `permissions` (below) and `meta`. `meta` is the
-runtime's own space: the resolver overwrites `meta.source_kind`, and
-no key inside `meta` is a supported hand-written setting. Some keys
-written there are nevertheless read today, because the whole object
-is passed through; they are named, unsupported, under "Effective but
-unsupported" below. A head fragment or code blocks you mean to keep
-belong in a saved-page document.
+body), `actions`, `permissions` (below) and `meta`. This object is
+the same page document a bookmark file in `dashboards/` parses into,
+given as an object instead of a file, so `meta` carries the
+document's own fields beside the runtime's: `meta.icon` is the
+`ICON:` section, `meta.head` the `HEAD:` section, and `meta.codes`
+the `CODE<n>:` sections, one entry per block with its `id` and Perl
+`body`, run as they run in a bookmark. They are not separate
+configuration settings; the hand-written home of a page you mean to
+keep and edit is its bookmark file, below. The resolver overwrites
+`meta.source_kind`, and the remaining runtime keys written in `meta`
+are read today only because the whole object is passed through; they
+are named, unsupported, under "Effective but unsupported" below.
 
 An action is run by `d2 action run <page> <action>` or the saved
 page action route. The full account, with an example, is in the
@@ -455,8 +460,23 @@ the skill chain, or the other way round. See [EnvFiles](EnvFiles).
 
 ## Saved page directives
 
-Bookmark documents use the separator-line format. These are the fixed
-directives, in the order the editor rail emits them.
+A bookmark is one plain-text file per page inside the dashboards
+folder: `dashboards/<id>` under a runtime layer, the file name being
+the page id itself with no suffix added (`dashboards/hello` is the
+page `hello`, served at `/app/hello`; a skill carries its own
+bookmarks at `<skill>/dashboards/<id>`, and
+`DEVELOPER_DASHBOARD_BOOKMARKS` moves the runtime root). Layered
+roots are searched in order and the first file of an id wins; saving
+writes the active root. The canonical form is `NAME: body` sections
+separated by the long separator line, a standalone `---` also
+breaking a section, and a heading form (`=== NAME ===`) is read too;
+saving always writes the separator form back. Parsing the file gives
+the one page document everything else works on - `ICON:` as its icon,
+`HEAD:` as its head fragment, each `CODE<n>:` as one code block - and
+saving writes those same fields back as the same sections, so file,
+editor and document never diverge. The full format, with an example
+file, stands in [Formats](Formats). These are the fixed directives,
+in the order the editor rail emits them.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
@@ -484,20 +504,18 @@ validated as configuration, and any of them may be refused or ignored
 in a later release without a migration. Do not build on them.
 
 A provider `page.meta` object is passed through with only
-`meta.source_kind` overwritten. Effective from hand-written config
-today: `codes`, with `codes[].body` executed as a page code block and
-`codes[].id` naming it; `head`, a raw head fragment; `icon`;
-`raw_instruction`, which wins over the canonical instruction text;
-`render_route`, `edit_route`, `source_route` and `form_action`, the
-routes the rendered page points at; `skill_path`, `skill_layers`,
-`skill_name` and `skill_route_id`, which the runtime reads as the
-page's skill identity; and `request_context`, overwritten on the web
-paths that set one. `codes`, `head` and `icon` are the three a reader
-might reasonably want supported - a generated page with code and a
-head, without a saved file - and that is a product decision still to
-be taken, not a feature: today they behave as above and are
-unsupported. The supported way to a page with code, a head or an icon
-is a saved-page document. Not effective from a provider, whatever is
+`meta.source_kind` overwritten. Its `icon`, `head` and `codes` are
+not in this section at all: they are the bookmark document's own
+`ICON:`, `HEAD:` and `CODE<n>:` sections in document shape, above,
+and a provider `page` is that same document given as an object. The
+runtime keys beside them are the unsupported ones, effective from
+hand-written config today: `raw_instruction`, which wins over the
+canonical instruction text; `render_route`, `edit_route`,
+`source_route` and `form_action`, the routes the rendered page
+points at; `skill_path`, `skill_layers`, `skill_name` and
+`skill_route_id`, which the runtime reads as the page's skill
+identity; and `request_context`, overwritten on the web paths that
+set one. Not effective from a provider, whatever is
 written: `source_format` and `raw_url`, which only the skill
 dispatcher paths set, and `runtime_outputs` and `runtime_errors`,
 which the runtime overwrites.

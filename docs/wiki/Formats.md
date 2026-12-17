@@ -7,13 +7,54 @@ behaviour around them: [Pages](Pages), [Collectors](Collectors) and
 
 ## Page documents
 
-A bookmark document is plain text in the original separator-line format:
+A bookmark is one plain-text file per page inside the dashboards folder:
+`dashboards/<id>` under a runtime layer, the file name being the page id
+itself with no suffix added, so `dashboards/hello` is the page `hello` at
+`/app/hello`. A skill carries its own bookmarks at
+`<skill>/dashboards/<id>`, `DEVELOPER_DASHBOARD_BOOKMARKS` moves the
+runtime root, layered roots are searched in order with the first file of
+an id winning, and saving writes the active root. Beside the pages,
+`dashboards/nav/<name>.tt` holds navigation fragments and
+`dashboards/ajax/` saved Ajax handlers; those are not pages.
+
+The document is plain text in the original separator-line format:
 directive headers such as `TITLE:`, each section separated by the long
 separator line. A standalone `---` line also works as a section break. The
 browser editor shows one block per section and recomposes the same canonical
 source on save, so the file format and the editor never diverge; pressing
 Tab in a block seeds the next section in the sequence TITLE, BOOKMARK, NOTE,
 STASH, HTML, CODE1, CODE2 - Tab never creates a HEAD block.
+
+One whole file, `dashboards/hello`, in the order saving emits it - TITLE,
+ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then the CODE blocks, any section
+but the ones you need left out:
+
+```text
+TITLE: Hello
+:--------------------------------------------------------------------------------:
+ICON: fa-code
+:--------------------------------------------------------------------------------:
+HEAD: <style>p { color: red }</style>
+:--------------------------------------------------------------------------------:
+BOOKMARK: hello
+:--------------------------------------------------------------------------------:
+NOTE: A first page
+:--------------------------------------------------------------------------------:
+STASH: project => 'demo'
+:--------------------------------------------------------------------------------:
+HTML: <h1>[% title %]</h1><p>[% stash.project %]</p>
+:--------------------------------------------------------------------------------:
+CODE1: print 'ran at ' . time;
+```
+
+Parsing that file gives the one page document everything else works on:
+`ICON:` its icon, `HEAD:` its head fragment, each `CODE<n>:` one code block
+carrying its name and Perl body, `STASH:` its state, `HTML:` its body.
+Saving writes those same fields back as the same sections. A provider
+`page` object in `config.json` is that same document given as an object
+instead of a file, which is why its icon, head and code blocks stand in
+`meta` there; the bookmark file stays the hand-written home of a page you
+mean to keep and edit. See [Configuration Reference](Configuration-Reference).
 
 Sections are emitted in this order:
 
