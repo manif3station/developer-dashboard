@@ -279,7 +279,10 @@ Manifest and marker files, listed not counted: aptfile, apkfile,
 dnfile, wingetfile, brewfile, package.json, requirements.txt,
 cpanfile, cpanfile.local, Makefile, dockerfile (lower case), ddfile,
 ddfile.local, go.mod, config/pom.xml, .disabled, .env, .env.pl,
-.gitiignore compatibility spelling. Env file forms closed in the
+.gitiignore compatibility spelling (that spelling is the code's
+own, not a typo in this list: the skill manager honours an existing
+.gitiignore where no .gitignore stands, and .gitignore wins where
+both do). Env file forms closed in the
 reference: `# include <skill.path>` and `<skill.path.*>` landing as
 `<NS>__<KEY>`, `env->include` in .env.pl, whole-line `#` and `//` and
 block comments, leading `~`, `$NAME`, `${NAME:-default}`,

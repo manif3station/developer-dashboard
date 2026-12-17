@@ -432,13 +432,19 @@ environment programmatically. Values exported by the invoking shell
 have the highest precedence and no file can replace them, with one
 exception in kind: `PERL5LIB` is a path list, so an inherited value
 is merged with what the files set rather than replacing the file
-value outright. Precedence is settled at the end of a load, not
-during it: shell values are restored only after every file in that
-load has run, so expansion inside the files sees the file values.
-With the shell exporting `TOKEN=shell`, an earlier file setting
-`TOKEN=file` and a later file setting `Y=${TOKEN}`, the result is
-`TOKEN=shell` and `Y=file` - a dependent value can carry a file
-value the plain key itself never keeps. See [EnvFiles](EnvFiles).
+value outright. When precedence is settled depends on the load.
+In an ordinary file-list load - the runtime layers, and the skill `cli/` layers -
+shell values are restored only after every file in that load has
+run, so expansion inside the files sees the file values. With the
+shell exporting `TOKEN` as `shell`, an earlier file setting it to
+`file` and a later file setting `Y=${TOKEN}`, the result is `TOKEN`
+as `shell` and `Y` as `file` - a dependent value can carry a file
+value the plain key itself never keeps. The skill root chain is
+different: shell values are restored after each file there, not at
+the end of the chain, so a parent skill setting `TOKEN` to `file`
+and a nested skill setting `Y=${TOKEN}` gives `Y` as `shell` where
+the shell exports `TOKEN`. Do not carry the file-list result into
+the skill chain, or the other way round. See [EnvFiles](EnvFiles).
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
@@ -462,7 +468,7 @@ directives, in the order the editor rail emits them.
 | `DESCRIPTION` | A saved page in the heading form (`=== DESCRIPTION ===`) only | The page description under its other name. The separator-line form does not recognise it - there, `NOTE:` is the only spelling - and where a heading-form page carries both, `NOTE` wins, even where `NOTE` is empty | [Pages](Pages) |
 | `STASH:` | A saved page | The page state, readable in templates as `stash` | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
-| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest, for every suffix Perl can represent exactly as a number. The order is a Perl numeric comparison, so two enormous suffixes past that exact range can compare equal and their relative order is then unspecified; no real page needs suffixes anywhere near that size. 1000 is only where the editor's own key list stops | [Pages](Pages) |
+| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest, for every suffix Perl can represent exactly as a number. The order is a Perl numeric comparison, so two enormous suffixes past that exact range can compare equal and their relative order is then unspecified; no real page needs suffixes anywhere near that size. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number and never depend on the order of a tie. Nor is a huge suffix free: as built, the editor scans section numbers up to the highest suffix on the page, twice, so a page the parser accepts with a suffix in the hundreds of millions can make the editor unusable for that page. 1000 is only where the editor's own key list stops | [Pages](Pages) |
 
 The prompt has no configuration keys. `d2 ps1` is shaped by its own
 options and by the environment variables in the environment
