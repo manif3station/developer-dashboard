@@ -1887,15 +1887,28 @@ HAMMER
 # new inside the rebuild, absent from the refreshed
 # list. The freshness comparison judges in one space,
 # so a capture from the build's own second is not
-# read as older than the index. The staging holds
-# the whole rebuild inside one second; a rebuild
-# straddling a second boundary can only weaken this
-# pin's red, never manufacture it. Build 930's
-# Windows leg straddled: the premise failed while
-# the judgement itself passed. The staging therefore
-# retries the rebuild until one stands inside a
-# single second, bounded at eight attempts, and the
-# premise asserts containment was achieved.
+# read as older than the index. The premise asserts
+# what the pin needs, in the gate's own terms: the
+# two builds are counted, and the capture's whole
+# second is not older than the refreshed build's
+# second, both read back from the artefacts - the
+# marker's stamp and the index's build stamp - not
+# from the wall clock around the whole call. An
+# earlier form of this premise held the whole
+# rebuild inside one second; that form stands
+# retired, because the staging's own wire call
+# exceeds the window on the Windows leg - measured
+# at 370 to 780 milliseconds in a minimal world on
+# a fast disk, the injection inside it alone 100
+# to 130 - so containment there is a promise the
+# staging cannot keep: build 930 straddled once,
+# and build 933 straddled on all eight retries of
+# a retry-hardened staging, while the judgement
+# itself passed on both. The control block after
+# this one stages a capture standing older than
+# the refreshed build's second and shows the
+# premise's predicate false on it, so the narrowed
+# premise remains a judgement, not a weakening.
 
 {
     my $job_r7a = {
@@ -1924,69 +1937,59 @@ HAMMER
         indicators => [ $r_by{'r7a.status'}, $r_by{'r7b.status'} ],
         platform   => 'macos',
     )->[0];
+    for my $root ( $paths->indicators_roots ) {
+        my $f = File::Spec->catfile( $root, 'r7b.status', 'status.json' );
+        unlink $f if -e $f;
+    }
+    $collectors->write_job( 'r7', $job_r7a );
+    $collectors->write_result( 'r7',
+        exit_code => 0, stdout => "R7A_RUN\n", stderr => '' );
     my ($r_marker);
     for my $root ( $paths->collectors_roots ) {
         my $m = File::Spec->catfile( $root, 'r7', 'last_run' );
         $r_marker = $m if -e $m;
     }
     my $orig_ib = \&Developer::Dashboard::SystemMenu::_index_build;
+    my $r_builds        = 0;
+    my $r_build_second;
     my $r_wire;
-    my $r_attempts  = 0;
-    my $r_contained = 0;
-    for my $attempt ( 1 .. 8 ) {
-        $r_attempts = $attempt;
-        for my $root ( $paths->indicators_roots ) {
-            my $f = File::Spec->catfile( $root, 'r7b.status', 'status.json' );
-            unlink $f if -e $f;
-        }
-        $collectors->write_job( 'r7', $job_r7a );
-        $collectors->write_result( 'r7',
-            exit_code => 0, stdout => "R7A_RUN\n", stderr => '' );
-        $r_marker = undef;
-        for my $root ( $paths->collectors_roots ) {
-            my $m = File::Spec->catfile( $root, 'r7', 'last_run' );
-            $r_marker = $m if -e $m;
-        }
-        my $r_builds = 0;
-        my $attempt_wire;
-        my $r_t0 = time();
-        {
-            no warnings 'redefine';
-            local *Developer::Dashboard::SystemMenu::_index_build = sub {
-                my ( $collector, $index ) = @_;
-                my $result = $orig_ib->(@_);
-                $r_builds++;
-                if ( $r_builds == 2 ) {
-                    $collectors->write_job( 'r7', $job_r7b );
-                    $collectors->write_result( 'r7',
-                        exit_code => 0, stdout => "R7B_RUN\n", stderr => '' );
-                    $store->set_indicator( 'r7b.status',
-                        name                 => 'r7b.status',
-                        collector_name       => 'r7',
-                        managed_by_collector => 1,
-                        status               => 'ok',
-                        label                => 'R7' );
-                    my $whole = int( time() );
-                    utime $whole, $whole, $r_marker or die $!;
-                }
-                return $result;
-            };
-            $attempt_wire =
-              Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
-        }
-        my $r_t1 = time();
-        $r_wire = $attempt_wire;
-        if ( $r_builds == 2 && $r_t0 == $r_t1 ) {
-            $r_contained = 1;
-            last;
-        }
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_index_build = sub {
+            my ( $collector, $index ) = @_;
+            my $result = $orig_ib->(@_);
+            $r_builds++;
+            if ( $r_builds == 2 ) {
+                $r_build_second = int( $index->{build_time} );
+                $collectors->write_job( 'r7', $job_r7b );
+                $collectors->write_result( 'r7',
+                    exit_code => 0, stdout => "R7B_RUN\n", stderr => '' );
+                $store->set_indicator( 'r7b.status',
+                    name                 => 'r7b.status',
+                    collector_name       => 'r7',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                    label                => 'R7' );
+                utime $r_build_second, $r_build_second, $r_marker
+                  or die $!;
+            }
+            return $result;
+        };
+        $r_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$r_summary] );
     }
-    diag("freshness staging attempts used: $r_attempts");
+    my $r_capture_second = ( stat $r_marker )[9];
     my %r_entry = map { $_->{name} => $_ } @{ $r_wire->[0]{menu} };
-    ok( $r_contained,
+    ok( $r_builds == 2
+          && defined $r_build_second
+          && defined $r_capture_second
+          && $r_capture_second >= $r_build_second,
         'freshness premise held: the refresh was '
-          . 'spent by the first entry, and the whole '
-          . 'rebuild stood inside one second' );
+          . 'spent by the first entry (two builds), '
+          . 'and the capture\'s whole second, read '
+          . 'back from its marker, is not older than '
+          . 'the refreshed build\'s second, read '
+          . 'back from the index' );
     is( $r_entry{'r7b.status'}{detail}, "R7B_RUN\n",
         'freshness: the entry settles the capture '
           . 'that landed inside the rebuild - a '
@@ -1998,6 +2001,108 @@ HAMMER
     is( $r_entry2{'r7b.status'}{detail}, "R7B_RUN\n",
         'freshness control: a fresh rebuild settles '
           . 'the same capture' );
+}
+
+# --- The freshness premise's failing control ---------
+#
+# The same staging with one change: the capture
+# injected after the refresh is set back to two
+# seconds before the refreshed build's second, so
+# the capture stands older than the build. The
+# premise's predicate - two builds, and the
+# capture's whole second not older than the build's
+# - must read false on this world, and the entry
+# withholds: the gate does not open for a capture
+# that predates the refreshed build. A premise that
+# cannot fail on the world it excludes is a
+# weakening, not a judgement.
+
+{
+    my $job_r8a = {
+        name    => 'r8',
+        command => 'echo R8B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r8a.status', macmenu => 1, icon => 'R', label => 'R8' },
+    };
+    my $job_r8b = {
+        name    => 'r8',
+        command => 'echo R8B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r8b.status', macmenu => 1, icon => 'R', label => 'R8' },
+    };
+    $store->sync_collectors( [ $job_r8a, $job_r8b ] );
+    for my $rec ( 'r8a.status', 'r8b.status' ) {
+        my ($r) = grep { $_->{name} eq $rec } $store->list_indicators;
+        $store->set_indicator( $rec, %{$r}, status => 'ok' );
+    }
+    my @s_inds = $store->list_indicators;
+    my %s_by = map { $_->{name} => $_ } @s_inds;
+    my $s_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_r8a, $job_r8b ] },
+        indicators => [ $s_by{'r8a.status'}, $s_by{'r8b.status'} ],
+        platform   => 'macos',
+    )->[0];
+    for my $root ( $paths->indicators_roots ) {
+        my $f = File::Spec->catfile( $root, 'r8b.status', 'status.json' );
+        unlink $f if -e $f;
+    }
+    $collectors->write_job( 'r8', $job_r8a );
+    $collectors->write_result( 'r8',
+        exit_code => 0, stdout => "R8A_RUN\n", stderr => '' );
+    my ($s_marker);
+    for my $root ( $paths->collectors_roots ) {
+        my $m = File::Spec->catfile( $root, 'r8', 'last_run' );
+        $s_marker = $m if -e $m;
+    }
+    my $orig_ib2 = \&Developer::Dashboard::SystemMenu::_index_build;
+    my $s_builds       = 0;
+    my $s_build_second;
+    my $s_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_index_build = sub {
+            my ( $collector, $index ) = @_;
+            my $result = $orig_ib2->(@_);
+            $s_builds++;
+            if ( $s_builds == 2 ) {
+                $s_build_second = int( $index->{build_time} );
+                $collectors->write_job( 'r8', $job_r8b );
+                $collectors->write_result( 'r8',
+                    exit_code => 0, stdout => "R8B_RUN\n", stderr => '' );
+                $store->set_indicator( 'r8b.status',
+                    name                 => 'r8b.status',
+                    collector_name       => 'r8',
+                    managed_by_collector => 1,
+                    status               => 'ok',
+                    label                => 'R8' );
+                my $older = $s_build_second - 2;
+                utime $older, $older, $s_marker or die $!;
+            }
+            return $result;
+        };
+        $s_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$s_summary] );
+    }
+    my $s_capture_second = ( stat $s_marker )[9];
+    my $s_predicate =
+      $s_builds == 2
+      && defined $s_build_second
+      && defined $s_capture_second
+      && $s_capture_second >= $s_build_second;
+    ok( !$s_predicate,
+        'freshness premise control: with the '
+          . 'capture standing two seconds older than '
+          . 'the refreshed build, the premise\'s '
+          . 'predicate reads false - the narrowed '
+          . 'premise can still fail' );
+    my %s_entry = map { $_->{name} => $_ } @{ $s_wire->[0]{menu} };
+    is( $s_entry{'r8b.status'}{detail}, 'No captured result yet.',
+        'freshness premise control: the entry '
+          . 'withholds - the gate does not open for '
+          . 'a capture older than the refreshed '
+          . 'build\'s second' );
 }
 
 done_testing();
