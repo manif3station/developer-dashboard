@@ -4515,7 +4515,12 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         my ( undef, %args ) = @_;
         $sleep_calls++;
         die "stop loop\n" if $sleep_calls >= 2;
-        sleep $args{interval} if defined $args{interval} && $args{interval} > 0;
+        if ( defined $args{interval} && $args{interval} > 0 ) {
+            # Sleep to a deadline, not once: a signal can cut a
+            # single sleep short, and the next cycle must be due.
+            my $until = Time::HiRes::time() + $args{interval};
+            while ( ( my $left = $until - Time::HiRes::time() ) > 0 ) { sleep $left }
+        }
         return 0;
     };
     eval {
@@ -4593,7 +4598,12 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         my ( undef, %args ) = @_;
         $tick_sleeps++;
         die "stop loop\n" if $tick_sleeps >= 2;
-        sleep $args{interval} if defined $args{interval} && $args{interval} > 0;
+        if ( defined $args{interval} && $args{interval} > 0 ) {
+            # Sleep to a deadline, not once: a signal can cut a
+            # single sleep short, and the next cycle must be due.
+            my $until = Time::HiRes::time() + $args{interval};
+            while ( ( my $left = $until - Time::HiRes::time() ) > 0 ) { sleep $left }
+        }
         return 0;
     };
     eval {

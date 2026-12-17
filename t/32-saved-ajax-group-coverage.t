@@ -240,7 +240,7 @@ sub _read_marker_pid {
 # _wait_for_marker($path)
 # Waits until a spawned process publishes its readiness marker.
 # Input: absolute marker path string.
-# Output: true when the marker exists before the bounded deadline.
+# Output: true when the marker holds content before the bounded deadline.
 sub _wait_for_marker {
     my ($path) = @_;
     # Issue 508: wait for content, not existence. A fixture creates
