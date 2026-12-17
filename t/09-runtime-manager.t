@@ -5329,6 +5329,12 @@ SCRIPT
         'issue 479 tokenless: an empty marker is no evidence, not claimed' );
     ok( !$manager->_web_process_for_port( $tokenless->(610_101), 7000 ),
         'issue 479 tokenless: own marker still claims only the configured port' );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return map { $tokenless->($_) } ( 610_101, 610_102, 610_103 );
+    };
+    is_deeply( [ map { $_->{pid} } $manager->_web_start_processes_for_port(7911) ],
+        [610_101],
+        'issue 479 tokenless: the late watch claims only the marked own starter' );
 }
 
 done_testing;
