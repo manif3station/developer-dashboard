@@ -4836,8 +4836,9 @@ package main;
 # workers, or respawning one while the master stands -
 # is invisible to it and holds the port forever. The
 # cell manufactures that window deterministically: a
-# master holding the listen socket and forking workers
-# every few milliseconds, each inheriting the socket.
+# master holding the listen socket whose spawners start
+# workers continuously through GoRoutine spawn, each
+# binding the same port with ReusePort.
 # The teardown must leave no orphan in any attempt, must
 # not touch a foreign listener, and must return bounded.
 {
@@ -4852,22 +4853,29 @@ use warnings;
 use IO::Socket::INET;
 use Time::HiRes ();
 use POSIX ();
-my ( $port, $marker ) = @ARGV;
-$SIG{CHLD} = 'IGNORE';
+my ( $mode, $port, $marker ) = @ARGV;
 my $srv = IO::Socket::INET->new(
     LocalAddr => '127.0.0.1',
     LocalPort => $port,
     Listen    => 5,
     Proto     => 'tcp',
     ReuseAddr => 1,
+    ReusePort => 1,
 ) or POSIX::_exit(1);
-if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
+if ( $mode eq 'worker' ) { Time::HiRes::sleep(60); POSIX::_exit(0); }
+require Developer::Dashboard::GoRoutine;
+Developer::Dashboard::GoRoutine->import('spawn');
 my $until = Time::HiRes::time() + 60;
-while ( Time::HiRes::time() < $until ) {
-    my $w = fork;
-    if ( defined $w && !$w ) { Time::HiRes::sleep(60); POSIX::_exit(0); }
-    Time::HiRes::sleep(0.002);
+if ( $mode eq 'spawner' ) {
+    while ( Time::HiRes::time() < $until ) {
+        eval { spawn( [ $^X, $0, 'worker', $port ], {} ) };
+        Time::HiRes::sleep(0.002);
+    }
+    POSIX::_exit(0);
 }
+if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
+spawn( [ $^X, $0, 'spawner', $port ], {} ) for 1 .. 8;
+Time::HiRes::sleep(60);
 POSIX::_exit(0);
 MASTER
     # A foreign listener standing through every attempt.
@@ -4895,13 +4903,18 @@ MASTER
         # the caller's group, so a group kill is no road
         # the teardown has and the pin must not offer it.
         my $master = spawn(
-            [ $PERL, $master_script, $o_port, $marker ],
+            [ $PERL, $master_script, 'master', $o_port, $marker ],
             { env => _child_env($o_home), stdout => $log, stderr => $log } );
         _note_pid($master);
         my $dl = time() + 20;
         while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
-        Time::HiRes::sleep(0.3);
-        my @before = _listener_pids($o_port);
+        my $stand = time() + 20;
+        my @before;
+        while ( time() < $stand ) {
+            @before = _listener_pids($o_port);
+            last if @before >= 10;
+            Time::HiRes::sleep(0.05);
+        }
         $premises++ if @before >= 10;
         my $t0 = Time::HiRes::time();
         $rm->_terminate_spawned_web_child($master);
