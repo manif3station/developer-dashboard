@@ -283,12 +283,20 @@ sub list_users {
 }
 
 # remove_user($username)
-# Removes a stored user record by username.
+# Removes a stored user record by username, every layered copy, deepest
+# first and stopping at the first refusal (issue 573). The order is the
+# security property: deleting the effective record first and then meeting
+# an inherited copy storage refuses to unlink would resurrect that copy
+# behind the error - the old password, and every session a rotation had
+# cut, live again. Deepest first, a refused unlink leaves the effective
+# record standing exactly as it stood, so nothing cut comes back; a
+# refusal on a nearer copy after the deeper ones went likewise leaves a
+# record no older than the one that governed.
 # Input: username string.
-# Output: true value.
+# Output: true value; dies in words when a standing copy will not unlink.
 sub remove_user {
     my ( $self, $username ) = @_;
-    for my $file ( grep { -f $_ } $self->_user_file_candidates($username) ) {
+    for my $file ( reverse grep { -f $_ } $self->_user_file_candidates($username) ) {
         unlink $file or die "Unable to remove user $username: $!\n";
     }
     return 1;
@@ -306,15 +314,17 @@ sub _mint_session_epoch {
     return unpack 'H*', urandom(32);
 }
 
-# _store_user_record($record)
+# _store_user_record($record, $file)
 # Stores one account record through the secure write route add_user uses (a
-# per-writer staging file secured before the atomic rename), into the write
-# root, so the effective lookup sees it over any inherited-layer copy.
-# Input: user hash reference.
+# per-writer staging file secured before the atomic rename). Without a file
+# it lands in the write root, so the effective lookup sees it over any
+# inherited-layer copy; with one it rewrites that exact copy in place, which
+# is how a revoke reaches an inherited record without shadowing it.
+# Input: user hash reference, optional record file path.
 # Output: the stored record; dies when storage refuses the write.
 sub _store_user_record {
-    my ( $self, $record ) = @_;
-    my $file = $self->_user_file( $record->{username} );
+    my ( $self, $record, $file ) = @_;
+    $file = $self->_user_file( $record->{username} ) if !defined $file;
     my $tmp  = $self->_pending_user_file($file);
     $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
     return $record;
@@ -371,27 +381,49 @@ sub session_stands {
 }
 
 # revoke_sessions($username)
-# Revokes every session of one user by epoch bump (issue 573): the account
-# record is rewritten with a fresh epoch and its password fields untouched,
-# so every issued session fails session_stands on its next request with no
-# scan race against a concurrent login and no inherited-layer copy missed.
-# The account and its password stand; the user simply logs in again.
+# Revokes every session of one user by epoch bump (issue 573): EVERY visible
+# copy of the account is rewritten in place with its own fresh epoch and its
+# password fields untouched, so every issued session fails session_stands
+# on its next request in every context that can see a copy - a revoke run in
+# a project layer cuts the inherited session in a home-rooted context too,
+# where bumping only the write root left the home record, and its sessions,
+# standing. No copy is created where none stood, so an inherited account is
+# not shadowed into the project, and each copy mints separately, so a login
+# against one layer never carries an epoch another layer accepts. Best
+# effort across the copies, then loud: one corrupt or unwritable copy
+# neither leaves the others live nor is swallowed. The account and its
+# passwords stand; the user simply logs in again.
 # Input: username string.
-# Output: true value; dies in words for an unknown user, a corrupt account
-# record, or a write storage refuses - never silent success.
+# Output: true value; dies in words for an unknown user, or naming every
+# copy that could not be cut - never silent success.
 sub revoke_sessions {
     my ( $self, $username ) = @_;
-    my $user = eval { $self->get_user($username) };
-    if ($@) {
-        my $error = $@;
-        chomp $error;
-        die "Unable to revoke sessions for $username: the account record is corrupt or unreadable ($error)\n";
-    }
+    my @files = grep { -f $_ } $self->_user_file_candidates($username);
     die "Unknown user $username: no helper account stands to revoke sessions for\n"
-      if ref($user) ne 'HASH';
-    $self->_store_user_record(
-        { %{$user}, session_epoch => _mint_session_epoch(),
-            updated_at => _now_iso8601( tz => "utc" ) } );
+      if !@files;
+    my @failures;
+    for my $file (@files) {
+        my $ok = eval {
+            open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
+            local $/;
+            # Generic words only: a decode error can quote the record it
+            # choked on, and credential material appears in no output.
+            my $user = eval { json_decode( scalar <$fh> ) };
+            die "the account record in $file is corrupt\n" if $@ || ref($user) ne 'HASH';
+            $self->_store_user_record(
+                { %{$user}, session_epoch => _mint_session_epoch(),
+                    updated_at => _now_iso8601( tz => "utc" ) },
+                $file );
+            1;
+        };
+        if ( !$ok ) {
+            my $error = $@ || 'unknown error';
+            chomp $error;
+            push @failures, $error;
+        }
+    }
+    die "Unable to revoke sessions for $username: " . join( '; ', @failures ) . "\n"
+      if @failures;
     return 1;
 }
 
@@ -820,8 +852,13 @@ session epoch, minted fresh on every C<add_user> and copied into each session
 at issue; C<session_stands> judges a session against the account as it
 stands now and fails closed on anything missing or corrupt, so rotation,
 removal and username reuse cut issued sessions on their next request.
-C<revoke_sessions> cuts one user by epoch bump with the password unchanged,
-dying in words for an unknown user or a refused write; C<revoke_all_sessions>
+C<revoke_sessions> cuts one user by bumping every visible layered copy of
+the account in place, each with its own fresh epoch and the password
+unchanged, so a project-context revoke cuts the inherited session at home
+too and no copy is created where none stood; it dies in words for an
+unknown user or any copy it could not cut. C<remove_user> unlinks deepest
+copy first and stops at the first refusal, so a failed removal never
+resurrects an older record, its password or its sessions; C<revoke_all_sessions>
 cuts everyone best effort and returns the failures for the caller to report
 non-zero. The epoch is credential material and is never printed.
 

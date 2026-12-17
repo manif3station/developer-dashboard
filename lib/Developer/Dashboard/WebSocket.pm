@@ -2127,7 +2127,12 @@ sub _sweep_session_bound {
     my $now = Time::HiRes::time();
     return if $now - ( $state->{session_sweep_at} // 0 ) < 1;
     $state->{session_sweep_at} = $now;
-    for my $client ( values %{ $state->{clients} } ) {
+    # A snapshot list, never the hash itself: dropping a client deletes
+    # its entry, and mutating a hash while iterating it can skip or
+    # revisit entries - a revoked connection left standing by the sweep
+    # that exists to end it.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
         next if !$client->{session_bound};
         next if _client_session_stands( $state, $client );
         _drop_revoked_client( $cfg, $state, $client );

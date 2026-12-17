@@ -1569,8 +1569,18 @@ sub logout_response {
     # not run the account check. A deletion storage refuses is answered by
     # name, never the clean redirect beside a live session.
     my $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
-    if ($session) {
-        my $deleted = eval { $self->{sessions}->delete( $session->{session_id} ); 1 };
+    {
+        # No readable session is not always no session: a record that
+        # stands but cannot be opened fails closed in from_cookie, and
+        # logout must still end it by the presented id, or answer the
+        # refused deletion by name - never the clean redirect beside a
+        # session that works again once storage recovers.
+        my $deleted = eval {
+            $session
+              ? $self->{sessions}->delete( $session->{session_id} )
+              : $self->{sessions}->delete_unreadable_presented( $headers->{cookie} );
+            1;
+        };
         if ( !$deleted ) {
             return [
                 500,

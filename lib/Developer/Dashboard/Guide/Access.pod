@@ -169,7 +169,12 @@ C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> the same
 command) cuts every session of one helper with the password unchanged and
 the account kept, for a stolen session; C<--all> cuts everyone, best effort
 then loud - every session that can be cut is cut and the command still exits
-non-zero naming any account it could not. An unknown username is an error,
+non-zero naming any account it could not. A revoke bumps every visible
+layered copy of the account in place, so one run in a project layer cuts
+the inherited session in a home-rooted context too, and no copy is created
+where none stood. Removing a user unlinks the deepest copy first and stops
+at the first refusal, so a failed removal never resurrects an older record,
+its password or the sessions a rotation cut. An unknown username is an error,
 never silent success. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more: a whole session id is the bearer token itself and appears in no auth
@@ -178,8 +183,10 @@ output.
 Logging out through the Logout link, C</logout>, deletes only the one
 session presented and keeps the account; the user's other sessions stand
 until expiry or revoke, and a revoked or legacy session can still end its
-own record. A deletion storage refuses is answered with a named failure,
-never the clean redirect beside a live session.
+own record; a record that stands but cannot be read is deleted by the
+presented id, so it cannot work again once storage recovers. A deletion
+storage refuses is answered with a named failure, never the clean redirect
+beside a live session.
 
 C<d2 auth list-users> takes no arguments and prints the helper logins as
 JSON, sorted by username, so it is how you see who has a helper login at
