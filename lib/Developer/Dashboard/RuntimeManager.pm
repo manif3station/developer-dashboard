@@ -440,7 +440,14 @@ sub serve_ssl_backend_foreground {
 # is unreaped, so its pid cannot have been recycled. Both
 # loops are bounded, so a member
 # wedged in the kernel delays the teardown by the bound
-# and no more.
+# and no more. Expiry is not closure: a family that never
+# closed inside the census bound may hold a worker forked
+# after the last census, so the teardown warns that
+# cleanup is incomplete rather than treating the collected
+# family as complete in silence. The ticks gate reads a
+# census snapshot, so a pid recycled between that census
+# and its signal is a narrow remaining window; the members
+# stand stopped across it, which is what keeps it narrow.
 # Input: spawned child pid.
 # Output: the child's wait status.
 sub _terminate_spawned_web_child {
@@ -487,6 +494,8 @@ sub _terminate_spawned_web_child {
             }
             sleep 0.02 if $quiet < 2;
         }
+        warn "Dashboard web staging cleanup incomplete: the spawned child's family did not close inside the census bound, so a late worker may still stand\n"
+          if $quiet < 2;
     }
     for my $member ( reverse @family ) {
         next
