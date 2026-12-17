@@ -274,9 +274,15 @@ file) are not positionals under the rule.
    help cannot be named that way, and `d2 ask help` can never ask
    that question.
 5. Delegated help exceptions: of grep forwards help to the search
-   tool; a help word after the docker compose operation word goes
-   to Compose, though the dashboard selectors are still consumed
-   there (below).
+   tool. For docker compose only the dashboard selectors themselves
+   (--addon, --mode, --service and --project with their values,
+   --dry-run, --no-dry-run) may stand before a help word and still
+   get dashboard help; any other token first hands it to Compose,
+   the operation word, a Compose global such as -f, and `--` alike,
+   so `d2 docker compose -f compose.yml --help` does not show
+   dashboard help and `d2 help docker compose` is the wrapper text.
+   The dashboard selectors are still consumed on the delegated path
+   wherever they stand before a `--` (below).
 6. Version ignoring its arguments, unless they ask for help. There
    is no --version and no -v anywhere.
 7. The `--` terminator.
@@ -370,10 +376,16 @@ same Configure settings: up --dry-run leaves only up and takes the
 dashboard dry-run branch, and up --service web -d leaves up -d. The
 escape is `--` before the operation word: `d2 docker compose -- up
 --dry-run` stops selector parsing, and _compose_argument_parts then
-drops the `--` and passes the rest verbatim. A `--` after the
+drops the `--` and passes the rest through, with one rewrite that
+applies with or without the `--`, because resolve() runs it on the
+passthrough arguments first: in exec, an exact dashboard command
+word immediately after the service name (exec flags and their values
+skipped first) becomes d2, so `d2 docker compose -- exec app
+dashboard version` runs d2 version in the container. No other word
+is rewritten, and run is not rewritten at all. A `--` after the
 operation word is not dropped; it is passed to Compose literally.
-Apart from the selectors, everything after the operation word
-belongs to Compose.
+Apart from the selectors and that one exec rewrite, everything
+after the operation word belongs to Compose.
 
 ## Skill version fallback, runners, suffixes, shell
 

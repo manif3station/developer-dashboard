@@ -923,9 +923,17 @@ in a command's arguments, alias targets included. Because help wins
 at any position it swallows a legitimate positional: a collector or
 page literally named help cannot be named that way, and C<d2 ask
 help> can never ask that question. Delegated exceptions: help after
-C<d2 of grep> goes to the search tool, and a help word after the
-docker compose operation word goes to Compose; the dashboard
-selectors are still consumed there, as the next section states.
+C<d2 of grep> goes to the search tool. For docker compose, only the
+dashboard selectors themselves (C<--addon>, C<--mode>, C<--service>
+and C<--project> with their values, C<--dry-run>, C<--no-dry-run>)
+may stand before a help word and still get dashboard help: any other
+token first hands the help word to Compose, the operation word, a
+Compose global such as C<-f>, and C<--> alike, so C<d2 docker compose
+-f compose.yml --help> does not show dashboard help. Use C<d2 help
+docker compose> (or C<d2 docker compose --help>, selectors only
+before it) for the wrapper's own text; the dashboard selectors are
+still consumed on the delegated path wherever they stand
+before a C<-->, as the next section states.
 
 =head2 The built-in grep, Compose globals and command files
 
@@ -957,9 +965,16 @@ before a C<-->, the operation word included, so C<d2 docker compose
 up --dry-run> is the dashboard dry run and never reaches Compose.
 To hand such a word to Compose, put C<--> before the operation word:
 C<d2 docker compose -- up --dry-run> passes everything after the
-C<--> through verbatim and drops the C<--> itself. A C<--> after the
-operation word is passed to Compose literally. Apart from the
-selectors, everything after the operation word belongs to Compose.
+C<--> through and drops the C<--> itself, with one rewrite that
+applies with or without the C<-->: in C<exec>, an exact C<dashboard>
+command word immediately after the service name (exec flags and
+their values skipped first) becomes C<d2>, because the container
+ships only the current entrypoint, so C<d2 docker compose -- exec app
+dashboard version> runs C<d2 version> in the container. No other
+word is rewritten, and C<run> is not rewritten at all. A C<--> after
+the operation word is passed to Compose literally. Apart from the
+selectors and that one C<exec> rewrite, everything after the
+operation word belongs to Compose.
 
 A directory-backed custom command runs the first of F<run>, F<run.pl>,
 F<run.ps1>, F<run.cmd>, F<run.bat>, F<run.sh> and F<run.bash> that it
