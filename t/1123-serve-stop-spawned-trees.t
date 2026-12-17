@@ -4848,7 +4848,7 @@ WATCH
     # port - is convicted promptly whatever neighbours
     # stand; a long wait diags a heartbeat at least once
     # per bound, so silence never kills it without a
-    # verdict; the status read returns inside 1.5 seconds.
+    # verdict; a slow answer still reads ready.
     {
         my $web    = Local::WebSocketProbe::free_port();
         my $before = _masters();
@@ -4884,16 +4884,45 @@ WATCH
         eval { wait_process($cli) };
     }
     {
-        require IO::Socket::INET;
-        my $srv = IO::Socket::INET->new(
-            LocalAddr => '127.0.0.1', LocalPort => 0,
-            Listen => 5, Proto => 'tcp' );
+        # A slow serve is not a silent peer: under the cover
+        # pool an answer can take seconds, and a one-second
+        # status deadline reads a live serve as dead every
+        # poll. The read stands to ten seconds; the clocks
+        # above it, not the read, bound the wait.
+        my $slow_script =
+          File::Spec->catfile( $lv_home, 'wscratch', 'slow479.pl' );
+        _write( $slow_script, <<'SLOW' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $port, $marker ) = @ARGV;
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port,
+    Listen => 5, Proto => 'tcp', ReuseAddr => 1 ) or exit 1;
+if ( open my $mfh, '>', $marker ) { print {$mfh} "standing\n"; close $mfh; }
+while ( my $c = $srv->accept ) {
+    my $buf;
+    sysread( $c, $buf, 4096 );
+    Time::HiRes::sleep(4);
+    print {$c} "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $c;
+}
+SLOW
+        my $web    = Local::WebSocketProbe::free_port();
+        my $marker = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.parked' );
+        my $log    = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.log' );
+        my $pid    = spawn( [ $PERL, $slow_script, $web, $marker ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($pid);
+        my $stood   = $await_marker->($marker);
         my $t0      = Time::HiRes::time();
-        my $status  = $srv ? _http_status( $srv->sockport ) : undef;
+        my $status  = _http_status($web);
         my $elapsed = Time::HiRes::time() - $t0;
-        ok( defined $status && !$status && $elapsed < 1.5,
-            'issue 479 status: a silent peer returns inside 1.5 seconds' );
-        close $srv if $srv;
+        ok( $stood && $status && $elapsed >= 3.5,
+            'issue 479 status: a serve answering in four seconds reads ready' );
+        kill 'KILL', $pid;
+        eval { wait_process($pid) };
     }
 
     # The loop's own construction, judged from this file:
