@@ -658,28 +658,40 @@ d2 - thin command switchboard for Developer Dashboard
 
 =head1 SYNOPSIS
 
-  d2 help
+  d2 help [command [action...]]
+  d2 --help | d2 -h
+  d2 <command> --help | d2 <command> -h | d2 <command> help
   d2 init
+  d2 cpan <module> [module ...]
+  d2 complete <index> <word0> <word1> ...
+  d2 ask [--claude|--codex|--copilot|--gemini|--nova] [--model M] [--file PATH]... [--new|--reset] [--no-memory] [--docs] [question ...]
   d2 doctor [--fix]
-  d2 ps1 [--jobs N] [--cwd PATH] [--mode compact|extended] [--color]
+  d2 ps1 [--jobs N] [--cwd PATH] [--mode compact|extended|tmux-status|tmux-status-top|tmux-status-bottom] [--color|--no-color] [--max-age N] [--width N] [--no-indicators]
   d2 paths [-o json|table]
   d2 files
   d2 files [-o json|table]
   d2 path list [-o json|table]
   d2 path resolve <name>
-  d2 path add <name> <path> [-o json|table]
+  d2 path add <name> <path> [-c|--create[=MODE]] [-o json|table]
+  d2 path add .
   d2 path del <name> [-o json|table]
-  d2 path rm <name>
-  d2 path locate <term...>
+  d2 path rm <name> [-o json|table]
+  d2 path locate <term...> [-o json|table]
+  d2 path cdr [name] [term...]
+  d2 path complete-cdr <index> <word...>
   d2 path project-root
   d2 file list [-o json|table]
   d2 file resolve <name>
-  d2 file add <name> <path> [-o json|table]
+  d2 file add <name> <path> [-c|--create[=MODE]] [-o json|table]
   d2 file del <name> [-o json|table]
-  d2 file locate <term...>
-  d2 of [--print] [--line N] [--editor CMD] <file|scope> [pattern...]
-  d2 open-file [--print] [--line N] [--editor CMD] <file|scope> [pattern...]
-  d2 workspace <workspace-ref> [-c] [-d|--docker]
+  d2 file locate [root-or-alias] <term...> [-o json|table]
+  d2 of [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
+  d2 of [--print] grep <grep-args...>
+  d2 of [--print] rg <rg-args...>
+  d2 open-file [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
+  d2 open-file [--print] grep <grep-args...>
+  d2 open-file [--print] rg <rg-args...>
+  d2 workspace <workspace-ref> [-c|-C] [-d|--docker]
   d2 jq [path] [file]
   d2 yq [path] [file]
   d2 tomq [path] [file]
@@ -694,7 +706,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 indicator refresh-core [cwd]
   d2 collector write-result <name> <exit_code>
   d2 collector status <name>
-  d2 collector list
+  d2 collector list [-o json|table|csv]
   d2 collector job <name>
   d2 collector output <name>
   d2 collector inspect <name>
@@ -703,13 +715,14 @@ d2 - thin command switchboard for Developer Dashboard
   d2 collector start <name>
   d2 collector stop [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
   d2 collector restart [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
-  d2 housekeeper
-  d2 skills install [-b branch] <git-url-or-local-dir>
+  d2 housekeeper [--dry-run]
+  d2 skills install [--notest] [-b|--branch branch] [-o json|table] <git-url-or-local-dir> ...
   d2 skills install
-  d2 skills enable <repo-name>
-  d2 skills disable <repo-name>
-  d2 skills uninstall <repo-name>
-  d2 skills list
+  d2 skills install --ddfile [--notest] [-o json|table]
+  d2 skills enable <repo-name> [-o json|table]
+  d2 skills disable <repo-name> [-o json|table]
+  d2 skills uninstall <repo-name> [-o json|table]
+  d2 skills list [-o json|table]
   d2 skills usage <repo-name> [-o json|table]
   d2 which [--edit] <cmd>|<skill>.<cmd>|<skill1>.<skill2>...<cmd>
   d2 config init
@@ -735,13 +748,29 @@ d2 - thin command switchboard for Developer Dashboard
   d2 docker enable <service> [service...]
   d2 docker disable <service> [service...]
   d2 docker development {enable|disable} <service> [service...]
-      d2 serve [logs [-t] [-f] [--tail N|--tail=N] [-n N]|workers <N>] [--host HOST] [--port PORT] [--workers N] [--foreground] [--no-editor|--no-endit] [--no-indicators|--no-indicator]
-  d2 stop
-  d2 restart [--host HOST] [--port PORT] [--workers N]
+  d2 serve [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--foreground] [--no-editor|--no-endit] [--no-indicators|--no-indicator]
+  d2 serve logs [-t] [-f] [--tail N|--tail=N] [-n N]
+  d2 serve workers <N> [--host HOST] [--port PORT]
+  d2 log [-t] [-f] [web|all] [--tail N|--tail=N] [-n N]
+  d2 stop [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
+  d2 restart [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
   d2 shell [bash|zsh|sh|ps|powershell|pwsh]
   d2 upgrade [--dry-run]
   d2 version
   d2 <custom-subcommand> [args...]
+  d2 <skill>.<command> [args...]
+  d2 <skill> [args...]
+
+The query commands take a file and a query in either order, read standard
+input with no file, and accept a dotted path or a Perl expression over
+C<$d> as the query. C<pjq>, C<pyq>, C<ptomq>, C<pjp>, C<skill> and C<logs>
+remain compatibility aliases for C<jq>, C<yq>, C<tomq>, C<propq>, C<skills>
+and C<log>. C<d2 E<lt>skillE<gt>> runs an installed skill that carries its own
+F<cli/__init__> self-script, when no built-in or custom command of that
+name matches first. The help catalogue carries the same
+surface in full: C<d2 help E<lt>commandE<gt> [action...]> prints its usage,
+options and arguments, and that catalogue is the one list this synopsis
+is checked against by hand.
 
 =head1 DESCRIPTION
 
