@@ -41,8 +41,8 @@ my $_counter_tmp_seq = 0;
 # Output: the next sequence number (integer, starting at 1);
 # in list context, the number and its counter domain together.
 sub next_write_number {
-    my ($paths) = @_;
-    my $root = $paths->state_root;
+    my ( $paths, $pinned_root ) = @_;
+    my $root = defined $pinned_root ? $pinned_root : $paths->state_root;
 
     # The domain comes from the pinned root itself - its
     # final component is the state root key - never a
@@ -70,6 +70,13 @@ sub next_write_number {
           if !defined $text || $text !~ /\A(\d+)\s*\z/;
         $current = $1;
     }
+    my $digits = "$current";
+    $digits =~ s/\A0+(?=\d)//;
+    my $maximum = '18446744073709551615';
+    die "The standing counter $file is at its maximum"
+      if length($digits) > length($maximum)
+      || ( length($digits) == length($maximum)
+        && $digits ge $maximum );
     my $next = $current + 1;
     my $tmp = sprintf '%s.%s.%s.%s.pending', $file, $$, time,
       ++$_counter_tmp_seq;
@@ -134,6 +141,9 @@ In list context it returns the number and its counter
 domain together, the domain taken from the pinned counter
 root itself, so no second runtime resolution can relabel
 the sequence; callers carrying a domain use that pair.
+An optional pinned root issues from that destination
+counter, one root per write. A counter at its maximum
+fails before persisting anything.
 
 The counter is never reset. Only a counter file that does
 not exist at all starts from zero: a counter that stands but

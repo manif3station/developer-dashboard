@@ -105,7 +105,14 @@ sub read_job {
 sub write_result {
     my ( $self, $name, %result ) = @_;
     my $paths = $self->collector_paths($name);
-    my $status_callback = delete $result{status_callback};
+    # One root per write: counter, status and log all use
+    # the destination resolved here, whatever layer appears
+    # afterwards.
+    my @root_parts = File::Spec->splitdir( $paths->{dir} );
+    pop @root_parts;
+    pop @root_parts;
+    my $destination_root = File::Spec->catdir(@root_parts);
+    my $status_callback  = delete $result{status_callback};
     my $identity_ref    = delete $result{committed_identity};
     die 'Collector status callback must be a code reference'
       if defined $status_callback && ref($status_callback) ne 'CODE';
@@ -139,13 +146,14 @@ sub write_result {
                 my %extra =
                   %{ $status_callback->($previous) || {} };
                 return { %{$previous}, %extra };
-            }
+            },
+            $paths
         );
     };
     my ( $capture_seq, $domain );
     eval {
         ( $capture_seq, $domain ) =
-          next_write_number( $self->{paths} );
+          next_write_number( $self->{paths}, $destination_root );
         1;
     };
     if ( !defined $capture_seq ) {
@@ -218,7 +226,8 @@ sub write_result {
                 output_format    => $result{output_format},
                 timed_out        => $result{timed_out} ? 1 : 0,
             };
-        }
+        },
+        $paths
     );
     1;
     };
@@ -247,6 +256,7 @@ sub write_result {
         timed_out   => $result{timed_out},
         stdout      => $result{stdout},
         stderr      => $result{stderr},
+        _pinned_paths => $paths,
     );
     return $written;
 }
@@ -276,10 +286,10 @@ sub write_status {
 # hash reference and returns a replacement hash reference.
 # Output: written status file path.
 sub update_status {
-    my ( $self, $name, $callback ) = @_;
+    my ( $self, $name, $callback, $pinned_paths ) = @_;
     die 'Missing collector name' if !defined $name || $name eq '';
     die 'Missing collector status callback' if ref($callback) ne 'CODE';
-    my $paths = $self->collector_paths($name);
+    my $paths = $pinned_paths || $self->collector_paths($name);
     my $lock = File::Spec->catfile( $paths->{dir}, '.status.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
@@ -430,7 +440,7 @@ sub collector_exists {
 sub append_log_entry {
     my ( $self, $name, %entry ) = @_;
     die 'Missing collector name' if !defined $name || $name eq '';
-    my $paths = $self->collector_paths($name);
+    my $paths = delete $entry{_pinned_paths} || $self->collector_paths($name);
     my $text = $self->_format_log_entry(
         name        => $name,
         happened_at => $entry{happened_at},

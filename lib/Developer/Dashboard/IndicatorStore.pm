@@ -123,10 +123,13 @@ sub set_indicator {
     # lands carrying its standing number, so a terminal write
     # over a completed run still reaches its terminal state
     # when the counter is unavailable at that moment.
+    my @root_parts = File::Spec->splitdir($dir);
+    pop @root_parts;
+    pop @root_parts;
     my ( $allocated, $allocated_domain );
     eval {
-        ( $allocated, $allocated_domain ) =
-          next_write_number( $self->{paths} );
+        ( $allocated, $allocated_domain ) = next_write_number(
+            $self->{paths}, File::Spec->catdir(@root_parts) );
         1;
     };
     if ( defined $allocated ) {
