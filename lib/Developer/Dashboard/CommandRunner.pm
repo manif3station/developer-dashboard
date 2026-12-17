@@ -130,7 +130,9 @@ sub run_command {
 
         my @launcher = command_launcher_argv( $pidfile, @argv );
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
+        # Issue 552: a sub-second timeout means what it says.
+        # The whole-second alarm rounded 100 ms up to 1.01 s.
+        Time::HiRes::alarm( $timeout_ms / 1000 );
         my $ok = eval {
             system { $launcher[0] } @launcher;
             return exit_code_from_status($?);
@@ -143,6 +145,12 @@ sub run_command {
             return 124;
         }
         alarm(0);
+        # Issue 552: every ending tears the command group down,
+        # normal included. A collector runs on a cadence, so a
+        # descendant orphaned on a clean exit accumulates tick
+        # by tick. The launcher setsid'd, so the group is the
+        # command's own; a setsid escapee is the named limit.
+        _teardown_command_group( command_pid_from_file($pidfile) );
         return $ok;
             };
             1;
@@ -181,7 +189,51 @@ sub run_command {
         $exit_code = 255;
     }
 
-    return ( $stdout, $stderr, $exit_code, $timed_out );
+    # Issue 552: kept output is capped per stream, head and
+    # tail behind a named marker, so a runaway command cannot
+    # persist megabytes into the status JSON. Exit and status
+    # stand unchanged; the cap runs after the CLIXML inference
+    # above, which judges the command's own stderr.
+    return ( _capped_output($stdout), _capped_output($stderr), $exit_code, $timed_out );
+}
+
+# _teardown_command_group($pid)
+# Ends whatever still stands in a finished POSIX command's own process
+# group: group TERM, a bounded poll for the group to go, then group KILL
+# where it still answers, so a TERM-resistant descendant escalates. An
+# empty group costs one existence check and no delay. The group id cannot
+# be reissued while the group stands, so the signals cannot reach a
+# foreign process.
+# Input: direct command child pid integer, or undef.
+# Output: true value.
+sub _teardown_command_group {
+    my ($pid) = @_;
+    return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
+    return 1 if !kill 0, -$pid;
+    kill 'TERM', -$pid;
+    for ( 1 .. 50 ) {
+        return 1 if !kill 0, -$pid;
+        sleep 0.01;
+    }
+    kill 'KILL', -$pid if kill 0, -$pid;
+    return 1;
+}
+
+# _capped_output($text)
+# Keeps one stream to 1,000,000 bytes: head and tail with the middle
+# elided behind a named marker carrying the true byte count, never a
+# silent cut and never a token slice. Output under the cap, and undef,
+# stand byte exact.
+# Input: captured stream string or undef.
+# Output: the string to keep.
+sub _capped_output {
+    my ($text) = @_;
+    return $text if !defined $text || length($text) <= 1_000_000;
+    my $total  = length($text);
+    my $marker = "\n[... elided: $total bytes of output in total, middle removed ...]\n";
+    my $kept   = 1_000_000 - length($marker);
+    my $head   = int( $kept / 2 );
+    return substr( $text, 0, $head ) . $marker . substr( $text, $total - ( $kept - $head ) );
 }
 
 # _windows_perl_inline_command($command)
