@@ -493,6 +493,14 @@ are not embedded directly in the command script. Installed copies resolve
 those helper assets from the distribution share directory, so C<d2 init>
 works after a C<cpanm> install and not just from a source checkout.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/provider-page.png" alt="The built-in system-status provider page as served in the browser: the generated overview note and the runtime paths, home, runtime, dashboards, config and cli, under the indicator chrome." /></p>
+
+=end html
+
+The system-status provider page, generated when asked for and served like any saved page.
+
 Those helper-backed built-ins
 also rewrite their live process title to C<developer-dashboard ...>, so
 process listings stay aligned with the public command names instead of
@@ -518,11 +526,19 @@ a single command.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve with the editor integrations off reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 0.0.0.0, port 7890 and one worker." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 127.0.0.1, port 7890 and one worker." /></p>
 
 =end html
 
 C<d2 serve> reports the running app: its process, its port, and the collectors it supervises.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/no-editor.png" alt="A saved Reading List page served with the editor off: the page content and indicator chrome stand, with no Share, Play or View Source chrome and no edit links." /></p>
+
+=end html
+
+The same saved page under C<d2 serve --no-editor>: read-only, the editor chrome gone.
 
 =begin html
 
@@ -531,6 +547,22 @@ C<d2 serve> reports the running app: its process, its port, and the collectors i
 =end html
 
 C<d2 doctor> audits the runtime and reports every root it checked; this run is clean.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor-fix.png" alt="A terminal session: d2 doctor finds two permission drifts, config.json at 0644 against 0600 and the dashboards directory at 0755 against 0700, then d2 doctor --fix reports fix_applied and both issues fixed at their expected modes." /></p>
+
+=end html
+
+Doctor with issues standing, and --fix repairing them; the issues are picked out with C<d2 jq> on the command line.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/housekeeper-dry-run.png" alt="A terminal session: d2 housekeeper --dry-run on a clean rig reports dry_run true, ok, nothing removed, and what it scanned, one state root and no stale temp files, logs or sessions." /></p>
+
+=end html
+
+A housekeeper dry run on a clean rig: what was scanned, nothing cleared.
 
 =begin html
 

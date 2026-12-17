@@ -387,8 +387,14 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 500 Internal Server Error
   - 501 Action runner is not configured
 
-Those are all the error statuses: no 405, 409, 413, 422, 429, 502 or 503
-stands anywhere in the product. The non-error statuses, so a log line is
+Those are all the error statuses the product's own code returns: no 405,
+409, 413, 422, 429, 502 or 503 literal stands in it. The served stack
+answers one more, and a client can meet it: a method name outside the
+framework's supported set - C<FROB> or C<TRACE>, say - gets the framework
+405 before any route, auth or cross-site check runs, where a supported
+method with no route, C<PUT> or C<QUERY>, gets the framework 404. That 405
+is the framework's, never a product handler's, and no route here returns
+one. The non-error statuses, so a log line is
 never a mystery: 101 Switching Protocols answers a WebSocket handshake,
 200 is the ordinary page, file and JSON answer (a page whose code died
 included, below), 204 with an empty body answers the ajax

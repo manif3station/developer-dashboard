@@ -38,6 +38,8 @@ surface. A collector with no indicator hash shows nowhere. On macOS a
 platform it stays exactly as if it had not opted in. See
 [Collectors](Collectors) and [Platform Differences](Platform-Differences).
 
+![A terminal session: d2 ps1 --mode extended shows the timestamp, the alarm glyph with D Backups in full, green checks with B Builds and T Test suite in full, and the home directory; plain d2 ps1 below shows the same indicators compact, glyph and icon only.](https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/ps1-extended.png)
+
 ## Options
 
 The options that take a value are `--jobs`, `--cwd`, `--mode`, `--max-age`
@@ -51,7 +53,7 @@ the indicators. `--color=1` is refused the same way.
 | --- | --- |
 | `--jobs N` | The shell's job count, shown as a suffix when non-zero. The generated adapters supply it per shell: Bash uses its jobs escape, Zsh refreshes `PS1` through a `precmd` hook, POSIX `sh` uses a prompt command without bash escapes, PowerShell uses a `prompt` function. |
 | `--cwd PATH` | Render for that working directory instead of the current one. The ordinary lookup uses the operating system's own `getcwd`; a distinct logical `$PWD` is preserved only after both paths are confirmed to identify the same directory. |
-| `--mode` | `compact` or `extended`, above. |
+| `--mode` | One of the five modes above: `compact`, `extended`, `tmux-status`, `tmux-status-top`, `tmux-status-bottom`. |
 | `--color` / `--no-color` | Colour the indicator fragments by status: green for ok, red for missing, error and down states, yellow when stale, cyan otherwise. |
 | `--max-age N` | The staleness threshold, in seconds, for indicator state. |
 | `--width N` | Terminal width in cells, used by the tmux status strip to split over one or two lines. |

@@ -1,0 +1,83 @@
+$ d2 docker compose --dry-run config
+{
+   "addon_files" : [],
+   "addons" : [],
+   "base_files" : [
+      "/tmp/d2-demo/projects/demo-app/compose.yml"
+   ],
+   "command" : [
+      "docker",
+      "compose",
+      "-f",
+      "/tmp/d2-demo/projects/demo-app/compose.yml",
+      "-f",
+      "/tmp/d2-demo/.developer-dashboard/config/docker/db/compose.yml",
+      "-f",
+      "/tmp/d2-demo/.developer-dashboard/config/docker/web/compose.yml",
+      "config"
+   ],
+   "compose_args" : [
+      "config"
+   ],
+   "compose_root" : "/tmp/d2-demo/projects/demo-app",
+   "docker_env_inputs" : {
+      "addon_map" : {},
+      "addons" : [],
+      "docker_cfg" : {},
+      "docker_root" : "/tmp/d2-demo/.developer-dashboard/config/docker",
+      "mode_map" : {},
+      "modes" : []
+   },
+   "env" : {
+      "DDDC" : "/tmp/d2-demo/.developer-dashboard/config/docker",
+      "DEVELOPER_DASHBOARD_ENV_AUDIT" : null
+   },
+   "env_files" : [],
+   "files" : [
+      "/tmp/d2-demo/projects/demo-app/compose.yml",
+      "/tmp/d2-demo/.developer-dashboard/config/docker/db/compose.yml",
+      "/tmp/d2-demo/.developer-dashboard/config/docker/web/compose.yml"
+   ],
+   "layers" : [
+      {
+         "files" : [
+            "/tmp/d2-demo/projects/demo-app/compose.yml"
+         ],
+         "name" : "base"
+      },
+      {
+         "files" : [
+            "/tmp/d2-demo/.developer-dashboard/config/docker/db/compose.yml",
+            "/tmp/d2-demo/.developer-dashboard/config/docker/web/compose.yml"
+         ],
+         "name" : "service"
+      }
+   ],
+   "mode_files" : [],
+   "modes" : [],
+   "precedence" : [
+      "base",
+      "project",
+      "service",
+      "addon",
+      "mode"
+   ],
+   "project_files" : [],
+   "project_root" : "/tmp/d2-demo/projects/demo-app",
+   "service_files" : [
+      "/tmp/d2-demo/.developer-dashboard/config/docker/db/compose.yml",
+      "/tmp/d2-demo/.developer-dashboard/config/docker/web/compose.yml"
+   ],
+   "service_map" : {},
+   "services" : [
+      "db",
+      "web"
+   ]
+}
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. demo-app compose.yml with
+web and db, plus isolated service files under the demo home's
+config/docker/web and db. The whole dry-run document stands in the
+picture, not an excerpt; Docker was not invoked.
