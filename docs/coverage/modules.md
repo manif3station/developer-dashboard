@@ -1,6 +1,6 @@
 # Documentation coverage: modules and API (issue 555 AC2)
 
-Enumerated from code at master 413db3b91 merged into this branch, using June's
+Enumerated from code at master 413db3b91 merged into this branch, using the
 hostile enumeration method, re-run on the merged tree. This file is the list,
 not just a number: every unit below can be re-counted from it.
 
@@ -1389,3 +1389,23 @@ name by name, not taken from the count.
 
 - include - heading (lib/Developer/Dashboard.pm:65)
 
+## Issue 588 section 4: mechanical edges, dead modules
+
+- `docs/coverage/enumerate-modules.pl` now stands in the tree and
+  derives, from code minus POD and full-line comments: module count,
+  column-0 `sub new` constructors, `require_paths_arg` users, modules
+  with no production reference, two-module mutual references, and a
+  per-module reference table with empty-use/bare-require spellings
+  marked load-only. Its header states the limits (textual scan,
+  strings count, short names and handed-in objects invisible). At
+  cdf579729 it prints 91 modules, 30 constructors, 7 guard users, and
+  no production reference for File, SKILLS and UpdateManager. Its
+  output stands verbatim in docs/wiki/Architecture.md; re-run it
+  rather than hand-patching lists.
+- Dead in production, documented as dead on the wiki pages:
+  UpdateManager, CLI::SeededPages (a string match in InternalCLI is
+  its only production reference; no live caller), the Prompt
+  renderer, File, and PageResolver's required-but-unused actions.
+- A full POD-versus-code audit of all 91 modules was not part of the
+  hostile read and is not claimed here; heading counts above are
+  heading presence, not prose accuracy.
