@@ -31,9 +31,19 @@ PREINIT:
 #endif
 CODE:
     lock_helper();
-    if (helper_is_running_unlocked()) {
-        ok = 1;
+#ifndef _WIN32
+    if (pending_pid > 0) {
+        pid_t rc = waitpid(pending_pid, NULL, WNOHANG);
+        if (rc == pending_pid || (rc < 0 && errno == ECHILD)) pending_pid = -1;
     }
+    if (pending_pid > 0) {
+        /* Pending collection is not a started menu, and no
+           second helper spawns beside it. */
+        ok = 0;
+    }
+    else
+#endif
+    if (helper_is_running_unlocked()) ok = 1;
     else {
 #ifdef _WIN32
         ZeroMemory(&sa, sizeof(sa));
@@ -248,6 +258,9 @@ CODE:
     }
     else {
         close_helper_state_unlocked();
+#ifndef _WIN32
+        if (pending_pid > 0) { pid = pending_pid; pending_pid = -1; }
+#endif
     }
     unlock_helper();
 #ifdef _WIN32
@@ -281,7 +294,7 @@ CODE:
                 /* A reap that times out is not success: the
                    pid stands remembered for a later stop. */
                 lock_helper();
-                helper_pid = pid;
+                pending_pid = pid;
                 unlock_helper();
                 stopped = 0;
             }
