@@ -16,7 +16,12 @@ use File::Temp qw(tempdir);
 use Capture::Tiny qw(capture);
 use IO::Handle ();
 use IO::Select;
-use IPC::Open3;
+# Loaded here, at compile time under the real platform, although
+# the streaming spawn no longer calls it (issue 525): a later
+# require under a mocked platform would fix its spawn path for
+# the wrong operating system, which is what the Windows-shaped
+# tests rely on this load to prevent.
+use IPC::Open3 ();
 use JSON::XS qw(decode_json encode_json);
 use Symbol qw(gensym);
 use Time::HiRes ();
@@ -1490,7 +1495,6 @@ sub _run_streaming_command {
 
     my $stdout_handle;
     my $stderr_handle = gensym;
-    my $stdin_handle  = gensym;
     my $pid;
     my $stdout = '';
     my $stderr = '';
@@ -1511,9 +1515,11 @@ sub _run_streaming_command {
     # which is the empty drain 231 showed. Only those three ends are
     # flagged; the read ends and the stdin write end stay non-inheritable,
     # so the child cannot hold them open and the read ends still see end
-    # of file when the child exits. Off Windows open3 keeps creating the
-    # pipes, as before.
+    # of file when the child exits. Off Windows the child is spawned
+    # into its own process group by _spawn_streaming_child_posix
+    # (issue 525), which creates the pipes there.
     my ( $stdout_write, $stderr_write, $stdin_read, $stdin_write );
+    my $streaming_fifo_dir;
     if ( $^O eq 'MSWin32' ) {
         pipe( $stdout_handle, $stdout_write )
           or die "Cannot pipe streaming stdout: $!\n";
@@ -1552,7 +1558,8 @@ sub _run_streaming_command {
             );
         }
         else {
-            $pid = open3( $stdin_handle, $stdout_handle, $stderr_handle, @{$command} );
+            ( $pid, $stdout_handle, $stderr_handle, $streaming_fifo_dir ) =
+              $self->_spawn_streaming_child_posix($command);
         }
     };
 
@@ -1561,7 +1568,15 @@ sub _run_streaming_command {
         chdir $cwd or die "Unable to chdir to $cwd for command launch: $!";
         my $ok = eval { $launcher->(); 1 };
         my $error = $@;
-        chdir $orig or die "Unable to chdir back to $orig after command launch: $!";
+        if ( !chdir $orig ) {
+            # A launch that cannot be returned from must not leave
+            # its child, or its pipes, standing behind the error.
+            my $chdir_error = $!;
+            $self->_terminate_streaming_command(
+                $pid, $^O eq 'MSWin32' ? undef : $pid );
+            remove_tree($streaming_fifo_dir) if defined $streaming_fifo_dir;
+            die "Unable to chdir back to $orig after command launch: $chdir_error";
+        }
         die $error if !$ok;
     }
     else {
@@ -1571,9 +1586,6 @@ sub _run_streaming_command {
     if ( $^O eq 'MSWin32' ) {
         close $stdin_read;
         close $stdin_write;
-    }
-    else {
-        close $stdin_handle;
     }
 
     # The child inherited the write ends through the spawn above, so
@@ -1645,7 +1657,29 @@ sub _run_streaming_command {
         }
     };
 
-    if ($timeout_ms) {
+    if ( $^O ne 'MSWin32' ) {
+        # Issue 525: off Windows the direct child's own exit is
+        # polled beside the pipes, so a descendant holding them
+        # can neither hang the call nor turn a finished command
+        # into a timeout, and the child's whole process group is
+        # torn down on every ending. The Windows path below is
+        # unchanged: its CreateProcessA pipe spawn has no job
+        # object (the GoRoutine job_object shape covers path
+        # redirects, not these pipes), so the descendant policy
+        # is not carried there yet and the difference stands on
+        # issue 525 rather than being claimed here.
+        my $status;
+        my $drained = eval {
+            ( $timed_out, $status ) = $self->_drain_streaming_command_posix(
+                $pid, $selector, \%target_for, $timeout_ms );
+            1;
+        };
+        my $drain_error = $@;
+        remove_tree($streaming_fifo_dir) if defined $streaming_fifo_dir;
+        die $drain_error if !$drained;
+        $? = $status if defined $status;
+    }
+    elsif ($timeout_ms) {
         local $SIG{ALRM} = sub { die "__STREAMING_COMMAND_TIMEOUT__\n" };
         alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
         my $ok = eval { $read_loop->(); 1 };
@@ -1666,6 +1700,224 @@ sub _run_streaming_command {
         exit      => $timed_out ? -1 : $? >> 8,
         timed_out => $timed_out,
     };
+}
+
+# The bounded grace a streaming command's pipes get after the
+# direct child exits (issue 525, ruled at 5 seconds): output a
+# descendant still writes inside it is kept, and nothing a
+# descendant does extends it.
+my $STREAMING_EXIT_GRACE_SECONDS = 5;
+
+# _spawn_streaming_child_posix($command)
+# Spawns one streaming child off Windows in its own process
+# group, streaming its output through named pipes (issue 525).
+# The launch is GoRoutine spawn with process_group, the one
+# process primitive this codebase carries (t/246 leaves no
+# direct Perl process creation in lib): the native layer
+# establishes the group as the child is created, so the tree
+# is nameable from birth and the group id is the child's own
+# pid, which means teardown can never address the caller's
+# group. Spawn redirects are paths, so stdout and stderr are
+# FIFOs in a private temporary directory: the read ends are
+# opened here first, nonblocking so the open itself never
+# waits, and the child then opens the write ends as it starts,
+# which gives the drain live pipes with real end of file when
+# the last writer closes, exactly as anonymous pipes would.
+# Nonblocking is cleared once the child stands, so the shared
+# drain reads these handles as it reads every other pipe.
+# Stdin is the null device: the pipe this path used before was
+# closed by the parent at once, so the child always read end
+# of input, and the null device says the same. A missing
+# binary dies at the launch, as it did through open3, because
+# the native spawn reports the operating system error instead
+# of returning a manufactured exit code. The command runs as
+# an argv list, as every caller passes it, with the one shell
+# road open3 always carried kept: an executable shim with no
+# shebang answers the spawn with ENOEXEC, and that error alone
+# retries the same argv once through /bin/sh, so a shim a
+# caller could run before still runs, its arguments its own.
+# The FIFO directory outlives the spawn and is the
+# caller's to remove once the call is decided, so no platform
+# is asked to have opened the paths by any particular instant.
+# Input: command array reference.
+# Output: child pid, stdout and stderr read handles, and the
+# FIFO directory.
+sub _spawn_streaming_child_posix {
+    my ( $self, $command ) = @_;
+    local $?;
+    require POSIX;
+    require Fcntl;
+    require Developer::Dashboard::GoRoutine;
+    my $dir = tempdir( 'dd-streaming-XXXXXX', TMPDIR => 1, CLEANUP => 0 );
+    my @handles;
+    my $pid = eval {
+        for my $name (qw(stdout stderr)) {
+            my $path = File::Spec->catfile( $dir, $name );
+            POSIX::mkfifo( $path, 0600 )
+              or die "Cannot make a streaming $name pipe: $!\n";
+            sysopen( my $handle, $path, Fcntl::O_RDONLY() | Fcntl::O_NONBLOCK() )
+              or die "Cannot open a streaming $name pipe: $!\n";
+            push @handles, $handle;
+        }
+        my $launch = sub {
+            Developer::Dashboard::GoRoutine::spawn(
+                $_[0],
+                {
+                    process_group => 1,
+                    stdin         => File::Spec->devnull(),
+                    stdout        => File::Spec->catfile( $dir, 'stdout' ),
+                    stderr        => File::Spec->catfile( $dir, 'stderr' ),
+                },
+            );
+        };
+        $! = 0;
+        my $child = eval { $launch->($command) };
+        if ( !$child ) {
+
+            # ENOEXEC alone retries, through /bin/sh, as execvp
+            # and open3 always did for a shebang-less shim: the
+            # script stands as the shell's $0 and every argument
+            # carries after it, in the same group and onto the
+            # same pipes, whose read ends no failed launch has
+            # read. The native spawn croaks with the operating
+            # system error text and promises no errno, so the
+            # error is read both ways - $! where the platform
+            # sets it, the strerror text inside that one croak
+            # where it does not. Every other launch error, a
+            # missing binary first, dies exactly as it stood.
+            my ( $error, $errno ) = ( $@, $! + 0 );
+            die $error
+              if $errno != POSIX::ENOEXEC()
+              && !( $error =~ /unable to spawn GoRoutine child process: /
+                && index( $error, POSIX::strerror( POSIX::ENOEXEC() ) ) >= 0 );
+
+            # A bare name reached ENOEXEC through the spawn's
+            # PATH search, and /bin/sh makes no such search for
+            # a script, so the retry names the file the search
+            # found - a shim standing in PATH is the caller
+            # shape this road exists for.
+            my ( $program, @arguments ) = @{$command};
+            if ( $program !~ m{/} ) {
+                for my $directory ( split /:/, $ENV{PATH} // '' ) {
+                    my $candidate = File::Spec->catfile( $directory eq '' ? '.' : $directory, $program );
+                    if ( -f $candidate && -x $candidate ) {
+                        $program = $candidate;
+                        last;
+                    }
+                }
+            }
+            $child = $launch->( [ '/bin/sh', '--', $program, @arguments ] );
+        }
+        $child;
+    };
+    if ( !$pid ) {
+        my $error = $@ || "the streaming child could not be spawned\n";
+        close $_ for @handles;
+        remove_tree($dir);
+        die $error;
+    }
+    for my $handle (@handles) {
+        my $flags = fcntl( $handle, Fcntl::F_GETFL(), 0 );
+        fcntl( $handle, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK() )
+          if defined $flags;
+    }
+    return ( $pid, @handles, $dir );
+}
+
+# _drain_streaming_command_posix($pid, $selector, $target_for, $timeout_ms)
+# Reads a POSIX streaming child's pipes until the call is
+# decided by the direct child's own ending (issue 525). The
+# child's exit is polled beside the pipes: while it stands,
+# only a caller timeout ends the call, so an unbounded caller
+# keeps its meaning and a child that closed its output and
+# works on is waited for. Once the child exits, the pipes get
+# the bounded grace - a descendant's output inside it is kept,
+# pipes that reach end of file end the call at once, and a
+# descendant writing forever is closed at the grace. A timeout
+# is only ever reported over a child still standing, so a
+# finished command answers with its true exit. A caller that
+# ignores SIGCHLD has the child auto-reaped, so its status can
+# never arrive and waitpid answers ECHILD: that ending is still
+# an ending, the grace runs from the instant it is seen, and
+# the exit is named 255 rather than guessed at or waited for
+# forever. Every ending,
+# an error in the drain included, tears the child's whole
+# process group down before returning or rethrowing, so no
+# descendant in the group survives the call. A descendant that
+# setsids itself out of the group is the named honesty limit:
+# the call still returns the true exit inside the bound, and
+# the escapee is not claimed as caught.
+# Input: child pid (also its process group), IO::Select over
+# the two read handles, hash reference from fileno to transcript
+# scalar reference, timeout in milliseconds (zero unbounded).
+# Output: timed-out flag and the child's wait status, the
+# status undef only on a timeout.
+sub _drain_streaming_command_posix {
+    my ( $self, $pid, $selector, $target_for, $timeout_ms ) = @_;
+    local $?;
+    my $deadline = $timeout_ms ? Time::HiRes::time() + $timeout_ms / 1000 : undef;
+    my ( $status, $exited_at, $timed_out );
+    my $poll_exit = sub {
+        return if defined $status;
+        my $waited = waitpid( $pid, 1 );
+        if ( $waited == $pid ) {
+            $status    = $?;
+            $exited_at = Time::HiRes::time();
+        }
+        elsif ( $waited == -1 && $!{ECHILD} ) {
+            # SIGCHLD ignored: the child has ended and been
+            # auto-reaped, so no status exists to collect.
+            # Decide the call from this instant exactly as
+            # an ordinary exit is decided - grace, then the
+            # group teardown below, and never a timeout
+            # over a child that is already gone - with the
+            # exit named 255, the one honest answer for a
+            # status that cannot be read. Any other waitpid
+            # error, an interrupted call included, simply
+            # polls again on the next turn of the loop.
+            $status    = 255 << 8;
+            $exited_at = Time::HiRes::time();
+        }
+        return;
+    };
+    my $drained = eval {
+        while (1) {
+            $poll_exit->();
+            last if defined $status && !$selector->count;
+            last if defined $exited_at
+              && Time::HiRes::time() >= $exited_at + $STREAMING_EXIT_GRACE_SECONDS;
+            if ( !defined $status && defined $deadline && Time::HiRes::time() >= $deadline ) {
+                # The deadline rechecks the child before it
+                # decides anything: a child that ended between
+                # the poll above and this instant, ECHILD ending
+                # included, answers with its true exit through
+                # the ordinary grace and teardown, and timed_out
+                # is only ever reported over a child rechecked
+                # as still standing.
+                $poll_exit->();
+                if ( !defined $status ) {
+                    $timed_out = 1;
+                    last;
+                }
+                next;
+            }
+            my @ready = $selector->count ? $selector->can_read(0.05) : ();
+            select( undef, undef, undef, 0.05 ) if !$selector->count;
+            for my $handle (@ready) {
+                my $chunk_ref = $self->_drain_ready_handle( $selector, $handle ) or next;
+                my $chunk = ${$chunk_ref};
+                ${ $target_for->{ fileno($handle) } } .= $chunk;
+                for my $line ( split /\n/, $chunk ) {
+                    $self->_progress_detail_line($line);
+                }
+            }
+        }
+        1;
+    };
+    my $error = $@;
+    $self->_terminate_streaming_command( $pid, $pid );
+    die $error if !$drained;
+    return ( $timed_out ? 1 : 0, $status );
 }
 
 # _make_stream_handle_inheritable($fh)
@@ -1831,8 +2083,9 @@ sub _spawn_streaming_child {
     return $pid;
 }
 
-# _terminate_streaming_command($pid)
-# Terminates a timed-out _run_streaming_command child with a bounded
+# _terminate_streaming_command($pid, $group)
+# Terminates a _run_streaming_command child, as its whole process
+# group when one is named, with a bounded
 # TERM-then-KILL sequence, matching this project's established
 # CollectorRunner::_terminate_command_process discipline. A GoRoutine
 # child is terminated and collected through the GoRoutine API instead:
@@ -1841,8 +2094,53 @@ sub _spawn_streaming_child {
 # Input: direct command child pid integer.
 # Output: true value after bounded TERM/KILL cleanup or a no-op skip.
 sub _terminate_streaming_command {
-    my ( $self, $pid ) = @_;
+    my ( $self, $pid, $group ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+
+    # Issue 525: a child spawned in its own process group is
+    # torn down as a group, so descendants still standing in
+    # it - on the exit path as much as the timeout path - end
+    # with the call. TERM gets a bounded window, KILL closes
+    # what ignored it, and group members this process can reap
+    # are reaped while waiting, so a zombie never reads as a
+    # survivor. The group id is the child's own pid, never the
+    # caller's group, and a group already empty is left alone:
+    # nothing outside the staged tree is ever signalled. Empty
+    # is ESRCH alone. EPERM is the opposite reading: a member
+    # still stands, for example a descendant that changed uid,
+    # and none standing may be signalled by this process, so
+    # it is named in a warning rather than read as a clean
+    # teardown. A group mixing signalable and unsignalable
+    # members answers kill 0 while any member may be signalled,
+    # so the TERM and KILL windows still close what they can
+    # before EPERM is what remains. A descendant that setsids
+    # itself out of the group is the named honesty limit on
+    # issue 525, not caught here.
+    if ( defined $group && $group =~ /^\d+$/ && $group > 0 ) {
+        my $probe = sub {
+            return 'standing' if kill 0, -$group;
+            return 'eperm'    if $!{EPERM};
+            return 'empty'    if $!{ESRCH};
+            return 'standing';
+        };
+        my $state = $probe->();
+        for my $signal ( 'TERM', 'KILL' ) {
+            last if $state ne 'standing';
+            kill $signal, -$group;
+            my $until = Time::HiRes::time() + 2;
+            while ( Time::HiRes::time() < $until ) {
+                while ( waitpid( -$group, 1 ) > 0 ) { }
+                $state = $probe->();
+                last if $state ne 'standing';
+                select( undef, undef, undef, 0.02 );
+            }
+        }
+        if ( $state eq 'eperm' ) {
+            warn "Warning: streaming command process group $group still has a descendant standing that cannot be signalled (EPERM); teardown left it standing\n";
+        }
+        waitpid( $pid, 1 );
+        return 1;
+    }
 
     my $is_goroutine = eval {
         require Developer::Dashboard::GoRoutine;
