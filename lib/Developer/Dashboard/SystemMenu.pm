@@ -599,7 +599,23 @@ sub _cap_payload {
     my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
     my $keep = $cap - length $marker;
     my $head = int( $keep / 2 );
-    return substr( $text, 0, $head ) . $marker . substr( $text, $total - ( $keep - $head ) );
+    my $head_text = substr( $text, 0, $head );
+    my $tail_text = substr( $text, $total - ( $keep - $head ) );
+    if ( !utf8::is_utf8($text) ) {
+        # Byte text: the cut never splits a UTF-8 sequence
+        # (issue 551 hostile read). A head ending inside a
+        # sequence drops that sequence whole, and a tail
+        # opening on continuation bytes skips them, so a
+        # payload that decoded whole before the cap decodes
+        # whole after it, never as mojibake.
+        if ( $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
+            my $want = ord($1) >= 0xF0 ? 4 : ord($1) >= 0xE0 ? 3 : 2;
+            $head_text = substr( $head_text, 0, length($head_text) - 1 - length($2) )
+              if 1 + length($2) < $want;
+        }
+        $tail_text =~ s/\A[\x80-\xBF]+//;
+    }
+    return $head_text . $marker . $tail_text;
 }
 
 # _root_identity(@entries)

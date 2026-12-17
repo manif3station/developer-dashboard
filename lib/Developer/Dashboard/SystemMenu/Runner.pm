@@ -1137,6 +1137,12 @@ sub _start_watched {
         $self->{items_file} = $2;
         return ( $pid, $self->{menu_pid}, 1 );
     }
+    # A yield keeps its watcher: the standing instance may
+    # end under this still-serving dashboard, and the
+    # watcher stands the menu itself then, on the same
+    # bounded backoff - the loss is not permanent for a
+    # service that yielded (issue 551 hostile read).
+    return ( $pid, undef, 1 ) if defined $line && $line eq "none\n";
     waitpid( $pid, 0 );
     print STDERR "system menu watcher ended without a verdict; the dashboard serves without it\n"
       if !defined $line;
@@ -1164,6 +1170,15 @@ sub _start_watched {
 sub _watch_worker {
     my ( $self, $parent, $writer ) = @_;
     require Time::HiRes;
+    # The stop handlers stand before anything else, the
+    # verdict included (issue 551 hostile read): a service
+    # ending the instant it starts TERMs this watcher, and
+    # a handler installed only after the verdict let that
+    # TERM kill the watcher outright and orphan the worker,
+    # its record and its items file.
+    my $stopping = 0;
+    local $SIG{TERM} = sub { $stopping = 1 };
+    local $SIG{INT}  = sub { $stopping = 1 };
     my $started = eval { $self->start };
     if ( my $error = $@ ) {
         print STDERR
@@ -1172,16 +1187,18 @@ sub _watch_worker {
         close $writer;
         return 0;
     }
-    if ( !$started ) {
-        print {$writer} "none\n";
-        close $writer;
-        return 0;
+    if ($started) {
+        print {$writer} "started\t$started\t$self->{items_file}\n";
     }
-    print {$writer} "started\t$started\t$self->{items_file}\n";
+    else {
+        # Yielded, or nothing to stand yet: the watch goes
+        # on with no worker, and the loop below retries the
+        # start on the bounded backoff, so a standing
+        # instance ending under this service is followed by
+        # this service's own menu, never a permanent loss.
+        print {$writer} "none\n";
+    }
     close $writer;
-    my $stopping = 0;
-    local $SIG{TERM} = sub { $stopping = 1 };
-    local $SIG{INT}  = sub { $stopping = 1 };
     my $service_gone = sub { getppid() != $parent || !process_running($parent) };
     my $wait = sub {
         my ($seconds) = @_;
@@ -1310,7 +1327,7 @@ sub run_with {
     if ( !$stop_ok ) {
         $shutdown_note = $stop_error;
     }
-    elsif ( $started && !$stop_result ) {
+    elsif ( ( $started || $watcher ) && !$stop_result ) {
         $shutdown_note = 'the menu worker shutdown could not be confirmed';
     }
     die "$run_error\nSystem menu shutdown also failed: $shutdown_note"
@@ -1325,7 +1342,7 @@ sub run_with {
     # standing instance started nothing, its stop has
     # nothing to confirm, and the result stands.
     die "System menu shutdown could not be confirmed for the menu worker\n"
-      if $started && !$stop_result;
+      if ( $started || $watcher ) && !$stop_result;
     return $result;
 }
 
