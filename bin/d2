@@ -691,7 +691,8 @@ d2 - thin command switchboard for Developer Dashboard
   d2 open-file [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
   d2 open-file [--print] grep <grep-args...>
   d2 open-file [--print] rg <rg-args...>
-  d2 workspace <workspace-ref> [-c|-C] [-d|--docker]
+  d2 workspace <workspace-ref> [-c]
+  d2 workspace <path-alias> (-c|-C) (-d|--docker)
   d2 jq [path] [file]
   d2 yq [path] [file]
   d2 tomq [path] [file]
@@ -744,6 +745,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 page source <id|token>
   d2 action run <page_id> <action_id>
   d2 docker compose [--addon NAME] [--mode NAME] [--service NAME] [--project DIR] [--dry-run] <compose-args...>
+  d2 docker compose [options] --dry-run
   d2 docker list [--enabled|--disabled]
   d2 docker enable <service> [service...]
   d2 docker disable <service> [service...]
@@ -751,7 +753,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 serve [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--foreground] [--no-editor|--no-endit] [--no-indicators|--no-indicator]
   d2 serve logs [-t] [-f] [--tail N|--tail=N] [-n N]
   d2 serve workers <N> [--host HOST] [--port PORT]
-  d2 log [-t] [-f] [web|all] [--tail N|--tail=N] [-n N]
+  d2 log [-t] [-f] [web|all|collector [name]] [--tail N|--tail=N] [-n N]
   d2 stop [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
   d2 restart [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
   d2 shell [bash|zsh|sh|ps|powershell|pwsh]
@@ -763,7 +765,13 @@ d2 - thin command switchboard for Developer Dashboard
 
 The query commands take a file and a query in either order, read standard
 input with no file, and accept a dotted path or a Perl expression over
-C<$d> as the query. C<pjq>, C<pyq>, C<ptomq>, C<pjp>, C<skill> and C<logs>
+C<$d> as the query. The first argument naming an existing file is taken
+as the input file, so a plain query that also names a file is read as
+that file instead of querying standard input; write it in the C<$d.foo>
+form to keep it a query. Workspace C<-C> needs C<-d> or C<--docker>, and
+Docker needs C<-c> or C<-C> with a registered path alias. A Compose
+C<--dry-run> needs no Compose arguments and prints the resolved
+configuration. C<pjq>, C<pyq>, C<ptomq>, C<pjp>, C<skill> and C<logs>
 remain compatibility aliases for C<jq>, C<yq>, C<tomq>, C<propq>, C<skills>
 and C<log>. C<d2 E<lt>skillE<gt>> runs an installed skill that carries its own
 F<cli/__init__> self-script, when no built-in or custom command of that
