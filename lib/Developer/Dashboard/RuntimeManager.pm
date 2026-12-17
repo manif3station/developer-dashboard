@@ -122,7 +122,7 @@ sub start_web {
     # as this caller's scope. Other mismatches keep the
     # standing lifecycle.
     if ( $running && defined $running->{config_root}
-        && $running->{config_root} ne $self->{paths}->config_root )
+        && !_same_config_root( $running->{config_root}, $self->{paths}->config_root ) )
     {
         die "Dashboard web service is already running under a different config directory "
           . "($running->{config_root}); stop it before serving under "
@@ -788,6 +788,41 @@ sub _start_web_windows_background {
     return $pid;
 }
 
+# _same_config_root($recorded, $current)
+# One config directory under any spelling: equal strings, or
+# the same device and inode where both stand (symlink alias,
+# case and dot segments on a case-insensitive filesystem),
+# or one canonical path. A recorded directory that no longer
+# stands is a different scope from any live one.
+# Input: two directory path strings.
+# Output: boolean.
+sub _same_config_root {
+    my ( $recorded, $current ) = @_;
+    return 0 if !defined $recorded || !defined $current;
+    return 1 if $recorded eq $current;
+    my @a = stat $recorded;
+    my @b = stat $current;
+    return 1 if @a && @b && $a[1] && $a[0] == $b[0] && $a[1] == $b[1];
+    my $ca = File::Spec->canonpath($recorded);
+    my $cb = File::Spec->canonpath($current);
+    return is_windows() ? ( lc($ca) eq lc($cb) ? 1 : 0 ) : ( $ca eq $cb ? 1 : 0 );
+}
+
+# _state_for_pid($state, $pid)
+# Persisted state as evidence about one live pid: the config
+# scope travels only when the state names that pid, so a
+# stopped serve's state can never brand a discovered
+# listener with a directory it never used.
+# Input: state hash reference and live pid.
+# Output: state hash reference.
+sub _state_for_pid {
+    my ( $state, $pid ) = @_;
+    my %copy = %{ $state || {} };
+    delete $copy{config_root}
+      if !defined $copy{pid} || $copy{pid} != $pid;
+    return \%copy;
+}
+
 # _running_web_satisfies_request($running, $host, $port, $workers, $ssl)
 # Decides whether an already running web service satisfies a background start
 # request. The endpoint decides identity and must be known: an unknown host or
@@ -811,7 +846,7 @@ sub _running_web_satisfies_request {
     # A state written before the field existed stays
     # unverifiable, like every other absent property.
     return 0 if defined $running->{config_root}
-      && $running->{config_root} ne $self->{paths}->config_root;
+      && !_same_config_root( $running->{config_root}, $self->{paths}->config_root );
     return 1;
 }
 
@@ -867,7 +902,7 @@ sub _read_settled_web_state {
 sub _web_state_with_endpoint {
     my ( $self, $state, $pid ) = @_;
     my $running = {
-        %{$state},
+        %{ _state_for_pid( $state, $pid ) },
         pid => $pid + 0,
     };
     return $running if defined $running->{host} && defined $running->{port};
@@ -902,7 +937,7 @@ sub running_web {
     for my $proc ( $self->_find_web_processes ) {
         if ( $proc->{args} =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
             return {
-                %$state,
+                %{ _state_for_pid( $state, $proc->{pid} ) },
                 pid          => $proc->{pid},
                 host         => $1,
                 port         => $2 + 0,
@@ -912,7 +947,7 @@ sub running_web {
         }
 
         return {
-            %$state,
+            %{ _state_for_pid( $state, $proc->{pid} ) },
             pid          => $proc->{pid},
             host         => $state->{host} || '127.0.0.1',
             port         => $state->{port} || 7890,
@@ -945,7 +980,7 @@ sub running_web {
               : undef;
             if ( defined $listener_pid ) {
                 return {
-                    %$state,
+                    %{ _state_for_pid( $state, $listener_pid ) },
                     pid          => $listener_pid,
                     process_name => $self->_read_process_title($listener_pid) || ( $state->{process_name} || '' ),
                     status       => 'running',

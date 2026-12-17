@@ -1795,10 +1795,10 @@ sub _route_subscription {
     # Issue 546: read-only no-editor refuses every command
     # subscription and attach by name; collector streams and
     # the built-in status command are reads and stay.
-    if ( _no_editor_now($cfg)
-        && ( $parsed->{kind} eq 'attach'
+    if ( ( $parsed->{kind} eq 'attach'
             || ( $parsed->{kind} eq 'cmd'
-                && $parsed->{command} ne 'd2.ws.status' ) ) )
+                && $parsed->{command} ne 'd2.ws.status' ) )
+        && _no_editor_now($cfg) )
     {
         _queue_subscription_refusal( $client, $raw,
             'Subscription refused: dashboard serve is running in read-only no-editor mode' );
