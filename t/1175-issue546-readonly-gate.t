@@ -97,7 +97,11 @@ sub _count {
 sub _wfile {
     my ( $path, $content, $mode ) = @_;
     make_path( ( File::Spec->splitpath($path) )[1] );
-    open my $fh, '>', $path or die "write $path: $!";
+    # Raw, never text: on Windows a text handle turns
+    # every newline into CRLF, so a fixture written here
+    # would not hold the bytes the byte-identical cells
+    # (garbled home config) read back raw and compare.
+    open my $fh, '>:raw', $path or die "write $path: $!";
     print {$fh} $content;
     close $fh or die "close $path: $!";
     chmod( $mode, $path ) if defined $mode;
