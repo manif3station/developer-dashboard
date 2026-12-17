@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 35 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 37 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4193,6 +4193,52 @@ K521DEAF
         ok( !$stopped,
             'issue 521: a member gone before STOP confirmation leaves the census unclosed' );
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Hugo L1 (17 Dec 2026): a reaped worker pid is never
+    # signalled on retry. The pid may stand recycled by a
+    # stranger; the retained members are token-judged, the
+    # worker is collected and done.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        my $reads_work = 0;
+        my ( $first, $second, @signalled );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return undef if !$reads_work;
+                return { pid => $want, ppid => $pid, state => 'S',
+                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+            };
+            $first = $ready ? eval { $runner->stop } : undef;
+            $reads_work = 1;
+            local *Developer::Dashboard::SystemMenu::Runner::process_running = sub {
+                my ($want) = @_;
+                return 1 if $want && $want == $pid;
+                return Developer::Dashboard::GoRoutine::process_running($want);
+            };
+            my $real_terminate = \&Developer::Dashboard::GoRoutine::terminate_process;
+            local *Developer::Dashboard::SystemMenu::Runner::terminate_process = sub {
+                push @signalled, [ @_ ];
+                return $real_terminate->(@_);
+            };
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: a retained teardown with a reaped worker stands (premise)' );
+        ok( !grep { $_->[0] == $pid } @signalled,
+            'issue 521: the retry never signals the reaped worker pid' );
+        terminate_process( $child, 'KILL' ) if $child && process_running($child);
         _write_lock('');
     }
 
