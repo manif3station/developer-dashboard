@@ -43,6 +43,7 @@ my $command = _write( File::Spec->catfile( $home, 'command.pl' ), <<'COMMAND' );
 use strict;
 use warnings;
 use POSIX ();
+$| = 1;
 my ( $mode, $pidfile ) = @ARGV;
 if ( $mode eq 'ordinary' ) {
     print "out-line\n";
@@ -199,7 +200,7 @@ sub _gone {
 {
     my $r = _run_case( 'writing', 'writing', 0,  60 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'writing premise: descendant published' );
-    ok( $r->{returned} && $r->{exit} == 0,
+    ok( $r->{returned} && $r->{exit} == 0 && defined $r->{after_exit} && $r->{after_exit} < 10,
         'writing forever: closed at the grace, true exit' );
     ok( _gone( $r->{descendant} ), 'writing: no descendant survives' );
 }
