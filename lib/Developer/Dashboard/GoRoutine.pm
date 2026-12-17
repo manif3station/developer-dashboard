@@ -265,6 +265,29 @@ sub release_child {
     return 1;
 }
 
+# child_exit_code($pid)
+# Reads one registry-tracked spawned child's exit code without waiting
+# (issue 548): the kept Win32::Process handle is what makes a terminated
+# child's code readable at all, and release_child drops it, so a caller
+# that needs the true code reads it here first. The native exited check
+# gates the read, so STILL_ACTIVE can never be mistaken for a code a
+# running child has not produced, and a child that really exited 259
+# still reports it. Input: child process id integer. Output: the numeric
+# exit code, or undef when it cannot be known - no registry entry, no
+# kept handle, the child still running, or the native read failing. No
+# code is ever invented.
+sub child_exit_code {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    my $handle = $_SPAWN_CHILDREN{$pid};
+    return undef if !ref $handle;
+    return undef if !$_XS_PROCESS_EXITED->($pid);
+    my $code;
+    my $read = eval { $handle->GetExitCode($code); 1 };
+    return undef if !$read || !defined $code;
+    return $code + 0;
+}
+
 # reap_any_exited()
 # Reaps every registry-tracked spawned child that has already exited, so a
 # long-lived supervisor can collect direct children on Windows where
