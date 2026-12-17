@@ -123,7 +123,7 @@ FIXTURE
     close $fh;
     my $pidfile = File::Spec->catfile( $home, 'resistant.pid' );
     my ( $out, $err, $exit, $tout )
-      = _run(qq{"$^X" "$fixture" "$pidfile" & for i in \$(seq 1 100); do [ -e $pidfile ] && break; sleep 0.05; done; echo done});
+      = _run(qq{"$^X" "$fixture" "$pidfile" & for i in \$(seq 1 10); do [ -e $pidfile ] && break; sleep 1; done; echo done});
     my $desc = _published($pidfile);
     ok( $desc, 'resistant premise: the descendant published its own pid' );
     is( $exit, 0, 'resistant: the command exit stands' );
