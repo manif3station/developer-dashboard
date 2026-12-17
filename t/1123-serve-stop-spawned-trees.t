@@ -4926,6 +4926,19 @@ SLOW
         eval { wait_process($pid) };
     }
 
+    {
+        require IO::Socket::INET;
+        my $srv = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 5, Proto => 'tcp' );
+        my $t0      = Time::HiRes::time();
+        my $status  = $srv ? _http_status( $srv->sockport ) : undef;
+        my $elapsed = Time::HiRes::time() - $t0;
+        ok( defined $status && !$status && $elapsed < 12,
+            'issue 479 status: a silent peer still returns bounded' );
+        close $srv if $srv;
+    }
+
     # The loop's own construction, judged from this file:
     # the mechanism removed before each attempt, both ports,
     # returns checked, the snapshot after the waits, the
