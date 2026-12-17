@@ -25,11 +25,14 @@
 # presented, beside an explicit revoke command; session ids
 # are never listed whole. This file pins behaviour, not the
 # mechanism: every valid session below is minted by a real
-# login POST, every event is the product's own account
-# operation or the real d2 command, and no cell names a
-# field, a file layout or a function the fix might choose.
-# The one staged record is the legacy cell, which by
-# definition is a record in the old shape. No cell sleeps
+# login POST, bar the create cells at (12) whose whole point
+# is the other minting seat, every event is the product's own
+# account operation or the real d2 command, and no cell names
+# a field, a file layout or a function the fix might choose.
+# The staged records are the legacy cell, which by definition
+# is a record in the old shape, and the live expiry cell,
+# where only the expiry time of a product-minted record is
+# moved, proven field by field. No cell sleeps
 # between a login and its revoking event, so an epoch that
 # is only a one-second timestamp will not hold these pins;
 # the epoch must really change on every cut.
@@ -62,8 +65,20 @@
 #    Output flowing before the event is asserted, the echo
 #    send working before the event is asserted, and a
 #    control connection for another user must keep streaming
-#    through it all. Live rotation is the event pinned;
-#    removal is pinned at admission and on both HTTP routes.
+#    through it all. Three live events are pinned: rotation;
+#    logout, where the control is a second session of the
+#    SAME user, so presented-only is proven on the wire and a
+#    sweep that drops by username fails; and expiry passing
+#    while connected, which draws the same named envelope -
+#    the text already says the login is no longer valid, and
+#    a client needs no second vocabulary for the same state.
+#    The expiry staging is named at its cell: a real login,
+#    only the expiry time moved to 45 seconds out before the
+#    connection is made (so a sweep holding the expiry it
+#    admitted is given the real one), streaming proven
+#    before it and seconds before it, then the bound from
+#    the expiry itself. Removal is pinned at admission and
+#    on both HTTP routes.
 #    THE DROP IS NAMED, in the vocabulary the wire already
 #    has. Every frame is a JSON envelope of identity and
 #    payload with a typed kind: output, closing, or refusal
@@ -91,9 +106,9 @@
 #    command is the cut for all of them. NOTE for the fix:
 #    keeping the account reverses the old throwaway-account
 #    behaviour, so the older pins that assert logout removes
-#    the account (the web app and tier routing suites) need
-#    the ruled amendment in the same pass - the exact pins
-#    are cited under NEIGHBOURS below. A refused session
+#    the account (the web app and tier routing suites) carry
+#    the ruled amendment in this branch - the exact pins and
+#    their measured reds are cited under NEIGHBOURS below. A refused session
 #    deletion is pinned at (10), through the house storage
 #    seam, after permission bits and a directory at the
 #    record path were both shown to prove nothing.
@@ -150,7 +165,24 @@
 #    the write an epoch bump depends on, refused at its
 #    rename - already dies in words at the baseline, so
 #    that cell is a guard, labelled one, with the old
-#    record proven standing behind the error.
+#    record proven standing behind the error. The real
+#    command gets the same treatment where an in-process
+#    seam cannot reach it: a module loaded into every perl
+#    of the CLI chain through PERL5OPT (the t/1037 witness
+#    shape) refuses named renames and unlinks with EACCES,
+#    its refusals and its loads asserted, each home warmed
+#    first so the seamed run is the revoke alone. One revoke
+#    against an unwritable users and sessions store, and one
+#    exact epoch-bump rename refused under --all. THE --all
+#    CONTRACT, chosen here: best effort, then loud. Revoking
+#    everyone is an incident response, so one corrupt or
+#    unwritable account must neither leave every other
+#    session live nor be swallowed: --all cuts every session
+#    that can be cut and still exits non-zero in words -
+#    never exit 0, never a first-failure abort. Collect the
+#    failures, finish the sweep, report them; that is the
+#    plain implementation. A fix that cuts sessions without
+#    needing the refused write passes with everyone dead.
 # 10. The logout deletion seam. THE CONTRACT is a
 #    disjunction on purpose: never silent success while
 #    the presented session still works. Deleting the
@@ -180,6 +212,13 @@
 #    roots each, the record in the inherited one only -
 #    never assumed. A scan or tombstone of the write root
 #    alone fails these cells.
+# 12. The create-minted session. The neighbours mint sessions
+#    through SessionStore create directly against a standing
+#    account, so that seat is pinned, not merely warned
+#    about: three distinct create-minted sessions validate,
+#    and rotation, removal and the revoke command each cut
+#    one. An epoch bound only on the login route fails here
+#    by name instead of breaking the older suites sideways.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -197,15 +236,24 @@
 # t/1077-websocket-loopback-command-session.t 24 tests
 # together PASS (this VM presents no non-loopback peer, so
 # their non-loopback blocks are not exercised here). No
-# neighbour was edited. THE PINS THE LOGOUT RULING
-# REVERSES, exactly three assertions: t/03 test 551, line
-# 2588, "helper logout removes helper account"; t/125
-# test 16, line 155, "loopback logout still removes the
-# throwaway helper account"; t/125 test 28, line 208,
-# "helper logout removes the helper account". Those three
-# need the ruled amendment in the fix pass, and only those
-# three: t/101 and t/105 carry the old behaviour in
-# comments alone and assert the 302. GUARDS THAT MUST STAY
+# neighbour was edited then. THE PINS THE LOGOUT RULING
+# REVERSES, exactly three assertions, now amended in this
+# branch to logout keeping the account, the session-record
+# removal assertions beside them untouched, counts
+# unchanged: t/03 test 551, "helper logout keeps helper
+# account (issue 573)"; t/125 test 16, "loopback logout
+# keeps the helper account (issue 573)"; t/125 test 28,
+# "helper logout keeps the helper account (issue 573)".
+# Measured at the baseline on this VM: t/03 560 tests, test
+# 551 the only red; t/125 42 tests, tests 16 and 28 the
+# only reds. ONE downstream staging change, forced by the
+# ruling and named in the file: t/125's helper-tier block
+# opens on the silent challenge before any helper exists, a
+# premise the account-deleting logout used to leave behind,
+# so the loopback account is now removed explicitly after
+# its block. Nothing in t/03 downstream read the account as
+# gone. t/101 and t/105 carry the old behaviour in comments
+# alone and assert the 302; they were not edited. GUARDS THAT MUST STAY
 # GREEN, and two constraints they put on the fix. The tier
 # destinations, redirect bodies, expired cookie, login
 # challenge, cross-site logout refusal and the WebSocket
@@ -216,7 +264,8 @@
 # 181, t/1051 line 131, t/1077 line 206), so a session so
 # minted must still validate - the epoch is bound where
 # the record is created, not only on the login route, or
-# those suites break for a reason that is not the ruling.
+# those suites break for a reason that is not the ruling -
+# pinned directly at (12) above.
 # Second: t/03 test 552 and t/125 lines 154 and 207 assert
 # logout removes the session record itself, so a fix that
 # only tombstones or epoch-bumps a normal logout must
@@ -233,21 +282,24 @@
 # socket cells, skipping by name with an exact count where a
 # machine has no reachable non-loopback interface.
 #
-# Baseline at a80f8f52, measured on this VM: 123 cells, 39
-# red, 70 green, 14 skipped by name - the WebSocket set
-# after the server-start cell, this VM presenting no
-# non-loopback peer (15 socket cells in all, so a machine
-# with no threads or no interface skips 15). Every
-# revocation cell red, every premise and guard green, the
-# file completes. The socket cells were proven in a
-# scratch copy, deleted after, differing only in the peer
-# decision forced non-loopback with the logins bound to
-# the address really presented: all premises green, the
-# six revocation cells red - rotation and removal at
-# admission, the typed admission refusal, the live drop,
-# its session_revoked envelope, and the send after the
-# bound - and the control still streaming. That forcing
-# stands in no committed test.
+# Baseline at bb97f25c with these cells, measured on this
+# VM, twice identical: 154 cells, 46 red, 78 green, 30
+# skipped by name - the WebSocket set after the
+# server-start cell, this VM presenting no non-loopback
+# peer (31 socket cells in all, so a machine with no
+# threads or no interface skips 31). Every revocation cell
+# red, every premise and guard green, the file completes.
+# The socket cells were proven in a scratch copy, deleted
+# after, differing only in the peer decision forced
+# non-loopback with the logins bound to the address really
+# presented: 154 cells, no skips, all premises and controls
+# green, the twelve socket revocation cells red - rotation
+# and removal at admission, the typed admission refusal,
+# and for live rotation, live logout and live expiry alike
+# the drop, its session_revoked envelope, and the send
+# after the bound - the same-user logout control and the
+# expiry control still streaming. That forcing stands in no
+# committed test.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
@@ -1174,6 +1226,258 @@ sub run_d2_cmd {
 }
 
 # =====================================================================
+# The create-minted session (the neighbour constraint, pinned). The
+# older suites mint sessions through SessionStore create directly,
+# against a standing account, so the epoch must be bound where the
+# record is created, not only on the login route - and a session so
+# minted must be cut by every cut a login-minted one is. Three
+# distinct create-minted sessions, one per event, each proven live
+# on the ordinary route before its event, a stander throughout.
+# =====================================================================
+{
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'create_stand', password => 'create-stand-123', role => 'helper' );
+    my ( undef, $stand_cookie ) = login( $rt, 'create_stand', 'create-stand-123' );
+
+    # create_cookie($username) - the neighbour shape exactly: a
+    # session minted by SessionStore create against a standing
+    # account, no login POST anywhere near it.
+    my $create_cookie = sub {
+        my ($username) = @_;
+        my $session = $rt->{sessions}->create(
+            username    => $username,
+            role        => 'helper',
+            remote_addr => $REMOTE,
+        );
+        return 'dashboard_session=' . $session->{session_id};
+    };
+
+    $rt->{auth}->add_user( username => 'create_rot', password => 'create-rot-old-123', role => 'helper' );
+    my $rot_cookie = $create_cookie->('create_rot');
+    ok( ordinary( $rt, $rot_cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
+        'premise: a create-minted session validates against its standing account, stander beside it' );
+    $rt->{auth}->add_user( username => 'create_rot', password => 'create-rot-new-456', role => 'helper' );
+    is( ordinary( $rt, $rot_cookie ), 401,
+        '(12) rotation cuts a create-minted session - the epoch is bound at create, not only at login' );
+    my ( $rot_fresh, $rot_fresh_cookie ) = login( $rt, 'create_rot', 'create-rot-new-456' );
+    ok( $rot_fresh == 302 && ordinary( $rt, $rot_fresh_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(12) guard: a fresh login after the rotation works and the stander stands' );
+
+    $rt->{auth}->add_user( username => 'create_rem', password => 'create-rem-pass-123', role => 'helper' );
+    my $rem_cookie = $create_cookie->('create_rem');
+    is( ordinary( $rt, $rem_cookie ), 200,
+        'premise: the second create-minted session is live before removal' );
+    $rt->{auth}->remove_user('create_rem');
+    is( ordinary( $rt, $rem_cookie ), 401,
+        '(12) removal cuts a create-minted session while another helper stands' );
+
+    $rt->{auth}->add_user( username => 'create_rev', password => 'create-rev-pass-123', role => 'helper' );
+    my $rev_cookie = $create_cookie->('create_rev');
+    is( ordinary( $rt, $rev_cookie ), 200,
+        'premise: the third create-minted session is live before the revoke command' );
+    run_d2_cmd( 'auth', 'revoke-sessions', 'create_rev' );
+    is( ordinary( $rt, $rev_cookie ), 401,
+        '(12) revoke-sessions cuts a create-minted session too' );
+}
+
+# =====================================================================
+# Silent failure in the real command, where the in-process seam
+# cannot reach: the CLI is a child process, so the CORE::GLOBAL
+# overrides at the top of this file never see its syscalls. The
+# honest seam is the one t/1037 already uses to witness the auth
+# chain - a module loaded into every perl of the chain through
+# PERL5OPT - here refusing named renames and unlinks with EACCES
+# before any product module compiles, and logging every load and
+# refusal. Permission bits were rejected for the reasons in the
+# deletion-seam comment above (root, self-re-hardening state
+# directories), and a directory at the record path reads as a
+# record already gone. Each home is warmed with one real command
+# first, so the runtime is staged and the seamed run is the revoke
+# alone. A refusal is matched on a normalised path fragment, never
+# a whole path, so a canonicalised temp root cannot dodge it.
+# THE --all CONTRACT, chosen here: best effort, then loud. A
+# revocation of everyone is an incident response; one corrupt or
+# unwritable account must not leave every other session live, and
+# must not be swallowed either. So --all cuts every session that
+# can be cut and still exits non-zero, in words, naming the
+# failure - never exit 0, never a first-failure abort that leaves
+# cuttable sessions standing. That is implementable in the plain
+# way: collect the failures, finish the sweep, report them.
+# =====================================================================
+{
+    my $seam_dir = tempdir( CLEANUP => 1 );
+    my $seam_log = File::Spec->catfile( $seam_dir, 'seam.log' );
+    wfile( File::Spec->catfile( $seam_dir, 'FailStore573.pm' ), <<'SEAM' );
+package FailStore573;
+use strict;
+use warnings;
+sub _norm { my $p = shift; $p = '' if !defined $p; $p =~ s{\\}{/}g; return $p }
+sub _refused {
+    my ( $env, $path ) = @_;
+    my $list = $ENV{$env} || '';
+    return 0 if $list eq '';
+    my $normalised = _norm($path);
+    for my $fragment ( split /;/, $list ) {
+        next if $fragment eq '';
+        return 1 if index( $normalised, $fragment ) >= 0;
+    }
+    return 0;
+}
+sub _note {
+    my ($what) = @_;
+    my $log = $ENV{DD573_SEAM_LOG} or return;
+    if ( open my $fh, '>>', $log ) { print {$fh} "$what\n"; close $fh }
+    return;
+}
+BEGIN {
+    _note('loaded');
+    *CORE::GLOBAL::rename = sub ($$) {
+        if ( _refused( 'DD573_FAIL_RENAME', $_[1] ) ) {
+            _note("refused rename $_[1]");
+            $! = 13;
+            return 0;
+        }
+        return CORE::rename( $_[0], $_[1] );
+    };
+    *CORE::GLOBAL::unlink = sub (@) {
+        my @refused = grep { _refused( 'DD573_FAIL_UNLINK', $_ ) } @_;
+        if (@refused) {
+            _note("refused unlink $_") for @refused;
+            my @keep = grep { !_refused( 'DD573_FAIL_UNLINK', $_ ) } @_;
+            CORE::unlink(@keep) if @keep;
+            $! = 13;
+            return scalar @keep;
+        }
+        return CORE::unlink(@_);
+    };
+}
+1;
+SEAM
+
+    # seamed($rename, $unlink, $code) - runs code with the seam
+    # loaded into every child perl, refusing the named fragments.
+    # Any standing PERL5OPT (a coverage switch, say) is kept.
+    my $seamed = sub {
+        my ( $rename, $unlink, $code ) = @_;
+        local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, $seam_dir, $ENV{PERL5LIB} );
+        local $ENV{PERL5OPT} = join( ' ',
+            grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, '-MFailStore573' ) );
+        local $ENV{DD573_SEAM_LOG}    = $seam_log;
+        local $ENV{DD573_FAIL_RENAME} = $rename;
+        local $ENV{DD573_FAIL_UNLINK} = $unlink;
+        return $code->();
+    };
+    my $seam_notes = sub {
+        return '' if !-e $seam_log;
+        open my $fh, '<', $seam_log or return '';
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return defined $text ? $text : '';
+    };
+    my $seam_loads = sub { return scalar( () = $seam_notes->() =~ /^loaded$/mg ) };
+
+    # --- (9) One revoke against an unwritable store ----------------
+    # Every rename into the users or sessions store and every unlink
+    # from either is refused: no epoch bump can land in the account
+    # record and no session record can be deleted. A fix that cuts
+    # the session another way, somewhere storage still accepts,
+    # passes by the session being dead; a fix that cannot must say
+    # so. Exit 0 beside a live session is the only failure.
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        $rt->{auth}->add_user( username => 'sf_cli_stand', password => 'sf-cli-stand-123', role => 'helper' );
+        $rt->{auth}->add_user( username => 'sf_cli_victim', password => 'sf-cli-victim-123', role => 'helper' );
+        my ( undef, $cookie ) = login( $rt, 'sf_cli_victim', 'sf-cli-victim-123' );
+        run_d2_cmd( 'auth', 'list-users' );
+        is( ordinary( $rt, $cookie ), 200,
+            'premise: the unwritable-store session is live, the command runtime already staged' );
+
+        my $probe_src = File::Spec->catfile( $seam_dir, 'probe-source' );
+        my $probe_dst = File::Spec->catfile( $seam_dir, 'users', 'probe.json' );
+        my $probe_del = File::Spec->catfile( $seam_dir, 'sessions', 'probe.json' );
+        wfile( $probe_src, "x\n" );
+        wfile( $probe_del, "x\n" );
+        my $probe_exit = $seamed->( '/users/;/sessions/', '/users/;/sessions/', sub {
+            my $status = system $^X, '-e',
+              'exit( ( rename( $ARGV[0], $ARGV[1] ) ? 1 : 0 ) + ( unlink( $ARGV[2] ) ? 2 : 0 ) )',
+              $probe_src, $probe_dst, $probe_del;
+            return $status >> 8;
+        } );
+        ok( $probe_exit == 0 && -f $probe_src && -f $probe_del && !-e $probe_dst
+              && $seam_notes->() =~ /loaded/,
+            'premise: the PERL5OPT seam really refuses those syscalls in a child perl' )
+          or diag( "probe exit $probe_exit, seam log: " . $seam_notes->() );
+
+        my $loads_before = $seam_loads->();
+        my ( $out, $exit ) = $seamed->( '/users/;/sessions/', '/users/;/sessions/',
+            sub { run_d2_cmd( 'auth', 'revoke-sessions', 'sf_cli_victim' ) } );
+        my ( $code, $crash ) = ordinary_or_crash( $rt, $cookie );
+        ok( $seam_loads->() > $loads_before
+              && ( ( $code == 401 && $crash eq '' ) || ( $exit != 0 && $out =~ /\S/ ) ),
+            '(9) a CLI revoke against an unwritable account and session store is loud, or the session is dead anyway - never exit 0 beside a live session' )
+          or diag( "exit $exit, route $code, crash $crash, output: $out, seam: " . $seam_notes->() );
+    }
+
+    # --- (9) --all with one corrupt account ------------------------
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        my %cookies;
+        for my $name (qw(sf_all_bad sf_all_ok1 sf_all_ok2)) {
+            $rt->{auth}->add_user( username => $name, password => "$name-pass-1234", role => 'helper' );
+            my ( undef, $cookie ) = login( $rt, $name, "$name-pass-1234" );
+            $cookies{$name} = $cookie;
+        }
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( distinct_live( $rt, values %cookies ),
+            'premise: three users are live before one account record is corrupted' );
+        wfile( File::Spec->catfile( $rt->{paths}->users_root, 'sf_all_bad.json' ),
+            "not json at all {\n" );
+        my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $exit != 0
+              && $out =~ /sf_all_bad|corrupt|unable|invalid|fail|json|parse/i,
+            '(9) --all over a corrupt account is non-zero and in words, never a silent success' )
+          or diag("exit $exit, output: $out");
+        my ( $bad_code, $bad_crash ) = ordinary_or_crash( $rt, $cookies{sf_all_bad} );
+        ok( all_refused( $rt, @cookies{qw(sf_all_ok1 sf_all_ok2)} )
+              && $bad_code == 401 && $bad_crash eq '',
+            '(9) the corrupt account leaves nobody live - every cuttable session is cut and its own fails closed' )
+          or diag("corrupt route $bad_code, crash: $bad_crash");
+    }
+
+    # --- (9) The epoch bump itself refused, under --all ------------
+    # Only the rename onto one exact account record is refused, so
+    # every other write the command makes can land. A session-record
+    # fix that never needs that rename passes with everyone dead; an
+    # epoch fix must finish the sweep, cut the others, and then say
+    # in words that this one could not be cut.
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        my %cookies;
+        for my $name (qw(sf_bump_bad sf_bump_ok1 sf_bump_ok2)) {
+            $rt->{auth}->add_user( username => $name, password => "$name-pass-1234", role => 'helper' );
+            my ( undef, $cookie ) = login( $rt, $name, "$name-pass-1234" );
+            $cookies{$name} = $cookie;
+        }
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( distinct_live( $rt, values %cookies ),
+            'premise: three users are live before one epoch bump is refused' );
+        my $loads_before = $seam_loads->();
+        my ( $out, $exit ) = $seamed->( '/users/sf_bump_bad.json', '',
+            sub { run_d2_cmd( 'auth', 'revoke-sessions', '--all' ) } );
+        my $others_dead = all_refused( $rt, @cookies{qw(sf_bump_ok1 sf_bump_ok2)} );
+        my ( $bad_code, $bad_crash ) = ordinary_or_crash( $rt, $cookies{sf_bump_bad} );
+        ok( $seam_loads->() > $loads_before
+              && ( ( $others_dead && $bad_code == 401 && $bad_crash eq '' )
+                || ( $exit != 0 && $out =~ /\S/ && $others_dead ) ),
+            '(9) a refused epoch bump under --all is loud with every other session cut, or everyone is dead anyway - never exit 0 beside a live session' )
+          or diag( "exit $exit, refused route $bad_code, others dead "
+              . ( $others_dead ? 1 : 0 ) . ", output: $out, seam: " . $seam_notes->() );
+    }
+}
+
+# =====================================================================
 # WebSocket: admission after rotation and removal, and the live
 # connection dropped or stopped inside the stated bound. The
 # non-loopback presentation is the session suites' own: connect
@@ -1182,7 +1486,7 @@ sub run_d2_cmd {
 # =====================================================================
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
-my $WS_CELLS     = 15;
+my $WS_CELLS     = 31;
 my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
@@ -1242,6 +1546,74 @@ sub read_frames {
 sub tick_numbers {
     my ( $identity, @frames ) = @_;
     return map { /^tick (\d+)$/ ? $1 : () } payloads_of( $identity, @frames );
+}
+
+# drop_within_bound($sock, $identity)
+# Reads the stated bound from now, then the quiet window that
+# follows it where the connection stands, exactly as the live
+# rotation cell does. Output: list of ( frames array reference,
+# closed flag, late tick array reference ).
+sub drop_within_bound {
+    my ( $sock, $identity ) = @_;
+    my ( $frames, $closed ) = read_frames( $sock, $WS_BOUND );
+    my @late;
+    if ( !$closed ) {
+        my ($quiet) = read_frames( $sock, 2.5 );
+        push @{$frames}, @{$quiet};
+        @late = tick_numbers( $identity, @{$quiet} );
+    }
+    return ( $frames, $closed, \@late );
+}
+
+# revoked_envelope_ok($frames, @identities)
+# True when the stream carries the session_revoked refusal
+# envelope, exact typed fields and text, under one of the held
+# identities, with no command output after it.
+sub revoked_envelope_ok {
+    my ( $frames, @identities ) = @_;
+    my %held = map { $_ => 1 } @identities;
+    my @envelopes = envelopes_of( @{$frames} );
+    my ($at) = grep {
+        ( $envelopes[$_]{kind} // '' ) eq 'refusal'
+          && ( $envelopes[$_]{refusal_kind} // '' ) eq 'session_revoked'
+          && ( $envelopes[$_]{payload} // '' ) eq $REVOKED_TEXT
+          && $held{ $envelopes[$_]{identity} }
+    } 0 .. $#envelopes;
+    return 0 if !defined $at;
+    my @after = grep {
+        defined $_->{payload} && !ref $_->{payload}
+          && $_->{payload} =~ /\A(?:tick \d+|echo: )/
+    } @envelopes[ $at + 1 .. $#envelopes ];
+    return @after ? 0 : 1;
+}
+
+# still_streaming($sock, $identity)
+# True when the tick numbers on a connection really advance:
+# drain what stands, then a later tick must beat the high one.
+sub still_streaming {
+    my ( $sock, $identity ) = @_;
+    my ($drained) = read_frames( $sock, 1.5 );
+    my @seen = tick_numbers( $identity, @{$drained} );
+    my $high = @seen ? $seen[-1] : 0;
+    my ($more) = read_frames( $sock, 2.5, sub {
+        my @ticks = tick_numbers( $identity, @{ $_[0] } );
+        return @ticks && $ticks[-1] > $high;
+    } );
+    my @more_ticks = tick_numbers( $identity, @{$more} );
+    return ( @more_ticks && $more_ticks[-1] > $high ) ? 1 : 0;
+}
+
+# echo_round_trip($sock, $identity, $word)
+# Sends one word to a held echo subscription and waits for its
+# answer. Output: boolean.
+sub echo_round_trip {
+    my ( $sock, $identity, $word ) = @_;
+    return 0 if !$sock;
+    Local::WebSocketProbe::ws_send_text( $sock, "send $identity $word" );
+    my ($frames) = read_frames( $sock, 12, sub {
+        grep { $_ eq "echo: $word" } payloads_of( $identity, @{ $_[0] } );
+    } );
+    return ( grep { $_ eq "echo: $word" } payloads_of( $identity, @{$frames} ) ) ? 1 : 0;
 }
 
 # The machine's reachable non-loopback interface address, or
@@ -1505,6 +1877,157 @@ sub lan_ip {
                     '(4) the control user keeps streaming through the revocation' )
                   or diag("control high tick $high, then: @more_ticks");
                 close $control if $control;
+
+                # --- 4. Live logout, presented only on the wire -----
+                # Two sessions of the SAME user, both connected: the
+                # harness allows it, and it is the only control that
+                # proves presented-only where it matters. A sweep
+                # that drops by username, or a logout that cuts the
+                # account, takes the control down with the victim.
+                $rt->{auth}->add_user( username => 'ws_out', password => 'ws-out-pass-123', role => 'helper' );
+                my ( undef, $out_cookie )   = login( $rt, 'ws_out', 'ws-out-pass-123', $lan );
+                my ( undef, $kept_cookie )  = login( $rt, 'ws_out', 'ws-out-pass-123', $lan );
+                my $out_id      = 'ws:cmd:out573lines:wsfixture.lines?out573';
+                my $out_echo_id = 'ws:cmd:out573echo:wsfixture.echo?out573';
+                my $kept_id     = 'ws:cmd:kept573lines:wsfixture.lines?kept573';
+
+                my $out_sock = $subscribe->( $out_id, $out_cookie );
+                my ($out_frames) = read_frames( $out_sock, 20, sub {
+                    tick_numbers( $out_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $out_id, @{$out_frames} ) >= 3,
+                    'premise: the logout victim is really streaming on its live connection' );
+                Local::WebSocketProbe::ws_send_text( $out_sock, $out_echo_id ) if $out_sock;
+                Time::HiRes::sleep(0.6);
+                ok( echo_round_trip( $out_sock, $out_echo_id, 'before-out-573' ),
+                    'premise: send reaches the victim command before the logout' );
+                my $kept_sock = $subscribe->( $kept_id, $kept_cookie );
+                my ($kept_frames) = read_frames( $kept_sock, 20, sub {
+                    tick_numbers( $kept_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $kept_id, @{$kept_frames} ) >= 3 && $out_cookie ne $kept_cookie,
+                    'premise: a second session of the same user is streaming beside it' );
+
+                # The event: that one session, logged out for real.
+                request( $rt, path => '/logout', cookie => $out_cookie, remote_addr => $lan );
+                my ( $out_after, $out_closed, $out_late ) = drop_within_bound( $out_sock, $out_id );
+                ok( $out_closed || !@{$out_late},
+                    "(4) a live connection whose session is logged out is dropped, or stopped, within $WS_BOUND seconds" )
+                  or diag( 'ticks still arriving after the bound: ' . join( ',', @{$out_late} ) );
+                ok( revoked_envelope_ok( $out_after, $out_id, $out_echo_id ),
+                    '(4) the live logout drop is named - the session_revoked envelope under a held identity, no command output after it' );
+                my @out_echoed;
+                if ( !$out_closed && $out_sock ) {
+                    Local::WebSocketProbe::ws_send_text( $out_sock, "send $out_echo_id after-out-573" );
+                    my ($after) = read_frames( $out_sock, 2 );
+                    @out_echoed = grep { $_ eq 'echo: after-out-573' }
+                      payloads_of( $out_echo_id, @{$after} );
+                }
+                ok( !@out_echoed,
+                    '(4) a send after the logout bound never reaches the command' );
+                close $out_sock if $out_sock;
+                ok( still_streaming( $kept_sock, $kept_id ),
+                    '(4) the same user second session keeps streaming - logout is presented only on the wire too' );
+                close $kept_sock if $kept_sock;
+
+                # --- 4. Expiry passing while connected --------------
+                # THE CONTRACT, chosen here: the same named drop as
+                # every other cut. The envelope text already says
+                # the login is no longer valid, which is exactly
+                # what expiry means, and a client that can act on a
+                # revocation needs no second vocabulary for the
+                # same state. THE STAGING, honestly: the session is
+                # minted by a real login and only its expiry time is
+                # then moved, to 45 seconds out, before it connects
+                # - every other field of the product-minted record,
+                # whatever the fix adds to it, is carried through
+                # generically and proven unchanged below. Moving it
+                # before the connection matters: a sweep that holds
+                # the expiry it admitted is a fair implementation,
+                # and it must be given the real one. 45 seconds is
+                # wide enough for slow producer spawns in the
+                # premises and no wider, because the file waits it
+                # out for real. The control connects first, so its
+                # spawn never eats the window.
+                $rt->{auth}->add_user( username => 'ws_exp_stand', password => 'ws-exp-stand-123', role => 'helper' );
+                my ( undef, $exp_stand_cookie ) = login( $rt, 'ws_exp_stand', 'ws-exp-stand-123', $lan );
+                my $exp_stand_id = 'ws:cmd:expstand573lines:wsfixture.lines?expstand573';
+                my $exp_stand = $subscribe->( $exp_stand_id, $exp_stand_cookie );
+                my ($exp_stand_frames) = read_frames( $exp_stand, 20, sub {
+                    tick_numbers( $exp_stand_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $exp_stand_id, @{$exp_stand_frames} ) >= 3,
+                    'premise: the expiry control is streaming before the window opens' );
+
+                $rt->{auth}->add_user( username => 'ws_exp', password => 'ws-exp-pass-123', role => 'helper' );
+                my ( undef, $exp_cookie, $exp_session_id ) = login( $rt, 'ws_exp', 'ws-exp-pass-123', $lan );
+                my $exp_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$exp_session_id.json" );
+                my $read_record = sub {
+                    open my $fh, '<:raw', $exp_file or die "Unable to read $exp_file: $!";
+                    local $/;
+                    my $record = $JSON->decode( scalar <$fh> );
+                    close $fh;
+                    return $record;
+                };
+                my $minted  = $read_record->();
+                my $expiry  = time() + 45;
+                my %moved   = %{$minted};
+                $moved{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime($expiry) );
+                wfile( $exp_file, $JSON->encode( \%moved ) );
+                my $standing = $read_record->();
+                my @changed  = grep {
+                    $JSON->encode( $minted->{$_} ) ne $JSON->encode( $standing->{$_} )
+                } keys %{$minted};
+                ok( "@changed" eq 'expires_at'
+                      && join( ',', sort keys %{$standing} ) eq join( ',', sort keys %{$minted} )
+                      && ordinary( $rt, $exp_cookie, $lan ) == 200,
+                    'premise: only the expiry time moved on the product-minted record, and the session is live' )
+                  or diag("changed fields: @changed");
+
+                my $exp_id      = 'ws:cmd:exp573lines:wsfixture.lines?exp573';
+                my $exp_echo_id = 'ws:cmd:exp573echo:wsfixture.echo?exp573';
+                my $exp_sock = $subscribe->( $exp_id, $exp_cookie );
+                my ($exp_frames) = read_frames( $exp_sock, 15, sub {
+                    tick_numbers( $exp_id, @{ $_[0] } ) >= 3;
+                } );
+                ok( tick_numbers( $exp_id, @{$exp_frames} ) >= 3 && time() < $expiry,
+                    'premise: the expiring session is admitted and ticking before its expiry' );
+                Local::WebSocketProbe::ws_send_text( $exp_sock, $exp_echo_id ) if $exp_sock;
+                Time::HiRes::sleep(0.6);
+                ok( echo_round_trip( $exp_sock, $exp_echo_id, 'before-exp-573' ) && time() < $expiry,
+                    'premise: send reaches the expiring command before its expiry' );
+
+                # Wait the window out on the socket itself, and
+                # prove the connection was still really streaming
+                # seconds before the expiry - a drop that came
+                # early is not an expiry drop.
+                my $to_window = $expiry - 3 - Time::HiRes::time();
+                read_frames( $exp_sock, $to_window ) if $to_window > 0;
+                my ( $last_frames, $closed_early ) = read_frames( $exp_sock, 2 );
+                ok( !$closed_early && tick_numbers( $exp_id, @{$last_frames} ),
+                    'premise: still streaming seconds before the expiry, not dropped early' );
+                my $to_expiry = $expiry - Time::HiRes::time();
+                Time::HiRes::sleep($to_expiry) if $to_expiry > 0;
+
+                my ( $exp_after, $exp_closed, $exp_late ) = drop_within_bound( $exp_sock, $exp_id );
+                ok( $exp_closed || !@{$exp_late},
+                    "(4) a connection whose session expires under it is dropped, or stopped, within $WS_BOUND seconds of the expiry" )
+                  or diag( 'ticks still arriving after the bound: ' . join( ',', @{$exp_late} ) );
+                ok( revoked_envelope_ok( $exp_after, $exp_id, $exp_echo_id ),
+                    '(4) the expiry drop carries the same session_revoked envelope, no command output after it' );
+                my @exp_echoed;
+                if ( !$exp_closed && $exp_sock ) {
+                    Local::WebSocketProbe::ws_send_text( $exp_sock, "send $exp_echo_id after-exp-573" );
+                    my ($after) = read_frames( $exp_sock, 2 );
+                    @exp_echoed = grep { $_ eq 'echo: after-exp-573' }
+                      payloads_of( $exp_echo_id, @{$after} );
+                }
+                ok( !@exp_echoed,
+                    '(4) a send after the expiry bound never reaches the command' );
+                close $exp_sock if $exp_sock;
+                ok( still_streaming( $exp_stand, $exp_stand_id ),
+                    '(4) the control keeps streaming through the expiry' );
+                close $exp_stand if $exp_stand;
             }
         }
         eval { $server->stop } if $server;
@@ -1535,7 +2058,11 @@ the API key path and a valid session keep working. A live WebSocket
 connection whose ticking output and echo send are first proven flowing
 is dropped, or stopped, within 10 seconds of rotation, a send after
 that bound never reaches the command, and a control connection for
-another user keeps streaming. Username reuse leaves the old session
+another user keeps streaming. The same live drop, envelope and dead
+send are pinned for a real logout, where the control is a second
+session of the same user so presented-only is proven on the wire, and
+for expiry passing while connected, staged by moving only the expiry
+time of a product-minted record before it connects. Username reuse leaves the old session
 dead and unable to delete the replacement account by logging out.
 Logout ends the presented session only, keeps the account, and leaves
 a second session standing. The real d2 auth commands print no salt or
@@ -1558,11 +2085,19 @@ dead session or a loud non-zero, a refused account write dies in
 words, and a logout whose deletion storage refuses is loud or leaves
 the session dead anyway, never a clean redirect beside a live session.
 Inherited-layer sessions and accounts are cut by a write-root rotation
-and by removal, the layering proven by paths. The header records the
-neighbouring suites run at the baseline, the exact three logout pins
-the ruling reverses, and the guards that must stay green. Every valid
-session is minted by a real login, so the file pins behaviour and names
-no mechanism the fix might choose.
+and by removal, the layering proven by paths. The real command is
+seamed through PERL5OPT, the only honest reach into a child process: a
+revoke against an unwritable store, and an epoch bump refused under
+--all, which with a corrupt account pins the --all contract - best
+effort, then loud, every cuttable session cut and a non-zero exit in
+words. A session minted through SessionStore create directly, the
+neighbours' own shape, validates and is cut by rotation, removal and
+the command, so the epoch is bound at create. The header records the
+neighbouring suites, the exact three logout pins amended in this
+branch with their measured baseline reds and the one downstream
+staging change, and the guards that must stay green. Every valid
+session is minted by a real login bar the create cells, so the file
+pins behaviour and names no mechanism the fix might choose.
 
 =head1 WHY IT EXISTS
 
@@ -1587,9 +2122,9 @@ Use this file when changing the session check, the account record, the
 login or logout routes, the registered Ajax gate, the WebSocket
 subscription gate or its sweep, or any d2 auth command. Extend it
 first, failing, whenever a new way to hold or cut a session joins the
-product. The logout cells reverse the old throwaway-account behaviour,
-so the older suites that assert logout removes the account need their
-ruled amendment in the same pass as the fix.
+product. The logout cells reverse the old throwaway-account behaviour;
+the older suites that asserted logout removes the account carry their
+ruled amendment in this branch, cited in the header.
 
 =head1 HOW TO USE
 
@@ -1603,7 +2138,12 @@ seconds from the revoking operation returning; the sweep cadence is
 the implementation's choice inside that bound. Storage refusal is
 staged through the house CORE::GLOBAL seam, one exact unlink or rename
 refused with EACCES, because permission bits do not refuse root and
-the state directory re-hardens its own mode on every lookup.
+the state directory re-hardens its own mode on every lookup; for the
+real command, a child process that seam cannot reach, the same
+refusals ride a module loaded into every perl of the chain through
+PERL5OPT, as t/1037 witnesses the auth chain. The live expiry cell
+waits out a real 45 second window, so a machine with a non-loopback
+peer runs this file minutes longer than one that skips the sockets.
 
 =head1 WHAT USES IT
 

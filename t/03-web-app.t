@@ -2585,7 +2585,9 @@ is($code11, 302, 'helper logout redirects');
 like($body11, qr/Redirecting/, 'helper logout returns redirect body');
 is($headers11->{Location}, '/login', 'helper logout redirects to login');
 like($headers11->{'Set-Cookie'}, qr/dashboard_session=;/, 'helper logout expires session cookie');
-ok(!defined $auth->get_user('helper_user'), 'helper logout removes helper account');
+# Issue 573 ruling: logout ends the presented session only and keeps
+# the account; the revoke command is the cut for every session.
+ok(defined $auth->get_user('helper_user'), 'helper logout keeps helper account (issue 573)');
 ok(!defined $sessions->get($helper_session->{session_id}), 'helper logout removes helper session');
 
 is(
