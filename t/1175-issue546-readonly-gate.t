@@ -7,6 +7,7 @@ use warnings;
 # socket commands are gated; page rendering is unchanged
 # and stands as a named residual.
 
+use Capture::Tiny qw(capture);
 use Config ();
 use File::Path qw(make_path);
 use File::Spec;
@@ -786,6 +787,66 @@ SKIP: {
       if !@a || !@b || ( $a[0] == $b[0] && $a[1] == $b[1] );
     ok( !Developer::Dashboard::RuntimeManager::_same_config_root( $upper, $lower ),
         'case-only distinct config directories are different scopes' );
+}
+
+# Marker order: a refused background serve must not
+# commit the explicit editor choice first. The listener
+# stands under an overlay scope; the caller without the
+# overlay saves into the replacement directory the
+# listener still inherits in its layers, so a marker
+# written before the refusal changes the standing
+# instance's authorisation live. Driven through the
+# real CLI, port held by this process.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $overlay = File::Spec->catdir( $fresh, 'overlay' );
+    my $replacement = File::Spec->catdir( $fresh, 'replacement' );
+    make_path($overlay); make_path($replacement);
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    local $ENV{HOME} = $fresh;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $replacement;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fconfig = Developer::Dashboard::Config->new( files => $ffiles, paths => $fpaths );
+    my $fmanager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $fconfig, files => $ffiles, paths => $fpaths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+            config => $fconfig, files => $ffiles, paths => $fpaths ),
+    );
+    $fmanager->_write_web_state( {
+        host => '127.0.0.1', port => $port, workers => 1, ssl => 0,
+        status => 'running', pid => $$, config_root => $overlay,
+    } );
+    $ffiles->write( 'web_pid', "$$\n" );
+    my $seen = $fmanager->running_web;
+    ok( $seen && $seen->{pid} == $$ && $seen->{config_root} eq $overlay
+          && $fpaths->config_root ne $overlay,
+        'marker premise: overlay listener discovered, caller scope differs' );
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my ( $out, $err, $exit ) = capture {
+        system( $^X,
+            '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $repo, 'lib' ),
+            File::Spec->catfile( $repo, 'bin', 'd2' ),
+            'serve', '--editor', '--port', $port, '--host', '127.0.0.1' );
+    };
+    ok( $exit != 0 && "$out$err" =~ /config/i,
+        'refused serve: the CLI refuses the mismatched listener by name' )
+      or diag "exit=$exit out=$out err=$err";
+    my $saved = '';
+    my $cfg_file = File::Spec->catfile( $replacement, 'config.json' );
+    if ( open my $fh, '<:raw', $cfg_file ) { local $/; $saved = <$fh> // ''; close $fh }
+    ok( $saved !~ /no_editor_explicit/,
+        'refused serve: no explicit editor marker was committed' )
+      or diag "replacement config=$saved";
+    close $sock;
 }
 
 done_testing();
