@@ -2126,7 +2126,13 @@ HAMMER
 # finished executing. The failed path writes the
 # final indicator state as well, and the release is
 # counted exactly once - the catch-up writes the
-# indicator only, never a second decrement.
+# indicator only, never a second decrement. The
+# count is staged where two releases show: the
+# decrement is clamped at zero, so a double release
+# from one standing run reads identically to one;
+# the failed run is staged with a second run
+# already standing, and one release leaves the
+# count at one where two would leave it at zero.
 
 {
     my $job_m1 = {
@@ -2144,6 +2150,7 @@ HAMMER
     ok( $m1_ok && $m1_ind->{status} eq 'ok',
         'exception path, control: an unblocked run '
           . 'completes and its indicator stands at ok' );
+    $collectors->mark_run_started('m1');
     my $lock =
       File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
     unlink $lock;
@@ -2156,16 +2163,18 @@ HAMMER
     ok( $m1_raised,
         'exception path, premise held: with the '
           . 'counter blocked, the run\'s completion '
-          . 'raises out of run_once' );
+          . 'raises out of run_once, with a second '
+          . 'run standing beside it' );
     is( $m1_ind2->{status}, 'error',
         'exception path: the final indicator state '
           . 'is written on the failed path - the '
           . 'indicator does not stand at running over '
           . 'a finished run' );
-    ok( $m1_status->{running} == 0 && $m1_status->{active_runs} == 0,
+    ok( $m1_status->{running} == 1 && $m1_status->{active_runs} == 1,
         'exception path: the run mark is released '
-          . 'exactly once - active_runs stands at '
-          . 'zero, not below it' );
+          . 'exactly once - of the two runs standing, '
+          . 'one remains counted; a second decrement '
+          . 'on the catch-up path would read zero' );
 }
 
 # --- Membership that lands after the build -----------
