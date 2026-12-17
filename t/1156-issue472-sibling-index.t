@@ -3441,6 +3441,56 @@ HAMMER
           . 'the live terminal identity, so A withholds B' );
 }
 
+# --- Bridge record already missing --------------------
+#
+# Hostile read of 57b4fcce. The scan-time loss is now
+# withheld, but a record deleted after the summary and
+# before the payload read never stands at the reload
+# point: the job scan still bridges, the tie still
+# requires a record, and the sibling capture can settle
+# unjudged on both threaded and direct calls.
+
+{
+    my $job_r7a = {
+        name    => 'r7',
+        command => 'echo R7_A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r7a.status', macmenu => 1, icon => 'R', label => 'R7' },
+    };
+    my $job_r7b = {
+        %{$job_r7a},
+        command   => 'echo R7_B_RUN',
+        indicator =>
+          { name => 'r7b.status', macmenu => 1, icon => 'R', label => 'R7' },
+    };
+    $store->sync_collectors( [ $job_r7a, $job_r7b ] );
+    $collectors->write_job( 'r7', $job_r7a );
+    $runner->run_once($job_r7a);
+    $collectors->write_job( 'r7', $job_r7b );
+    $runner->run_once($job_r7b);
+    $collectors->write_job( 'r7', $job_r7a );
+    my $r7_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_r7a] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    unlink File::Spec->catfile(
+        ( $paths->indicators_roots )[0], 'r7a.status', 'status.json' );
+    my $r7_wire =
+      Developer::Dashboard::SystemMenu->wire_items( [$r7_summary] );
+    my %r7_entry = map { $_->{name} => $_ } @{ $r7_wire->[0]{menu} };
+    is( $r7_entry{'r7a.status'}{detail}, 'No captured result yet.',
+        'bridge missing: a record gone before the wire '
+          . 'read does not display the sibling capture' );
+    my ( undef, $r7_direct ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        { name => 'r7a.status' }, $collectors );
+    is( $r7_direct, 'No captured result yet.',
+        'bridge missing: the direct call withholds the '
+          . 'sibling capture the same way' );
+}
+
 done_testing();
 
 __END__
