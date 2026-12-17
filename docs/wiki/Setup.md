@@ -59,8 +59,25 @@ own.
 
 The uninstall position - there is no product uninstall command - is
 covered in [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics)
-in this wiki. Gap: the guides do not say what the installer writes into each shell's startup files beyond the bootstrap
-itself and the doctor's bashrc repair.
+in this wiki.
+
+What the Unix installer writes into your shell startup files, in full. It
+picks one file from your preferred shell - `~/.bashrc` for bash, `~/.zshrc`
+for zsh, otherwise an existing `~/.profile`, `~/.bashrc` or `~/.zshrc` in
+that order, or a new `~/.profile` - and adds lines to that file only, each
+once, never duplicated on a re-run: the `local::lib` line for `~/perl5`, and
+the dashboard bootstrap line `eval "$(~/perl5/bin/d2 shell <shell>)"`. Two
+more stand only where they apply: a perlbrew install adds its `PERLBREW_HOME`
+and `PATH` lines, and macOS with Homebrew `openssl@3` adds `CPPFLAGS`,
+`LDFLAGS`, `OPENSSL_PREFIX` and `PKG_CONFIG_PATH` for native builds. For bash
+it also adds one marked bridge block to `~/.profile` that sources `~/.bashrc`,
+and a line going into `~/.bashrc` is placed before the non-interactive return
+guard rather than after it, which is the same placement `d2 doctor --fix`
+repairs. Nothing else of yours is edited. On an interactive terminal the
+installer then hands you an activated shell - exit once to return to the
+previous one - unless that handoff is switched off or post-install commands
+were given instead. Windows writes the current user's PowerShell profile to
+load the generated environment and bootstrap files, and nothing else.
 
 Full account: [Installation](Installation).
 
@@ -157,9 +174,18 @@ around every command.
   helpers named for embedding are File, Folder, DataHelper, Zipper and
   Runtime::Result.
 
-Gap: no guide says how a project layer is first created beyond the
-directory existing, or what `d2 init` does inside a project as against
-home.
+Creating a project layer is creating the directory: `mkdir
+.developer-dashboard` in the project, or `.d2` where you prefer the short
+name, and from that moment it participates. There is no scaffolding command
+and nothing needs to be in it - `config/`, `cli/`, `dashboards/` and the rest
+appear as writes need them, and a child keeps only its own delta. `d2 init`
+is not how a layer is made and does the same thing wherever you run it: it
+migrates older JSON pages, ensures the writable `config/config.json` exists
+as `{}` where missing, stages the dashboard-managed helpers, and reports the
+config file, the runtime root it resolved and the saved pages. Run inside a
+project that already has a layer, that runtime root is the deepest layer, so
+the config it ensures is that layer's; run where no project layer exists, it
+is home, and no project layer appears behind your back.
 
 Full account: [Namespacing](Namespacing), [CLI-Reference](CLI-Reference).
 
@@ -193,9 +219,14 @@ before the dashboard is shared, forwarded or bound wider.
   0.0.0.0 bind, with the loopback-peer exemption. See
   [WebSocket](WebSocket).
 
-Gap: no guide covers putting the dashboard behind another proxy, trusting
-the generated certificate on each platform, or rotating a helper password
-in place.
+Rotating a helper password is `d2 auth add-user` again under the same
+username, which rewrites the record with a fresh salt; an issued session is
+not ended by it. Putting the dashboard behind another proxy, and trusting the
+generated self-signed certificate in an operating system trust store, are not
+supported paths the product configures: trust is decided from the request
+origin and Host header, so a proxy in front changes what the dashboard sees,
+and nothing here installs a certificate anywhere. Both are yours to judge,
+not features to switch on.
 
 Full account: [Access](Access), [Features](Features).
 
@@ -223,8 +254,12 @@ persist.
 - Managed collector loops run under a watchdog, so a loop that dies is
   restarted and recorded rather than silently gone.
 
-Gap: the guides do not cover starting the dashboard at login or boot,
-or log retention for the web log. `d2 upgrade` is covered in
+There is no start-at-login or start-at-boot feature: no launch agent, service
+unit or scheduled task is written by the installer or by any command, so a
+dashboard that must be up after a reboot is started by whatever your machine
+already uses for that, calling `d2 serve`. Collector transcripts have a
+retention policy and the web log has none - it grows until you trim it.
+`d2 upgrade` is covered in
 [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) in this wiki;
 platform differences are in
 [Platform-Differences](Platform-Differences), routes in
@@ -256,8 +291,19 @@ hand.
   configured there is no status to show.
 
 The `ps1` modes and options are in [Prompt-Modes](Prompt-Modes) in
-this wiki. Gap: no guide gives the exact line to add to each shell's
-startup file.
+this wiki. The exact line, where you are wiring a shell by hand, is the one
+the installer writes - in `~/.bashrc`, `~/.zshrc` or `~/.profile` as the shell
+wants, with the path to your installed `d2`:
+
+```sh
+eval "$($HOME/perl5/bin/d2 shell bash)"
+eval "$($HOME/perl5/bin/d2 shell zsh)"
+eval "$($HOME/perl5/bin/d2 shell sh)"
+```
+
+One line, for the shell that file belongs to. In a `.bashrc` put it before any
+non-interactive return guard. PowerShell is not a line you write: `d2 shell ps`
+generates the environment and bootstrap files and the profile loads them.
 
 Full account: [Prompt](Prompt).
 
@@ -337,8 +383,10 @@ update a project-layer skill, run `d2 skills install <source>` again from
 inside that layer; to update manifest installs, re-run `d2 skills install
 --ddfile` in the directory whose lists installed them. The skill format
 is in [Formats](Formats) in this
-wiki, and authoring depth in `Developer::Dashboard::SKILLS`. Gap: no
-guide lists available skills.
+wiki, and authoring depth in `Developer::Dashboard::SKILLS`. There is no
+skill catalogue or registry in the product: a skill is a Git repository you
+name - a bare name, `owner/repo`, a URL or a local checkout - and nothing
+lists skills you have not installed.
 
 Full account: [Skills](Skills).
 
@@ -366,8 +414,12 @@ entrypoint, last because skills and layers both contribute services.
 - `d2 workspace <ref> -d` starts the tmux workspace inside a configured
   `workspace` service, which is where steps 7 and 10 meet.
 
-Gap: the guides do not define what an addon or a mode file is, where
-configured non-service project, addon and mode files are declared in
-config, or any Docker prerequisite beyond Compose itself answering.
+An addon and a mode are declarations in the `docker` hash of
+`config/config.json`, not discovered files: each name carries its Compose
+`files` and optionally `env`, an addon may name `modes` it brings with it, and
+the same hash carries project overlays, configured services and environment.
+The layer order, path expansion and the silent nothing an undeclared name
+contributes are in [Docker](Docker). Docker with the Compose plugin answering
+is the only prerequisite, and nothing here installs either.
 
 Full account: [Docker](Docker).

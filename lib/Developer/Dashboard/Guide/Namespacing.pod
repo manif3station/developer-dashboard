@@ -306,6 +306,80 @@ For response inspection panels, place the Response Body and Response Headers
 tabs below the response C<pre> box. This keeps the main response visible while
 the details remain accessible.
 
+=head1 Page Code Helpers And The Other Page Format
+
+A C<CODE> block runs in a clean sandpit package carrying these helpers,
+beside the C<Ajax> helper described above:
+
+=over 4
+
+=item * C<stash(\%values)> merges a hash into the page stash and returns
+it; C<stash('key')> reads one key back. No input is an error.
+
+=item * C<hide(\%values)> stashes a hash where one is given, then suppresses
+the block's return value from the rendered output without discarding what
+the block already printed.
+
+=item * C<void(\%values)> stashes its input where one stands and returns
+nothing at all, for an update with no display need.
+
+=item * C<stop($message)> ends the current CODE block early, carrying an
+optional message. It never returns.
+
+=item * C<params()> returns the current request's parameters as a hash
+reference, empty where none stand.
+
+=item * C<zip($text)> encodes text as a dashboard payload token and returns
+a hash with C<raw> and URL-escaped C<url> forms; C<unzip($token)> decodes
+one back to text. Empty input returns nothing either way. These are the
+same tokens C<d2 encode> and C<d2 decode> carry, and the transient URL
+policy above still decides whether a token may execute in a browser.
+
+=item * C<acmdx(%args)> builds the older tokenised Ajax or action URL bundle
+from C<code>, with optional C<path> (C</ajax> by default), C<type>,
+C<target>, C<label>, C<app>, C<base_url> and C<singleton>: a hash carrying
+the token, the tokenised and app URLs, a forward pair, and a ready-made
+escaped link. Prefer a saved C<Ajax> handler for new pages, since token
+execution in a browser is off by default.
+
+=back
+
+In the browser, beside C<fetch_value>, C<stream_value> and C<stream_data>,
+every rendered page carries C<set_chain_value(obj, path, value)>, which sets
+a dotted path on an object creating the objects along the way (it is how an
+C<Ajax> binding lands), an empty C<window.configs> object where the page has
+not declared one, and C<ready(options)>: it calls C<options.doit> at once,
+then polls C<options.is_ok> every C<options.retry_interval> seconds (one by
+default), calling C<options.next> when it first holds, or C<options.fail>
+where C<options.num_of_retry> polls pass without it holding. With no
+C<num_of_retry> it polls until the condition holds.
+
+The separator-line document is the canonical page format and the one the
+editor writes, but a saved file may also use heading sections:
+
+  === TITLE ===
+  Reading list
+  === HTML ===
+  <h1>[% title %]</h1>
+
+A line of the form C<=== NAME ===> starts a section, and the same names
+mean the same things - TITLE, ICON, BOOKMARK, NOTE, STASH, HEAD, HTML and
+the numbered CODE sections, run in numeric order. This form alone also
+accepts C<DESCRIPTION> where the separator form says C<NOTE>; where both
+stand, NOTE wins. Text before the first heading is dropped, and a document
+with no sections at all is refused. Saving through the editor or
+C<d2 page save> writes the canonical separator form back, so the heading
+form is a way in, not a second format to maintain.
+
+Older JSON page files are migrated, not read in place: a C<.json> file in
+the dashboards root that decodes as a page document is rewritten as the
+canonical instruction file under its id (or the file's base name), secured,
+and the JSON original removed. That migration runs on C<d2 init> and on the
+page commands, so an old runtime converges on one format without a
+conversion step of your own. C<d2 page save> also accepts a JSON page
+document on standard input directly - input opening with a brace is read as
+JSON, anything else as instruction text - and writes the canonical form.
+
 =head1 User CLI Extensions
 
 Unknown top-level subcommands can be provided by executable files under

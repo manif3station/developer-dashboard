@@ -194,6 +194,28 @@ matching skill env while preserving all-service operations. When C<--dry-run> is
 terminal sees the normal streaming output from C<docker compose> itself
 instead of a dashboard JSON wrapper.
 
+=head2 Addons, modes and configured files
+
+An addon and a mode are not files the resolver discovers by name: both are
+declared in the C<docker> hash of the merged C<config/config.json>, under
+C<addons> and C<modes>, each name mapping to a definition. A definition
+carries C<files>, a list of Compose files layered in when the name is
+selected with C<--addon> or C<--mode>, and optionally C<env>, a hash merged
+into the Compose environment. An addon definition may also carry C<modes>,
+naming modes selecting it brings with it. The same C<docker> hash carries
+C<files> and C<project_overlays>, Compose files layered after the base on
+every run, C<services>, configured service definitions beside the discovered
+service folders, and C<env>, environment for every invocation. The layer
+order is base, project, service, addon, then mode, so a mode file wins over
+an addon file where both set the same key, and mode environment wins over
+addon environment, which wins over the C<docker> hash's own. A configured
+path may carry C<$VAR> or C<${VAR}> placeholders, expanded once from the
+environment; a relative path is taken from the project root; and a file that
+does not exist, or a name with no definition, contributes nothing rather
+than failing the run - so C<--dry-run config> is how you check a declaration
+actually landed. The only Docker prerequisite is Docker with the Compose
+plugin answering on the machine; nothing here installs either.
+
 =head2 Publishing Docker Hub images
 
 The repository's master-push workflow publishes a runnable Docker image from
@@ -230,7 +252,13 @@ For example, pull the moving tag or a pinned version:
   docker pull YOUR_DOCKER_HUB_USER/developer-dashboard:latest
   docker pull YOUR_DOCKER_HUB_USER/developer-dashboard:5.88
 
-The container entrypoint is C<d2>. The versioned tag is intended for selecting
+The container entrypoint is C<d2>, its working directory is F</root>, and it
+exposes port 7890 - publishing that port is still yours to do, and the web
+service binds loopback unless a host is explicitly configured, so a
+container you mean to reach from outside needs both. There are no image
+options beyond the tag: no build argument a user sets, no volume declared,
+and no environment variable the image itself reads; runtime state lives in
+the container's home unless you mount your own. The versioned tag is intended for selecting
 a known image build; C<latest> follows successful master builds.
 
 =begin html

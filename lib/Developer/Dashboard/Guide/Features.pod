@@ -158,6 +158,24 @@ By default it listens on C<127.0.0.1:7890> (a wider address only when a host is 
 
   http://127.0.0.1:7890/
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/rendered-page.png" alt="A saved page rendered in the browser: the share and View Source links on the left, the username, host link and live date-time on the right, then the page note, its heading and paragraph from the stash, and the line its CODE block printed." /></p>
+
+=end html
+
+A saved page as a visitor meets it: the chrome above, the note, the rendered
+body, and what its CODE block printed.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-phone.png" alt="The Editor Workspace at phone width, stacked in one column with the editing column first: the welcome card, the TITLE block and the addable HEAD section, with the rail and guidance below rather than folded away." /></p>
+
+=end html
+
+At phone width the workspace stacks in one column, editing first, nothing
+folded away.
+
 Run C<d2 serve --ssl> to enable HTTPS with a generated self-signed
 certificate under F<~/.developer-dashboard/certs/>, then open:
 
@@ -521,6 +539,51 @@ reports the close failure even when that watcher has no C<last_error> method.
 
 
 
+
+=head1 Asking A Coding Assistant: d2 ask
+
+  d2 ask [--claude|--codex|--copilot|--gemini|--nova] [--model M]
+         [--file PATH]... <question>
+
+C<d2 ask> runs one turn against a coding assistant and keeps a conversation
+transcript per workspace, so a follow-up question has the earlier turns as
+context without your repeating them. The workspace is the workspace reference
+where one stands, otherwise the current project root, otherwise one global
+conversation; the key is made filesystem-safe, so two references differing
+only in characters that collapse to a dash share a transcript - a known,
+narrow limit. The transcripts live owner-only under the runtime state tree. A question may also
+arrive on standard input, appended to any question on the command line.
+
+The backends are C<--claude> (the default), C<--codex>, C<--copilot>,
+C<--gemini> and C<--nova>. Claude prefers the direct Anthropic API where a
+key is available and falls back to the local C<claude> command where none is;
+Codex, Copilot and Gemini run their own installed command line tools, so each
+must be installed and signed in on the machine; Nova needs its own API key
+and says so where it is missing. A backend chosen for a workspace is
+remembered with its transcript. C<--model> or C<-m> overrides the backend's
+default model. Nothing here is bundled with Developer Dashboard and no key is
+stored by it: the keys are read from the environment or your own configuration,
+and the question, the history and any file you attach go to the backend you
+named - treat an ask as sending that material to that provider.
+
+C<--file> or C<-f> attaches a file and may be repeated: a PNG, JPEG, GIF or
+WebP is attached natively as an image where the backend takes one, and
+anything else is inlined as text. On the direct Claude API path the assistant
+is also offered two read-only tools, reading a file and searching the
+repository, both refusing any path outside the current project root; there is
+no write or execute tool, so an ask can look and answer but cannot change
+your tree.
+
+C<--new> or C<--reset> discards the workspace transcript and starts fresh,
+and C<--no-memory> answers one turn with no history and saves nothing.
+C<--docs> contacts no backend at all: it prints a curated onboarding summary
+of Developer Dashboard itself and exits, which is also what a workspace's
+first-ever ask carries once, so the assistant starts aware of the layers,
+commands and conventions rather than guessing. C<d2 source --files> is the
+companion: it lists every file installed under F<~/perl5/lib> and
+F<~/perl5/bin>, one absolute path per line, sorted, so an assistant - or you -
+can read the real current implementation for anything the summary does not
+cover. C<--files> is required and no other flag exists.
 
 =head1 Why It Works As A Developer Home
 
