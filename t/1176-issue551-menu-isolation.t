@@ -796,9 +796,21 @@ SKIP: {
         };
         my $seam = index( $source, 'DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK' );
         my $load = index( $source, 'require Developer::Dashboard::SystemMenu::Runner' );
+        # The assignment itself, not nearby text: the lock
+        # must be a file inside the temp directory just made,
+        # and nothing may assign it again. An empty string
+        # falls back to the account lock, which is exactly
+        # the claim this guard exists to prevent.
+        my @assignments =
+          $source =~ /\$ENV\{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK\}\s*=/g;
+        my $temp_lock = $source =~ m{
+              my\s+(\$\w+)\s*=\s*tempdir\(\s*CLEANUP\s*=>\s*1\s*\);
+              \s*\$ENV\{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK\}
+              \s*=\s*File::Spec->catfile\(\s*\1\s*,\s*'menu\.lock'\s*\);
+            }sx;
         ok( $seam >= 0 && $load > $seam
               && $source !~ /^use Developer::Dashboard::SystemMenu::Runner;/m
-              && $source =~ /tempdir.*DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK/s,
+              && @assignments == 1 && $temp_lock,
             "$file stages its own temp lock seam before the runner "
               . 'loads, never claiming the installed menu instance' );
     }
