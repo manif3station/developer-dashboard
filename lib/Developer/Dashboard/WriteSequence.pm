@@ -25,12 +25,27 @@ my $_counter_tmp_seq = 0;
 # collapse it. Shared by both writers, one root per write.
 # Input: destination directory string.
 # Output: its state root string.
+sub _path_separator {
+    my ($path) = @_;
+
+    # Shape decides, so a Windows path reads the same on
+    # any platform and a literal backslash in a POSIX name
+    # is never a separator: UNC, extended-length, drive
+    # and backslash-rooted shapes are Windows, as is every
+    # path on Windows itself.
+    return qr{[\\/]}
+      if $^O eq 'MSWin32'
+      || $path =~ /\A(?:\\\\|[A-Za-z]:|\\[^\\])/;
+    return qr{/};
+}
+
 sub destination_state_root {
     my ($dir) = @_;
-    $dir =~ s{[\\/]+\z}{};
+    my $sep = _path_separator($dir);
+    $dir =~ s{$sep+\z}{};
     for ( 1 .. 2 ) {
-        $dir =~ s{[\\/][^\\/]+\z}{}
-          or $dir =~ s{[^\\/]+\z}{};
+        $dir =~ s{$sep(?:(?!$sep).)+\z}{}s
+          or $dir =~ s{(?:(?!$sep).)+\z}{}s;
     }
     return '\\' if $dir eq '' && $_[0] =~ /\A\\/;
     return '/' if $dir eq '' && $_[0] =~ m{\A/};
@@ -71,7 +86,8 @@ sub next_write_number {
     # The domain comes from the pinned root itself - its
     # final component is the state root key - never a
     # second runtime resolution a nearer layer could move.
-    my ($domain) = $root =~ m{([^\\/]+)[\\/]*\z};
+    my $sep = _path_separator($root);
+    my ($domain) = $root =~ m{((?:(?!$sep).)+)$sep*\z}s;
     my $file = File::Spec->catfile( $root, 'write-sequence' );
     my $lock = File::Spec->catfile( $root, 'write-sequence.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
