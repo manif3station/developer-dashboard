@@ -43,6 +43,7 @@ use constant RECENT_LINES     => 50;
 use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
+use constant SELECT_SET_BOUND => 60;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
@@ -1044,8 +1045,7 @@ sub _serve_loop {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
-        my ( $readers, $writers ) = _select_sets($state);
-        my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
+        my ( $ready_r, $ready_w ) = _select_ready( $state, 0.05 );
         for my $sock ( @{ $ready_r || [] } ) {
             if ( $sock == $listener ) {
                 _guard( 'accept', sub { _accept_clients( $cfg, $state ) } );
@@ -1096,21 +1096,97 @@ sub _serve_loop {
     return;
 }
 
-# _select_sets($state)
-# Builds the read and write select sets for one loop slice: the
-# listener and every client for reading, and every client with a
-# pending out-buffer for writing.
-# Input: serving state.
+# _select_sets($state, $clients, $with_listener)
+# Builds the read and write select sets for one group of clients:
+# the listener when it is named and every client in the group for
+# reading, and every client in the group with a pending out-buffer
+# for writing.
+# Input: serving state, an array reference of client records, and a
+#        flag naming whether the listener stands in this group.
 # Output: (IO::Select for reading, IO::Select for writing).
 sub _select_sets {
-    my ($state) = @_;
-    my $readers = IO::Select->new( $state->{listener} );
+    my ( $state, $clients, $with_listener ) = @_;
+    my $readers = IO::Select->new;
+    $readers->add( $state->{listener} ) if $with_listener;
     my $writers = IO::Select->new;
-    for my $client ( values %{ $state->{clients} } ) {
+    for my $client ( @{$clients} ) {
         $readers->add( $client->{sock} );
         $writers->add( $client->{sock} ) if length $client->{out};
     }
     return ( $readers, $writers );
+}
+
+# _select_ready($state, $timeout)
+# Waits one loop slice for sockets ready to read or write, without
+# ever handing one select a set a platform may quietly shorten.
+# Issue 549: the readers are the listener plus every client, so the
+# 64th client at the MAX_CLIENTS cap makes 65, and Winsock silently
+# drops sockets past FD_SETSIZE (64) from an fd_set, as
+# xlib/GoRoutineEvent.h already documents in this product. The
+# dropped handshake was never read, no 101 was sent, and the cap
+# never filled on Windows. While each set stands at most
+# SELECT_SET_BOUND, safely under 64, this is the single select the
+# loop has always run, unchanged on every platform. Over the bound
+# the clients are chunked in fd order, SELECT_SET_BOUND to a chunk
+# with the listener in the first, so no set passes 61, and read and
+# write sets are chunked together by client. A zero-timeout sweep of
+# every chunk answers at once when anything is ready; when nothing
+# is, one blocking select spends the slice on a rotating chunk and
+# the sweep runs again, so the slice stays about its named length,
+# a chunk away from the rotation waits at most one extra slice, and
+# no chunk starves. The threshold is the same on every platform, so
+# the cap cell exercises the chunked road where it can be seen, not
+# only on the leg that starved. The cap itself, handshake bounds and
+# producers are untouched: producers were never in select.
+# Input: serving state and the slice length in seconds.
+# Output: (array reference of readable sockets, array reference of
+#         writable sockets).
+sub _select_ready {
+    my ( $state, $timeout ) = @_;
+    my @clients = values %{ $state->{clients} };
+    my $writing = grep { length $_->{out} } @clients;
+    if ( @clients + 1 <= SELECT_SET_BOUND && $writing <= SELECT_SET_BOUND ) {
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, \@clients, 1 ), undef, $timeout );
+        return ( $ready_r || [], $ready_w || [] );
+    }
+
+    @clients = sort { $a->{fd} <=> $b->{fd} } @clients;
+    my @chunks;
+    push @chunks, [ splice @clients, 0, SELECT_SET_BOUND ] while @clients;
+    my $chunk_select = sub {
+        my ( $index, $wait ) = @_;
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, $chunks[$index], $index == 0 ),
+            undef, $wait );
+        return ( $ready_r || [], $ready_w || [] );
+    };
+    my $sweep = sub {
+        my ( @ready_r, @ready_w );
+        for my $index ( 0 .. $#chunks ) {
+            my ( $r, $w ) = $chunk_select->( $index, 0 );
+            push @ready_r, @{$r};
+            push @ready_w, @{$w};
+        }
+        return ( \@ready_r, \@ready_w );
+    };
+
+    my ( $ready_r, $ready_w ) = $sweep->();
+    return ( $ready_r, $ready_w ) if @{$ready_r} || @{$ready_w};
+
+    my $turn = ( $state->{select_chunk} // 0 ) % @chunks;
+    $state->{select_chunk} = $turn + 1;
+    my ( $waited_r, $waited_w ) = $chunk_select->( $turn, $timeout );
+    ( $ready_r, $ready_w ) = $sweep->();
+
+    # The waited chunk may answer in both readings; a socket is
+    # serviced once a slice, as the single select always had it.
+    my $once = sub {
+        my %seen;
+        return [ grep { !$seen{"$_"}++ } @_ ];
+    };
+    return ( $once->( @{$waited_r}, @{$ready_r} ),
+        $once->( @{$waited_w}, @{$ready_w} ) );
 }
 
 # _accept_clients($cfg, $state)
