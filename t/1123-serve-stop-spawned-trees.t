@@ -4890,10 +4890,13 @@ MASTER
           File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.bound" );
         my $log =
           File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.log" );
+        # No process group of its own, the real shape:
+        # _start_web_background spawns the web child in
+        # the caller's group, so a group kill is no road
+        # the teardown has and the pin must not offer it.
         my $master = spawn(
             [ $PERL, $master_script, $o_port, $marker ],
-            { env => _child_env($o_home), stdout => $log, stderr => $log,
-              process_group => 1 } );
+            { env => _child_env($o_home), stdout => $log, stderr => $log } );
         _note_pid($master);
         my $dl = time() + 20;
         while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
