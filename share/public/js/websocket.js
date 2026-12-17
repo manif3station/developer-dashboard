@@ -149,6 +149,14 @@
   // the standing state after it, never reconnecting alone.
   // An open clears it; a user close clears it with the rest.
   var bridgeDown = false;
+  // One dispatch at a time stands current (CodeRabbit,
+  // PR 557): a handler may change the session inside its
+  // own callback - closing the library on disconnected is
+  // the staged case - and the dispatch it superseded must
+  // not carry its stale state on to the handlers behind it.
+  // Every new dispatch, and every close, takes the next
+  // number; a dispatch that finds its number gone stops.
+  var stateDispatch = 0;
 
   // The canonical form of a subscription identity: the long
   // form of a command subscription whose name is the command
@@ -291,11 +299,20 @@
     }
   }
 
+  function dispatchState(state) {
+    var dispatch = ++stateDispatch;
+    var handlers = stateHandlers.slice();
+    for (var i = 0; i < handlers.length; i++) {
+      if (dispatch !== stateDispatch) return;
+      deliverState(handlers[i], state);
+    }
+  }
+
   function fireState(state) {
     if (state === 'disconnected') bridgeDown = true;
     else if (state === 'open' || state === 'reconnected') bridgeDown = false;
     currentState = state;
-    stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
+    dispatchState(state);
   }
 
   function deliver(identity, frame) {
@@ -2269,6 +2286,11 @@
       // detached socket is closed through its own close()
       // once the settles are done.
       closedByUser = true;
+      // The close supersedes any state dispatch standing
+      // around it, whatever it was carrying: a handler
+      // behind the one that closed hears closed, never the
+      // stale state behind the close.
+      stateDispatch++;
       var ws = socket;
       socket = null;
       // The retirement settles the socket's once-guard:
@@ -2301,7 +2323,7 @@
       // still hears nothing after a user close, and a close
       // of a standing bridge publishes nothing at all.
       if (wasDown) {
-        stateHandlers.slice().forEach(function (fn) { deliverState(fn, 'closed'); });
+        dispatchState('closed');
       }
     }
   };

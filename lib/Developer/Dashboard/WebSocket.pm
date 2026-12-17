@@ -186,41 +186,79 @@ sub _prove_ssl_pair {
     require IO::Socket::SSL;
     require IO::Socket::SSL::Utils;
     require Digest::SHA;
-    my $digest = eval {
+    # One snapshot per proof (CodeRabbit, PR 557): the file is
+    # read once, and that reading is what is hashed, parsed,
+    # judged for its window and loaded into the context.
+    # Reopening the path at context creation let a pair
+    # replaced between the hashing and the loading serve
+    # under the proved digest - a valid certificate B on the
+    # same key, never judged. The key still loads by path,
+    # and that window is closed by OpenSSL itself: a key that
+    # does not match the snapshot certificate fails the load
+    # (key values mismatch, probed), so only the proved
+    # pair's own key can stand in the context.
+    my $snapshot = eval {
         open my $fh, '<', $cert_file or die "$!\n";
         binmode $fh;
-        my $sha = Digest::SHA->new(256);
-        $sha->addfile($fh);
+        local $/;
+        my $content = <$fh>;
         close $fh;
-        $sha->hexdigest;
+        $content;
     };
     die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
       . ( $@ || 'it does not read' ) . "\n"
-      if !defined $digest;
+      if !defined $snapshot || $snapshot eq '';
+    my $digest = Digest::SHA::sha256_hex($snapshot);
     die CERTIFICATE_DEATH
       . "websocket certificate $cert_file is not the pair this start proved; "
       . "a rotated pair is a restart's\n"
       if defined $expected_digest && $digest ne $expected_digest;
-    my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
-    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
-      . ( $@ || 'it does not parse as a certificate' ) . "\n"
-      if !$cert;
-    my $standing = IO::Socket::SSL::Utils::CERT_asHash($cert);
+
+    # The whole snapshot chain, leaf first, as the chain file
+    # road loaded it: an explicit pair may carry intermediates,
+    # and proving the leaf alone must not strip them.
+    my @blocks =
+      $snapshot =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/gs;
+    my @certs;
+    my $parse_error;
+    for my $block (@blocks) {
+        my $parsed = eval { IO::Socket::SSL::Utils::PEM_string2cert($block) };
+        if ( !$parsed ) { $parse_error = $@; last; }
+        push @certs, $parsed;
+    }
+    if ( !@certs || defined $parse_error ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+          . ( $parse_error || 'it does not parse as a certificate' ) . "\n";
+    }
+    my $standing = IO::Socket::SSL::Utils::CERT_asHash( $certs[0] );
     my $now      = time();
-    die CERTIFICATE_DEATH . "websocket certificate $cert_file has expired\n"
-      if defined $standing->{not_after} && $standing->{not_after} <= $now;
-    die CERTIFICATE_DEATH . "websocket certificate $cert_file is not yet valid\n"
-      if defined $standing->{not_before} && $standing->{not_before} > $now;
+    my $window_death =
+        defined $standing->{not_after} && $standing->{not_after} <= $now
+      ? "websocket certificate $cert_file has expired\n"
+      : defined $standing->{not_before} && $standing->{not_before} > $now
+      ? "websocket certificate $cert_file is not yet valid\n"
+      : undef;
+    if ( defined $window_death ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . $window_death;
+    }
     my $context = eval {
         IO::Socket::SSL::SSL_Context->new(
-            SSL_server    => 1,
-            SSL_cert_file => $cert_file,
-            SSL_key_file  => $key_file,
+            SSL_server   => 1,
+            SSL_cert     => \@certs,
+            SSL_key_file => $key_file,
         );
     };
     die CERTIFICATE_DEATH . "websocket certificate $cert_file and its key are unusable together: "
       . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
       if !$context;
+
+    # The context holds its own reference to the leaf and owns
+    # the chain outright (CTX_add_extra_chain_cert does not
+    # duplicate), so the leaf's reading is freed and the chain
+    # is the context's to release.
+    Net::SSLeay::X509_free( $certs[0] );
     return ( $context, $digest );
 }
 
