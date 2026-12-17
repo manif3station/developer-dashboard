@@ -57,7 +57,7 @@ a wiki page, so this list lives outside docs/wiki/ on purpose.
 | Injection, provider page meta (unsupported) | 15 |
 | Injection, indicator spread (unsupported) | 6 |
 | Product environment, supported | 74, plus dead `_PORT` |
-| Standard and third-party environment read | 38 |
+| Standard and third-party environment read | 41 |
 | Third-party environment set | 14 |
 | Internal environment (named-excluded) | 18 |
 | Test seams in product code (named-excluded) | 10 |
@@ -314,8 +314,16 @@ provider: source_format, raw_url, runtime_outputs, runtime_errors.
 ## Injection: indicator spread, 6, unsupported
 
 IndicatorStore spreads the whole indicator object into the stored
-record; these six are downstream-read and not overwritten.
-write_seq and write_domain are normally overwritten;
+record; these six are downstream-read. Not overwritten is too strong:
+on a collector sync, where a live record already carries stale,
+updated_at or a terminal_capture_* field, that existing value
+replaces the configured one under the store lock (status likewise),
+unless the record was healed from an inherited one; stopped_at is
+not in that preserved set. A configured value can still land where
+no existing field stands, and a run carries a configured updated_at
+into its payload, so it can persist past a successful run. That
+qualifies the effect, not the class: all six stay unsupported
+injection. write_seq and write_domain are normally overwritten;
 _preserve_existing_fields is deleted or replaced.
 
 1. `indicator.stale`
@@ -410,12 +418,16 @@ ticket, not a setting.
 73. `DD_INSTALL_PROFILE_PATH`
 74. `DD_REQUIRE_SYSTEM_MENU_HELPER`
 
-## Standard and third-party environment read, 38
+## Standard and third-party environment read, 41
 
-36 previously tabled plus HARNESS_ACTIVE and HARNESS_PERL_SWITCHES.
-Meaning corrections closed: PERLBREW_ROOT and PERLBREW_HOME are read
-as inherited overrides, not only set; OPENSSL_PREFIX is also getenv in
-the native code; TMPDIR is also read by the native prompt engine.
+36 previously tabled plus HARNESS_ACTIVE and HARNESS_PERL_SWITCHES,
+plus the three inherited overrides below, which an earlier draft of
+this list named in this paragraph but left out of the list and the
+total. PERLBREW_ROOT and PERLBREW_HOME are read as inherited
+overrides in install.sh, not only set; OPENSSL_PREFIX is also getenv
+in the native code; TMPDIR is also read by the native prompt engine.
+Those three stand in the set list too, so the read and set totals
+overlap by three names and do not add up to unique names.
 CDPATH= and IFS= are shell idioms, not counted.
 
 1. `HOME`
@@ -456,6 +468,9 @@ CDPATH= and IFS= are shell idioms, not counted.
 36. `ENV`
 37. `HARNESS_PERL_SWITCHES`
 38. `HARNESS_ACTIVE`
+39. `PERLBREW_ROOT`
+40. `PERLBREW_HOME`
+41. `OPENSSL_PREFIX`
 
 ## Third-party environment set, 14
 

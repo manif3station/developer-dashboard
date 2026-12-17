@@ -418,7 +418,12 @@ key is letters, digits and underscores, not starting with a digit.
 Comment forms are a whole line starting `#`, a whole line starting
 `//`, and a `/*` to `*/` block, which may run over several lines; an
 unterminated block refuses the file. A comment is whole-line or block
-only, so a `#` inside a value is part of the value. Values expand a
+only, so a `#` inside a value is part of the value. One exception
+cuts through the block form: an include directive is recognised
+before comment state is checked, so a `# include <foo>` line between
+`/*` and `*/` still executes. A block comment cannot disable an
+include; remove the line, or break the directive's shape, to turn
+one off. Values expand a
 leading `~` (only before `/` or alone, and only where `HOME` stands),
 `$NAME`, `${NAME}`, `${NAME:-default}` where the name is unset or
 empty, and `${Func():-default}`, a static Perl function call with the
@@ -427,13 +432,19 @@ environment programmatically. Values exported by the invoking shell
 have the highest precedence and no file can replace them, with one
 exception in kind: `PERL5LIB` is a path list, so an inherited value
 is merged with what the files set rather than replacing the file
-value outright. See [EnvFiles](EnvFiles).
+value outright. Precedence is settled at the end of a load, not
+during it: shell values are restored only after every file in that
+load has run, so expansion inside the files sees the file values.
+With the shell exporting `TOKEN=shell`, an earlier file setting
+`TOKEN=file` and a later file setting `Y=${TOKEN}`, the result is
+`TOKEN=shell` and `Y=file` - a dependent value can carry a file
+value the plain key itself never keeps. See [EnvFiles](EnvFiles).
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
 | `VERSION` | A skill root `.env` | The skill version metadata. A local skill source needs a `.env` declaring `VERSION=...` or the install is rejected, and installs report the version before and after | [Skills](Skills) |
 | `<skill>_VERSION` and other cumulative aliases | Nested skill `.env` files | When a deeper nested skill overrides a key, the parent value is preserved under its cumulative alias, such as `foo_VERSION` and `foo_bar_VERSION`, before the leaf value becomes the plain key | [EnvFiles](EnvFiles) |
-| `# include <skill.path>` | A `.env` file | A directive, not a comment, recognised before comments are stripped: it pulls that skill's own `.env` and `.env.pl` in by dotted name rather than by layer position. The values land namespaced as `<NS>__<KEY>`, the dotted path upper-cased with single underscores, so `foo.bar` setting `TOKEN` arrives as `FOO_BAR__TOKEN` and replaces nothing plain | [EnvFiles](EnvFiles) |
+| `# include <skill.path>` | A `.env` file | A directive, not a comment, recognised before comments are stripped: it pulls that skill's own `.env` and `.env.pl` in by dotted name rather than by layer position. The values land namespaced as `<NS>__<KEY>`, the dotted path upper-cased with single underscores, so `foo.bar` setting `TOKEN` arrives as `FOO_BAR__TOKEN` and replaces nothing plain. Only added or changed keys are namespaced, though: where the shell already exports `TOKEN`, the nested load restores the shell value before its overlay is computed, the key reads as unchanged and no `FOO_BAR__TOKEN` is created at all; an included value identical to the one already standing is omitted the same way. The namespace is created where the key is absent from the inherited environment, or the include genuinely changes it | [EnvFiles](EnvFiles) |
 | `# include <skill.path.*>` | A `.env` file | The same, for that skill plus every sub-skill nested under it. The `.env.pl` counterpart is `env->include('foo.bar')` and `env->include('foo.bar.*')` | [Embedding](Embedding) |
 
 ## Saved page directives
@@ -451,7 +462,7 @@ directives, in the order the editor rail emits them.
 | `DESCRIPTION` | A saved page in the heading form (`=== DESCRIPTION ===`) only | The page description under its other name. The separator-line form does not recognise it - there, `NOTE:` is the only spelling - and where a heading-form page carries both, `NOTE` wins, even where `NOTE` is empty | [Pages](Pages) |
 | `STASH:` | A saved page | The page state, readable in templates as `stash` | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
-| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest. 1000 is only where the editor's own key list stops | [Pages](Pages) |
+| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest, for every suffix Perl can represent exactly as a number. The order is a Perl numeric comparison, so two enormous suffixes past that exact range can compare equal and their relative order is then unspecified; no real page needs suffixes anywhere near that size. 1000 is only where the editor's own key list stops | [Pages](Pages) |
 
 The prompt has no configuration keys. `d2 ps1` is shaped by its own
 options and by the environment variables in the environment
@@ -487,12 +498,19 @@ which the runtime overwrites.
 
 A collector `indicator` object is likewise spread whole into the
 stored indicator record. Beyond the supported indicator keys above,
-downstream-read and not overwritten today: `stale`, `updated_at`,
-`stopped_at`, `terminal_capture_seq`, `terminal_capture_domain` and
+downstream-read today: `stale`, `updated_at`, `stopped_at`,
+`terminal_capture_seq`, `terminal_capture_domain` and
 `terminal_capture_marker`. Those are state the program writes -
 freshness, times and terminal capture identity - and writing them in
-configuration forges that state until the next real run replaces it.
-Unsupported, all six.
+configuration forges that state. Do not count on the next run
+clearing it, either way round: on a collector sync an existing
+`stale`, `updated_at` or `terminal_capture_*` value in the live
+record replaces the configured one under the store lock, so the
+forgery may not take; but where a configured value does land it can
+persist, because a run carries the configured field into its payload
+and the store stamps `updated_at` only where the field is absent. A
+configured `updated_at` of 1 therefore survives a successful run and
+the indicator still reads as stale. Unsupported, all six.
 
 ## System menu settings, in Perl
 
