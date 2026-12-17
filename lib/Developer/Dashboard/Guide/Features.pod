@@ -454,6 +454,14 @@ with the trailing date-time segment, and the second row keeps tmux's normal
 session and indexed window list. Ordinary tmux sessions keep the normal
 inline prompt.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tmux-two-row.png" alt="A live tmux workspace session for demo-app: collector list output in the pane, and the two-row bottom status block, the d2 indicator strip with its date-time on the first row and tmux's session and window list on the second." /></p>
+
+=end html
+
+Both rows of the workspace status block in a live session: indicators above, tmux's own session and window list below.
+
 The
 workspace workflow seeds a dedicated
 C<DEVELOPER_DASHBOARD_TMUX_STATUS=1> session flag for that behaviour, and

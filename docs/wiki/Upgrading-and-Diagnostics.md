@@ -541,9 +541,11 @@ trimming it is yours.
 | `d2 config show` | The effective configuration. |
 | `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
-| `GET /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
+| `GET` or `POST /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |
 | `system-menu-poll-heartbeat-<pid>.json` | macOS only: the menu worker's diagnostic record in the runtime state root, overwritten each refresh cycle with the outcome, cycle count, stamp and pid. A menu that stops moving names itself here - with the honest limit that `advanced` proves the refresh computation returned, not that the cycle reached the menu. |
+| `Developer::Dashboard::EnvAudit` | A Perl API, not a command - no `d2 env` ships in a default installation. `->key('FOO')` says where one dashboard-loaded environment key came from; `->keys` is the full inventory. |
+| `d2 which <cmd>` | Prints the resolved command file and every hook in execution order. `d2 which --edit <cmd>` is not that inspection with an extra: it opens the resolved file through `open-file` instead and prints no command or hook list. The target is required either way - a bare `d2 which` prints usage - and may also be `<skill>.<cmd>` or `<skill>.<sub-skill>.<cmd>`. |
 
 Reading the failures:
 
