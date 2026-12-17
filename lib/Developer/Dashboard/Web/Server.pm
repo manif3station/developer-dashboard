@@ -939,10 +939,62 @@ sub _stop_ssl_backend {
     return 1 if !$pid;
     return 1 if $SSL_BACKEND_REAPED{$pid};
     return 1 if ref($reaped_children) eq 'HASH' && $reaped_children->{$pid};
-    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' )
-      if Developer::Dashboard::GoRoutine::process_running($pid);
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    if ( is_windows() ) {
+
+        # Windows unchanged: TERM is native termination over the
+        # Job Object tree, so there is nothing to escalate.
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' )
+          if Developer::Dashboard::GoRoutine::process_running($pid);
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+    }
+    elsif ( Developer::Dashboard::GoRoutine::process_running($pid) ) {
+        _escalate_ssl_backend($pid);
+    }
+    else {
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+    }
     $SSL_BACKEND_REAPED{$pid} = 1;
+    return 1;
+}
+
+# _escalate_ssl_backend($pid)
+# POSIX teardown with a bound (issue 527): TERM, a five second
+# grace in which a graceful backend finishes itself, then KILL,
+# then the reap. The process group is signalled only when it is
+# verified to be the backend's own - the backend leads it and
+# the caller stands outside it - so the Starman workers come
+# down with their master, while a backend sharing the caller's
+# group is signalled by pid alone and the caller stands. A
+# child that exits inside the grace is reaped the moment it is
+# seen exited, so its zombie never reads as a live group and a
+# normal child burns no grace; workers still standing in the
+# verified group keep the grace running and take the KILL.
+# Input: live backend pid integer.
+# Output: true value.
+sub _escalate_ssl_backend {
+    my ($pid) = @_;
+    my $group = getpgrp($pid) == $pid && getpgrp(0) != $pid ? $pid : 0;
+    my $signal = sub {
+        my ($name) = @_;
+        if ($group) { kill $name, -$group }
+        else { Developer::Dashboard::GoRoutine::terminate_process( $pid, $name ) }
+    };
+    $signal->('TERM');
+    my $deadline = time() + 5;
+    my $reaped   = 0;
+    while (1) {
+        if ( !$reaped && Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+            $reaped = 1;
+        }
+        last if $reaped && ( !$group || !kill 0, -$group );
+        last if time() >= $deadline;
+        select undef, undef, undef, 0.05;
+    }
+    if ( !$reaped || ( $group && kill 0, -$group ) ) {
+        $signal->('KILL');
+        Developer::Dashboard::GoRoutine::wait_process($pid) if !$reaped;
+    }
     return 1;
 }
 
@@ -983,12 +1035,48 @@ my $_watchdog_log = sub {
 };
 $_watchdog_log->( "watcher started frontend=$frontend_pid backend=$backend_pid " . time() );
 while (1) {
-    if ( !Developer::Dashboard::GoRoutine::process_running($frontend_pid) ) {
+
+    # A frontend its parent never reaps stands as a zombie, and
+    # signal 0 still answers for it; this watcher is the
+    # frontend's own child, so being reparented is the proof
+    # the frontend has gone whatever its parent does.
+    if ( !Developer::Dashboard::GoRoutine::process_running($frontend_pid)
+        || ( $^O ne 'MSWin32' && getppid() != $frontend_pid ) )
+    {
         $_watchdog_log->("watcher: frontend gone, killing backend=$backend_pid " . time());
-        eval { Developer::Dashboard::GoRoutine::terminate_process($backend_pid); };
-        for ( 1 .. 40 ) {
-            last if !Developer::Dashboard::GoRoutine::process_running($backend_pid);
-            select undef, undef, undef, 0.25;
+
+        # The same bounded escalation as _escalate_ssl_backend,
+        # standing alone because this watcher loads no server:
+        # TERM, five seconds of grace, then KILL. The group is
+        # signalled only when verified as the backend's own, so
+        # its workers come down with it and no other group is
+        # ever touched. Windows keeps native termination.
+        if ( $^O eq 'MSWin32' ) {
+            eval { Developer::Dashboard::GoRoutine::terminate_process($backend_pid); };
+            for ( 1 .. 40 ) {
+                last if !Developer::Dashboard::GoRoutine::process_running($backend_pid);
+                select undef, undef, undef, 0.25;
+            }
+        }
+        elsif ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ) {
+            my $group = getpgrp($backend_pid) == $backend_pid && getpgrp(0) != $backend_pid
+              ? $backend_pid : 0;
+            my $signal = sub {
+                my ($name) = @_;
+                if ($group) { kill $name, -$group }
+                else { eval { Developer::Dashboard::GoRoutine::terminate_process( $backend_pid, $name ) } }
+            };
+            $signal->('TERM');
+            my $deadline = time() + 5;
+            while (1) {
+                last if Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                  && ( !$group || !kill 0, -$group );
+                last if time() >= $deadline;
+                select undef, undef, undef, 0.05;
+            }
+            $signal->('KILL')
+              if !Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+              || ( $group && kill 0, -$group );
         }
         $_watchdog_log->(
             "watcher exiting backend_alive="
