@@ -161,7 +161,6 @@ my @surfaces = (
         _req( $_[0], path => '/v1/route-skill/bar' ) } ],
 );
 
-my %normal_count;
 for my $surface (@surfaces) {
     my ( $name, $counter, $call ) = @{$surface};
     my $before = _count($counter);
@@ -169,7 +168,6 @@ for my $surface (@surfaces) {
     ok( $code == 200 && _count($counter) == $before + 1,
         "$name, control: normal mode executes and the side effect lands" )
       or diag "code=$code body=$body count=" . _count($counter);
-    $normal_count{$name} = _count($counter);
 }
 
 {
