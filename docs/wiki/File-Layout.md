@@ -165,6 +165,9 @@ Ajax and result temporary files.
 | `<state>/collectors/<name>/status.json` | Collector status, including watchdog restart metadata | [Collectors](Collectors) |
 | `<state>/collectors/<name>/loop.json` | The loop's own persisted state, including its pid, start time and tick counts | [Collectors](Collectors) |
 | `<state>/collectors/<name>/stdout`, `stderr`, `combined`, `last_run` | The latest captured run | [Collectors](Collectors) |
+| `<state>/collectors/<name>/last_run.seq` | The capture sidecar: one line, `<domain>:<number>`, binding the bare `last_run` timestamp marker to the write-sequence number that capture was issued | [Collectors](Collectors) |
+| `<state>/write-sequence` | The standing write-sequence counter for this state root, one bare number. Never reset and never edited by hand: a counter that cannot be read, or does not hold a number, fails the write and is preserved | [Collectors](Collectors) |
+| `<state>/write-sequence.lock` | The stable lock file carrying the exclusive flock while a number is issued; itself never replaced. A per-writer `write-sequence.<pid>.<time>.<n>.pending` temporary stands only for the moment of the atomic rename over the counter | [Collectors](Collectors) |
 | `<state>/indicators/<name>/status.json` | One indicator record, the shared state prompt, menu and browser chrome read | [Prompt](Prompt) |
 | `<state>/sessions/<name>.json` | Helper sessions, file-backed, bound to the originating remote address, expiring automatically | [Access](Access) |
 | `<state>/ask/` | Per-workspace `d2 ask` transcripts, secured to owner-only permissions | [CLI-Reference](CLI-Reference) |
@@ -173,6 +176,26 @@ Ajax and result temporary files.
 A child layer has its own state root, and reads fall back across layers where
 the guide says so: a placeholder indicator in the child does not pin an
 inherited collector at missing when a parent holds a real result.
+
+One counter per state root orders the writes. Indicator record writes and
+collector capture writes draw from the same `write-sequence`, starting at
+1, to a maximum of 18446744073709551615, so two roots never share numbers
+and a number means something only inside its counter domain, the state
+root it was issued in. The fields that carry it: an indicator record holds
+`write_seq` and `write_domain` for its own write, a collector status holds
+`capture_seq` and `capture_domain` beside its `last_run` marker, and the
+terminal indicator write for a finished run holds `terminal_capture_seq`,
+`terminal_capture_domain` and `terminal_capture_marker`, the exact
+generation that run committed. Capture ownership in the system menu is
+ordered by sequence number inside one domain, on three-way consistency
+between status, sidecar and marker, with file modification time only as
+the fallback where no numbered generation stands - because causally
+ordered writes can share a quantised filesystem stamp, while their
+sequence numbers always differ. The counter update is crash-safe: under
+the lock the next value is written complete to a per-writer temporary and
+atomically renamed over the counter, so no number is ever reissued and an
+update that cannot complete leaves the previous value intact. Its three
+errors stand in the Errors guide.
 
 ## Shipped and installed files
 
