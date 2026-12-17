@@ -244,9 +244,11 @@ sub run_once {
     # run; the catch-up writes the indicator only, and the
     # run's release, already counted inside the failed
     # completion, is never decremented a second time here.
+    my $committed_status;
     my $finished = eval {
         $self->{collectors}->mark_run_finished(
             $name,
+            committed_identity => \$committed_status,
             exit_code => $exit_code,
             stdout    => $stdout,
             stderr    => $stderr,
@@ -272,8 +274,14 @@ sub run_once {
             # generation - sequence, domain and marker - is
             # confirmed by the record; the standing number
             # is never treated as a new write.
+            # The identity comes from the status this run's
+            # own completion committed and returned, never a
+            # later read: a successor capture can land
+            # between the commit and this terminal write,
+            # and a fresh read would write the successor's
+            # generation into this run's record.
             my $collector_status =
-              eval { $self->{collectors}->read_status($name) } || {};
+              ref($committed_status) eq 'HASH' ? $committed_status : {};
             if ( defined $collector_status->{capture_seq}
                 && defined $collector_status->{capture_domain}
                 && defined $collector_status->{last_run} )

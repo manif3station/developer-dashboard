@@ -106,6 +106,7 @@ sub write_result {
     my ( $self, $name, %result ) = @_;
     my $paths = $self->collector_paths($name);
     my $status_callback = delete $result{status_callback};
+    my $identity_ref    = delete $result{committed_identity};
     die 'Collector status callback must be a code reference'
       if defined $status_callback && ref($status_callback) ne 'CODE';
     # DD-609: last_success/last_success_at/last_failure_at below are derived
@@ -215,6 +216,13 @@ sub write_result {
             };
         }
     );
+    if ( ref($identity_ref) eq 'SCALAR' ) {
+        ${$identity_ref} = {
+            capture_seq    => $capture_seq,
+            capture_domain => $domain,
+            last_run       => $timestamp,
+        };
+    }
     1;
     };
     if ( !$committed ) {

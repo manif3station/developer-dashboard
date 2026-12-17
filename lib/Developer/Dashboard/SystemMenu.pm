@@ -1042,7 +1042,7 @@ sub _entry_payloads {
                                     }
                                 }
                             }
-                            if ( $index && !$judged ) {
+                            if ( !$judged ) {
                                 # Empty cached evidence - no
                                 # writes at all after the
                                 # snapshot, refresh and
@@ -1054,9 +1054,14 @@ sub _entry_payloads {
                                 # evidence may reject or confirm
                                 # the entry, and no live
                                 # evidence withholds instead of
-                                # settling unjudged.
+                                # settling unjudged. The direct
+                                # per-entry call has already
+                                # consulted live membership, so
+                                # its emptiness withholds the
+                                # same way.
                                 ( $judged, @after ) =
-                                  $evidence->(undef);
+                                  $evidence->(undef)
+                                  if $index;
                                 if ( !$judged ) {
                                     $judged = 1;
                                     @after  = ();
