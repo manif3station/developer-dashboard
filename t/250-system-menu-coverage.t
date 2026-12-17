@@ -285,6 +285,7 @@ my $state = { running => 0, events => [] };
                 open my $fh, '>', $ARGV[0] or die "Unable to write shutdown marker: $!";
                 print {$fh} "stopped\n";
                 close $fh or die "Unable to close shutdown marker: $!";
+                return 1;
             };
             Developer::Dashboard::System::Menu::menu()->run([
                 { name => 'exit', icon => 'x', click => sub { exit 0 } },
@@ -317,6 +318,7 @@ my $state = { running => 0, events => [] };
                 open my $fh, '>', $ARGV[0] or die "Unable to write shutdown marker: $!";
                 print {$fh} "stopped\n";
                 close $fh or die "Unable to close shutdown marker: $!";
+                return 1;
             };
             Developer::Dashboard::System::Menu::menu()->run([
                 { name => 'exit', icon => 'x', click => sub { exit 0 } },
@@ -477,7 +479,7 @@ END {
     *Developer::Dashboard::System::Menu::_read_events = sub {
         return JSON::XS->new->canonical->encode({ event => 'click', name => 'exit-at-end' }) . "\n";
     };
-    *Developer::Dashboard::System::Menu::_stop = sub {};
+    *Developer::Dashboard::System::Menu::_stop = sub { return 1 };
     Developer::Dashboard::System::Menu::menu()->run([
         { name => 'exit-at-end', icon => 'x', click => sub { exit 0 } },
     ]);
