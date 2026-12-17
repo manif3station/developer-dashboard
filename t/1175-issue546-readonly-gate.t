@@ -849,6 +849,62 @@ SKIP: {
     close $sock;
 }
 
+# Lost update: a worker-count save that loaded before an
+# explicit read-only choice committed must not rename its
+# older whole file over the marker. A child holds the
+# workers write at the save seam (bounded, so a locking
+# fix simply serialises: the marker lands after), the
+# parent commits --no-editor, then releases it.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fconfig = Developer::Dashboard::Config->new( files => $ffiles, paths => $fpaths );
+    $fconfig->save_global_web_settings( workers => 1 );
+    my $loaded = File::Spec->catfile( $fresh, 'loaded' );
+    my $go = File::Spec->catfile( $fresh, 'go' );
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $script = File::Spec->catfile( $fresh, 'workers.pl' );
+    _wfile( $script, <<'CHILD', 0644 );
+use strict; use warnings;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $loaded, $go ) = @ARGV;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $original = \&Developer::Dashboard::Config::save_global;
+no warnings 'redefine';
+*Developer::Dashboard::Config::save_global = sub {
+    open my $fh, '>', $loaded or die $!; close $fh;
+    my $deadline = time() + 6;
+    select( undef, undef, undef, 0.05 ) while !-e $go && time() < $deadline;
+    return $original->(@_);
+};
+$config->save_global_web_workers(3);
+CHILD
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X,
+        '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+        '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+        '-I' . File::Spec->catdir( $repo, 'lib' ),
+        $script, $fresh, $loaded, $go ], {} );
+    my $deadline = time() + 10;
+    select( undef, undef, undef, 0.05 ) while !-e $loaded && time() < $deadline;
+    ok( -e $loaded, 'lost update premise: workers save loaded and holds at the seam' );
+    $fconfig->save_global_web_settings( no_editor => 1 );
+    _wfile( $go, "go\n", 0644 );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $settings = $fconfig->web_settings;
+    ok( $settings->{no_editor} == 1 && $settings->{workers} == 3,
+        'a worker-count update never undoes the explicit read-only choice' )
+      or diag "no_editor=$settings->{no_editor} workers=$settings->{workers}";
+}
+
 done_testing();
 
 __END__
