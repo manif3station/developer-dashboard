@@ -5,7 +5,7 @@ against the GitHub Wiki: covered by a named page, or excluded by name
 with the reason. Nothing is omitted silently. This file is the coverage
 record, not a wiki page; `script/sync-wiki` skips it by name.
 
-The ruling behind the exclusions (Michael, 17 Dec 2026): the wiki is
+The ruling behind the exclusions (17 Dec 2026): the wiki is
 user and technical documentation only. No ticket history, no bug
 history, no internal process, no CI or test machinery. A reader copies
 what a reference lists, so a command the dispatch does not accept and a
@@ -18,7 +18,8 @@ seam only a test suite sets are not exhibited either.
   merged change to POD, the help catalogue, a `docs/wiki/` template or
   `SECURITY.md` is not documented until the wiki has been regenerated
   from it.
-- Owner: Tim, the documentation member. Nobody edits the wiki by hand.
+- Owner: whoever lands the documentation change, in that same pass.
+  Nobody edits the wiki by hand.
 - Method: from a clean checkout whose HEAD is on `origin/master`, with
   the source history present, run `script/sync-wiki --out <wiki clone>`.
   A shallow checkout may lack the commits the templates'
