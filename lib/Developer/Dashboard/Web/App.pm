@@ -1220,12 +1220,14 @@ sub root_response {
     }
 
     if ( my $token = $params->{token} ) {
+        # Issue 546: a transient page token is user-supplied
+        # code, not a configured page, so read-only refuses
+        # it in every mode before anything loads or runs.
+        return _no_editor_response() if $self->_editor_disabled;
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
         my $mode = $params->{mode} || 'edit';
-        return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
-        $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,

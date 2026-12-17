@@ -182,7 +182,7 @@ the browser in read-only mode. That hides the Share, Play, and View Source
 links, blocks bookmark editor and source routes with C<403>, blocks
 bookmark-save POST requests even if someone tries to hit them directly,
 refuses user-triggered actions, ajax execution and WebSocket command
-subscriptions by name (page rendering is unchanged), and
+subscriptions and transient page tokens by name (configured page rendering is unchanged), and
 persists the mode so later C<d2 restart> runs stay read-only until you
 switch it back with C<d2 serve --editor>.
 
