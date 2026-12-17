@@ -45,6 +45,26 @@ a table that reads but omits the holder leaves it unjudged, the listing is
 not tried, and when neither read succeeds, the check judges nothing and
 staging proceeds on the listener it finds.
 
+A staging refused this way, or because the realtime port could not be
+bound by this serve's companion, takes the spawned child down with it
+rather than leaving half a serve standing. Where procfs can be read -
+Linux, in practice - the child is stopped before its family is counted,
+every worker found is stopped as it is found, and the count repeats
+until nobody new appears twice running, so a worker forked while the
+start was being abandoned cannot slip past the cleanup and hold the web
+port after the failure. The closed family is then killed, workers
+first, and checked dead by process id and start time, so a recycled id
+is never touched and the foreign holders that caused the refusal are
+never signalled. Both loops are bounded - ten seconds to close the
+family, five to verify it - so a process wedged in the kernel delays
+the failure by the bound and no more. If the family cannot be proved
+closed inside that bound, the command says so before it dies:
+C<Dashboard web staging cleanup incomplete: the spawned child's family
+did not close inside the census bound, so a late worker may still
+stand>. Take that warning at its word and check for a surviving worker
+on the web port before starting again. Without procfs the spawned
+child alone is killed, which is the reach the abort has there.
+
 =item *
 
 On macOS, the fork-safety guard stands at the core entry: as the command
