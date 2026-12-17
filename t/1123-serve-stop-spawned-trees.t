@@ -4939,6 +4939,45 @@ SLOW
         close $srv if $srv;
     }
 
+
+    # Issue 479, cover 47: two foreground serves died and
+    # the console never said why - the log tail and exit
+    # status were unrecorded in every cover to date. The
+    # staging failure diags both through one named helper,
+    # and the shared-port foreground cells take the same
+    # precondition the 439 cells do: holders cleared and
+    # TIME_WAIT waited out on the web port before the start.
+    {
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'death479.log' );
+        _write( $log, "starting\nAddress already in use death479\n" );
+        my $cli = spawn( [ $PERL, '-e', 'exit 7' ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($cli);
+        _await_exit( $cli, 30 );
+        my @diags;
+        my $ran = eval {
+            no warnings 'redefine';
+            local *main::diag = sub { push @diags, $_[0] };
+            _diag_staging_failure( $log, $cli, 'death479' );
+            1;
+        };
+        my $text = join q{ }, @diags;
+        ok( $ran && $text =~ /death479/ && $text =~ /Address already in use/,
+            'issue 479 death: the staging failure diags the serve log tail' );
+        ok( $text =~ /7|1792|exit/i,
+            'issue 479 death: the staging failure diags the CLI exit' );
+        my $src = _slurp(__FILE__);
+        my ($helper) = $src =~ /(sub _start_serve \{.*?^\})/ms;
+        ok( defined $helper && $helper =~ /_diag_staging_failure\(/,
+            'issue 479 death: _start_serve diags its failure through the named helper' );
+        for my $tag ( 'fg-' . 'second', 'comp' . 'fail' ) {
+            my ($block) = $src =~ /((?:(?!_start_serve).){0,1200}_start_serve\([^)]*'\Q$tag\E')/s;
+            $block = q{} if !defined $block;
+            ok( $block =~ /_clear_port_holders\(/ && $block =~ /_await_port_timewait_clear\(\s*\$port\b/,
+                "issue 479 death: $tag clears holders and waits TIME_WAIT on the web port first" );
+        }
+    }
+
     # The loop's own construction, judged from this file:
     # the mechanism removed before each attempt, both ports,
     # returns checked, the snapshot after the waits, the
