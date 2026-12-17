@@ -813,7 +813,11 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/vim -p|C<vim -p>/, 'docs describe vim tab mode for blank-enter open-all' );
     like( $doc, qr/stream_data\(url, target, options, formatter\)|C<stream_data\(url, target, options, formatter\)>/, 'docs describe the bookmark stream_data helper' );
     like( $doc, qr/XMLHttpRequest/, 'docs describe incremental browser streaming through XMLHttpRequest' );
-    like( $doc, qr/request-specific\s+token\s+form|carry(?:ing)?\s+those\s+token\s+values\s+across\s+matching\s+placeholders|(?:`\{\{token\}\}`|C<\{\{token\}\}>|\{\{token\}\})\s+placeholders/s, 'docs describe the request-token carry-over workflow' );
+    # Issue 517: this line used to require the request-token form claim.
+    # No code in lib, share or bin reads a {{token}} placeholder, and a
+    # probe page carrying one rendered it literal with no form at all, so
+    # the claim is gone from the manual and stays gone.
+    unlike( $doc, qr/request-specific\s+token\s+form|\{\{token\}\}/s, 'docs do not claim a request-token form no code renders' );
     like( $doc, qr/below\s+the\s+response\s+`pre`|below\s+the\s+response\s+C<pre>/s, 'docs describe the response tabs below the response pre box' );
     like( $doc, qr/d2 cpan(?: <Module\.\.\.>| E<lt>Module\.\.\.E<gt>)?|C<d2 cpan E<lt>Module\.\.\.E<gt>>/, 'docs describe the runtime-local d2 cpan command' );
     like( $doc, qr/ssl_subject_alt_names/, 'docs describe configured extra SSL SAN aliases and IPs' );
@@ -1175,15 +1179,12 @@ for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
 # R497. An entry fails the moment it stops being missing or stops existing
 # in the registry, so the register can only shrink and never goes stale.
 my @KNOWN_MISSING_PATHS = (
-    'ask',
     'auth list-users',
     'collector inspect',
     'collector job',
     'collector start',
     'collector write-result',
     'config show',
-    'decode',
-    'encode',
     'file locate',
     'indicator refresh-core',
     'indicator set',
@@ -1198,34 +1199,23 @@ my @KNOWN_MISSING_PATHS = (
 );
 
 my @KNOWN_MISSING_OPTIONS = (
-    '--claude',
-    '--codex',
     '--color',
-    '--copilot',
     '--cwd',
     '--docker',
-    '--docs',
     '--endit',
-    '--file',
-    '--gemini',
     '--indicator',
     '--max-age',
-    '--model',
-    '--new',
     '--no-color',
     '--no-dry-run',
     '--no-edit',
     '--no-fix',
     '--no-foreground',
-    '--no-memory',
     '--no-no-indicators',
     '--no-online',
     '--no-print',
     '--no-ssl',
-    '--nova',
     '--online',
     '--output',
-    '--reset',
     '--width',
 );
 
