@@ -636,7 +636,9 @@ sub cli_commands_markdown {
               . '<path...>` and `d2 of rg <rg-options> <pattern> <path...>`; '
               . 'a leading `--print` prints the matching files instead of '
               . 'opening them. Arguments after `grep` or `rg` belong to '
-              . 'that search tool, including its own `--help`.',
+              . 'that search tool, except that help after `rg` is '
+              . 'intercepted by Dashboard help routing and never '
+              . 'reaches rg; grep help is forwarded to grep.',
             'lib/Developer/Dashboard/CLI/OpenFile.pm',
             q{$argv[0] eq 'rg'},
         ],
@@ -812,7 +814,10 @@ sub cli_commands_markdown {
               . 'of public built-in commands. `d2 help <command> '
               . '[action...]` prints the catalogue entry for one command '
               . 'or action. Root commands and actions also accept '
-              . '`--help`, `-h`, or a trailing `help`.'
+              . '`--help`, `-h`, or a trailing `help`. Example: '
+              . '`d2 help path` prints the path usage, actions, '
+              . 'example and exit notes; help for a command that '
+              . 'does not exist dies non-zero naming it.'
         ],
         [   '_custom_command_path',
             '`d2 <custom-subcommand> [args...]` - a command from your own '
@@ -866,6 +871,21 @@ sub cli_commands_markdown {
               . '%d compatibility aliases.',
             scalar @commands, $action_count, scalar keys %{$aliases}
         ), '',
+        'Every command below carries a working example, its defaults '
+          . 'and the exit behaviour that differs from the shared '
+          . 'contract: a completed command exits 0; no command or an '
+          . 'unknown top-level command prints the synopsis and exits '
+          . '1; an unhandled error dies with its message on standard '
+          . 'error and a non-zero code that is not fixed (the system '
+          . 'error number, the last child status or 255), so scripts '
+          . 'test for non-zero, never one particular number. An '
+          . 'unknown action after `config`, `indicator`, `auth`, '
+          . '`page` or `action` is a silent no-op exiting 0, reports '
+          . 'such as `d2 doctor` exit 0 with the bad news in the JSON, '
+          . 'and idempotent stops and removals stay 0. Read the '
+          . 'output, not only the exit code. Forms the switchboard '
+          . 'does not run are not exhibited on this page at all; the '
+          . 'manual names them as dead.', '',
         '## Command line forms', '',
         @form_lines, '',
         @body,
