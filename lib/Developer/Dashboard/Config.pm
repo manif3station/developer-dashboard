@@ -7,6 +7,7 @@ our $VERSION = '6.59';
 
 use File::Spec;
 use File::Path qw(make_path);
+use Fcntl qw(:flock);
 use JSON::XS ();
 use Developer::Dashboard::JSON qw(json_decode json_encode json_normalize_booleans);
 
@@ -109,6 +110,43 @@ sub load_global {
     return $merged;
 }
 
+# _global_save_lock()
+# The shared lock every whole-file global config update
+# holds from its load to its rename (issue 546): without
+# it, a save that loaded before an explicit editor choice
+# committed renames its older file over the marker. The
+# guard releases at scope exit; a nested hold in this
+# process is the same hold.
+# Input: none.
+# Output: guard object.
+my %_global_save_locks;
+
+sub _global_save_lock {
+    my ($self) = @_;
+    my $file = $self->_global_config_file . '.lock';
+    return $_global_save_locks{$file} if $_global_save_locks{$file};
+    open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
+    flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
+    my $guard = bless { fh => $fh, file => $file },
+      'Developer::Dashboard::Config::SaveLock';
+    $_global_save_locks{$file} = $guard;
+    require Scalar::Util;
+    Scalar::Util::weaken( $_global_save_locks{$file} );
+    return $guard;
+}
+
+package Developer::Dashboard::Config::SaveLock;
+
+sub DESTROY {
+    my ($self) = @_;
+    delete $_global_save_locks{ $self->{file} };
+    flock( $self->{fh}, Fcntl::LOCK_UN() );
+    close $self->{fh};
+    return;
+}
+
+package Developer::Dashboard::Config;
+
 # save_global($config)
 # Saves the user-global dashboard configuration file.
 # Input: configuration hash reference.
@@ -145,6 +183,7 @@ sub _write_json_atomic {
 sub save_global_defaults {
     my ( $self, $defaults ) = @_;
     $defaults ||= {};
+    my $save_lock = $self->_global_save_lock;
     my $current = $self->_load_writable_global;
     my $merged = $self->_merge_hashes( $defaults, $current );
     return $self->save_global($merged);
@@ -828,6 +867,7 @@ sub _save_skill_alias {
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
+        my $save_lock = $self->_global_save_lock;
         my $cfg = $self->_load_writable_global;
         $cfg->{$global_fallback_key} = {} if ref( $cfg->{$global_fallback_key} ) ne 'HASH';
         my $target = $cfg->{$global_fallback_key};
@@ -892,6 +932,7 @@ sub _remove_skill_alias {
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
+        my $save_lock = $self->_global_save_lock;
         my $cfg = $self->_load_writable_global;
         my $target = ref( $cfg->{$global_fallback_key} ) eq 'HASH' ? $cfg->{$global_fallback_key} : {};
         my $reachable = 1;
@@ -1072,6 +1113,7 @@ sub save_global_web_workers {
     die 'Missing worker count' if !defined $workers || $workers eq '';
     die 'Worker count must be a positive integer' if $workers !~ /^\d+$/ || $workers < 1;
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
     $cfg->{web}{workers} = $workers + 0;
@@ -1161,6 +1203,7 @@ sub save_global_web_settings {
     }
 
     # Load current config and update with new values
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
 
@@ -1172,7 +1215,15 @@ sub save_global_web_settings {
     # was given), so record its provenance beside it.
     $cfg->{web}{no_editor_explicit} = 1 if defined $args{no_editor};
 
-    $self->save_global($cfg);
+    my $saved = eval { $self->save_global($cfg); 1 };
+    if ( !$saved ) {
+        my $error = $@;
+        die 'Unable to persist the explicit '
+          . ( $args{no_editor} ? '--no-editor' : '--editor' )
+          . " choice: $error"
+          if defined $args{no_editor};
+        die $error;
+    }
 
     return $result;
 }
@@ -1211,6 +1262,7 @@ sub save_global_path_alias {
     die 'Missing path alias name' if !defined $name || $name eq '';
     die 'Missing path alias target' if !defined $path || $path eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{path_aliases} = {} if ref( $cfg->{path_aliases} ) ne 'HASH';
     my $stored_path = $self->_normalize_home_path($path);
@@ -1235,6 +1287,7 @@ sub remove_global_path_alias {
     my ( $self, $name ) = @_;
     die 'Missing path alias name' if !defined $name || $name eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{path_aliases} = {} if ref( $cfg->{path_aliases} ) ne 'HASH';
     my $removed = delete $cfg->{path_aliases}{$name} ? 1 : 0;
@@ -1258,6 +1311,7 @@ sub save_global_file_alias {
     die 'Missing file alias name' if !defined $name || $name eq '';
     die 'Missing file alias target' if !defined $path || $path eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{file_aliases} = {} if ref( $cfg->{file_aliases} ) ne 'HASH';
     my $stored_path = $self->_normalize_home_path($path);
@@ -1282,6 +1336,7 @@ sub remove_global_file_alias {
     my ( $self, $name ) = @_;
     die 'Missing file alias name' if !defined $name || $name eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{file_aliases} = {} if ref( $cfg->{file_aliases} ) ne 'HASH';
     my $removed = delete $cfg->{file_aliases}{$name} ? 1 : 0;
