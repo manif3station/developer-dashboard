@@ -73,7 +73,7 @@ full account, with the commands, options and limits.
 | Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
 | Logout | `/logout` deletes the presented session only and keeps the account, a refused deletion a named failure, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
-| Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt and revokes its issued sessions | [Access](Access) |
+| Password rotation | `d2 auth add-user` again under the same username rewrites every visible layered copy of the record with a fresh salt and revokes its issued sessions | [Access](Access) |
 | Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry and doctor hook results; `--fix` repairs managed content and bashrc bootstrap lines | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
 
