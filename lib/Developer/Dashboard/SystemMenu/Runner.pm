@@ -948,7 +948,27 @@ sub _shutdown_worker {
             $self->_reap_within( $pid, 1 );
             return 0;
         }
-        if ( process_running($pid) ) {
+        if ( $self->{_closed_teardown}
+            && $self->{_closed_teardown}{pid} == $pid )
+        {
+            # Issue 521: the closed family's members stand
+            # recorded, so the retry judges them by name - a
+            # retry that saw only the dead worker would
+            # confirm beside a member still standing.
+            my @pids;
+            for my $member ( @{ $self->{_closed_teardown}{family} } ) {
+                next if $self->_member_identity($member) ne 'stands';
+                push @pids, $member->{pid};
+                terminate_process( $member->{pid}, 'KILL' )
+                  if !$self->_member_gone( $member->{pid} );
+            }
+            terminate_process( $pid, 'KILL' ) if process_running($pid);
+            my $reaped      = $self->_reap_within( $pid, 5 );
+            my $family_gone = $self->_family_gone_within( \@pids, 5 );
+            $gone = ( $reaped && $family_gone ) ? 1 : 0;
+            $self->{_closed_teardown} = undef if $gone;
+        }
+        elsif ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
                 # Issue 521: close the worker's family before
@@ -965,10 +985,14 @@ sub _shutdown_worker {
                 # teardown that left nothing standing.
                 my ( $family, $closed ) = $self->_close_worker_family($pid);
                 my @pids;
+                my @members;
                 for my $member ( @{$family} ) {
                     my $identity = $self->_member_identity($member);
                     $closed = 0 if $identity eq 'unreadable';
-                    push @pids, $member->{pid} if $identity eq 'stands';
+                    if ( $identity eq 'stands' ) {
+                        push @pids,    $member->{pid};
+                        push @members, $member;
+                    }
                 }
                 terminate_process( $_, 'KILL' ) for @pids;
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
@@ -980,6 +1004,9 @@ sub _shutdown_worker {
                 # confirm stays the retry the stop contract
                 # has always promised.
                 $self->{_unconfirmed_pid} = $pid if !$closed;
+                $self->{_closed_teardown}
+                  = { pid => $pid, family => \@members }
+                  if $closed && !$gone;
             }
         }
         else {
@@ -1086,23 +1113,54 @@ sub _close_worker_family {
     $closed = 0 if !kill( 'STOP', $pid ) && process_running($pid);
     my @family;
     my %seen;
+    my $quiet = 0;
     for ( 1 .. 20 ) {
         my $found = $self->_worker_descendants($pid);
         return ( \@family, 0 ) if !defined $found;
         my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
-        return ( \@family, $closed ) if !@new;
+        if ( !@new ) {
+            # Two quiet rounds, never one: a fork in flight
+            # when its parent stopped can land after a single
+            # quiet read, and the second round is where it is
+            # named.
+            return ( \@family, $closed ) if ++$quiet >= 2;
+            Time::HiRes::sleep(0.05);
+            next;
+        }
+        $quiet = 0;
         for my $member (@new) {
             my $identity = $self->_member_identity($member);
             $closed = 0 if $identity eq 'unreadable';
             next if $identity ne 'stands';
-            $closed = 0
-              if !kill( 'STOP', $member->{pid} )
-              && process_running( $member->{pid} );
+            kill 'STOP', $member->{pid};
+            $closed = 0 if !$self->_stop_confirmed( $member->{pid} );
             push @family, $member;
         }
         Time::HiRes::sleep(0.05);
     }
     return ( \@family, 0 );
+}
+
+# _stop_confirmed($pid)
+# A STOP judged by the process state, never by the signal's
+# delivery alone: stopped, zombie or gone inside a short
+# bound confirms it; a member still running past the bound
+# leaves the family unclosed, because a running member can
+# still birth children no census has named.
+# Input: runner object and the member's process id.
+# Output: true when the stop stands confirmed.
+sub _stop_confirmed {
+    my ( $self, $pid ) = @_;
+    require Time::HiRes;
+    for ( 1 .. 25 ) {
+        return 1 if !process_running($pid);
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return 1
+          if $row && ( ( $row->{state} // '' ) eq 'T'
+            || ( $row->{state} // '' ) eq 'Z' );
+        Time::HiRes::sleep(0.02);
+    }
+    return 0;
 }
 
 # _family_gone_within($family, $seconds)
