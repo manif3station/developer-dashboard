@@ -4150,6 +4150,248 @@ LOAD
     _clear_port_holders( $port, $wsport );
 }
 
+# Issue 479, second design round: the liveness ground.
+# The first round's fingerprint reads activity only, and
+# cover build 42 convicted the compfail staging anyway:
+# the companion port occupied, the foreground serve
+# parked pre-bind in its startup's own wait - alive,
+# holding its descriptors, no log growth, no record, no
+# ticks - so a whole no-progress window closed over a
+# live staging. The second design gives the waits a
+# liveness arm beside the activity arm: the whole staged
+# tree sampled from /proc, a member explained-alive when
+# runnable, in uninterruptible sleep, or parked in a wait
+# the staging itself explains (a child of the tree, a
+# poll or select holding the listener or the lock, a
+# futex, a nanosleep); a zombie explains nothing. Two
+# clocks judge the wait: the activity clock, a whole
+# bound with no activity and no explained liveness, and
+# the cap clock, three times the bound in total whatever
+# the liveness, never reset. These cells manufacture the
+# three trees the contract names and drive the HTTP
+# readiness wait itself at a small bound, so the phases
+# are of known length: a quiet-but-alive tree parked in
+# a nanosleep longer than twice the bound, then binding
+# and answering; a genuinely dead tree, its CLI an
+# unreaped zombie; and a wedged-but-alive tree that parks
+# and never binds, which the cap must close. The park is
+# gated on the tree's own marker, written as it parks,
+# so the quiet phase inside the wait is the manufactured
+# length, not the child's startup.
+# The activity arm counts masters new anywhere on the
+# box and their ticks, so a neighbour suite's serve can
+# reset the activity clock inside these cells: a watcher
+# records every master new since the attempt's launch,
+# and the clock judgements are made only on an attempt
+# the watcher saw clean, retried as the default-port
+# cell retries its race. The readiness outcomes are
+# judged on every attempt; a judgement no attempt could
+# make cleanly is skipped with its reason, never passed
+# in silence. The cap cell needs no clean box: the cap
+# never resets, whatever the neighbours burn.
+{
+    my $lv_home = Local::WebSocketProbe::make_home();
+    make_path( File::Spec->catdir( $lv_home, 'wscratch' ) );
+    my $tree_script =
+      File::Spec->catfile( $lv_home, 'wscratch', 'liveness479-tree.pl' );
+    _write( $tree_script, <<'TREE' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $mode, $port, $seconds, $marker ) = @ARGV;
+$SIG{PIPE} = 'IGNORE';
+exit 0 if $mode eq 'dead';
+if ( open my $mfh, '>', $marker ) {
+    print {$mfh} "parked\n";
+    close $mfh;
+}
+Time::HiRes::sleep($seconds);
+exit 0 if $mode eq 'wedge';
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1',
+    LocalPort => $port,
+    Listen    => 5,
+    Proto     => 'tcp',
+    ReuseAddr => 1,
+) or exit 1;
+while ( my $c = $srv->accept ) {
+    my $buf;
+    sysread( $c, $buf, 4096 );
+    print {$c}
+      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $c;
+}
+TREE
+    my $watch_script =
+      File::Spec->catfile( $lv_home, 'wscratch', 'liveness479-watch.pl' );
+    _write( $watch_script, <<'WATCH' );
+use strict;
+use warnings;
+use Time::HiRes ();
+my ( $record, $marker, $before ) = @ARGV;
+my %before = map { $_ => 1 } grep { length } split /,/, ( $before // q{} );
+my %seen;
+my $first = 1;
+while (1) {
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        open my $fh, '<', "$dir/cmdline" or next;
+        my $cmd = <$fh>;
+        close $fh;
+        next if !$cmd;
+        $cmd =~ s/\0/ /g;
+        next if $cmd !~ /^starman master/;
+        my ($pid) = $dir =~ m{/(\d+)$};
+        next if !$pid || $before{$pid} || $seen{$pid}++;
+        if ( open my $rfh, '>>', $record ) {
+            print {$rfh} "$pid\n";
+            close $rfh;
+        }
+    }
+    if ($first) {
+        $first = 0;
+        if ( open my $mfh, '>', $marker ) {
+            print {$mfh} "watching\n";
+            close $mfh;
+        }
+    }
+    Time::HiRes::sleep(0.5);
+}
+WATCH
+    my $bound = 10;
+    my $await_marker = sub {
+        my ($file) = @_;
+        my $deadline = time() + 30;
+        while ( time() < $deadline ) {
+            return 1 if -e $file;
+            Time::HiRes::sleep(0.1);
+        }
+        return -e $file ? 1 : 0;
+    };
+    my $run_attempt = sub {
+        my ( $mode, $seconds, $tag ) = @_;
+        my $lv_port = Local::WebSocketProbe::free_port();
+        my $before  = _masters();
+        my $record =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.foreign" );
+        my $watch_marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.watching" );
+        my $watch_log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag-watch.log" );
+        my $watcher = spawn(
+            [ $PERL, $watch_script, $record, $watch_marker,
+              join( ',', sort keys %$before ) ],
+            { env => _child_env($lv_home), stdout => $watch_log,
+              stderr => $watch_log, process_group => 1 } );
+        _note_pid($watcher);
+        my $premises = $await_marker->($watch_marker);
+        my $log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
+        my $marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
+        my $cli = spawn(
+            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($cli);
+        my $zombie = 0;
+        if ( $mode eq 'dead' ) {
+            $premises = 0 if !_await_exit( $cli, 30 );
+            if ( open my $sfh, '<', "/proc/$cli/stat" ) {
+                my $stat = do { local $/; <$sfh> };
+                close $sfh;
+                my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+                if ( $rp >= 0 ) {
+                    my @f = split ' ', substr( $stat, $rp + 2 );
+                    $zombie = 1 if @f && $f[0] eq 'Z';
+                }
+            }
+        }
+        else {
+            $premises = 0 if !$await_marker->($marker);
+            $premises = 0 if process_exited($cli);
+        }
+        $premises = 0 if _http_status($lv_port);
+        my $t0      = Time::HiRes::time();
+        my $ready   = _await_serve_ready( $lv_home, $log, $lv_port, $cli,
+            $before, $bound );
+        my $elapsed = Time::HiRes::time() - $t0;
+        kill 'KILL', $watcher;
+        eval { wait_process($watcher) };
+        my $clean = _slurp($record) !~ /\S/ ? 1 : 0;
+        kill 'KILL', $cli;
+        eval { wait_process($cli) };
+        diag( sprintf
+              'issue 479 liveness: %s ready=%d elapsed=%.1fs clean=%d',
+            $tag, $ready, $elapsed, $clean );
+        return {
+            ready    => $ready,
+            elapsed  => $elapsed,
+            clean    => $clean,
+            premises => $premises,
+            zombie   => $zombie,
+        };
+    };
+
+    # Quiet but alive: parked in a nanosleep of 24 seconds
+    # against a bound of 10, then binding and answering,
+    # inside the 30-second cap. Activity alone convicts it
+    # at the bound; explained liveness holds the wait.
+    my ( $quiet, $quiet_ready, $quiet_premises ) = ( undef, 1, 1 );
+    for my $try ( 1 .. 3 ) {
+        $quiet = $run_attempt->( 'quiet', 24, "quiet$try" );
+        $quiet_ready    = 0 if !$quiet->{ready};
+        $quiet_premises = 0 if !$quiet->{premises};
+        last if $quiet->{clean};
+    }
+    ok( $quiet_premises,
+        'issue 479 liveness: the quiet tree parked standing on a silent port in every attempt' );
+    ok( $quiet_ready,
+        'issue 479 liveness: a quiet-but-alive staging reached readiness in every attempt' );
+    SKIP: {
+        skip 'no attempt ran on a box clean of neighbour masters', 1
+          if !$quiet->{clean};
+        ok( $quiet->{elapsed} > 2 * $bound,
+            'issue 479 liveness: on a clean box the quiet phase outlasted twice the activity bound, so liveness alone held the wait' );
+    }
+
+    # Genuinely dead: the CLI an unreaped zombie, nothing
+    # bound. A zombie explains nothing, so the activity
+    # clock convicts inside the original bound - the dead
+    # control the cap must never become the judge of.
+    my ( $dead, $dead_ready, $dead_premises ) = ( undef, 0, 1 );
+    for my $try ( 1 .. 3 ) {
+        $dead = $run_attempt->( 'dead', 0, "dead$try" );
+        $dead_ready    = 1 if $dead->{ready};
+        $dead_premises = 0 if !$dead->{premises} || !$dead->{zombie};
+        last if $dead->{clean};
+    }
+    ok( $dead_premises,
+        'issue 479 liveness: the dead tree stood as a zombie on a silent port in every attempt' );
+    ok( !$dead_ready,
+        'issue 479 liveness: a genuinely dead staging never reported ready' );
+    SKIP: {
+        skip 'no attempt ran on a box clean of neighbour masters', 1
+          if !$dead->{clean};
+        ok( $dead->{elapsed} >= $bound - 2 && $dead->{elapsed} < 2 * $bound,
+            'issue 479 liveness: on a clean box the activity clock convicted the dead staging at the original bound, not the cap' );
+    }
+
+    # Wedged but alive: parked in the same explained shape
+    # and never binding. Liveness holds the wait past the
+    # activity bound and the cap closes it at three times
+    # the bound, so the arm is never an open-ended wait.
+    my $wedge = $run_attempt->( 'wedge', 300, 'wedge1' );
+    ok( $wedge->{premises},
+        'issue 479 liveness: the wedged tree parked standing on a silent port' );
+    ok( !$wedge->{ready},
+        'issue 479 liveness: a wedged-but-alive staging never reported ready' );
+    ok( $wedge->{elapsed} >= 3 * $bound - 2,
+        'issue 479 liveness: explained liveness held the wedged staging past the activity bound to the cap' );
+    ok( $wedge->{elapsed} < 3 * $bound + $bound,
+        'issue 479 liveness: the cap closed the wedged staging, so the wait is never open-ended' );
+}
+
 # Issue 384, cell four: the stop inside the staging window.
 # A stop fired while the serve is still staging - its first
 # generation's master standing, its staging not yet complete
