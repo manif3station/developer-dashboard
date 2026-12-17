@@ -3805,8 +3805,22 @@ $pfh->autoflush(1);
 open my $rfh, '>', "$dir/worker-ready" or die $!;
 print {$rfh} "ready\n";
 close $rfh or die $!;
+my $sub_started = 0;
 while (1) {
-    if ( defined $term_at && Time::HiRes::time() - $term_at > 4.5 ) {
+    if ( defined $term_at && Time::HiRes::time() - $term_at > 3.5 ) {
+        if ( !$sub_started ) {
+            $sub_started = 1;
+            # A forking child of its own: grandchildren born
+            # inside the window are the census quiet rounds'
+            # ground, members stopped as found or not at all.
+            my $sub = spawn( [ $^X, ( map { "-I$_" } @INC ), '-e',
+                'use Developer::Dashboard::GoRoutine qw(spawn);'
+                . '$SIG{CHLD}="IGNORE"; open my $f, ">>", "$ARGV[0]/child-pids" or exit;'
+                . '$f->autoflush(1); while (1) { my $c = spawn(["/bin/sleep","60"],{});'
+                . 'print {$f} "$c\n" if $c; select undef,undef,undef,0.005 }',
+                $dir ], {} );
+            print {$pfh} "$sub\n" if $sub;
+        }
         my $child = spawn( [ '/bin/sleep', '60' ], {} );
         print {$pfh} "$child\n" if $child;
         select undef, undef, undef, 0.002;
@@ -3830,9 +3844,12 @@ K521FORK
     select undef, undef, undef, 0.5;
     my @kf_children = grep { /^[0-9]+$/ }
       split /\n/, _slurp( File::Spec->catfile( $kf_dir, 'child-pids' ) );
-    ok( $kf_ready && @kf_children >= 20,
+    ok( $kf_ready && @kf_children >= 50,
         'issue 521: the worker burst children through the teardown window (premise)' )
       or diag scalar(@kf_children) . ' children recorded';
+    # The bound cell stands on its own ground: quiet rounds
+    # against a forking family must themselves be bounded, or
+    # the discipline trades orphans for a wedged stop.
     ok( $kf_stopped && $kf_took < 60,
         'issue 521: the forking teardown returns confirmed inside a bound' )
       or diag "stop took $kf_took seconds";
@@ -3845,7 +3862,11 @@ K521FORK
     is_deeply( \@kf_left, [],
         'issue 521: no child born inside the census window is orphaned' )
       or diag scalar(@kf_left) . " orphans standing: @kf_left";
+    # Unconditional: whatever the cells judged, no worker and
+    # no child of this shape leaves the block standing.
     terminate_process( $_, 'KILL' ) for @kf_left;
+    terminate_process( $kf_pid, 'KILL' ) if $kf_pid && process_running($kf_pid);
+    terminate_process( $_, 'KILL' ) for grep { process_running($_) } @kf_children;
     _write_lock('');
 
     # The XS half, as source: the POSIX _stop must carry no
