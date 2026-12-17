@@ -138,6 +138,7 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
       = _run( q{perl -e 'print "HEAD\n", "x" x 3000000, "TAIL\n"'}, 30_000 );
     is( $exit, 0, 'huge stdout: the exit stands' );
     cmp_ok( length($out), '<=', 1_100_000, 'huge stdout: kept to the 1 MB order, not whole' );
+    cmp_ok( length($out), '>=', 900_000, 'huge stdout: and kept near it, never a token slice' );
     like( $out, qr/\AHEAD\n/, 'huge stdout: the head stands' );
     like( $out, qr/TAIL\n\z/, 'huge stdout: the tail stands, where the error usually is' );
     like( $out, qr/elided|truncated/i, 'huge stdout: the elision is named, never silent' );
@@ -148,6 +149,7 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
       = _run( q{perl -e 'print STDERR "EHEAD\n", "y" x 3000000, "ETAIL\n"; exit 3'}, 30_000 );
     is( $exit, 3, 'huge stderr: the exit stands exact' );
     cmp_ok( length($err), '<=', 1_100_000, 'huge stderr: capped per stream' );
+    cmp_ok( length($err), '>=', 900_000, 'huge stderr: and kept near the cap' );
     like( $err, qr/ETAIL\n\z/, 'huge stderr: the tail stands' );
 }
 {
