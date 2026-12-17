@@ -103,12 +103,13 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `TICKET_REF` | Set by the workspace workflow; read by the prompt | The older session reference, still treated as a fallback signal so older workspace sessions do not duplicate indicators |
 | `DEVELOPER_DASHBOARD_TMUX_STATUS` | Set by the workspace workflow; read by the prompt and shell bootstraps | With `1` in a `d2 workspace` session, indicators appear on the first row of the two-line tmux status block, and the second row keeps the session and window list. See [Prompt](Prompt) |
 
-## Web host and port variables
+## Web server variables
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
 | `DEVELOPER_DASHBOARD_WEB_HOST` | `app.psgi` | Read by `app.psgi` (default `127.0.0.1`) and handed to the web server object. It does not choose the listener under a PSGI host: `psgi_app` binds nothing, so the host tool's own host option decides where it listens |
 | `DEVELOPER_DASHBOARD_WEB_PORT` | `app.psgi` | Read by `app.psgi` (default `7890`) the same way. It does not set the PSGI listening port; give the port to the host tool, for example `plackup -s Starman --port 7891 app.psgi` |
+| `DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG` | The SSL backend watchdog in the web server | A diagnostic file path, unset by default. An HTTPS serve runs a public SSL frontend, an internal SSL backend and a small watchdog that ends the backend if the frontend disappears without a chance to stop it, for example after a hard kill. Unset or empty, the watchdog is silent. Set it to a file before starting the server and the watchdog appends one timestamped line per decision there: watcher started with both process ids, frontend gone and the backend being ended, and watcher exiting with whether the backend was still alive. It is read once when the watchdog starts, so changing it on a running server does nothing until the next start, and a file that cannot be opened for appending is skipped without an error. Nothing is rotated or trimmed, and a plain HTTP serve starts no such watchdog, so no file appears |
 
 ## Install scripts
 
