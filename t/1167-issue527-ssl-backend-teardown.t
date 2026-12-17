@@ -269,9 +269,15 @@ sub _alive {
     return 0 if !$pid;
     return 0 if !kill 0, $pid;
     if ( open my $fh, '<', "/proc/$pid/stat" ) {
+
+        # The whole record, state after the last closing
+        # bracket: a newline in the process name must not hide
+        # a zombie from the judge, as it hid the live worker
+        # from the census.
+        local $/;
         my $stat = <$fh>;
         close $fh;
-        return 0 if defined $stat && $stat =~ /\) Z /;
+        return 0 if defined $stat && $stat =~ /.*\) Z /s;
     }
     return 1;
 }
