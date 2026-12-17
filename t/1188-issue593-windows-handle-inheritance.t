@@ -53,17 +53,40 @@ for my $arm (qw(control spawn steward)) {
           . $arm_body{$arm}
           . "print qq(final line\\n);\nexit 0;\n" );
     my $log = File::Spec->catfile( $dir, "$arm.log" );
-    open my $ph, '-|', $^X, @inc, $parent, $sleeper, $log
-      or die "cannot open parent pipe: $!";
-    my $sel      = IO::Select->new($ph);
-    my $deadline = Time::HiRes::time() + 15;
+
+    # IO::Select cannot watch pipes on Windows, so a reader
+    # child slurps the parent pipe to EOF and writes what it
+    # saw plus the EOF marker; this file polls bounded. The
+    # reader also streams lines to a seen file as they arrive,
+    # so a held pipe still names the parent and child pids.
+    my $result = File::Spec->catfile( $dir, "$arm.result" );
+    my $reader = write_script( "reader-$arm.pl", <<'READER' );
+my ( $result, @cmd ) = @ARGV;
+open my $ph, '-|', @cmd or die $!;
+open my $seen, '>', "$result.seen" or die $!;
+$seen->autoflush(1);
+my $out = '';
+while ( my $line = <$ph> ) { $out .= $line; print $seen $line; }
+close $ph;
+open my $fh, '>', $result or die $!;
+print $fh $out, "EOF-SEEN\n";
+close $fh;
+READER
+    require Developer::Dashboard::GoRoutine;
+    Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $reader, $result, $^X, @inc, $parent, $sleeper, $log ],
+        { stdout => "$result.err", stderr => "$result.err" } );
     my ( $out, $eof ) = ( '', 0 );
+    my $deadline = Time::HiRes::time() + 20;
     while ( Time::HiRes::time() < $deadline ) {
-        if ( $sel->can_read(0.2) ) {
-            my $n = sysread( $ph, my $chunk, 4096 );
-            if ( !defined $n || $n == 0 ) { $eof = 1; last; }
-            $out .= $chunk;
+        if ( open my $fh, '<', $result ) {
+            local $/; $out = <$fh> // ''; close $fh;
+            if ( $out =~ /EOF-SEEN/ ) { $eof = 1; last; }
         }
+        Time::HiRes::sleep(0.2);
+    }
+    if ( !$eof && open my $fh, '<', "$result.seen" ) {
+        local $/; $out = <$fh> // ''; close $fh;
     }
     my ($parent_pid) = $out =~ /parent=(\d+)/;
     my ($child_pid)  = $out =~ /child=(\d+)/;
@@ -71,7 +94,7 @@ for my $arm (qw(control spawn steward)) {
       or diag "out: $out";
     ok( $eof,
         "$arm: reader gets EOF promptly after parent exit, no holder" )
-      or diag "no EOF in 15s; parent=$parent_pid alive="
+      or diag "no EOF in 20s; parent=" . ( $parent_pid // q{?} ) . " alive="
       . ( $parent_pid && kill( 0, $parent_pid ) ? 1 : 0 )
       . " child=" . ( $child_pid // 'none' );
     if ( $arm eq 'spawn' ) {
@@ -87,7 +110,6 @@ for my $arm (qw(control spawn steward)) {
             'spawn: redirected stdio still works, child wrote its file' );
         kill 'KILL', $child_pid if $child_pid;
     }
-    close $ph if $eof;
 }
 
 done_testing();
