@@ -87,8 +87,8 @@ sub _entries {
 }
 
 # The parent each worker entered under, from its own entry
-# line: an in-process watch spawns the worker from the
-# service process itself, a forked watcher from a child.
+# line: a spawned watcher spawns the worker from its own
+# process, an in-process watch from the service itself.
 sub _entry_parents {
     my ($file) = @_;
     return () if !open my $fh, '<', $file;
@@ -106,7 +106,12 @@ sub _entry_parents {
 # a zombie as ended, not a bare kill 0.
 sub _all_gone {
     my (@pids) = @_;
-    my $until = Time::HiRes::time() + 10;
+    return _gone_inside( 10, @pids );
+}
+
+sub _gone_inside {
+    my ( $seconds, @pids ) = @_;
+    my $until = Time::HiRes::time() + $seconds;
     while ( Time::HiRes::time() < $until ) {
         return 1
           if !grep { Developer::Dashboard::GoRoutine::process_running($_) } @pids;
@@ -564,7 +569,7 @@ SKIP: {
     # Observed live in the hostile read of the forked shape:
     # shutdown unconfirmed, worker standing, record and
     # items file left. The behaviour is pinned, not the
-    # mechanism, so the in-process watch answers it too.
+    # mechanism, so the spawned watcher answers it too.
     {
         my @bad;
         for my $round ( 1 .. 8 ) {
@@ -841,50 +846,89 @@ SKIP: {
     }
 }
 
-# --- The watch is in-process, no fork (Ryan, 17 Dec 2026) ---
-# t/246 forbids direct Perl fork in lib and tests, and the
-# forked watcher was its one remaining call site; t/159 found
-# the same shape reading and setting $? unguarded. The ruling:
-# a GoRoutine in-process watch, same behaviour, no fork. Every
-# behaviour above stands unchanged; these cells pin what only
-# the in-process shape can get wrong. The load-bearing fact is
-# the parent the worker itself records: in-process, the worker
-# is the service's own child; forked, it is a watcher's. And
-# the server shape matters: the foreground callback blocks in
-# a server loop that never pumps the GoRoutine engine, so a
-# triggered timer routine would never fire - the restart must
-# land while the callback simply blocks.
+# --- The watch is a spawned process (Michael, 17 Dec 2026) -
+# t/246 forbids direct Perl fork, and t/159 found the forked
+# shape reading and setting $? unguarded. The first answer, a
+# GoRoutine in-process watch, is out: the product Perl on the
+# Mac is threadless and go() fails there, and Michael ruled
+# the product stays threadless. The watcher is a process
+# spawned through GoRoutine spawn, same behaviour, no fork
+# and no threads. Every behaviour above stands unchanged;
+# these cells pin what only the spawned shape can get wrong.
+# The load-bearing fact is the parent the worker itself
+# records: the watcher spawns the worker, first and restarted
+# alike, one watcher for the service's whole life, and the
+# watcher is the service's own child. The server shape still
+# matters: the foreground callback blocks without pumping
+# anything, and the restart must land while it blocks.
+#
+# Threadless is named honestly: this leg cannot stage a
+# threadless Perl, so no cell here claims to. What stands in
+# for it is that nothing in this file skips on useithreads -
+# the threadless Mac leg runs every cell below for real and
+# is the proof - beside the source guard that the runner
+# itself never reaches for go().
+{
+    my $path = File::Spec->catfile( $Bin, '..', 'lib', 'Developer',
+        'Dashboard', 'SystemMenu', 'Runner.pm' );
+    open my $fh, '<', $path or die "read $path: $!";
+    my @code;
+    while ( my $line = <$fh> ) {
+        last if $line =~ /^__END__/;
+        next if $line =~ /^\s*#/;
+        push @code, $line;
+    }
+    close $fh;
+    my $code = join '', @code;
+    ok( $code !~ /(?<![\w:])go\s*\(/ && $code !~ /^\s*go\s*$/m,
+        'threadless: the runner never calls or imports go(), '
+          . 'the watch needs no interpreter threads' );
+}
+
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 20
+    skip 'runner lifecycle cells stage POSIX processes', 30
       if $^O eq 'MSWin32';
 
-    # In-process, and $? belongs to the caller.
+    # Spawned, the service's own child, and $? the caller's.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
-        my $stood;
+        my ( $stood, $watcher_row );
         my $result = eval {
             _runner($command)->run_with( sub {
                 $stood = _wait_entries( $entries, 1, 20 );
+                my ($watcher) = _entry_parents($entries);
+                $watcher_row = $watcher
+                  ? eval {
+                    Developer::Dashboard::GoRoutine::process_row($watcher)
+                  }
+                  : undef;
                 $? = 7 << 8;
                 return 'served';
             } );
         };
         my $status_after = $?;
-        ok( $stood, 'in-process premise: the worker entered' );
-        is_deeply( [ _entry_parents($entries) ], [$$],
-            'in-process: the worker is the service process own '
-              . 'child, no forked watcher stands between them' )
-          or diag 'parents: ' . join( ', ', _entry_parents($entries) )
+        my @parents = _entry_parents($entries);
+        ok( $stood, 'spawned premise: the worker entered' );
+        ok( @parents == 1 && $parents[0] != $$,
+            'spawned: the first worker is the watcher own child, '
+              . 'never spawned by the service process itself' )
+          or diag 'parents: ' . join( ', ', @parents ) . " service $$";
+        ok( $watcher_row && $watcher_row->{ppid} == $$,
+            'spawned: the watcher is the service own child, read '
+              . 'from the process table while it stood' )
+          or diag 'watcher row: '
+          . ( $watcher_row ? "$watcher_row->{pid} ppid $watcher_row->{ppid}" : 'none' )
           . " service $$";
         is( $status_after, 7 << 8,
-            'in-process: the watch and its stop never leak $? '
+            'spawned: the watcher and its stop never leak $? '
               . 'over the caller, t/159 in behaviour' );
         ok( $result eq 'served' && _all_gone( _entries($entries) )
-              && _record_clear($lock),
-            'in-process cleanup: result stands, no worker, no record' );
+              && _all_gone(@parents) && _record_clear($lock),
+            'spawned cleanup: result stands, no worker, no '
+              . 'watcher, no record' );
     }
 
     # The callback blocks and never pumps, the server shape.
@@ -907,9 +951,13 @@ SKIP: {
             'blocked server: the dead worker was restarted while '
               . 'the callback blocked without pumping the engine, '
               . 'never waiting for a timer nobody fires' );
-        ok( !( grep { $_ != $$ } _entry_parents($entries) ),
-            'blocked server: the restarted worker is the service '
-              . 'own child too' );
+        my @parents = _entry_parents($entries);
+        my %watchers = map { $_ => 1 } @parents;
+        ok( @parents >= 2 && keys(%watchers) == 1 && $parents[0] != $$,
+            'blocked server: first and restarted workers share '
+              . 'one watcher, the same spawned process for the '
+              . 'service whole life, never the service itself' )
+          or diag 'parents: ' . join( ', ', @parents ) . " service $$";
         ok( $result eq 'served' && _all_gone( _entries($entries) ),
             'blocked cleanup: no worker stands after the service' );
     }
@@ -992,12 +1040,12 @@ SKIP: {
         is( $result, 'served', 'leaked retry premise: the service served' );
         is( scalar( _entries($entries) ), 0,
             'leaked retry: clearing the lock after the service '
-              . 'ended stands no worker, the retry routine died '
+              . 'ended stands no worker, the retrying watcher died '
               . 'with its service' );
     }
-    # Hostile read of the in-process shape: a worker that
-    # ignores TERM still ends inside the watch stop bound,
-    # never wedging the service on the done channel.
+    # Hostile read: a worker that ignores TERM still ends
+    # inside the watcher stop bound, never wedging the
+    # service on its watcher.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
@@ -1022,7 +1070,7 @@ SKIP: {
 
     # A service that dies after a restart: its error stands
     # whole and the restarted worker, known only to the
-    # watch clone, is still stopped and cleared.
+    # watcher, is still stopped and cleared.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
@@ -1040,6 +1088,118 @@ SKIP: {
               && _record_clear($lock),
             'dies after restart cleanup: the restarted worker '
               . 'stopped, no record' );
+    }
+    # The watcher itself killed mid-service. The minimum
+    # honest shape, pinned: the dashboard keeps serving, the
+    # loss is loud, the stop is bounded, and no worker or
+    # record is orphaned behind a dead watcher. Whether the
+    # menu must also be restored by a new watcher is Ryan's
+    # ruling to give; nothing here claims it either way.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $watcher, $returned_at, $result );
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    _wait_entries( $entries, 1, 20 );
+                    ($watcher) = _entry_parents($entries);
+                    # Never signal ourselves: an in-process
+                    # watch reads as the service here, and that
+                    # shape must red the premise, not die by it.
+                    kill 'KILL', $watcher
+                      if $watcher && $watcher != $$;
+                    sleep 2;
+                    $returned_at = Time::HiRes::time();
+                    return 'served';
+                } );
+            };
+        };
+        my $stop_seconds = Time::HiRes::time() - ( $returned_at || 0 );
+        ok( $watcher && $watcher != $$,
+            'watcher death premise: a spawned watcher stood to kill' )
+          or diag 'watcher: ' . ( $watcher || 'none' ) . " service $$";
+        is( $result, 'served',
+            'watcher death: the dashboard serves and its result '
+              . 'stands over a killed watcher' );
+        like( $stderr, qr/watch/i,
+            'watcher death: the loss is named loudly on stderr, '
+              . 'never silent' )
+          or diag "stderr: $stderr";
+        cmp_ok( $stop_seconds, '<', 25,
+            'watcher death: the stop is bounded, never waiting '
+              . 'a dead watcher out' )
+          or diag "stop seconds: $stop_seconds";
+        my @left = ( _entries($entries), $watcher ? $watcher : () );
+        my $clean = _all_gone(@left) && _record_clear($lock);
+        ok( $clean,
+            'watcher death cleanup: no orphan worker, no record '
+              . 'claiming one' );
+        kill 'KILL', grep { $_ && $_ != $$ } @left;
+    }
+
+    # The service killed outright, no unwind at all: the
+    # watcher must end itself and its worker inside a bound,
+    # never standing as an orphan pair behind a dead
+    # dashboard. The service is its own spawned process, so
+    # the kill is real; the fake worker watches nothing, so
+    # only the watcher can pass this.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $script = _write( File::Spec->catfile( $dir, 'service.pl' ),
+            <<'SERVICE' );
+use strict;
+use warnings;
+{ package Local::Menu551Store;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) }
+}
+require Developer::Dashboard::SystemMenu::Runner;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+    ] },
+    platform       => 'macos',
+    store          => Local::Menu551Store->new,
+    worker_command => [@ARGV],
+);
+$runner->run_with( sub { sleep 120; return 'served' } );
+SERVICE
+        my $service = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
+              "-I$Bin/../lib", $script, @{$command} ],
+            { stdout => File::Spec->catfile( $dir, 'service.out' ),
+              stderr => File::Spec->catfile( $dir, 'service.err' ) },
+        );
+        my $stood = _wait_entries( $entries, 1, 30 );
+        my ($watcher) = _entry_parents($entries);
+        my @workers = _entries($entries);
+        ok( $stood && $service,
+            'service death premise: the worker entered under a '
+              . 'real spawned service' );
+        ok( $watcher && $watcher != $service && $watcher != $$,
+            'service death premise: a spawned watcher stands '
+              . 'between the service and its worker' )
+          or diag 'watcher: ' . ( $watcher || 'none' )
+          . " service $service";
+        kill 'KILL', $service if $service;
+        my @pair = ( @workers, $watcher && $watcher != $$ ? $watcher : () );
+        my $gone = _gone_inside( 30, @pair );
+        ok( $gone,
+            'service death: watcher and worker both end inside '
+              . '30 seconds of the service being killed, no '
+              . 'orphan pair' );
+        ok( _record_clear($lock),
+            'service death cleanup: no instance record claims '
+              . 'a worker' );
+        kill 'KILL', grep { $_ && $_ != $$ } @pair;
+        eval { Developer::Dashboard::GoRoutine::wait_process($service) }
+          if $service;
     }
 }
 
@@ -1107,6 +1267,15 @@ accepts the wire whole.
 
 A 302 KB capture wires a detail at the 64 KB order with head,
 tail and the true byte count, and a hint at the 500 byte order.
+
+The watcher cells pin the spawned shape Michael ruled on
+17 Dec 2026: the product Perl on the Mac is threadless, so
+the watch is a process spawned through GoRoutine spawn, no
+fork and no go(). The worker records its parent, first and
+restarted under one watcher; a killed watcher is loud,
+bounded and leaves no orphan; and a service killed outright
+leaves neither watcher nor worker. Nothing skips on
+useithreads, so the threadless Mac leg proves it for real.
 
 Expected state: on the master this file was written against,
 the lock, restart, D2 and cap cells fail and every premise,
