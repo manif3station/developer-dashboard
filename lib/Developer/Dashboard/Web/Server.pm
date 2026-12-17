@@ -1023,6 +1023,7 @@ sub _start_ssl_backend_watchdog {
 use strict;
 use warnings;
 use Developer::Dashboard::GoRoutine ();
+use Time::HiRes ();
 my ( $frontend_pid, $backend_pid ) = @ARGV;
 my $log = $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} // '';
 my $_watchdog_log = sub {
@@ -1067,11 +1068,11 @@ while (1) {
                 else { eval { Developer::Dashboard::GoRoutine::terminate_process( $backend_pid, $name ) } }
             };
             $signal->('TERM');
-            my $deadline = time() + 5;
+            my $deadline = Time::HiRes::time() + 5;
             while (1) {
                 last if Developer::Dashboard::GoRoutine::process_exited($backend_pid)
                   && ( !$group || !kill 0, -$group );
-                last if time() >= $deadline;
+                last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.05;
             }
             $signal->('KILL')
