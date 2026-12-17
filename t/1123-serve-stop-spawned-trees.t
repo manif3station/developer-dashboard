@@ -4813,8 +4813,10 @@ package main;
         # itself, or the red cannot separate the serve's
         # own orphaned workers from a foreign listener.
         for my $holder ( _listener_pids($port) ) {
-            diag( sprintf 'realtime-held settle: holder pid=%d ppid=%s cmd=[%s]',
-                $holder, _ppid_of($holder) // '?', _cmdline_of($holder) );
+            my $comm = _slurp("/proc/$holder/comm");
+            $comm =~ s/\s+\z//;
+            diag( sprintf q{realtime-held settle: holder pid=%d ppid=%s comm=[%s]},
+                $holder, _ppid_of($holder) // q{?}, $comm );
         }
         ok( !_listener_pids($port),
             'realtime-held staging: no serve is left standing on the web port' );
@@ -4931,7 +4933,7 @@ MASTER
                 $try, scalar @after,
                 join( ', ',
                     map { "pid=$_ ppid=" . ( _ppid_of($_) // '?' ) } @after ) );
-            kill 'KILL', @after;
+            kill q{KILL}, grep { _cmdline_of($_) =~ /orphan515-master/ } @after;
         }
     }
     ok( $premises == 6,
@@ -4942,6 +4944,8 @@ MASTER
         'issue 515: the teardown returned bounded in every attempt' );
     ok( !process_exited($f_pid) && _listener_pids($f_port),
         'issue 515: the foreign listener was never touched' );
+    ok( _slurp($f_count) !~ /TERM/,
+        q{issue 515: no signal reached the foreign listener} );
     _kill_pairs( [ _pair( $f_pid, 'orphan515:ear' ) ] );
 
 # Issue 515, the recycled pid (security scan L1): the
