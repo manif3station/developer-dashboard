@@ -942,8 +942,21 @@ sub _shutdown_worker {
         if ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
+                # Issue 521: census the worker's family before
+                # the KILL, while the children still stand
+                # named as its own. Killing the worker pid
+                # alone orphaned a wedged helper - stopped,
+                # so neither the stop op nor a stdin EOF could
+                # move it - and reported the shutdown gone
+                # beside it. The family dies with the worker,
+                # and the confirmation judges the whole family,
+                # so the claim and items file clear only on a
+                # teardown that left nothing standing.
+                my $family = $self->_worker_descendants($pid);
+                terminate_process( $_, 'KILL' ) for @{$family};
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
-                $gone = $self->_reap_within( $pid, 5 ) ? 1 : 0;
+                $gone = ( $self->_reap_within( $pid, 5 )
+                      && $self->_family_gone_within( $family, 5 ) ) ? 1 : 0;
             }
         }
         else {
@@ -962,6 +975,59 @@ sub _shutdown_worker {
         $self->{items_file} = undef;
     }
     return $gone;
+}
+
+# _worker_descendants($pid)
+# Every process standing under the worker in one process
+# table read, children and below, taken before the KILL
+# step while the worker still names them as its own - after
+# it dies they stand reparented and unnamed. This process
+# and the worker itself never stand in the family, and a
+# table that cannot be read names no family rather than
+# guessing at one.
+# Input: runner object and the worker's process id.
+# Output: array reference of descendant process ids.
+sub _worker_descendants {
+    my ( $self, $pid ) = @_;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return [] if !$table || $table->{table_absent};
+    my %children;
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || !$row->{ppid} || $row->{pid} == $row->{ppid};
+        push @{ $children{ $row->{ppid} } }, $row->{pid};
+    }
+    my @family;
+    my %seen = ( $pid => 1, $$ => 1 );
+    my @queue = ($pid);
+    while (@queue) {
+        my $parent = shift @queue;
+        for my $child ( @{ $children{$parent} || [] } ) {
+            next if $seen{$child}++;
+            push @family, $child;
+            push @queue,  $child;
+        }
+    }
+    return \@family;
+}
+
+# _family_gone_within($family, $seconds)
+# Polls the censused family, up to the bound, until no
+# member stands running. An empty family stands gone at
+# once, so a worker with no children confirms exactly as
+# it did before the census existed.
+# Input: runner object, the family array reference and the
+#        bound in seconds.
+# Output: true when the whole family stands gone inside
+#         the bound.
+sub _family_gone_within {
+    my ( $self, $family, $seconds ) = @_;
+    require Time::HiRes;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if !grep { process_running($_) } @{$family};
+        Time::HiRes::sleep(0.05);
+    }
+    return ( !grep { process_running($_) } @{$family} ) ? 1 : 0;
 }
 
 # _spawned_child_exited($pid)
