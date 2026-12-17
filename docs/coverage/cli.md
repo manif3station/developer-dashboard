@@ -1,9 +1,15 @@
 # CLI coverage unit list (issue 555, AC2)
 
-Source tree checked: 5fe5bcda9ab126d698b0ba1afd3cba92a10c24be, the
-base this list stands on, re-read and probe-run for issue 588 on
-17 December 2026. An earlier draft said 413db3b9 while standing on
-that later base; that stamp was wrong and is not repeated. This is
+Source tree checked: cdf579729e1ebc447b4efce60ac4f194222feaa3, the
+base this list stands on. It was re-read and probe-run for issue 588
+on 5fe5bcda on 17 December 2026, then recomposed onto cdf57972 the
+same day and re-checked against what had merged since: the CLI
+parsers, dispatch and catalogue tables are unchanged in code (the
+merged changes in between are documentation, the wiki sync page
+list, and issue 552 collector run internals, whose output cap is
+named below), so no count or parser claim moved. An earlier draft
+said 413db3b9 while standing on a later base; that stamp was wrong
+and is not repeated. This is
 the published denominator, not a bare number: every unit is named,
 and units outside the public `d2` frame are named-excluded with a
 reason rather than silently dropped. It lives in the tree, not the
@@ -769,7 +775,11 @@ that the catalogue and manual now carry, grouped so none is dropped:
 Exit 0 surprises, named: unknown collector status, job, output and
 inspect (inspect of an unknown collector also prints a garbled
 hash-key record, probed; known defect), collector run whatever the
-collector itself exited with, because the run record is the result,
+collector itself exited with, because the run record is the result
+(a run's kept standard output and error are each capped at
+1,000,000 bytes, head and tail behind an elided marker carrying the
+true count, issue 552; indicator templates still judge the complete
+standard output),
 unknown path and file del, auth remove of an unknown user, docker
 enable and disable of a service that does not exist (markers are
 written anyway, probed), a decode token that fails to inflate
@@ -929,8 +939,8 @@ Operator-Reference page carries the installer routes and repository
 operation, and it states plainly that no Jenkinsfile, no GitHub
 workflow and no leg roster stand in the tree, so no page here may
 claim proof legs or a workflow the tree cannot prove. That page
-merged on master after this list's base; in this tree the installer
-facts below are the record.
+stands in this tree at docs/wiki/Operator-Reference.md; the
+installer facts below are this list's own record of the same routes.
 
 Installers. install.sh takes no argument, or the exact sole
 --jenkins; anything else exits 2, and there is no --help. Its
@@ -967,6 +977,8 @@ script/sync-wiki --src --out --allow-dirty --allow-unpublished
 --canonical-origin, bin/sync-readme-from-pod --stdout (other
 arguments ignored), script/cpan-audit-project <isolated-perl5-root>,
 script/draw-*.py (six, one optional output path each),
+docs/images/diagrams.py (no arguments read; it redraws the guide
+diagrams in place, D2_FONT_DIR its one environment input),
 docs/images/embed-demo.pl, updates/01 to 03, and Makefile.PL itself
 as a command line (its DD_REQUIRE_SYSTEM_MENU_HELPER switch
 included). .dd-perl5lib-runner.pl is a generated full Perl

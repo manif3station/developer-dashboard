@@ -612,10 +612,13 @@ Developer::Dashboard::CLI::Help - canonical command help and action metadata
 =head1 DESCRIPTION
 
 Plain functions over one command catalogue, no object and no exports. The
-catalogue is the single place a built-in command's usage, purpose, actions and
-options are written down, so the help an operator reads, the completion a shell
-offers and the dispatch a helper performs cannot describe three different
-command lines. Nothing here runs a command or touches the filesystem.
+catalogue is the one place a built-in command's usage, purpose, actions and
+catalogued options are written down for help and completion, so those two
+cannot describe two different command lines. The parsers themselves still
+own what is accepted, and they can drift from the catalogue: collector list
+-o/--output is accepted by its parser and missing from the options table,
+so completion never offers it (issue 583). Nothing here runs a command or
+touches the filesystem.
 
 =head1 FUNCTIONS
 
@@ -653,7 +656,9 @@ actions, returns an empty list rather than dying.
   my @options = options_for( $command, $action );
 
 Takes a command name and an optional action name, and returns the option
-tokens that form accepts, always ending with -h and --help. An undefined or
+tokens the catalogue carries for that form, always ending with -h and
+--help; that is not a promise the parser accepts no others, collector list
+-o/--output being the named gap (issue 583). An undefined or
 empty command returns an empty list; an unknown form still returns just the
 two help tokens, since the catalogue lookup simply finds nothing.
 
@@ -673,10 +678,15 @@ unknown command and an unknown action each die naming what was asked for.
 Decides whether an invocation is asking for help before the command runs.
 Takes a command name and an args array reference, dying if args is not one.
 Recognises -h, --help, a leading help word and a trailing help word, and
-returns the canonical command with any action path named before the help
-token. Returns an empty list when no help was requested, when the command is
-missing, and when the tokens belong to a delegated external CLI or a skill
-command, whose own help must receive them.
+returns the canonical command with the leading positionals before the help
+token taken as the action path, whether or not they name a real action, so
+a help flag after an ordinary positional is handed on as that path and
+help_text then dies unknown action. Returns an empty list when no help was
+requested, when the command is missing, and at the narrow delegated seams
+named below - the exact C<d2 of grep --help>, Compose arguments no dashboard
+selector covers, and skill commands - not for every external-looking form:
+C<d2 of rg --help> and C<d2 open-file grep --help> are claimed here and die
+unknown action downstream.
 
 =head1 PURPOSE
 
