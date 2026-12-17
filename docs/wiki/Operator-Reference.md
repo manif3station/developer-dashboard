@@ -187,11 +187,22 @@ variable is unset, the harness also accepts `node_modules/jsdom` at
 the repository root. In Node's eyes that root copy is not merely a
 fallback, though. The harness passes the selected directory as
 `NODE_PATH`, and Node resolves `node_modules` in the ancestors of
-the render driver, which lives under `t/`, before `NODE_PATH`. A
-root `node_modules/jsdom` can therefore win even where
-`DD_JSDOM_NODE_MODULES` is set, and the run can silently use a
-different jsdom from the one the operator selected. Remove the root
-installation where the external staging must be the one used. A root
+the render driver before `NODE_PATH`. The driver lives in
+`t/lib/Local/`, so that chain is longer than the checkout: a
+resolvable `node_modules/jsdom` in `t/lib/Local/`, `t/lib/`, `t/`,
+the repository root, or any directory above the checkout, right up
+to the filesystem root, can win even where `DD_JSDOM_NODE_MODULES`
+is set, nearest first. The renders can then use a different jsdom
+from the one the operator selected. Removing a root installation
+alone therefore does not settle it: where the external staging must
+be the one used, check every ancestor of the driver for
+`node_modules/jsdom` and clear or move the checkout away from any
+copy found, since an ancestor above the checkout may not be yours
+to delete. The shadowing is not wholly silent where the deadline
+pin in the same test runs: that pin puts a delaying shim first on
+`NODE_PATH` and asserts the shim left its load marker, so an
+ancestor copy resolving first shows up as that marker assertion
+failing. A root
 `node_modules` tree does not leak into the release either: `dist.ini`
 and `MANIFEST.SKIP` both exclude it. External staging stays the
 procedure to follow; the fallback is what the code tolerates, not
