@@ -26,8 +26,14 @@ and C<< <system error> >> (the operating system's own text, such as
 C<Permission denied> or C<No such file or directory>). Search for the
 fixed words around those parts.
 
-Three shapes cover most of the catalogue. A usage line means the command
-was refused before any work started, so nothing changed. A message ending
+Three shapes cover most of the catalogue. A usage line usually means the
+command was refused before any work started, so nothing changed. The
+exceptions are C<d2 skills uninstall>, C<enable> and C<disable> with an
+output format other than json or table: the format is checked only after
+the action has run, so a bad C<-o> value prints the usage line with the
+change already made - an installed skill uninstalled that way has been
+removed, directory and registration alike, whatever the usage line
+suggests. A message ending
 in a system error names the resource first and the operating system's
 reason after the colon: fix the permission, the missing file or the full
 disk, not the product. A C<Missing> or C<must be> message from a Perl
@@ -93,14 +99,21 @@ C<d2 upgrade> - a signal death is reported as 128 plus
 the signal number, so 137 is SIGKILL and 143 is SIGTERM, never as a
 success or a bare small number.
 
-=item C<255> - an uncaught error
+=item C<255> - an uncaught error, usually
 
-The ordinary failure code. An uncaught Perl C<die> anywhere in a command,
-a fatal error in the compiled prompt engine (C<d2 ps1> prints the message
-and exits 255, including C<Out of memory>), and a collector run that died,
-could not be started, or whose indicator could not be materialised, all
-stand at 255. The message on standard error, or in the collector's status
-and log, is the diagnosis; 255 alone only says it failed.
+The ordinary failure code, with one Perl-shaped caveat. A fatal error in
+the compiled prompt engine (C<d2 ps1> prints the message and exits 255,
+including C<Out of memory>) and a collector run that died, could not be
+started, or whose indicator could not be materialised, stand at 255 by
+the product's own hand. An uncaught Perl C<die> anywhere in a command is
+usually 255 too, but Perl, not the product, chooses that code: where a
+system error is standing it exits with that error number, and where a
+child process failed earlier it can exit with the child's code - an
+installer that cannot be started under C<d2 upgrade>, for example, dies
+with the no-such-file error standing, so it exits 2, not 255. Script
+against non-zero plus the message, never against 255 alone. The message
+on standard error, or in the collector's status and log, is the
+diagnosis; the code alone only says it failed.
 
 =item The child's own code
 
@@ -167,7 +180,7 @@ A warning is printed to standard error and the work carries on, usually in a red
 
   - Auth: unable to upgrade legacy password record for <value> (<value>);
     record left unchanged
-  - Can't exec "<value>[0]": <system error>
+  - Can't exec "<value>": <system error>
   - Can't exec "tmux": <system error>
   - Config snapshot watch disabled: <value>
   - Dashboard ajax spawn record <value> could not be updated with the
@@ -248,7 +261,9 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 403 (empty body)
   - 403 <value>
   - 403 Dashboard serve is running in read-only no-editor mode.
-  - 403 json_encode( { status => 'forbidden' } )
+  - 403 {
+           "status" : "forbidden"
+        }
   - 403 Transient token URLs are disabled. Save the page as a bookmark
     file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.
   - 404 Action not found
@@ -257,7 +272,7 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 404 Not found
   - 404 Skill '<value>' does not provide dashboards
   - 404 Skill '<value>' not found
-  - 404 Skill bookmark '<value>{route_id}' not found
+  - 404 Skill bookmark '<value>' not found
   - 500 <value>
   - 500 Internal Server Error
   - 501 Action runner is not configured
@@ -268,7 +283,7 @@ Every message the code can raise, return in an error field, or send as a refusal
 
 =head2 Command line and dispatch
 
-Fix the command, action or arguments and run it again; C<d2 help> and the usage line in the message name the accepted shape. A usage message is a refusal before work starts, so nothing was changed by that invocation.
+Fix the command, action or arguments and run it again; C<d2 help> and the usage line in the message name the accepted shape. A usage message is usually a refusal before work starts, so nothing was changed by that invocation - except C<d2 skills uninstall>, C<enable> and C<disable> with a bad C<-o> output format, where the action runs first and the usage line follows it, as set out at the top of this guide.
 
   - API command arguments must be an array reference
   - API key '<value>' does not exist yet; add --secret or --maybe-secret
@@ -349,14 +364,13 @@ Fix the command, action or arguments and run it again; C<d2 help> and the usage 
   - Unable to rename <value> to <value>: <value>
   - Unable to restore <value> after Windows helper lock probe: <system
     error>
-  - Unable to run command '<value>[0]': <system error>
+  - Unable to run command '<value>': <system error>
   - Unable to write <value>: <system error>
   - Unknown action '<value>'
   - Unknown action '<value>' for d2 command '<value>'
   - Unknown api action: <value> Usage: d2 api [ls|add|rm]
   - Unknown API key '<value>'
   - Unknown collector '<value>'
-  - Unknown collector '<value>{name}'
   - Unknown d2 command '<value>'
   - Unknown docker subcommand '<value>'. Run 'd2 docker --help' for usage.
   - Unknown help target '<value>' for '<value>'
@@ -364,7 +378,6 @@ Fix the command, action or arguments and run it again; C<d2 help> and the usage 
   - Unsupported built-in d2 command '<value>'
   - Unsupported data query command '<value>'
   - Unsupported helper command '<value>'
-  - Unsupported helper command '<value>{name}'
   - Unsupported runtime control command '<value>'
   - Unsupported shell '<value>'
   - Usage: d2 action run <page_id> <action_id>
@@ -415,7 +428,6 @@ Check the name exists in the layer you are standing in, that the target is the k
 
   - --docker requires -c or -C and a registered directory alias
   - -C requires -d/--docker and a registered directory alias
-  - <value>[0]
   - _path_identity requires an explicit empty_fallback => 1|0 parameter
   - _same_or_descendant_path requires an explicit empty_fallback => 1|0
     parameter
@@ -571,7 +583,7 @@ Check the name exists in the layer you are standing in, that the target is the k
   - Unable to resolve skill Folder.pm '<value>'
   - unable to resolve the STDIN operating-system handle
   - Unable to restore cwd to <value>: <system error>
-  - Unable to run command '<value>[0]': <system error>
+  - Unable to run command '<value>': <system error>
   - Unable to start Docker workspace service 'workspace' (exit <value>).
     Check the Compose output above; configure a 'workspace' service before
     retrying. No in-container workspace commands were run. <value>
@@ -630,16 +642,16 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
   - _now_iso8601 requires an explicit tz => 'utc'|'local' parameter
   - _now_iso8601: unrecognized tz value '<value>' - expected 'utc' or
     'local'
-  - Collector '<value>{name}' has unsupported mode '<value>{mode}'
-  - Collector '<value>{name}' multiple value must be a positive integer
+  - Collector '<value>' has unsupported mode '<value>'
+  - Collector '<value>' multiple value must be a positive integer
   - collectors options must be key/value pairs
   - DEVELOPER_DASHBOARD_ENV_AUDIT must decode to a hash
   - Doctor hook RESULT must decode to a hash
-  - Env function <value> failed in <value>{file} line <value>{line_no}:
+  - Env function <value> failed in <value> line <value>:
     <value>
   - Expected JSON object in <value>
   - Host cannot be empty
-  - Invalid env function in <value>{file} line <value>{line_no}: <value>
+  - Invalid env function in <value> line <value>: <value>
   - Invalid env key in <value> line <value>: <value>
   - Invalid env line in <value> line <value>: <value>
   - LAST_RESULT must decode to a hash
@@ -687,7 +699,7 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
   - Unable to close <value> after writing: <system error>
   - Unable to close <value> file <value>: <system error>
   - Unable to close <value>: <system error>
-  - Unable to close result file handle for <value>{<value>}: <system
+  - Unable to close result file handle for <value>: <system
     error>
   - Unable to encode the value at <value>: it is a blessed value of class
     '<value>', <value>
@@ -810,7 +822,7 @@ Read C<d2 collector status> and C<d2 collector log> for the collector named; a s
   - Unable to restore <value> after movability probe: <system error>
   - Unable to restore cwd to <value>: <system error>
   - Unable to set binmode on <value>: <system error>
-  - Unable to spawn collector command '<value>[0]': <system error>
+  - Unable to spawn collector command '<value>': <system error>
   - Unable to wait for collector command process <value>: <system error>
   - Unable to wrap inotify descriptor <value>: <system error>
   - Unable to write <value>: <system error>
@@ -930,7 +942,7 @@ Check the page or action exists, its source parses, and the port and runtime are
   - SSL backend command builder must return an argv array reference
   - SSL backend exited before becoming ready (status <value>)
   - SSL backend port must be a positive integer
-  - SSL frontend client handler failed: <value>[0]
+  - SSL frontend client handler failed: <value>
   - the web lifetime owner watcher never serves
   - Timed out waiting for SSL backend listener readiness
   - Unable to bind SSL frontend on <value>:<value>: <system error>
@@ -948,7 +960,7 @@ Check the page or action exists, its source parses, and the port and runtime are
   - Unable to connect to internal SSL backend: <system error>
   - Unable to create <value>: <system error>
   - Unable to detach dashboard web service: <system error>
-  - Unable to exec saved ajax command <value>[0]: <system error>
+  - Unable to exec saved ajax command <value>: <system error>
   - Unable to find bundled public asset <value>/<value>
   - Unable to find the DeveloperDashboard Dancer2 application for skill
     routes
@@ -1179,7 +1191,7 @@ Check the source, branch and name, that the skill is installed and enabled, and 
   - Unable to read home gitignore <value>: <system error>
   - Unable to read root ddfile <value>: <system error>
   - Unable to remove disabled marker for skill '<value>': <system error>
-  - Unable to retry skill clone after branch '<value>[<value>]' failed:
+  - Unable to retry skill clone after branch '<value>' failed:
     <value>
   - Unable to update home gitignore <value>: <system error>
   - Unable to update root ddfile <value>: <system error>
@@ -1319,8 +1331,8 @@ The system menu is macOS only in the product; helper messages name the helper, i
   - command pipe() failed: <system error>
   - config must be a hash reference
   - configuration must be a hash reference
-  - CreatePipe() failed: <value>u
-  - CreateProcessW() failed: <value>u
+  - CreatePipe() failed: <value>
+  - CreateProcessW() failed: <value>
   - Developer::Dashboard XS bundle lacks System::Menu support
   - duplicate indicator configuration name '<value>'
   - duplicate menu name '<value>'
@@ -1409,7 +1421,6 @@ Fix the named prerequisite, network or permission problem and run the installer 
 
   - (no argument) install Developer Dashboard for this user
   - <value> failed with exit code <value>
-  - <value>perlbrew did not create <value>
   - Activated shell commands failed after installation
   - curl created an empty file for <value>
   - Developer Dashboard installed but d2 command is still unavailable on
@@ -1450,13 +1461,14 @@ Fix the named prerequisite, network or permission problem and run the installer 
   - Post-install activation commands failed with exit code <value>
   - PowerShell startup cache generation failed. Run 'd2 shell ps' to
     refresh the cache files.
+  - perlbrew did not create <value>
   - PowerShell startup cache generation failed: <value> is invalid at
     <value> (<value>). Run 'd2 shell ps' to refresh the cache files.
   - PowerShell startup cache generation failed: <value> is missing or
     empty at <value>. Run 'd2 shell ps' to refresh the cache files.
   - The perlbrew installer did not create <value>/bin/perlbrew
   - The perlbrew installer failed
-  - These pinned distributions are not recorded as installed: {0},
+  - These pinned distributions are not recorded as installed: <value>
   - Unable to allocate a temporary checkout for Developer Dashboard under
     <value>
   - Unable to allocate a temporary install log under <value>
@@ -1503,7 +1515,7 @@ Fix the named prerequisite, network or permission problem and run the installer 
   - WebClient created an empty file for <value>
   - winget is required to install missing Windows package: <value>
     (<value>)
-  - {0} failed for {1}: {2}
+  - <value> failed for <value>: <value>
 
 =head2 Perl modules and the native engine
 
@@ -1575,8 +1587,8 @@ These reach a Perl caller as exceptions: a missing or wrongly typed argument, an
   - go() options must be a hash reference
   - go_ev_now: clock_gettime failed
   - GoRoutine argv array is too large
-  - GoRoutine argv[<value>d] contains a NUL byte
-  - GoRoutine argv[<value>d] must be a defined scalar
+  - GoRoutine argv[<value>] contains a NUL byte
+  - GoRoutine argv[<value>] must be a defined scalar
   - GoRoutine child environment keys must be non-empty and contain no '='
     or NUL
   - GoRoutine child environment values must be defined scalars
@@ -1638,13 +1650,13 @@ These reach a Perl caller as exceptions: a missing or wrongly typed argument, an
   - transport codec: unknown back-reference <value>
   - transport codec: unrecognised tag '<value>'
   - unable to assign GoRoutine child process to its job object (Windows
-    error <value>u)
+    error <value>)
   - Unable to close <value>: <system error>
   - unable to configure GoRoutine child file actions: <system error>
   - unable to configure GoRoutine child process group: <system error>
-  - unable to connect GoRoutine child stdin pipe (Windows error <value>u)
-  - unable to create GoRoutine child process (Windows error <value>u)
-  - unable to create GoRoutine child stdin pipe (Windows error <value>u)
+  - unable to connect GoRoutine child stdin pipe (Windows error <value>)
+  - unable to create GoRoutine child process (Windows error <value>)
+  - unable to create GoRoutine child stdin pipe (Windows error <value>)
   - unable to create GoRoutine child stdin pipe: <system error>
   - Unable to determine the current Windows user for owner-only ACL on
     <value>
@@ -1654,18 +1666,18 @@ These reach a Perl caller as exceptions: a missing or wrongly typed argument, an
   - Unable to find runnable file for <value>
   - unable to format the GoRoutine child stdin pipe name
   - unable to initialise GoRoutine process actions: <system error>
-  - unable to inspect GoRoutine child process (Windows error <value>u)
+  - unable to inspect GoRoutine child process (Windows error <value>)
   - unable to inspect GoRoutine child process: <system error>
   - unable to inspect GoRoutine process: <system error>
   - Unable to load the Developer::Dashboard XS extension
   - Unable to open capture file <value>: <system error>
-  - unable to open GoRoutine child process (Windows error <value>u)
+  - unable to open GoRoutine child process (Windows error <value>)
   - unable to open GoRoutine child process <value>
-  - unable to open GoRoutine child stderr (Windows error <value>u)
-  - unable to open GoRoutine child stdin (Windows error <value>u)
+  - unable to open GoRoutine child stderr (Windows error <value>)
+  - unable to open GoRoutine child stdin (Windows error <value>)
   - unable to open GoRoutine child stdin pipe read end (Windows error
-    <value>u)
-  - unable to open GoRoutine child stdout (Windows error <value>u)
+    <value>)
+  - unable to open GoRoutine child stdout (Windows error <value>)
   - unable to raise GoRoutine child stdin pipe descriptor: <system error>
   - Unable to read <value>: <system error>
   - Unable to read resolved classpath <value>: <system error>
@@ -1685,7 +1697,7 @@ These reach a Perl caller as exceptions: a missing or wrongly typed argument, an
   - unable to spawn GoRoutine child process: <system error>
   - Unable to stage Java source <value> as <value>: <system error>
   - unable to terminate GoRoutine child process: <system error>
-  - unable to wait for GoRoutine child process (Windows error <value>u)
+  - unable to wait for GoRoutine child process (Windows error <value>)
   - unable to wait for GoRoutine child process: <system error>
   - unsupported GoRoutine termination signal '<value>'
   - Unsupported shell '<value>'
