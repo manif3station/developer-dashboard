@@ -1337,8 +1337,10 @@ sub _serve_loop {
         _close_producer_files($producer);
     }
     for my $client ( values %{ $state->{clients} } ) {
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
     }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
     close $listener;
 
     # Issue 479: an empty registry is a stopped claim. Where
@@ -1708,7 +1710,7 @@ sub _answer_handshake {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
         my $fd = $client->{fd};
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
@@ -1760,7 +1762,7 @@ sub _refuse_handshake {
       . $body;
     _flush_client( $state, $client );
     my $fd = $client->{fd};
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     delete $state->{clients}{$fd} if defined $fd;
     return;
 }
@@ -2446,6 +2448,36 @@ sub _tick_liveness {
     return;
 }
 
+# _close_client_socket($sock)
+# Closes one client socket for certain. A plain close on a
+# non-blocking IO::Socket::SSL socket is not a close: its
+# fast shutdown answers "try again" when the TLS shutdown
+# would block (WANT_READ or WANT_WRITE), and close() returns
+# without closing the underlying socket, leaving the
+# descriptor and the TLS object standing into interpreter
+# teardown - on Windows that teardown is where a serving
+# routine can wedge the whole process exit (proof 1014:
+# every t/1174 cell passed, then no exit for three minutes).
+# The socket is shut down at the transport first, then the
+# TLS layer is closed with no shutdown negotiation, so the
+# descriptor is released in this slice, every time. The
+# standing shutdown never sent a websocket close frame
+# either, so no peer-visible contract changes.
+# Input: the client socket.
+# Output: nothing.
+sub _close_client_socket {
+    my ($sock) = @_;
+    return if !$sock;
+    if ( $sock->isa('IO::Socket::SSL') ) {
+        eval { shutdown( $sock, 2 ) };
+        eval { $sock->close( SSL_no_shutdown => 1 ) };
+        return;
+    }
+    close $sock;
+    return;
+}
+
+
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
 # to (stamping the idle clock on any producer it leaves empty) and
@@ -2461,7 +2493,7 @@ sub _drop_client {
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     _leave_subscriptions( $state, $client );
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     return;
 }
 
