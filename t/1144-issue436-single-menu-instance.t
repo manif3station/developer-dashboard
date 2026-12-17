@@ -3637,7 +3637,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 27 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 28 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4052,6 +4052,7 @@ K521DEAF
         my ( $runner, $pid, $ready ) = $ks_start->();
         local $SIG{CHLD} = 'IGNORE';
         my $foreign = spawn( [ '/bin/sleep', '60' ], {} );
+        my $unreadable_stopped;
         {
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
@@ -4061,7 +4062,7 @@ K521DEAF
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub { return undef };
-            eval { $runner->stop } if $ready;
+            $unreadable_stopped = $ready ? eval { $runner->stop } : undef;
         }
         my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
         my ($f_row) = grep { $_->{pid} && $_->{pid} == $foreign } @{ $table->{rows} || [] };
@@ -4069,6 +4070,8 @@ K521DEAF
             'issue 521: an unreadable identity stands in the census (premise)' );
         ok( $f_row && ( $f_row->{state} // '' ) ne 'T',
             'issue 521: an unreadable identity is never signalled, stopped or killed' );
+        ok( !$unreadable_stopped,
+            'issue 521: an unreadable identity leaves the teardown unconfirmed' );
         terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
         _write_lock('');
