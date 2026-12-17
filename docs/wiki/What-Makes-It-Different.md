@@ -57,7 +57,8 @@ all concurrency. It streams collector logs, collector status and a
 command's live output - and you can send input back to that command,
 through the same bounded per-command queue on Windows, Linux and macOS.
 One silent exception stands: where the POSIX stdin FIFO cannot be set up
-the producer falls back to the null device and sends drain nowhere, and
+the producer falls back to the null device, sends are accepted into a
+queue nothing drains, and later sends are refused once it fills, and
 streams of any kind need a Perl built with interpreter threads.
 
 [Native C and XS](Native-C-and-XS) covers the bundle underneath: one XS

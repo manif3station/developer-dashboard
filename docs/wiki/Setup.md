@@ -114,8 +114,19 @@ existing host Perl only from 5.40.5.
 | Alpine | `curl` (`apk add curl` first where absent); root or `sudo` | The apk manifest: `alpine-sdk`, `ca-certificates`, `curl`, `expat-dev`, `git`, `nodejs`, `npm`, `openssl-dev`, `perl`, `perl-app-cpanminus`, `perl-dev`, `pkgconf`, `tmux`, `zlib-dev`; the same perlbrew fallback |
 | Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
 | macOS | `curl`, and the Xcode Command Line Tools: a C and Objective-C compiler is required for the XS bundle and the menu helper, and the brew manifest carries no compiler. No Perl need stand first, because the manifest brings one | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux`. The Homebrew Perl is preferred; only where it is still below 5.40.5, or a custom manifest omitted it, does the installer stop naming the minimum, and there is no perlbrew fallback |
-| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on ARM64 too, so Perl runs emulated there, and x86 for anything else), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
+| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on x64 and on ARM64 too, so Perl runs emulated there, an unrecognised 64-bit architecture defaulting to x64, and x86 only for x86 or a 32-bit machine), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
 | CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, `IO::Socket::SSL`, which the server loads at compile time and no prerequisite list declares, the `openssl` binary on `PATH` for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - that long name literally, created where absent even on a `.d2/`-only machine, the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and that is the only place a helper lookup resolves to: it never falls back to the flat `cli/`. The one ordered pair in the code is narrower - finding shipped helper assets to stage from, where the last candidates are the long name's `cli/dd/` then its `cli/`, hard-coded, so a `.d2/`-only home is not a candidate there at all |
+
+One registry consequence of that long name is worth knowing before a
+checkout install. `make install` creates `~/.developer-dashboard/` even on
+a machine whose home runtime has only ever been `~/.d2/`, and it does not
+carry `~/.d2/ddfile` registrations across. Once the long home exists it is
+the home runtime root, so `d2 skills install` reads only
+`~/.developer-dashboard/ddfile` and, where only `~/.d2/ddfile` stood,
+reports that no root ddfile exists. Preserve the registrations yourself:
+copy `~/.d2/ddfile` to `~/.developer-dashboard/ddfile` before running
+`d2 skills install` where the long home has no ddfile of its own, and where
+both stand, reconcile the two lists by hand rather than overwriting either.
 
 A manifest file standing in the working directory replaces the embedded
 one for that host, as above, so the table is the default, not a promise
@@ -214,7 +225,14 @@ What it configures: the runtime the browser, prompt and CLI share.
 - `d2 serve` starts the web interface with the configured collector loops:
   `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
   SSL wherever an earlier serve saved them, because every serve saves the
-  settings it ran with. With no saved `index`, `/` opens the
+  settings it ran with. Saved is not the last word, though: each `web` value
+  in the project's `.developer-dashboard.json` overrides the saved value for
+  that key, so a plain `d2 serve` in that project runs with the project
+  values - and then saves them back as the saved settings for later runs.
+  Mind that with a wide bind: a project setting `web.host` to `0.0.0.0`
+  makes a plain `d2 serve` there listen on all interfaces, even after an
+  earlier serve saved `127.0.0.1`, and the wide host is what gets saved.
+  With no saved `index`, `/` opens the
   free-form bookmark editor; save an `index` and it becomes the default
   entrypoint. Pages themselves are [Pages](Pages).
 

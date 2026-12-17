@@ -271,8 +271,10 @@ Sending input has the same shape on Windows as on Linux and
 macOS: the same per-command queue, the same bound and the
 same refusals. One silent exception stands on POSIX, where the
 command's stdin is a per-producer FIFO: where that FIFO cannot
-be set up the producer falls back to the null device, so sends
-are accepted into the queue and drain nowhere. Streams of any
+be set up the producer falls back to the null device. Sends are
+still accepted into the queue, and nothing drains it: the queue
+fills to the 64 KiB bound, and later sends are refused with the
+queue-full message. Streams of any
 kind also need a Perl built with interpreter threads; without
 them the companion does not start and pages serve alone.
 

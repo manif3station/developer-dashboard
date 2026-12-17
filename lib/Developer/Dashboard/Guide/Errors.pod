@@ -49,9 +49,11 @@ bug report along with the command you ran.
 There is no error code registry and no numbered errors. The message text
 is the identifier, which is why it is all written down here.
 
-What this catalogue covers, counted from the code at master C<cdf579729>
-by C<docs/coverage/errors-enumerate.py> in the repository, which anyone
-can re-run (the full unit list, counting rule and exclusions stand in
+What this catalogue covers, as enumerated from the code at master
+C<cdf579729>. The instrument that counted it is not in the tree, so the
+numbers are a dated enumeration at that commit rather than a re-runnable
+claim; a maintained coverage gate is issue 596 (the full unit list,
+counting rule, limits and exclusions stand in
 C<docs/coverage/errors.md>): 1,548 product Perl sites, the generated Perl
 programs the product runs included - 1,491 C<die>, 44
 C<warn> and 13 direct prints to standard error, with 2 further prints in a

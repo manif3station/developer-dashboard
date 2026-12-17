@@ -72,8 +72,10 @@ command subscription has the same shape on Windows as on Linux and macOS:
 the same per-command queue, the same 64 KiB bound and the same refusals.
 There is one exception, and it is silent: on POSIX the command's stdin is a
 per-producer FIFO, and where that FIFO cannot be set up the producer falls
-back to the null device, so sends are accepted into the queue and drain
-nowhere. A command that never sees its input on POSIX is worth checking for
+back to the null device. Sends are still accepted into the queue, and
+nothing drains it: the queue fills to the 64 KiB bound, and later sends are
+refused with the queue-full message. A command that never sees its input on
+POSIX is worth checking for
 that before anything else. The branch label is consistent across Bash, Zsh, sh and
 PowerShell because every adapter calls the one `d2 ps1` renderer. Collector
 cron uses the machine's local time and timezone on every platform, and

@@ -230,7 +230,9 @@ Strawberry Perl only where no `perl.exe` is found on `PATH` - the lookup is
 absent and a second one is installed - while a Perl on `PATH` of any version
 is accepted with no version check. Winget is the primary route and chooses
 the build itself; the installer's own architecture choice - the x64
-Strawberry build on ARM64 too, x86 for anything else - stands only in the
+Strawberry build on x64 and on ARM64 too, an unrecognised 64-bit
+architecture defaulting to x64, and x86 only for x86 or a 32-bit
+machine - stands only in the
 official vendor MSI fallback, reached where winget itself is broken. A Node
 present without `npm` and `npx` is a thrown error rather than a repair.
 It then installs the dashboard and initialises its runtime. It installs no tmux,
