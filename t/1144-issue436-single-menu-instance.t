@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 44 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 45 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4329,7 +4329,7 @@ K521DEAF
     #     }
     #     if (!reaped) {
     #         kill(pid, SIGKILL);
-    #         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+    #         a bounded WNOHANG poll again, finite tries
     #     }
     #
     # Names and numbers may move; the shape may not. The loop
@@ -4339,8 +4339,8 @@ K521DEAF
     # numbers make (tries times pause) is judged, so a tight
     # spin and an absurd bound both red; the KILL stands in the
     # not-reaped branch after the loop, with a reap after it.
-    # The blocking reap after SIGKILL is the one blocking wait
-    # the contract allows, and only there: every other waitpid
+    # No blocking wait stands anywhere, the reap after SIGKILL
+    # included (Lena, 17 Dec 2026): every waitpid
     # in the POSIX tail is parsed and convicted unless it
     # carries WNOHANG, whatever it spells its options as.
     my $k_tail = $k_posix // '';
@@ -4403,6 +4403,9 @@ K521DEAF
     ok( $k_branch !~ /\bwhile\s*\(/
           && ( $k_branch !~ /\bfor\s*\(/ || $k_branch =~ /\bfor\s*\([^;]*;[^;]*<\s*\d+/ ),
         'issue 521: the post-KILL reap polls to a finite bound, never while' );
+    ok( $k_code !~ /#endif\s*RETVAL\s*=\s*1\s*;/s
+          || $k_tail =~ /helper_pid\s*=\s*pid/,
+        'issue 521: a reap that times out is never normal success with the pid forgotten' );
 }
 
 done_testing;
