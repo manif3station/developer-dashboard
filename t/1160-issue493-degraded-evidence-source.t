@@ -56,6 +56,21 @@ my $runner_loaded = eval { require Developer::Dashboard::SystemMenu::Runner; 1 }
 ok( $runner_loaded, 'system-menu runner module loads without starting a native menu' )
   or diag( $@ || 'runner module failed to load' );
 
+# The pins below stage the degraded (source-mode) token
+# read. Where the platform's capability report names no
+# token source at all (token_source 'none'), that mode
+# cannot arise - the claim runs on existence alone - and
+# the degraded read has nothing to read, so the pins
+# stand down there with the reason named. The gate is
+# the capability, never the OS name and never the
+# table's shape: an absent table on a platform WITH a
+# token source is the very case these pins judge.
+my $token_caps = eval { Developer::Dashboard::GoRoutine::process_table_capabilities() } || {};
+my $no_token_source
+  = defined $token_caps->{token_source} && $token_caps->{token_source} eq 'none';
+my $no_token_source_reason
+  = 'no token source on this platform (token_source none): the degraded token read has nothing to read and source mode cannot arise';
+
 package Local::DegradedTestStore;
 sub new { return bless {}, shift }
 sub list_indicators { return () }
@@ -162,7 +177,8 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # and not standing. At master the state read ignores
 # the seam, reads the sleeper's true state, and the
 # matching ticks judge it standing.
-{
+SKIP: {
+    skip $no_token_source_reason, 2 if $no_token_source;
     my $dir     = tempdir( CLEANUP => 1 );
     my $sleeper = _spawn_sleeper($dir);
     my $token   = _real_token_for($sleeper);
@@ -198,7 +214,8 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # worker. At master the ticks read dies with the
 # unreachable root, the own token is undef, and the
 # start dies at its claim phase.
-{
+SKIP: {
+    skip $no_token_source_reason, 4 if $no_token_source;
     my $dir = tempdir( CLEANUP => 1 );
     my ( $token_a, $token_b, $pid, $error, $record_text );
     {
@@ -234,7 +251,8 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # an exception. At master the start dies at its claim
 # phase; a repair that supplies tokens without a state
 # read completes the dead worker's record instead.
-{
+SKIP: {
+    skip $no_token_source_reason, 1 if $no_token_source;
     my $dir = tempdir( CLEANUP => 1 );
     my $worker = File::Spec->catfile( $dir, 'dies.pl' );
     open my $wfh, '>', $worker or die "Unable to write dying worker '$worker': $!";
@@ -264,7 +282,8 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # standing - in the forced arrangement as everywhere.
 # A live process stands at the recorded pid throughout;
 # existence alone must not judge it the instance.
-{
+SKIP: {
+    skip $no_token_source_reason, 2 if $no_token_source;
     my $dir     = tempdir( CLEANUP => 1 );
     my $sleeper = _spawn_sleeper($dir);
     ok( $sleeper && process_running($sleeper),
@@ -291,7 +310,8 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
 # degraded start wrote reads as another process to the
 # table-mode judgement, and a second start takes over a
 # standing instance.
-{
+SKIP: {
+    skip $no_token_source_reason, 2 if $no_token_source;
     my $dir = tempdir( CLEANUP => 1 );
     my ( $pid, $error, $first );
     {
@@ -304,14 +324,17 @@ my $unreachable_root = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'no-such-pr
         $error = $@ || '';
     }
     ok( $pid && !$error, 'pin 5 phase A: the degraded start stands and completes its record' );
-    my $second;
+    my ( $second, $second_error );
     if ($pid) {
         my $dir2 = tempdir( CLEANUP => 1 );
         my $runner2 = _new_runner( $dir2, _fake_worker_command($dir2) );
         $second = eval { $runner2->start };
+        # A yield and a death both return false from the
+        # eval; only the error tells them apart.
+        $second_error = $@ || '';
         eval { $runner2->stop } if $second;
     }
-    ok( $pid && !$second,
+    ok( $pid && !$second && !$second_error,
         'pin 5 phase B: with the table restored, a second start yields to the degraded-written record' );
     eval { $first->stop } if $pid;
 }
