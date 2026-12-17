@@ -5517,9 +5517,14 @@ package main;
         'vim d2 serve', "d2 serve --port=$port",
         "d2 serve --port $port", 'd2 serve' )
     {
+        # Issue 479: own starters carry the runtime-root
+        # marker in their initial environ, as the launcher
+        # marks a real serve before exec.
         my $spid = Developer::Dashboard::GoRoutine::spawn(
             [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
-            { process_group => 1 } );
+            { process_group => 1,
+              env => { %ENV,
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
         push @sleepers, _pair( $spid, "matcher:$title" );
         # Each fixture must publish its command line
         # before it is judged (CodeRabbit finding
