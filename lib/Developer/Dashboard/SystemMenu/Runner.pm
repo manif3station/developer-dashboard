@@ -993,7 +993,8 @@ sub _shutdown_worker {
                     my $identity = $self->_member_identity($member);
                     $state = 'retained'
                       if $identity eq 'unreadable' && $state eq 'closed';
-                    push @members, $member if $identity ne 'moved';
+                    push @members, $member
+                      if $identity eq 'stands' || $identity eq 'unreadable';
                     push @pids, $member->{pid} if $identity eq 'stands';
                 }
                 terminate_process( $_, 'KILL' ) for @pids;
@@ -1082,9 +1083,11 @@ sub _worker_descendants {
 # leaves the family unclosed: unproven is not the child,
 # and not gone.
 # Input: runner object and the member hash.
-# Output: stands, moved or unreadable.
+# Output: stands, moved, unreadable or gone - a member that
+#         has exited is ended, not unreadable forever.
 sub _member_identity {
     my ( $self, $member ) = @_;
+    return 'gone' if !process_running( $member->{pid} );
     return 'unreadable'
       if !defined $member->{start_token} || $member->{start_token} eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row( $member->{pid} ) };
