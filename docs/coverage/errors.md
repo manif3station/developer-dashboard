@@ -1,113 +1,136 @@
-# Errors coverage - the denominator (issue 555, AC2)
+# Errors coverage - the denominator (issue 555, AC2; corrected under issue 588)
 
-Verified at master `413db3b919bfe2d4adf488d94d43397033caefbd`, 17 Dec 2026.
-The user-facing catalogue is `lib/Developer/Dashboard/Guide/Errors.pod`
-(1338 bullets, the same text once per area by design, plus the exit
-codes, the JavaScript kinds and the prose shapes); this file is the unit
-list behind it: every class, its count, the counting rule, and every
-exclusion named. A number without its list is not a denominator.
+Verified at master `cdf579729e1ebc447b4efce60ac4f194222feaa3`, 17 Dec 2026.
+The user-facing catalogue is `lib/Developer/Dashboard/Guide/Errors.pod`;
+this file is the unit list behind it: every class, its count, the counting
+rule, and every exclusion named. A number without its list is not a
+denominator, and a number without the program that produced it is not one
+either: the earlier version of this page named three enumerators that stood
+nowhere in the tree, and its Perl totals were undercounted because the
+enumerator behind them missed `open ... or die` and `print {*STDERR}`.
+Those totals are withdrawn, not adjusted.
 
 ## Method
 
-Two independent enumerations from code, diffed against the guide, every
-unmatched line hand-checked against the source:
+One enumerator, in the tree: `docs/coverage/errors-enumerate.py`. Re-run it
+and every Perl, field, refusal, native and gate-exit number below comes
+back; `--list product` and `--list maintainer` print the sites themselves,
+and `--self-test` plants the shapes the old count missed (`open ... or die`,
+`close ... or die`, `print {*STDERR}`, a joined list, a parenthesised
+fallback, `$1`, a sentinel, a re-die, a keyword inside a string) and fails
+if any of them stops counting or starts rendering as fixed text.
 
-- June's hostile enumeration (issue 555 AC2): `errors-enumerate.py` (Perl
-  die/warn extraction, POD and comments stripped, trailing conditions cut,
-  interpolations normalised to `<value>` and `<system error>`, fragment
-  diff against the guide) and `errors-surfaces.py` (error fields, exits,
-  C/XS, JavaScript, installers), at this same master.
-- Tim's `doc-audit-errors.py` (lib, bin, share/private-cli, app.psgi, xlib,
-  native, both installers; POD, heredocs and comments stripped first,
-  statement ends quote-aware, one unit one site), re-run at this head.
+Counting rule, as the script applies it:
 
-Re-run at closure: the Perl diff leaves no product message unmatched
-except the test seam named below and script renderings where an empty
-interpolation splits fixed text (hand-checked: Config.pm:767, JSON.pm:212
-and 227, RuntimeManager.pm:588 and 650, SkillManager.pm:2574 and 3148,
-WebSocket.pm:2717 - each stands whole in the guide). The fields, native
-and JavaScript surfaces leave only the same rendering artefacts, the
-sentinel, and the success messages named below.
+- One unit is one source site: a `die`, a `warn` or a direct print to
+  standard error, wherever it stands in a statement. Product Perl is
+  `lib/**/*.pm`, `app.psgi`, `bin/d2` and `share/private-cli/*`.
+  Maintainer Perl is `bin/sync-readme-from-pod`, `script/sync-wiki` and
+  the embedded Perl in `script/cpan-audit-project`.
+- POD, `__END__` and `__DATA__` tails, heredoc bodies and full-line
+  comments are stripped. A keyword inside a quoted string is text, not a
+  site, which is why the two standard-error prints inside the generated
+  WebSocket producer program and the `__DD_STOP__` die inside the generated
+  CODE-block context are named below by hand instead of counted by shape.
+- A literal site carries quoted text of its own. Normalised text replaces
+  interpolation, `sprintf` conversions and concatenated expressions with
+  `<value>` and `$!` with `<system error>`, so a join separator, a
+  `(unknown)` fallback and `$1` never pose as fixed output and a list that
+  is the substance of a message never vanishes. Distinct texts are
+  distinct normalised texts.
+- Sentinels are literal sites whose whole text is one internal token.
+  Non-literal sites carry no quoted text: a bare die, a re-die of `$@` or
+  an error variable, `die $!`, or helper-computed text. They are counted,
+  never dropped.
+- User-visible is every product site except sentinels. That is a claim
+  about the shape - the text can reach a terminal, a log, a JSON field or
+  an API caller, uncaught or caught and surfaced - not a proof that a
+  person has seen each one.
 
-Counting rules. User-visible: the text can reach a terminal, log, browser,
-JSON field or an API caller, uncaught or caught-and-surfaced; argument
-errors count, they are the Perl API's contract. Internal: sentinel
-control-flow dies caught locally and never printed, propagation or bare
-re-dies carrying no new text, and computed text, counted at the helper
-that owns the words. No invariant or assertion class exists in the Perl
-(zero internal error, invariant, unreachable or BUG messages); Carp is
-unused in Perl, croak lives only in XS.
+Known limits, named so the numbers are not read as more than they are: this
+is a line-oriented scanner, not a Perl parser. It does not follow a message
+built in a variable across statements, it reads a trailing statement
+modifier only at bracket depth zero, and a site spelled through a helper
+that is not `die`, `warn` or a standard-error print is counted at the
+helper. The HTTP, browser JavaScript, installer and exit-code classes
+below are hand-read from source, not script counts, and are labelled so;
+no exact total is quoted for a class the script does not enumerate.
+
+Guide check at this commit: every literal product site has a fixed fragment
+standing in `Errors.pod` except the test-only hook named below. That check
+found the one real gap the hostile read named, the Java source message at
+`lib/Developer/Dashboard/CLI/OpenFileJavaSource.pm:69`, now in the guide.
 
 ## Classes in the guide
 
-| Class | Count at 413db3b91 | Where it stands |
+| Class | Count at cdf579729 | Where it stands |
 | --- | --- | --- |
-| Perl product die/warn, lib + share/private-cli + bin/d2 | 1,418 sites, 1,324 user-visible, 936 distinct normalised texts (of 1,485 Perl sites in all: die user-visible 1,350, warn user-visible 41, sentinel 8, computed 20, propagation/bare 66; two JavaScript regex lines in Web/App.pm are script false positives, removed) | Warnings, computed messages, and the areas |
-| Standard-error prints | 14 sites, all relays except three text owners (Ask Can't exec, skills usage errors, the collector code's own error) | Warnings and areas |
-| Error, message, detail and problem fields with literal text | 104 sites, doctor findings and fallback tails included | Areas, Doctor findings |
-| C/XS, xlib and native | croak 93 sites (1 sentinel), ps1_die 19, ps1_die_errno 24, fprintf to standard error 17; the Mac and Windows helpers print nothing, their failures are silent exit codes | Perl modules and the native engine, exit codes |
-| HTTP | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 anywhere in lib | HTTP error responses, non-error statuses tabled there too |
-| WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal (2 causes), protocol error (2), Subscription refused 20 sites, Send refused 5 sites, 3 closing lines, 6 silent-drop rules, empty close frame, no close codes | WebSocket streams |
-| Browser JavaScript | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 12 texts in all with the 2 console errors and the 2 page-data rejections; send() false when not open | Browser and JavaScript errors |
-| Ask, model-visible | 6 tool refusals, plus the attachment read error | Ask and external backends |
-| Doctor | 6 finding texts, the textless permission field shape, 3 certificate severities | Doctor findings |
-| Native Windows grep | the option errors and the 4 file errors (Is a directory, No such file or directory, directory and file system errors) | Paths, files and aliases |
-| Installers, user route | install.sh 29 fail sites plus the unknown-argument refusal (exit 2), install.ps1 25 thrown texts (no exit statement; PowerShell's code), 2 notices | Upgrade and installers |
-| Exit codes | 0, 1, 2, 3, 111, 124, 127, 128 + signal, 255, -1 in a result field, the child's own, PowerShell's own. No product 4 or 5 | Exit codes |
+| Perl product, script count | 1,534 sites: die 1,477, warn 44, direct standard-error print 13. Literal 1,422, sentinel 7, non-literal 105; 957 distinct normalised literal texts. User-visible by the rule above: 1,527 sites | Warnings, computed messages, and the areas |
+| Standard-error prints | 13 direct sites by script, of which one owns literal text (`OpenFileJavaSource.pm:69`, the Maven Central line) and the rest relay text owned elsewhere; plus 2 inside the generated WebSocket producer program (`WebSocket.pm:2378`, `:2379`), 15 in all | Warnings and areas |
+| Literal error, message, detail and problem fields in lib, script count | 102 sites (error 90, message 8, problem 3, detail 1). The earlier 104 included shapes the stated rule does not reach and is withdrawn | Areas, Doctor findings |
+| C/XS, xlib and native, script count | croak 93, ps1_die 19, ps1_die_errno 24, fprintf to standard error 17; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
+| HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. A framework may still synthesise a HEAD twin or a method answer the product table does not name; that is the routes section's account, not a product status | HTTP error responses |
+| WebSocket | 2 envelope refusal kinds (subscription, send), handshake refusal, protocol errors, Subscription refused 19 raising sites and Send refused 5, both script counts in `WebSocket.pm` - the client-side matcher in `share/public/js/websocket.js` raises nothing and is not a twentieth site - 3 closing lines, silent-drop rules, empty close frame, no close codes | WebSocket streams |
+| Browser JavaScript, hand-read | D2WS.runCommand 6 rejection kinds (invalid, cancelled, refused, error, connection, timeout), 12 texts in all with the console errors and page-data rejections; send() false when not open | Browser and JavaScript errors |
+| Ask, model-visible, hand-read | 6 tool refusals, plus the attachment read error | Ask and external backends |
+| Doctor, hand-read | The finding texts, the textless permission field shape, 3 certificate severities | Doctor findings |
+| Native Windows grep, hand-read | The option errors and the 4 file errors | Paths, files and aliases |
+| Installers, user route, hand-read | The `install.sh` failure texts and unknown-argument refusal (exit 2), the `install.ps1` thrown texts (no exit statement; PowerShell's code) and notices. No exact total is quoted: the script does not enumerate shell or PowerShell, and the earlier totals cannot be re-run | Upgrade and installers |
+| Exit codes | 0, 1, 2, 3, 111, 124, 127, 128 + signal, 255, -1 in a result field, the child's own, PowerShell's own. No product 4 or 5; maintainer gates do use them, below | Exit codes |
 
-Landed since the 555 baseline (f664bcc6) and closed here: 472, the three
-standing-counter errors in the guide and the state files and fields in
-`docs/wiki/File-Layout.md` (write-sequence, write-sequence.lock, the
-per-writer pending temporary, last_run.seq; write_seq, write_domain,
-capture_seq, capture_domain, terminal_capture_seq,
-terminal_capture_domain, terminal_capture_marker - the WriteSequence
-module POD is the modules surface, not duplicated here); 535, the
-streaming signal exit in full (TERM 143, KILL 137, SEGV 139, core-dump bit
-excluded, timeout -1, the no-child 255, Windows untouched); 550, no new
-error, warning or exit code (native Mac helper only, and it prints
-nothing). The 34-plus concatenation-mangled bullets the hostile read named
-are fixed from source; no `<value><value>` stands in the guide.
+This page is a current list at the commit named at the top, not a pinned
+record: line citations move when the source moves, and the fix is to re-run
+the enumerator and restamp, which is what happened here. A citation that
+has drifted from its commit is a defect in this page, not a convention.
 
 ## Exclusions, named
 
-Scope ruling flagged for Ryan: maintainer, CI and Jenkins errors are
-named-excluded in this list and kept out of the user guide, and test seams
-are out. If that ruling goes the other way, the lists below are the units
-to move, whole.
+Maintainer, CI and Jenkins errors are named-excluded in this list and kept
+out of the user guide; the operator reference is the one page that carries
+operator material. Test-only hooks are out of the guide and named here.
 
 ### Internal, never user text
 
-- Sentinels, 8 Perl sites and 5 tokens, plus 1 XS: `__ACTION_TIMEOUT__`
-  (ActionRunner.pm:513), `__COLLECTOR_TIMEOUT__` (CollectorRunner.pm:2515,
+- Sentinels by script, 7 Perl sites and 4 tokens: `__ACTION_TIMEOUT__`
+  (ActionRunner.pm:513), `__COLLECTOR_TIMEOUT__` (CollectorRunner.pm:2529,
   CommandRunner.pm:132), `__DD_AJAX_STREAM_DISCONNECTED__`
-  (PageRuntime.pm:776, 793), `__DD_STOP__` (PageRuntime.pm:1916),
-  `__STREAMING_COMMAND_TIMEOUT__` (SkillManager.pm:1683, StreamDrain.pm:192),
-  `__GOROUTINE_EXIT__` (xlib/GoRoutineEvent.h:70).
-- Propagation or bare, 66 sites (die 65, warn 1): no new text, counted at
-  the origin.
-- Computed, 20 sites: counted at the helper that owns the words (usage
-  helpers, the missing-backend and ripgrep messages, the ask usage text,
-  page code's own stop message).
-- Test seam: `websocket serving setup failed: the ws-setup-fail seam is
-  present in the sessions root` (WebSocket.pm:921). Test seams are out.
-- Vendored `jquery-4.0.0.min.js`; success messages (the skill
-  "successfully" messages, SkillManager.pm:179, 220, 253, 304, 336, 361, 387,
-  1166, and `done collecting`), which are not errors; the other tool's own
-  output carried inside a product message.
+  (PageRuntime.pm:776, 793), `__STREAMING_COMMAND_TIMEOUT__`
+  (SkillManager.pm:1684, StreamDrain.pm:192). By hand, because they stand
+  in generated program text or C: `__DD_STOP__` (PageRuntime.pm:1916,
+  inside the generated CODE-block context, carrying the page code's own
+  optional message) and `__GOROUTINE_EXIT__` (xlib/GoRoutineEvent.h).
+- Non-literal, 105 product sites by script (die 92, warn 1, standard-error
+  print 12): bare and propagation re-dies, `die $!`, and helper-computed
+  text, counted at the helper that owns the words where one exists. The
+  earlier split of this class into propagation 66 and computed 20 came
+  from an enumerator that is not in the tree and is withdrawn; the script
+  prints the sites, and a reader who wants the split can read them.
+- Test-only hook: `websocket serving setup failed: the ws-setup-fail seam
+  is present in the sessions root` (WebSocket.pm:921). It is the one
+  literal product site deliberately absent from the guide.
+- Vendored `jquery-4.0.0.min.js`; success messages, which are not errors;
+  the other tool's own output carried inside a product message. There is
+  no `done collecting` text in lib, bin, share, xlib or native; an earlier
+  version of this page excluded a message that does not exist.
 
-### Maintainer Perl, 67 sites, 58 distinct texts
+### Maintainer Perl, 71 sites, 60 distinct normalised texts
 
-`script/` and `bin/sync-readme-from-pod`, both excluded from the
-distribution (dist.ini; EXE_FILES is bin/d2 only).
+`script/` and `bin/sync-readme-from-pod`, excluded from the distribution
+(dist.ini; EXE_FILES is bin/d2 only). Generated by
+`docs/coverage/errors-enumerate.py --list maintainer` at the commit at the
+top, line citations included. The earlier list missed four `open ... or
+die` sites and rendered eight messages mangled or truncated.
 
 - `bin/sync-readme-from-pod:17` Missing POD source: <value>
 - `bin/sync-readme-from-pod:18` Missing README header: <value>
 - `bin/sync-readme-from-pod:19` pod2markdown is required on PATH to sync the checkout manual
 - `bin/sync-readme-from-pod:26` pod2markdown failed while generating the checkout manual: <value>
 - `bin/sync-readme-from-pod:33` Generated manual has no INTRODUCTION section to keep after the header
+- `bin/sync-readme-from-pod:37` Unable to read <value>: <system error>
+- `bin/sync-readme-from-pod:53` Unable to write <value>: <system error>
 - `bin/sync-readme-from-pod:55` Unable to close <value>: <system error>
 - `script/cpan-audit-project:274` Pod::Text security floor failed: module was not loaded from the audited root
-- `script/cpan-audit-project:276` Pod::Text security floor failed: loaded version (unknown) is older than 6.1.1
+- `script/cpan-audit-project:276` Pod::Text security floor failed: loaded version <value> is older than 6.1.1
 - `script/sync-wiki:58` sync-wiki needs Pod::Markdown, which is not installed. Install the develop dependencies (cpanm --installdeps --with-develop --with-recommends .) or Pod::Markdown itself, then re-run.
 - `script/sync-wiki:76` usage: sync-wiki [--src DIR] [--out DIR] [--allow-dirty] [--allow-unpublished] [--canonical-origin URL]
 - `script/sync-wiki:79` source directory not found
@@ -117,17 +140,17 @@ distribution (dist.ini; EXE_FILES is bin/d2 only).
 - `script/sync-wiki:181` <value>/<value>: <system error>
 - `script/sync-wiki:188` refusing to clean <value>: its marker <value> does not carry the sync output line, so this script did not write it.
 - `script/sync-wiki:212` <value>: <system error>
-- `script/sync-wiki:227` refusing to clean <value>: it carries Markdown ( , ) and is neither a wiki clone nor marked sync output, so nothing was deleted.
+- `script/sync-wiki:227` refusing to clean <value>: it carries Markdown (<value>) and is neither a wiki clone nor marked sync output, so nothing was deleted.
 - `script/sync-wiki:232` refusing to clean <value>: it is not empty and is neither a wiki clone nor marked sync output, so nothing was deleted.
 - `script/sync-wiki:247` <value>.sync-wiki.lock: <system error>
 - `script/sync-wiki:248` cannot lock <value> for sync: <system error>
 - `script/sync-wiki:256` cannot run git: <system error>
 - `script/sync-wiki:264` git <value> in <value> could not be run
-- `script/sync-wiki:265` git <value> in <value> was killed by signal
+- `script/sync-wiki:265` git <value> in <value> was killed by signal <value>
 - `script/sync-wiki:272` cannot read source commit in <value>
 - `script/sync-wiki:277` cannot read git status in <value>
-- `script/sync-wiki:278` source tree <value> is dirty, so the pages would not match commit <value>: <value> Commit or stash first, or pass --allow-dirty for branch work.
-- `script/sync-wiki:297` origin in <value> is  missing , not the canonical repository : its master cannot certify publication. Clone the canonical repository, name a mirror with --canonical-origin, or pass --allow-unpublished
+- `script/sync-wiki:278` source tree <value> is dirty, so the pages would not match commit <value>: <value>Commit or stash first, or pass --allow-dirty for branch work.
+- `script/sync-wiki:297` origin in <value> is <value>, not the canonical repository <value>: its master cannot certify publication. Clone the canonical repository, name a mirror with --canonical-origin, or pass --allow-unpublished for branch work.
 - `script/sync-wiki:315` cannot fetch origin in <value>, so publication cannot be checked; fix the remote, or pass --allow-unpublished for branch work.
 - `script/sync-wiki:321` no origin/master in <value>, so publication cannot be checked; fetch first, or pass --allow-unpublished for branch work.
 - `script/sync-wiki:330` HEAD <value> is behind origin/master <value>: publishing would roll the wiki backwards. Pull first, or pass --allow-unpublished for branch work.
@@ -135,54 +158,60 @@ distribution (dist.ini; EXE_FILES is bin/d2 only).
 - `script/sync-wiki:364` cannot snapshot commit <value> from <value>, so the pages cannot be rendered from the commit that was checked.
 - `script/sync-wiki:377` <value> is a symlink, not a regular file in the checked commit; the wiki renders only what the commit holds.
 - `script/sync-wiki:380` <value> is not a regular file in the checked commit.
+- `script/sync-wiki:388` <value>: <system error>
 - `script/sync-wiki:399` two sources both produce the wiki page <value>
-- `script/sync-wiki:451` <value>: <system error>
-- `script/sync-wiki:458` guide lib/Developer/Dashboard/Guide/<value>.pod has no section and title in script/sync-wiki and is not on the exclusion list; place it or exclude it with a reason, never omit it silently.
-- `script/sync-wiki:464` script/sync-wiki names guide <value>, but lib/Developer/Dashboard/Guide/<value>.pod does not exist.
-- `script/sync-wiki:526` POD errors in <value>:
-- `script/sync-wiki:533` leftover POD span in the Markdown from <value>: $1 Fix the source POD; the wiki never patches it over.
-- `script/sync-wiki:536` POD ERRORS section in the Markdown from <value>
-- `script/sync-wiki:559` section <value> not found in <value>
-- `script/sync-wiki:605` cli_commands_markdown: no source directory
-- `script/sync-wiki:671` CLI supplement for '<value>' no longer matches <value>; update cli_commands_markdown
-- `script/sync-wiki:745` no usage for <value>
-- `script/sync-wiki:835` CLI switchboard form '<value>' no longer in bin/d2; update cli_commands_markdown
-- `script/sync-wiki:919` <value>: <system error>
-- `script/sync-wiki:923` no authored templates in docs/wiki/
-- `script/sync-wiki:927` docs/wiki/<value>.md does not open with <!-- verified-at: HASH -->; name the commit it was verified against, because the footer will not invent one.
-- `script/sync-wiki:937` docs/wiki/<value>.md verified-at <value> is not a full 40 character commit id; name the commit a person actually verified it against, in full.
-- `script/sync-wiki:944` docs/wiki/<value>.md verified-at <value> is not a commit in this repository; name the commit a person actually verified it against.
-- `script/sync-wiki:990` no modules found under <value>/lib
-- `script/sync-wiki:1186` broken links in the generated wiki:
-- `script/sync-wiki:1208` <value>: <system error>
-- `script/sync-wiki:1218` <value>/<value> is a directory where a generated page belongs; move it aside yourself, because the sync replaces page files only and nothing was touched.
-- `script/sync-wiki:1227` <value>/<value>.md: <system error>
-- `script/sync-wiki:1229` <value>/<value>.md: <system error>
-- `script/sync-wiki:1230` <value>/<value>.md: <system error>
-- `script/sync-wiki:1235` <value>/<value>: <system error>
-- `script/sync-wiki:1236` <value>/<value>: <system error>
-- `script/sync-wiki:1237` <value>/<value>: <system error>
-- `script/sync-wiki:1241` <value>: <system error>
-- `script/sync-wiki:1247` cannot move standing <value>/<value> aside: <system error>
-- `script/sync-wiki:1256` cannot install <value>/<value>: <system error>
-- `script/sync-wiki:1273` The previous pages could not all be put back ( , ); they are preserved in <value>/old.
-- `script/sync-wiki:1278` The previous pages stand as they were.
+- `script/sync-wiki:454` <value>: <system error>
+- `script/sync-wiki:461` guide lib/Developer/Dashboard/Guide/<value>.pod has no section and title in script/sync-wiki and is not on the exclusion list; place it or exclude it with a reason, never omit it silently.
+- `script/sync-wiki:467` script/sync-wiki names guide <value>, but lib/Developer/Dashboard/Guide/<value>.pod does not exist.
+- `script/sync-wiki:529` POD errors in <value>: <value>
+- `script/sync-wiki:536` leftover POD span in the Markdown from <value>: <value> Fix the source POD; the wiki never patches it over.
+- `script/sync-wiki:539` POD ERRORS section in the Markdown from <value>
+- `script/sync-wiki:562` section <value> not found in <value>
+- `script/sync-wiki:608` cli_commands_markdown: no source directory
+- `script/sync-wiki:617` <value>: <system error>
+- `script/sync-wiki:676` CLI supplement for '<value>' no longer matches <value>; update cli_commands_markdown
+- `script/sync-wiki:750` no usage for <value>
+- `script/sync-wiki:843` CLI switchboard form '<value>' no longer in bin/d2; update cli_commands_markdown
+- `script/sync-wiki:947` <value>: <system error>
+- `script/sync-wiki:951` no authored templates in docs/wiki/
+- `script/sync-wiki:955` docs/wiki/<value>.md does not open with <!-- verified-at: HASH -->; name the commit it was verified against, because the footer will not invent one.
+- `script/sync-wiki:965` docs/wiki/<value>.md verified-at <value> is not a full 40 character commit id; name the commit a person actually verified it against, in full.
+- `script/sync-wiki:972` docs/wiki/<value>.md verified-at <value> is not a commit in this repository; name the commit a person actually verified it against.
+- `script/sync-wiki:1018` no modules found under <value>/lib
+- `script/sync-wiki:1215` broken links in the generated wiki: <value>
+- `script/sync-wiki:1237` <value>: <system error>
+- `script/sync-wiki:1247` <value>/<value> is a directory where a generated page belongs; move it aside yourself, because the sync replaces page files only and nothing was touched.
+- `script/sync-wiki:1256` <value>/<value>.md: <system error>
+- `script/sync-wiki:1258` <value>/<value>.md: <system error>
+- `script/sync-wiki:1259` <value>/<value>.md: <system error>
+- `script/sync-wiki:1264` <value>/<value>: <system error>
+- `script/sync-wiki:1265` <value>/<value>: <system error>
+- `script/sync-wiki:1266` <value>/<value>: <system error>
+- `script/sync-wiki:1270` <value>: <system error>
+- `script/sync-wiki:1276` cannot move standing <value>/<value> aside: <system error>
+- `script/sync-wiki:1285` cannot install <value>/<value>: <system error>
+- `script/sync-wiki:1302` The previous pages could not all be put back (<value>); they are preserved in <value>/old.
+- `script/sync-wiki:1307` The previous pages stand as they were.
 
 ### Maintainer gates and drawing scripts
 
-- `script/cpan-audit-project` has its own exit table, the only 4 and 5 in
-  the tree: 0 clean, 1 a disposition guard fired, 2 usage, 3 the gate was
-  pointed at the wrong subject, 4 the gate could not run at all, 5
-  advisories were found; its standard-error texts stand in the script, and
-  its variables are DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT and
-  CPAN_AUDIT_FRESH_DAYS.
+- `script/cpan-audit-project` has its own exit table: 0 clean, 1 a
+  disposition guard fired, 2 usage, 3 the gate was pointed at the wrong
+  subject, 4 the gate could not run at all, 5 advisories were found. It is
+  not the only 4 and 5 in the tree, as an earlier version of this page
+  said: `t/lib/Local/CoverageGate.pm:68-69` has EXIT_BUSY 4 and
+  EXIT_MOVED 5, and `t/lib/Local/CoverageChecker.pm:22` has EXIT_STALE 4,
+  all printed by the enumerator and documented on the operator reference.
+  No product command exits 4 or 5. The audit script's variables are
+  DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT and CPAN_AUDIT_FRESH_DAYS.
 - `script/draw-*.py`, 6 files: `no usable font found for <value>; tried:
   <value>. Set D2_FONT_DIR...`
 
 ### Jenkins test-node installer routes
 
-`install.sh --jenkins` (38 fail sites and the FAILED line) and
-`install.ps1 -Jenkins` (20 thrown texts and the FAILED line). Texts shared
+`install.sh --jenkins` and `install.ps1 -Jenkins`, hand-read: the
+enumerator does not count shell or PowerShell, so no exact total stands
+here and the earlier ones are withdrawn. Texts shared
 with the user route (perlbrew init and build failures) stand in the guide
 for the user route; the Jenkins-only texts that had leaked into the draft
 (network time, sleep, pinned lists, agent root, work folder, the perlbrew
@@ -251,4 +280,4 @@ removed from the guide at closure.
 - `install.ps1:1538` These pinned distributions are not recorded as installed: <value>
 - `install.ps1:1543` <value> does not load in <value>
 - `install.ps1:1548` Missing agent root <value>
-- `install.ps1:1587` install.ps1 -Jenkins: FAILED (<value>). This machine is not ready to be a Jenkins test node. (then the error is rethrown)
+- `install.ps1:1586` install.ps1 -Jenkins: FAILED (<value>). This machine is not ready to be a Jenkins test node. (then the error is rethrown)

@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Enumerate the error sites behind docs/coverage/errors.md.
+
+Usage:
+    python3 docs/coverage/errors-enumerate.py [TREE] [--list SCOPE]
+    python3 docs/coverage/errors-enumerate.py --self-test
+
+Counting rule, stated once and applied by the code below:
+
+* One unit is one source site: a die, a warn or a direct print to
+  standard error. A site counts wherever it stands in a statement,
+  so "open ... or die", "close ... or die" and "print {*STDERR}"
+  count exactly like a statement-initial die.
+* Product Perl is lib/**/*.pm, app.psgi, bin/d2 and
+  share/private-cli/*. Maintainer Perl is bin/sync-readme-from-pod,
+  script/sync-wiki and the embedded Perl in script/cpan-audit-project.
+* POD, __END__ and __DATA__ tails, heredoc bodies and full-line
+  comments are stripped first. A keyword inside a quoted string on
+  the same line (generated program text, a message about dying) is
+  not a site; errors.md names the two generated standard-error
+  prints separately rather than letting this script invent them.
+* A literal site carries quoted text of its own. Its normalised text
+  replaces interpolation, sprintf conversions and concatenated
+  expressions (a join list, a parenthesised fallback such as
+  ($v // "(unknown)"), a helper call) with <value>, and $! with
+  <system error>. Distinct texts are distinct normalised texts.
+* Sentinel sites are literal sites whose whole text is one internal
+  __TOKEN__. Non-literal sites carry no quoted text of their own:
+  a bare die, a re-die of $@ or an error variable, die $!, or text
+  computed by a helper. They are counted, never dropped, and their
+  words are counted at the site that owns them where one exists.
+* User-visible, for the headline in errors.md, is every product site
+  except sentinels. That is a reachability claim about the shape,
+  not a proof that every site has been seen by a person: a caught
+  die can still surface in a log, a JSON field or an API caller.
+
+The script also counts the surfaces errors.md quotes beside the Perl:
+literal error, message, detail and problem fields; WebSocket
+refusal raising sites in lib (a client-side matcher raises nothing);
+C and XS croak, ps1_die, ps1_die_errno and fprintf to standard
+error; and the maintainer gate exit constants in t/lib.
+
+This is a line-oriented scanner, not a Perl parser. Its known limits
+are in errors.md. --self-test plants the shapes an earlier
+enumerator missed and fails if any of them stops counting.
+"""
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+KEYWORD = re.compile(
+    r"(?<![\w$@%>&:|/-])(die|warn)\b(?!\s*=>|\s*:|\w|\|)"
+    r"|\b(print|say|printf)\s+(?:\{\*?STDERR\}|\$?STDERR\b)"
+)
+
+
+def strip_perl(text):
+    out, pod, heredoc = [], False, None
+    for line in text.splitlines():
+        if re.match(r"__(END|DATA)__", line):
+            break
+        if heredoc:
+            out.append("")
+            if re.match(rf"\s*{re.escape(heredoc)}\s*$", line):
+                heredoc = None
+            continue
+        if re.match(r"^=[a-z]", line):
+            pod = True
+        if pod:
+            out.append("")
+            if line.startswith("=cut"):
+                pod = False
+            continue
+        m = re.search(r"<<~?\s*(['\"])?(\w+)(['\"])?", line)
+        if m and (m.group(2).isupper() or m.group(1)):
+            heredoc = m.group(2)
+        out.append("" if re.match(r"\s*#", line) else line)
+    return out
+
+
+def scan_quoted(s, i):
+    """Return (body, end) for the quoted string opening at s[i]."""
+    q, j, buf = s[i], i + 1, ""
+    while j < len(s):
+        if s[j] == "\\" and j + 1 < len(s):
+            buf += s[j:j + 2]
+            j += 2
+            continue
+        if s[j] == q:
+            break
+        buf += s[j]
+        j += 1
+    return buf, min(j + 1, len(s))
+
+
+def statement_end(s):
+    i = 0
+    while i < len(s):
+        if s[i] in "'\"":
+            i = scan_quoted(s, i)[1]
+            continue
+        if s[i] == ";":
+            return i
+        i += 1
+    return None
+
+
+def cut_condition(s):
+    """Cut a trailing statement modifier at bracket depth zero."""
+    i, depth = 0, 0
+    while i < len(s):
+        if s[i] in "'\"":
+            i = scan_quoted(s, i)[1]
+            continue
+        if s[i] in "([{":
+            depth += 1
+        elif s[i] in ")]}":
+            depth -= 1
+        elif depth == 0 and i and re.match(
+                r"\s+(if|unless|while|until|for|foreach)\b", s[i:]):
+            return s[:i]
+        i += 1
+    return s
+
+
+def normalise_literal(body, quote):
+    t = body
+    if quote == '"':
+        t = re.sub(r"@\{\[[^\]]+\]\}", "<value>", t)
+        t = re.sub(
+            r"\$\{[^}]+\}|\$[A-Za-z_]\w*(?:(?:->)?[{[][^}\]]*[}\]])*"
+            r"|\$\d+|\$\$|\$[!@]|\$#\w+|@[A-Za-z_]\w*",
+            lambda m: "<system error>" if m.group(0) == "$!" else "<value>",
+            t)
+        t = (t.replace("\\n", " ").replace("\\t", " ")
+              .replace('\\"', '"').replace("\\$", "$")
+              .replace("\\@", "@").replace("\\\\", "\\"))
+    else:
+        t = t.replace("\\'", "'").replace("\\\\", "\\")
+    return t
+
+
+def template(stmt):
+    """Normalised text of one statement, or None where it has none.
+
+    Quoted literals at bracket depth zero are the words. Anything
+    concatenated between or after them that is not a depth-zero
+    literal - a join, a parenthesised fallback, a variable, a call -
+    is one <value>, so a separator or a fallback word inside an
+    expression never poses as fixed output and a dropped list never
+    vanishes.
+    """
+    s = cut_condition(stmt)
+    # Drop the keyword and, for a standard-error print, the handle.
+    s = re.sub(r"^\s*(die|warn)\b", "", s)
+    s = re.sub(r"^\s*(print|say|printf)\s+(?:\{\*?STDERR\}|\$?STDERR\b)",
+               "", s)
+    sprintf_form = bool(re.match(r"\s*sprintf\b", s))
+    parts, i, depth, seen = [], 0, 0, False
+    while i < len(s):
+        c = s[i]
+        if c == ',' and depth == 0 and seen and sprintf_form:
+            break
+        if c in "'\"" and depth == 0:
+            body, i = scan_quoted(s, i)
+            parts.append(normalise_literal(body, c))
+            seen = True
+            continue
+        if c in "'\"":
+            i = scan_quoted(s, i)[1]
+            continue
+        if c in "([{":
+            if depth == 0 and seen and parts and parts[-1] != "<value>":
+                # A bracketed expression joined to the text.
+                if re.search(r"\.\s*$", s[:i]) or s[:i].rstrip().endswith(","):
+                    parts.append("<value>")
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and seen and re.match(
+                r"\.(?!\s*[\'\"])", s[i:]) and not re.match(r"\.\s*\d", s[i:]):
+            # Concatenated expression: one value, however it is built.
+            rest = s[i + 1:].lstrip()
+            if rest and not rest.startswith((")", "]", "}")):
+                if not parts or parts[-1] not in ("<value>", "<system error>"):
+                    parts.append("<system error>" if rest.startswith("$!")
+                                 and not re.match(r"\$!\w", rest) else "<value>")
+            i += 1
+            # Skip the expression up to the next depth-zero literal
+            # joined by a dot, or the end.
+            while i < len(s):
+                if s[i] in "'\"" and depth == 0:
+                    break
+                if s[i] in "'\"":
+                    i = scan_quoted(s, i)[1]
+                    continue
+                if s[i] in "([{":
+                    depth += 1
+                elif s[i] in ")]}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                i += 1
+            continue
+        i += 1
+    if not seen:
+        return None
+    out = re.sub(r"\s+", " ", "".join(parts)).strip()
+    out = re.sub(r"%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?[sdfoqxXlui]",
+                 "<value>", out)
+    return out or None
+
+
+def sites_in_lines(lines, name):
+    found = []
+    for i, line in enumerate(lines):
+        for m in KEYWORD.finditer(line):
+            before = line[:m.start()]
+            # A keyword inside a quoted string is text, not a site.
+            if before.count("'") % 2 or before.count('"') % 2:
+                continue
+            kind = m.group(1) or "stderr"
+            stmt, j = line[m.start():], i
+            while statement_end(stmt) is None and j + 1 < len(lines) \
+                    and j - i < 14:
+                j += 1
+                stmt += " " + lines[j].strip()
+            end = statement_end(stmt)
+            stmt = stmt[:end] if end is not None else stmt
+            stmt = re.sub(r"\s+", " ", stmt).strip()
+            found.append({"file": name, "line": i + 1, "kind": kind,
+                          "stmt": stmt, "msg": template(stmt)})
+    return found
+
+
+def perl_sites(tree, files):
+    found = []
+    for f in files:
+        if not f.is_file():
+            continue
+        lines = strip_perl(f.read_text(errors="replace"))
+        found += sites_in_lines(lines, str(f.relative_to(tree)))
+    return found
+
+
+def classify(site):
+    if site["msg"] and re.fullmatch(r"__[A-Z0-9_]+__", site["msg"]):
+        return "sentinel"
+    if site["msg"]:
+        return "literal"
+    return "non-literal"
+
+
+def field_sites(tree, files):
+    found = []
+    for f in files:
+        if not f.is_file() or f.suffix != ".pm":
+            continue
+        lines = strip_perl(f.read_text(errors="replace"))
+        for i, line in enumerate(lines):
+            m = re.search(r"(?<![\w])(error|message|detail|problem)"
+                          r"\s*=>\s*(?=[\"'])", line)
+            if m:
+                found.append((str(f.relative_to(tree)), i + 1, m.group(1)))
+    return found
+
+
+def native_counts(tree):
+    counts = Counter()
+    for folder in ("xlib", "native"):
+        for f in sorted((tree / folder).iterdir()):
+            if not f.is_file():
+                continue
+            incomment = False
+            for line in f.read_text(errors="replace").splitlines():
+                s = line
+                if incomment:
+                    if "*/" in s:
+                        s = s.split("*/", 1)[1]
+                        incomment = False
+                    else:
+                        continue
+                s = re.sub(r"/\*.*?\*/", "", s)
+                if "/*" in s:
+                    s = s.split("/*")[0]
+                    incomment = True
+                if re.match(r"\s*(//|#)", s):
+                    continue
+                for kind, pat in (
+                        ("ps1_die_errno", r"\bps1_die_errno\s*\("),
+                        ("ps1_die", r"\bps1_die\s*\("),
+                        ("croak", r"\bcroak\s*\("),
+                        ("fprintf-stderr", r"\bfprintf\s*\(\s*stderr\b")):
+                    if re.search(pat, s):
+                        counts[kind] += 1
+                        break
+    return counts
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--self-test"]
+    if "--self-test" in sys.argv:
+        return self_test()
+    listing = None
+    if "--list" in args:
+        at = args.index("--list")
+        listing = args[at + 1]
+        args = args[:at] + args[at + 2:]
+    tree = Path(args[0]) if args else Path(__file__).resolve().parents[2]
+    product_files = (sorted((tree / "lib").rglob("*.pm"))
+                     + [tree / "app.psgi", tree / "bin/d2"]
+                     + [p for p in sorted((tree / "share/private-cli")
+                                          .iterdir()) if p.is_file()])
+    maintainer_files = [tree / "bin/sync-readme-from-pod",
+                        tree / "script/cpan-audit-project",
+                        tree / "script/sync-wiki"]
+    scopes = {"product": perl_sites(tree, product_files),
+              "maintainer": perl_sites(tree, maintainer_files)}
+    if listing:
+        for s in scopes[listing]:
+            print(f"{s['file']}:{s['line']} {s['kind']} "
+                  f"{classify(s)} {s['msg'] or s['stmt']}")
+        return 0
+    for name, sites in scopes.items():
+        kinds = Counter(s["kind"] for s in sites)
+        classes = Counter(classify(s) for s in sites)
+        texts = {s["msg"] for s in sites
+                 if s["msg"] and classify(s) == "literal"}
+        print(f"{name}: {len(sites)} sites "
+              f"(die {kinds['die']}, warn {kinds['warn']}, "
+              f"stderr {kinds['stderr']}); "
+              f"literal {classes['literal']}, "
+              f"sentinel {classes['sentinel']}, "
+              f"non-literal {classes['non-literal']}; "
+              f"{len(texts)} distinct normalised literal texts")
+        for kind in ("die", "warn", "stderr"):
+            sub = [s for s in sites if s["kind"] == kind]
+            if sub:
+                c = Counter(classify(s) for s in sub)
+                print(f"  {kind}: {len(sub)} sites, literal "
+                      f"{c['literal']}, sentinel {c['sentinel']}, "
+                      f"non-literal {c['non-literal']}")
+    fields = field_sites(tree, product_files)
+    print(f"literal fields in lib: {len(fields)} "
+          f"({', '.join(f'{k} {v}' for k, v in sorted(Counter(f[2] for f in fields).items()))})")
+    ws = (tree / "lib/Developer/Dashboard/WebSocket.pm").read_text(
+        errors="replace")
+    ws = "\n".join(strip_perl(ws))
+    for phrase in ("Subscription refused", "Send refused"):
+        print(f"{phrase} raising sites in WebSocket.pm: "
+              f"{len(re.findall(re.escape(phrase) + r':', ws))}")
+    print("native: " + ", ".join(
+        f"{k} {v}" for k, v in sorted(native_counts(tree).items())))
+    for f in sorted((tree / "t/lib").rglob("*.pm")):
+        for i, line in enumerate(f.read_text(errors="replace")
+                                 .splitlines(), 1):
+            m = re.search(r"\b(EXIT_\w+)\s*=>\s*(\d+)", line)
+            if m:
+                print(f"gate exit {f.relative_to(tree)}:{i} "
+                      f"{m.group(1)} {m.group(2)}")
+    return 0
+
+
+def self_test():
+    planted = [
+        "open my $fh, '<', $path or die \"Unable to read $path: $!\";",
+        "close $fh or die \"Unable to close $path: $!\";",
+        "print {*STDERR} \"'$name' was not found locally.\\n\";",
+        "die \"carries Markdown (\" . join( ', ', @files ) . \") here\\n\" if @files;",
+        "die \"loaded version \" . ( $v // \"(unknown)\" ) . \" is older\\n\";",
+        "die \"leftover span: $1\\n\";",
+        "die \"broken links:\\n  \" . join( \"\\n  \", @broken ) . \"\\n\" if @broken;",
+        "die '__DD_STOP__';",
+        "die $@;",
+        "my $text = 'die \"not a site\"';",
+        "# die \"a comment\";",
+        "warn \"plain warning\\n\";",
+    ]
+    sites = sites_in_lines(
+        ["" if re.match(r"\s*#", l) else l for l in planted], "planted")
+    msgs = [s["msg"] for s in sites]
+    checks = [
+        (len(sites) == 10, f"10 planted sites, got {len(sites)}"),
+        ("Unable to read <value>: <system error>" in msgs, "open or die"),
+        ("Unable to close <value>: <system error>" in msgs, "close or die"),
+        (any(s["kind"] == "stderr" for s in sites), "print {*STDERR}"),
+        ("carries Markdown (<value>) here" in msgs, "join is a value"),
+        ("loaded version <value> is older" in msgs, "fallback is a value"),
+        ("leftover span: <value>" in msgs, "$1 is a value"),
+        ("broken links: <value>" in msgs, "the list is not dropped"),
+        (sum(classify(s) == "sentinel" for s in sites) == 1, "sentinel"),
+        (sum(classify(s) == "non-literal" for s in sites) == 1, "re-die"),
+    ]
+    failed = [name for ok, name in checks if not ok]
+    for ok, name in checks:
+        print(("ok" if ok else "FAIL") + f" - {name}")
+    if failed:
+        print("sites:", sites, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

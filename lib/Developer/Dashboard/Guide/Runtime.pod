@@ -130,11 +130,12 @@ saved error so cleanup is not abandoned at the first failed close.
 
 =item *
 
-On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained by one Perl
-reader thread per pipe because C<IO::Select> cannot reliably report anonymous
-pipe readiness there. Chunks and read errors pass through a bounded event
-queue; interrupted reads are retried, and a disconnected writer or fatal stream
-error terminates the child and joins both readers before returning.
+On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained in the main
+thread with a C<PeekNamedPipe> readiness loop on the pipes' real Win32
+handles, because C<IO::Select> cannot report anonymous pipe readiness
+there. There are no reader threads: an earlier design created and destroyed
+a pair per stream call and raced at teardown, so it was removed, and this
+page used to describe it as current.
 
 =item *
 
@@ -164,14 +165,19 @@ final 100 lines and then follows new output.
 
 =item *
 
-C<d2 serve workers N> saves the default worker count and starts
-the web service immediately when it is currently stopped. The count is
-passed to the server only on POSIX, where the Starman handler uses it; on
-Windows the Standalone server takes no worker option, so the saved count
-does not change how that listener serves. C<--host HOST> and
-C<--port PORT> can steer that auto-start path, and both
-C<d2 serve --workers N> and C<d2 restart --workers N> can still
-override the worker count for one run
+C<d2 serve workers N> saves the default worker count. Where the dashboard
+is stopped it also starts it, and that start is a defect, not a convenience:
+the host and port default to C<0.0.0.0> and C<7890> in the command itself,
+so the saved host, the saved port and saved SSL are all ignored and the
+dashboard comes up on every interface in plain HTTP unless C<--host> and
+C<--port> are given. Do not use it to start anything; start with C<d2 serve>
+and set workers while running, where nothing is started. The count is passed
+to the server only on POSIX, where the Starman handler uses it; on Windows
+the Standalone server takes no worker option, so the saved count does not
+change how that listener serves. Nor is C<--workers> a one-run override:
+every C<d2 serve> saves host, port, workers, SSL, editor and indicators, so
+a wide bind or a worker count given once stands for later restarts until
+changed
 
 =item *
 

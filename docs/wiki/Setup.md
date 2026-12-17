@@ -32,7 +32,10 @@ own.
   run from a checkout, clones the current GitHub `master` head by
   default and installs that, not the checkout it was run from, unless
   `DD_INSTALL_CPAN_TARGET` names the checkout or another target. It
-  installs Git, Strawberry Perl and Node.js when needed.
+  installs Git and Node.js where missing, and Strawberry Perl only where
+  no `perl.exe` stands at all: an existing Perl of any version is accepted
+  unchecked, and a Node without `npm` and `npx` is a thrown error, not a
+  repair.
 - On Unix-like systems the installer uses the host's package manifest for
   system prerequisites, prepares a user-local Perl environment, installs
   Developer Dashboard, configures shell integration and runs `d2 init`.
@@ -45,22 +48,46 @@ own.
   `dnfile` or `brewfile` - is used instead of the embedded one, so stream
   it from a directory carrying none of those unless that manifest is the
   one meant.
-- Perl: the distribution floor is 5.40.0, the Unix bootstrap accepts an
-  existing host Perl from 5.40.5, Linux below that gets an isolated
-  perlbrew Perl, and macOS below that stops with an error naming the
-  minimum.
-- Other routes: `cpanm --no-wget --notest Developer::Dashboard`, or
-  `perl Makefile.PL`, `make`, `make test`, `make install` from a checkout.
+- Perl: the distribution floor is 5.40.0, a floor and never a pin, and
+  the Unix bootstrap accepts a host Perl from 5.40.5. Linux below that
+  gets an isolated perlbrew Perl. On macOS the Homebrew packages, `perl`
+  among them, are installed first and that Perl is preferred, so the
+  minimum only stops the run where the Homebrew Perl is still below it or
+  a custom manifest left `perl` out; there is no perlbrew fallback there.
+  Interpreter threads are a prerequisite the version does not imply: the
+  WebSocket companion runs on the native engine, and a Perl built without
+  them serves pages with no live streams and a warning naming the
+  companion. The Linux perlbrew fallback is built with no threads flag,
+  so check `perl -V:useithreads` rather than assuming.
+- Other routes: `cpanm --no-wget --notest Developer::Dashboard`, or from
+  a checkout the dependency step first, because `Makefile.PL` needs
+  `File::ShareDir::Install` before it can configure and the test suite
+  needs more than `TEST_REQUIRES` names (`DBI`, `DBD::SQLite`,
+  `TAP::Harness::Env` and `CPAN::Audit` stand in the `cpanfile` test
+  phase, and a test uses `DBI` unconditionally):
+  `cpanm --installdeps --with-test .`, then `perl Makefile.PL`, `make`,
+  `make test`, `make install`. Without that first step the checkout route
+  does not configure, let alone pass.
   CPAN does not install the bootstrap helpers as global commands, and a
   CPAN install configures no shell integration - step 7 is yours to do.
 - Windows: the current user's PowerShell profile is configured to load the
   generated environment and shell bootstrap files; `d2 shell ps` refreshes
   them later.
 
-Prerequisites, per platform. Every route needs network access to the
-package sources, CPAN and, for the default streamed target, GitHub, and a
-C compiler able to build the XS bundle: the prompt and GoRoutine have no
+Prerequisites, per platform. The streamed and CPAN routes need network
+access to the package sources, CPAN and, for the default streamed target,
+GitHub. Not every route does: a checkout or tarball whose dependencies
+already stand, or `DD_INSTALL_CPAN_TARGET` naming a local tree, needs no
+CPAN and no GitHub for the distribution itself, though a system package
+step with anything missing still needs its own sources. Every route needs
+a C compiler able to build the XS bundle: the prompt and GoRoutine have no
 Perl fallback, so an install that cannot compile is broken, not degraded.
+HTTPS needs two more things no manifest names outright: the `openssl`
+binary, which generates, inspects and verifies the self-signed
+certificate (the manifests carry the OpenSSL libraries and headers, not
+the command), and `IO::Socket::SSL`, which the server loads and no
+prerequisite list declares - it arrives transitively today, which is a
+packaging gap, not a promise.
 The distribution floor is Perl 5.40.0; the Unix bootstrap accepts an
 existing host Perl only from 5.40.5.
 
@@ -69,16 +96,18 @@ existing host Perl only from 5.40.5.
 | Debian, Ubuntu | `curl` for the streamed form; `sudo` where you are not root, because the package step needs elevated access | The apt manifest: `build-essential`, `ca-certificates`, `cpanminus`, `curl`, `git`, `libcrypt-dev`, `libexpat1-dev`, `libssl-dev`, `npm`, `nodejs`, `perl`, `perlbrew`, `pkg-config`, `tmux`, `zlib1g-dev`. A host Perl below 5.40.5 gets an isolated perlbrew Perl under `~/perl5/perlbrew` |
 | Alpine | `curl` (`apk add curl` first where absent); root or `sudo` | The apk manifest: `alpine-sdk`, `ca-certificates`, `curl`, `expat-dev`, `git`, `nodejs`, `npm`, `openssl-dev`, `perl`, `perl-app-cpanminus`, `perl-dev`, `pkgconf`, `tmux`, `zlib-dev`; the same perlbrew fallback |
 | Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
-| macOS | `curl`; a Perl from 5.40.5, because there is no perlbrew fallback and a Perl below it stops the installer naming the minimum | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux` |
-| Windows | PowerShell; `winget` where Git, Strawberry Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below | Git, Strawberry Perl and Node.js LTS where needed, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used |
-| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, a C compiler, the CPAN dependencies, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also stages the private helpers into `~/.developer-dashboard/cli/` |
+| macOS | `curl`, and the Xcode Command Line Tools: a C and Objective-C compiler is required for the XS bundle and the menu helper, and the brew manifest carries no compiler. No Perl need stand first, because the manifest brings one | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux`. The Homebrew Perl is preferred; only where it is still below 5.40.5, or a custom manifest omitted it, does the installer stop naming the minimum, and there is no perlbrew fallback |
+| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. An existing `perl.exe` of any version is accepted with no version check, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` stands (the x64 build on ARM64 too, so Perl runs emulated there, and x86 for anything else), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
+| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, the `openssl` binary for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and a lookup tries `cli/dd/` before `cli/` |
 
 A manifest file standing in the working directory replaces the embedded
 one for that host, as above, so the table is the default, not a promise
 about a directory carrying its own `aptfile`. Docker and the Compose
 plugin are prerequisites only for the Docker features, and nothing here
-installs either. The macOS system menu needs no extra package; its helper
-is built with the distribution against AppKit and Foundation.
+installs either. The macOS system menu needs no extra package beyond the
+compiler above; its helper is Objective-C, built with the distribution
+against AppKit and Foundation, so a Mac with no Command Line Tools cannot
+build the distribution at all, menu or no menu.
 
 PowerShell execution policy, in full, because it decides whether an
 install that reported success does anything in the next session. The
@@ -116,7 +145,10 @@ picks one file from your preferred shell - `~/.bashrc` for bash, `~/.zshrc`
 for zsh, otherwise an existing `~/.profile`, `~/.bashrc` or `~/.zshrc` in
 that order, or a new `~/.profile` - and adds lines to that file only, each
 once, never duplicated on a re-run: the `local::lib` line for `~/perl5`, and
-the dashboard bootstrap line `eval "$(~/perl5/bin/d2 shell <shell>)"`. Two
+the dashboard bootstrap line, which is `eval "$("<d2>" shell <shell>)"` with
+the resolved `d2` path quoted inside it - `~/perl5/bin/d2` on an ordinary
+install, and whatever `command -v d2` found where that file is not
+executable. Two
 more stand only where they apply: a perlbrew install adds its `PERLBREW_HOME`
 and `PATH` lines, and macOS with Homebrew `openssl@3` adds `CPPFLAGS`,
 `LDFLAGS`, `OPENSSL_PREFIX` and `PKG_CONFIG_PATH` for native builds. For bash
@@ -139,8 +171,11 @@ What it configures: the runtime the browser, prompt and CLI share.
   seeds no starter page files; `system-status` and `project-context`
   are built-in provider pages generated when resolved. Re-running it keeps an existing
   `config/config.json` intact, creates it as `{}` if missing, refreshes
-  dashboard-managed helpers under `~/.developer-dashboard/cli/dd/` and
-  preserves user-owned pages and commands.
+  dashboard-managed helpers under the home layer's `cli/dd/` and
+  preserves user-owned pages and commands. Home layer, here and below,
+  means `~/.developer-dashboard/` where it exists or nothing does yet,
+  and `~/.d2/` where only that name stands; a path written with the long
+  name is wrong on a machine carrying only the short one.
 - `d2 paths` and `d2 files` show what resolved where, `-o json` for the raw
   payload. The hashed state, collectors, indicators and sessions roots
   live under the shared temp tree and are recreated automatically if a
@@ -245,9 +280,19 @@ What it configures: who reaches the browser and the saved Ajax routes.
 Nothing here is needed for one developer on loopback; all of it is needed
 before the dashboard is shared, forwarded or bound wider.
 
-- The default bind is `127.0.0.1:7890`; a wider bind happens only when a
-  host is explicitly configured, and trust is decided from the request
-  origin and host header, not the listen address.
+- The default bind is `127.0.0.1:7890`, and trust is decided from the
+  request origin and host header, not the listen address. One command
+  breaks that default, and it is a defect, not a feature to use:
+  `d2 serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
+  unless you pass `--host` and `--port` yourself, ignoring the saved host,
+  the saved port and saved SSL. That is the dashboard on every interface,
+  in plain HTTP, from a command that reads like a worker setting. Do not
+  use it to start anything: start with `d2 serve`, which reads the saved
+  settings, and use `d2 serve workers N` only while the dashboard is
+  already running, where it saves the count and starts nothing. Every
+  `d2 serve` also saves the host, port, workers, SSL, editor and
+  indicator settings it ran with, so a one-off wide bind is not one-off:
+  later restarts keep it until you serve again with the narrow one.
 - Loopback with a loopback host is local admin. A custom alias hostname
   counts too when listed under `web.ssl_subject_alt_names` in
   `config/config.json` and still arriving from loopback.
@@ -258,8 +303,10 @@ before the dashboard is shared, forwarded or bound wider.
   sessions already issued. Logging out ends that one session and deletes
   the account record named by it, not any other session. See the session
   revocation limit in [Access](Access) before sharing a dashboard.
-- `d2 serve --ssl` generates the self-signed certificate under
-  `~/.developer-dashboard/certs/`, covering localhost, loopback, a concrete
+- `d2 serve --ssl` generates the self-signed certificate under the home
+  layer's `certs/` (the long or short home name, as above), by running the
+  `openssl` binary, which no manifest installs by name, covering
+  localhost, loopback, a concrete
   `--host` and the configured names, and redirects plain HTTP. In SSL mode
   the local-admin shortcut is disabled, so a helper login must exist first.
   Browsers warn until you trust the certificate locally.
@@ -291,12 +338,19 @@ persist.
 
 - `d2 serve` starts web and collectors in the background;
   `--foreground` keeps it attached. `--host`, `--port` and `--workers`
-  shape a run, and `d2 serve workers N` saves the default worker count and
-  starts the service if it is stopped.
-- Persisted modes: `--ssl`, `--no-editor` and `--no-indicators` survive
-  later `d2 restart` runs until switched back with `--editor`,
+  shape a run off Windows. On Windows the server is Plack `Standalone`
+  rather than the dashboard's Starman handler and the worker count is not
+  passed to it at all, so `--workers` and `d2 serve workers N` save a
+  number that shapes nothing there. And `d2 serve workers N` on a stopped
+  dashboard is the unsafe start named in step 5 - `0.0.0.0:7890` by
+  default, saved host, port and SSL ignored. Use it only while running.
+- Everything persists, not only the modes. Every `d2 serve` saves host,
+  port, workers, SSL, editor and indicators, so `--host 0.0.0.0` once
+  rebinds every later restart, and `--ssl`, `--no-editor` and
+  `--no-indicators` survive until switched back with `--editor`,
   `--indicators` or an SSL override. Decide them here rather than
-  rediscovering them.
+  rediscovering them, and read the saved settings before assuming a
+  restart came back narrow.
 - The stream port is `web.websocket_port` in `config.json`, 7531 unset,
   bound to the web's host. There is no separate start or stop for it.
 - `d2 stop`, `d2 restart`, `stop web`, `collector stop <name>` and the
@@ -339,8 +393,15 @@ hand.
   so an install whose compiled extension cannot be loaded is broken, not
   degraded - that is the first thing to check if the prompt fails.
 - tmux: workspace sessions put indicators on the first row of a two-line
-  bottom status block through session-local options, never by editing your
-  tmux config; ordinary sessions keep the inline prompt.
+  bottom status block, never by editing your tmux config - but the options
+  `d2 workspace` sets are global on that tmux server (`set-option -gq`),
+  status position, two rows, interval and both formats included, so another
+  session on the same server that inherits them picks up the same block.
+  Even the shell hook's saved default status is written globally. That is a
+  defect against the session-local behaviour the guides used to promise;
+  ordinary sessions on a different server keep the inline prompt. The
+  Windows installer brings no tmux at all, so a workspace there needs a
+  `tmux` you supplied yourself.
 - The prompt is only as interesting as step 8 makes it: with no collectors
   configured there is no status to show.
 
@@ -359,7 +420,10 @@ One line, for the shell that file belongs to. In a `.bashrc` put it before any
 non-interactive return guard.
 
 PowerShell needs a profile step of its own. `d2 shell ps` writes the cached
-environment and bootstrap files under `~/.developer-dashboard/cache/` and
+environment and bootstrap files under the home layer's `cache/` - the long
+or short home name as it stands, though the loader below is spelled with
+the long one, so a machine carrying only `~/.d2/` must spell it that way -
+and
 prints the bootstrap; it does not edit any profile. The Windows installer
 adds a loader for those files to the current user's profile, so installer
 users already have it. For a CPAN install, or a new profile, check the
@@ -369,9 +433,12 @@ unsigned profile is refused, so the loader below would never take effect.
 Where you are permitted to change it, set the current user's policy the way
 the installer does, with
 `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`. If
-the effective policy still reads `Restricted` or `AllSigned` afterwards, a
-higher-precedence policy is in force and only whoever manages the machine
-can lift it. Then run `d2 shell ps` once, and add this loader to `$PROFILE`
+the effective policy still reads `Restricted` or `AllSigned` afterwards,
+run `Get-ExecutionPolicy -List` before concluding anything: a `Process`
+policy outranks `CurrentUser` and is this session's own, yours to change or
+simply gone in a new session, and only a `MachinePolicy` or `UserPolicy`
+value is Group Policy that only whoever manages the machine can lift. The
+installer itself sets `CurrentUser` and nothing wider. Then run `d2 shell ps` once, and add this loader to `$PROFILE`
 (creating that file first where none exists):
 
 ```powershell
@@ -414,7 +481,17 @@ the browser strip and the menu all read.
   the problem in stderr.
 - On macOS, `"macmenu": true` in that hash moves the collector into the D2
   menu bar item and off the prompt line. The supported system menu is
-  macOS only; elsewhere the opt-in changes nothing.
+  macOS only; elsewhere the opt-in changes nothing you should rely on.
+  Unsupported Linux and Windows helper sources still stand in the tree and
+  a foreground serve still names a windows or ubuntu platform to the menu
+  runner, with no manifest installing the GTK packages the Linux helper
+  needs: an open shipping question, never a setup step. See
+  [Platform-Differences](Platform-Differences).
+- Which shell a `command` runs in is a platform fact, not a constant:
+  `$SHELL` or the first of bash, zsh, sh with `-c` on POSIX, and on Windows
+  a POSIX shell where one is found - Git `sh` on an ordinary install -
+  before PowerShell. The table is in
+  [Platform-Differences](Platform-Differences).
 - `d2 serve` and `d2 restart` start the fleet; `d2 collector list`,
   `status`, `log` and `run` inspect and drive it. Config edits land on the
   running menu with no restart.

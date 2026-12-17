@@ -49,30 +49,34 @@ bug report along with the command you ran.
 There is no error code registry and no numbered errors. The message text
 is the identifier, which is why it is all written down here.
 
-What this catalogue covers, counted from the code at master C<413db3b91>
-(the full unit list, method and exclusions stand in
-C<docs/coverage/errors.md> in the repository): 1,324 user-visible Perl
-C<die> and C<warn> sites in the product (936 distinct normalised texts;
-the same text raised from several areas is listed once per area below),
-104 literal error, message, detail and problem field sites, the compiled
+What this catalogue covers, counted from the code at master C<cdf579729>
+by C<docs/coverage/errors-enumerate.py> in the repository, which anyone
+can re-run (the full unit list, counting rule and exclusions stand in
+C<docs/coverage/errors.md>): 1,534 product Perl sites - 1,477 C<die>, 44
+C<warn> and 13 direct prints to standard error - of which 7 are internal
+sentinels and 1,527 can reach a terminal, a log, a JSON field or an API
+caller, with 957 distinct normalised literal texts (the same text raised
+from several areas is listed once per area below), 102 literal error,
+message, detail and problem field sites in the library, the compiled
 engine (93 XS C<croak> sites, 19 C<ps1_die> and 24 C<ps1_die_errno> sites,
 17 C<fprintf> to standard error), the 11 HTTP statuses the product
 returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
 two WebSocket refusal kinds with the handshake refusal, the protocol
 errors, the three closing lines and the silent-drop rules, the browser
 JavaScript (six C<D2WS.runCommand> rejection kinds and 12 texts in all),
-the user install routes (29 C<install.sh> failure sites and 25
-C<install.ps1> thrown texts, plus the unknown-argument refusal), and the
+the user install routes (the C<install.sh> failure texts and
+unknown-argument refusal, and the C<install.ps1> thrown texts; those
+classes are hand-read, so no exact total is quoted for them), and the
 exit codes C<0>, C<1>, C<2>, C<3>, C<111>, C<124>, C<127>, C<128 + signal>,
 C<255>, C<-1> in a result field, and the child's own code. Named and
 excluded, in the coverage list rather than here: maintainer and CI
 machinery (the C<script/> tools, C<bin/sync-readme-from-pod>, the
-maintainer audit gate with its own exit codes 3, 4 and 5, and the
-test-node routes of both installers), test-only hooks, internal sentinel
-tokens caught before any user sees them, propagation re-dies that carry
-no new text, vendored jQuery, and success messages, which are not errors.
-No product command exits 4 or 5; those codes belong to the maintainer
-maintainer audit gate alone.
+maintainer gates with their own exit codes, and the test-node routes of
+both installers), test-only hooks, internal sentinel tokens caught before
+any user sees them, propagation re-dies that carry no new text, vendored
+jQuery, and success messages, which are not errors. No product command
+exits 4 or 5; those codes belong to maintainer gates - the audit gate, and
+the coverage gate and checker beside it.
 
 =head1 Exit codes
 
@@ -303,6 +307,7 @@ A warning is printed to standard error and the work usually carries on, in a red
   - Developer::Dashboard::System::Menu: invalid helper event
   - Developer::Dashboard::System::Menu: shutdown cleanup failed: <value>
   - IndicatorStore optional filesystem watcher disabled: <value>
+  - '<value>' was not found locally; pass --online to search Maven Central.
   - Option <value> does not support negation
   - Option <value> does not take an argument
   - Option <value> is ambiguous (several options match)

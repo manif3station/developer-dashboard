@@ -95,8 +95,13 @@ Collector jobs support two execution fields:
 
 =item *
 
-C<command> runs a shell command string through the native platform shell:
-C<sh -lc> on Unix-like systems and PowerShell on Windows
+C<command> runs a shell command string. On POSIX the shell is C<$SHELL>
+where it names bash, zsh or sh, else the first of bash, zsh and sh on the
+path, run with C<-c> and no login flag, so no login startup files are read
+and a C<$SHELL> naming anything else is refused. On Windows a POSIX shell
+found on the path or in the well-known Git locations takes every
+command-mode run - Git C<sh> on an ordinary install, since the installer
+brings Git - and PowerShell serves only where no such shell stands
 
 =item *
 
