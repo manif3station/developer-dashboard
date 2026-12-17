@@ -163,7 +163,7 @@ sub _run_helper {
     my ( $mode, $dir ) = @_;
     return Developer::Dashboard::GoRoutine::spawn(
         [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
-          File::Spec->catfile( $Bin, '1165-issue527-ssl-backend-teardown.t' ),
+          File::Spec->catfile( $Bin, '1167-issue527-ssl-backend-teardown.t' ),
           '--helper', $mode, $dir ],
         { process_group => 1 },
     );
@@ -271,7 +271,7 @@ __END__
 
 =head1 NAME
 
-t/1165-issue527-ssl-backend-teardown.t - pins bounded, escalating POSIX SSL backend teardown (issue 527)
+t/1167-issue527-ssl-backend-teardown.t - pins bounded, escalating POSIX SSL backend teardown (issue 527)
 
 =head1 PURPOSE
 
@@ -299,7 +299,7 @@ proof for issue 527 and its follow-ups.
 
 =head1 HOW TO USE
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1165-issue527-ssl-backend-teardown.t
+    prove -Ilib -Iblib/lib -Iblib/arch t/1167-issue527-ssl-backend-teardown.t
 
 The teardown runs in stopper subprocesses in their own
 process groups, so a hang or a wrong group signal reds a
