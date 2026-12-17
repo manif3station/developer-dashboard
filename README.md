@@ -153,7 +153,13 @@ also works. They ship in the source tree and release tarball for that checkout
 route. CPAN and `cpanm` do not install them as global commands.
 
 When the Unix-like installer is streamed through `sh` without a checkout,
-such as `curl ... | sh`, it uses embedded package manifests and, unless
+such as `curl ... | sh`, it uses embedded package manifests, with one
+exception: the installer looks beside itself first, and streamed through
+`sh` that is the working directory, so a `aptfile`, `apkfile`,
+`dnfile` or `brewfile` standing there is used instead of the embedded
+manifest for that host, whatever it lists and whatever it omits. Stream
+the installer from a directory carrying none of those files unless that
+manifest is the one meant. Unless
 `DD_INSTALL_CPAN_TARGET` names another target, clones the current GitHub
 `master` head at install time into a temporary checkout before installing.
 That clone is not pinned to the copy of the installer that was streamed, so
