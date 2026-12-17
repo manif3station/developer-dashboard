@@ -628,6 +628,60 @@ my $assert_boundary = sub {
         'launcher fall-through: the SysWOW64 launcher on the PATH does not end discovery either - the ruled location is reached' );
 }
 
+# Quoted PATH entries (CodeRabbit 4959513203, 17 Dec
+# 2026): a Windows PATH entry may carry its directory in
+# double quotes, and File::Spec::Win32::path - the list
+# Platform::command_in_path walks - removes those quotes
+# before any directory is probed. This resolver splits
+# PATH itself, so it owes the same normalization, and it
+# owes it before the launcher exclusions: a quoted
+# ordinary directory must yield its shell with PATH
+# precedence intact, while quoted System32 and SysWOW64
+# directories must still be recognised as the launcher
+# class and passed over for the ruled location behind
+# them. Each case stages one entry, so the host's own
+# PATH separator is not part of the shape.
+{
+    my $quoted_root = File::Spec->catdir( $home, 'quoted-path' );
+    mkdir $quoted_root or die "Unable to mkdir $quoted_root: $!";
+    my $quoted_bin = File::Spec->catdir( $quoted_root, 'bin' );
+    my $quoted_sys = File::Spec->catdir( $quoted_root, 'System32' );
+    my $quoted_wow = File::Spec->catdir( $quoted_root, 'SysWOW64' );
+    for my $dir ( $quoted_bin, $quoted_sys, $quoted_wow ) {
+        mkdir $dir or die "Unable to mkdir $dir: $!";
+    }
+    _write_file( File::Spec->catfile( $quoted_bin, 'sh.exe' ),
+        $fake_sh_body );
+    _write_file( File::Spec->catfile( $quoted_sys, 'bash.exe' ),
+        $fake_sh_body );
+    _write_file( File::Spec->catfile( $quoted_wow, 'bash.exe' ),
+        $fake_sh_body );
+
+    my $resolve = sub {
+        my ($path) = @_;
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return ($gitloc) };
+        use warnings 'redefine';
+        local $ENV{PATH} = $path;
+        return Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    };
+
+    is( $resolve->($quoted_bin),
+        File::Spec->catfile( $quoted_bin, 'sh.exe' ),
+        'quoted PATH premise: the same directory unquoted yields its shell' );
+    is( $resolve->(qq{"$quoted_bin"}),
+        File::Spec->catfile( $quoted_bin, 'sh.exe' ),
+        'quoted PATH: a quoted directory yields its shell ahead of the ruled location' );
+    is( $resolve->(qq{"$quoted_sys"}),
+        File::Spec->catfile( $gitloc, 'sh.exe' ),
+        'quoted PATH: a quoted System32 directory is still the launcher class' );
+    is( $resolve->(qq{"$quoted_wow"}),
+        File::Spec->catfile( $gitloc, 'sh.exe' ),
+        'quoted PATH: a quoted SysWOW64 directory is still the launcher class' );
+}
+
 # The guarded preparation span (4956428555): the script
 # is created ahead of the guarded capture, and a raise
 # in the span between - staged here as the chdir to a
