@@ -1037,6 +1037,10 @@ elsif ( $cmd eq 'auth' ) {
         }
         exit 0;
     }
+    # Issue 573: a mistyped auth action - the singular revoke-session a
+    # hurried operator types in an incident - is a non-zero error in
+    # words, never silent success beside the session it was meant to cut.
+    die "Unknown auth action '$action'. Usage: d2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions> [arguments]\n";
 }
 elsif ( $cmd eq 'api' ) {
     require Developer::Dashboard::CLI::API;

@@ -1490,7 +1490,7 @@ sub _handle_login {
         ];
     }
 
-    if ( !defined $user->{session_epoch} || $user->{session_epoch} eq '' ) {
+    if ( !defined $user->{session_epoch} || ref $user->{session_epoch} || $user->{session_epoch} eq '' ) {
         # Issue 573: a legacy account mints its epoch on successful login;
         # when that write failed there is no epoch to bind, and the login is
         # refused in words rather than issuing a session born invalid.

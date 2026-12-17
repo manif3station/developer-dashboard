@@ -178,9 +178,18 @@ the inherited session in a home-rooted context too, and no copy is created
 where none stood. Removing a user unlinks the deepest copy first and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
-never silent success. C<d2 auth list-sessions> lists the standing sessions
+never silent success, and so is a mistyped auth action. Cannot-tell is
+never absent: an account copy or a users root storage cannot judge - an
+unsearchable ancestor, a dead mount - fails a session check closed, never
+lets a login fall through to a deeper old password, and makes a revoke, a
+removal and C<--all> exit non-zero in words rather than certifying a copy
+they never saw; only a record that is confirmed absent is skipped, and a
+failed directory enumeration is never an empty root. A record whose epoch
+is not a string is repaired at login, never a redirect carrying a session
+born dead. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
-more: a whole session id is the bearer token itself and appears in no auth
+more, and a sessions root it cannot open is a loud failure, never a clean
+empty list: a whole session id is the bearer token itself and appears in no auth
 output.
 
 Logging out through the Logout link, C</logout>, deletes only the one

@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Crypt::URandom qw(urandom);
+use Errno qw(ENOENT);
 use Fcntl qw(:mode);
 use Digest::SHA qw(sha256_hex hmac_sha256);
 use Encode qw(encode);
@@ -219,7 +220,8 @@ sub _upgrade_legacy_record {
             password_scheme => $PBKDF2_SCHEME,
             iterations      => $iterations,
             password_hash   => _pbkdf2_hmac_sha256_hex( $password, $salt, $iterations ),
-            session_epoch   => $user->{session_epoch} || _mint_session_epoch(),
+            session_epoch   => _valid_session_epoch( $user->{session_epoch} )
+              ? $user->{session_epoch} : _mint_session_epoch(),
             updated_at      => _now_iso8601( tz => "utc" ),
         };
         my $tmp = $self->_pending_user_file($file);
@@ -273,7 +275,15 @@ sub get_user {
 sub _load_user {
     my ( $self, $username ) = @_;
     for my $file ( $self->_user_file_candidates($username) ) {
-        next if !-f $file;
+        my ( $state, $error ) = _path_judgement($file);
+        next if $state eq 'absent';
+        # Issue 573: cannot-tell is never absent. A nearer copy storage
+        # cannot judge governs: falling through to a deeper record would
+        # resurrect the password and the sessions a rotation cut, for as
+        # long as the nearer copy stayed unjudgeable. Dying here fails the
+        # shared session check closed and refuses the login in words.
+        die "Unable to judge the account record in $file ($error)\n"
+          if $state eq 'indeterminate';
         open my $fh, '<:raw', $file or die "Unable to read $file: $!";
         local $/;
         my $content = scalar <$fh>;
@@ -281,6 +291,40 @@ sub _load_user {
         return ( json_decode($content), $file );
     }
     return;
+}
+
+# _path_judgement($path)
+# Judges one record path three ways (issue 573): present as a regular
+# file, absent, or indeterminate. A file test answers false both for a
+# path that is not there and for a path storage cannot judge - an
+# ancestor without search permission, a dead mount, a symlink loop - so
+# every seat that skipped on -f or -e read cannot-tell as absent. ENOENT
+# alone is absent; any other stat failure, and a standing name that is
+# not a regular file, is indeterminate, to fail closed at check time and
+# loud at command time.
+# Input: record file path string.
+# Output: state string, plus the failure in words when indeterminate.
+sub _path_judgement {
+    my ($path) = @_;
+    my @stat = stat $path;
+    if ( !@stat ) {
+        my $errno = $! + 0;
+        my $error = "$!";
+        return $errno == ENOENT ? ('absent') : ( 'indeterminate', $error );
+    }
+    return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
+}
+
+# _valid_session_epoch($epoch)
+# Reports whether one stored epoch can bind a session at all (issue 573):
+# a non-empty plain string. A reference a hand edit or a torn write left
+# in the record is no epoch, so a login over it repairs the record rather
+# than minting a session born dead, and the shared check refuses it.
+# Input: stored epoch value or anything else.
+# Output: boolean.
+sub _valid_session_epoch {
+    my ($epoch) = @_;
+    return defined $epoch && !ref $epoch && $epoch ne '' ? 1 : 0;
 }
 
 # list_users()
@@ -317,7 +361,19 @@ sub list_users {
 # Output: true value; dies in words when a standing copy will not unlink.
 sub remove_user {
     my ( $self, $username ) = @_;
-    for my $file ( reverse grep { -f $_ } $self->_user_file_candidates($username) ) {
+    # The full candidate set is resolved before anything is unlinked
+    # (issue 573): a copy storage cannot judge stops the removal loud,
+    # with every record standing, rather than being dropped by a file
+    # test while the copy that suppresses it is deleted and success is
+    # certified over a record live again the moment it can be judged.
+    my @files;
+    for my $file ( $self->_user_file_candidates($username) ) {
+        my ( $state, $error ) = _path_judgement($file);
+        die "Unable to remove user $username: the account record in $file could not be judged ($error), so nothing was removed\n"
+          if $state eq 'indeterminate';
+        push @files, $file if $state eq 'present';
+    }
+    for my $file ( reverse @files ) {
         unlink $file or die "Unable to remove user $username: $!\n";
     }
     return 1;
@@ -366,7 +422,7 @@ sub _store_user_record {
 # Output: user hash reference, carrying an epoch when the write landed.
 sub _ensure_session_epoch {
     my ( $self, $user, $file ) = @_;
-    return $user if defined $user->{session_epoch} && $user->{session_epoch} ne '';
+    return $user if _valid_session_epoch( $user->{session_epoch} );
     my $record = { %{$user}, session_epoch => _mint_session_epoch(),
         updated_at => _now_iso8601( tz => "utc" ) };
     my $stored = eval { $self->_store_user_record( $record, $file ) };
@@ -401,7 +457,7 @@ sub session_stands {
     my $user = eval { $self->get_user($username) };
     return 0 if $@ || ref($user) ne 'HASH';
     my $standing = $user->{session_epoch};
-    return 0 if !defined $standing || ref $standing || $standing eq '';
+    return 0 if !_valid_session_epoch($standing);
     return _secure_compare( $epoch, $standing );
 }
 
@@ -423,10 +479,19 @@ sub session_stands {
 # copy that could not be cut - never silent success.
 sub revoke_sessions {
     my ( $self, $username ) = @_;
-    my @files = grep { -f $_ } $self->_user_file_candidates($username);
-    die "Unknown user $username: no helper account stands to revoke sessions for\n"
-      if !@files;
+    my @files;
     my @failures;
+    for my $file ( $self->_user_file_candidates($username) ) {
+        my ( $state, $error ) = _path_judgement($file);
+        # A copy storage cannot judge is a failure of this command, never
+        # a copy a file test dropped from the list (issue 573): its epoch
+        # stands uncut, and exit 0 would certify a revoke that never saw it.
+        push @failures, "the account record in $file could not be judged ($error), so that copy was not cut"
+          if $state eq 'indeterminate';
+        push @files, $file if $state eq 'present';
+    }
+    die "Unknown user $username: no helper account stands to revoke sessions for\n"
+      if !@files && !@failures;
     for my $file (@files) {
         my $ok = eval {
             open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
@@ -477,13 +542,29 @@ sub revoke_all_sessions {
     my @names;
     my @failures;
     for my $root ( $self->{paths}->users_roots ) {
-        opendir my $dh, $root or do {
+        my $dh;
+        if ( !opendir $dh, $root ) {
+            my $errno = $! + 0;
             my $error = "$!";
+            # ENOENT alone is an absent root (issue 573): a root that can
+            # be neither opened nor judged answers false to -e beside the
+            # failed open, so the existence test that used to guard this
+            # failure recorded nothing for exactly the root that needed it.
             push @failures, "the users root $root could not be opened ($error), so any account in it was not cut"
-              if -e $root;
+              if $errno != ENOENT;
             next;
-        };
-        while ( my $entry = readdir $dh ) {
+        }
+        while (1) {
+            $! = 0;
+            my $entry = readdir $dh;
+            if ( !defined $entry ) {
+                # Undef with errno standing is a failed enumeration, never
+                # the end of an empty directory (issue 573).
+                my $error = "$!";
+                push @failures, "the users root $root could not be read ($error), so its accounts may not all have been cut"
+                  if $!;
+                last;
+            }
             next if $entry !~ /\A(.+)\.json\z/;
             push @names, $1 if !$seen{$1}++;
         }
@@ -901,7 +982,13 @@ copy first and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
 cuts everyone best effort and returns the failures for the caller to report
 non-zero, a standing users root it could not open among them (an absent one
-stays quiet). A login that upgrades a legacy record or backfills an epoch
+stays quiet). Cannot-tell is never absent in any of these seats: ENOENT
+alone is absence, so an account copy or a users root storage cannot judge
+fails the shared check closed, never lets a login fall through to a deeper
+old password, and makes a revoke, a removal and C<--all> loud rather than
+certifying a copy a file test skipped; a failed directory enumeration is
+never an empty root, and a non-string epoch is repaired at login rather
+than minting a session born dead. A login that upgrades a legacy record or backfills an epoch
 writes the file the account was read from, so the first login after upgrade
 keeps the account in its own layer, and no account read handle is held open
 at the rename a record is stored through. The epoch is credential material
