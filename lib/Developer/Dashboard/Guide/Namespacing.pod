@@ -432,7 +432,12 @@ command instead of only dumping generic help.
 Every dashboard-managed built-in command and its public actions use one help
 catalogue. Request help with C<--help>, C<-h>, or a trailing C<help>, for
 example C<d2 api add --help>, C<d2 api add help>, or the global form
-C<d2 help docker development enable>. That catalogue,
+C<d2 help docker development enable>. The leading positional words before
+the help token are read as an action path, so a flag after an ordinary
+positional, such as C<d2 jq f.json --help>, dies unknown action instead of
+printing help; put the flag first or use the global form. Help is
+catalogue-only: a custom or skill command has no C<d2 help> entry, and only
+the exact C<--help> after C<d2 of grep> is delegated to a search tool. That catalogue,
 C<Developer::Dashboard::CLI::Help>, stays the reference for exact
 usage: this manual explains what the commands are for and where they
 bite, and is deliberately not a second command catalogue kept in step
