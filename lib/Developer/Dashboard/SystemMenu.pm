@@ -629,6 +629,7 @@ sub _entry_payloads {
           || !defined $record->{name}
           || $record->{name} ne $entry->{name};
         my $filing = _filing_name_for( $collector, $entry->{name}, $record );
+        my $bridge_record_lost = 0;
         if ( $filing ne $entry->{name} ) {
             if ($index) {
                 # The index builds lazily, at the first entry
@@ -648,9 +649,12 @@ sub _entry_payloads {
                 # capture settling unjudged on its default. The
                 # recompute keeps the threaded path resolving
                 # exactly as the live per-entry call resolves.
+                my $record_stood = ref($record) eq 'HASH';
                 _index_build( $collector, $index )
                   if !$index->{built};
                 $record = _record_for( $collector, $entry->{name} );
+                $bridge_record_lost = 1
+                  if $record_stood && ref($record) ne 'HASH';
                 $filing =
                   _filing_name_for( $collector, $entry->{name}, $record );
             }
@@ -686,7 +690,11 @@ sub _entry_payloads {
                 # needs no such test: it runs the current job,
                 # which is already correct.
                 my $filed = eval { $collector->read_output($filing) } // {};
-                my $capture_is_own = 1;
+                # The bridge record vanishing during the scan
+                # leaves ownership unproven: withhold rather
+                # than skipping the tie and displaying a
+                # sibling capture.
+                my $capture_is_own = $bridge_record_lost ? 0 : 1;
                 my ( $judged_state, $judged_seq, $judged_domain,
                     $judged_marker );
                 if ( ref($record) eq 'HASH'

@@ -1181,7 +1181,12 @@ sub _collector_sync_plan {
     my $comparison_existing = %{ $local_existing }
       ? $local_existing
       : $existing;
-    my @preserve_existing = $healed_from_inherited ? () : qw(status updated_at stale);
+    # Terminal capture identity is preserved from the live
+    # record under the store lock: a sync plan may predate
+    # a run that landed before its write.
+    my @preserve_existing = $healed_from_inherited ? ()
+      : qw(status updated_at stale terminal_capture_seq
+      terminal_capture_domain terminal_capture_marker);
     if (
         ( $effective_existing->{managed_by_collector} || 0 )
         && ( $effective_existing->{collector_name} || '' ) eq $job->{name}

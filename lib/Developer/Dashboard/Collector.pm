@@ -145,7 +145,7 @@ sub write_result {
     my $capture_seq = eval { next_write_number( $self->{paths} ) };
     if ( !defined $capture_seq ) {
         my $allocation_error = $@;
-        $release_once->();
+        eval { $release_once->(); 1 };
         die $allocation_error;
     }
     my $domain = $self->{paths}->state_root_key;
@@ -216,19 +216,25 @@ sub write_result {
             };
         }
     );
-    if ( ref($identity_ref) eq 'SCALAR' ) {
-        ${$identity_ref} = {
-            capture_seq    => $capture_seq,
-            capture_domain => $domain,
-            last_run       => $timestamp,
-        };
-    }
     1;
     };
     if ( !$committed ) {
         my $publication_error = $@;
         eval { $release_once->(); 1 };
         die $publication_error;
+    }
+    # Identity delivery stands after the commit and
+    # outside the release guard: a reused scalar (now a
+    # REF) is refreshed, and a read-only delivery failure
+    # raises without releasing the run a second time.
+    if ( ref($identity_ref) eq 'SCALAR'
+        || ref($identity_ref) eq 'REF' )
+    {
+        ${$identity_ref} = {
+            capture_seq    => $capture_seq,
+            capture_domain => $domain,
+            last_run       => $timestamp,
+        };
     }
     $self->append_log_entry(
         $name,

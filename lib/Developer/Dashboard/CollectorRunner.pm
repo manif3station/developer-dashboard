@@ -260,13 +260,18 @@ sub run_once {
     };
     my $finish_error = $@;
     if ($indicator_payload) {
+        # A post-commit failure (the log write) does not
+        # uncommit the capture: a committed zero-exit run
+        # keeps its ok state and identity, and the error
+        # still rethrows below.
         $indicator_payload->{status} =
-          ( $finished && !$exit_code ) ? 'ok' : 'error';
+          ( ( $finished || ref($committed_status) eq 'HASH' )
+            && !$exit_code ) ? 'ok' : 'error';
         delete @{$indicator_payload}{
             qw(terminal_capture_seq terminal_capture_domain
               terminal_capture_marker)
         };
-        if ($finished) {
+        if ( ref($committed_status) eq 'HASH' ) {
             # The terminal write carries the completed
             # capture's exact identity. If its own sequence
             # allocation fails and it keeps the running
