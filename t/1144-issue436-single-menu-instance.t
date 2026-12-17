@@ -1786,6 +1786,18 @@ F1CHILD
           = sub { return { table_absent => 0, rows => [] } };
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix
           = sub { return undef };
+        # The degraded token read also routes through the
+        # native per-pid read where procfs is absent; close
+        # that route for every pid but this process's own,
+        # in H4's selective shape, so the identity staged
+        # here is unreadable on macOS as on Linux (493
+        # follow-up, the G1/H1 correction).
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
+            return undef;
+        };
         my $g1_contender = _new_runner($g1_dir);
         $g1_contender_pid = eval { $g1_contender->start };
         eval { $g1_contender->stop } if $g1_contender_pid;
@@ -1876,6 +1888,17 @@ F1CHILD
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
             my ( $class, $pid ) = @_;
             return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        # As in G1: the native per-pid route stands open
+        # where procfs is absent, so close it selectively
+        # too, or the spawner identity staged as
+        # undecidable is read through it on macOS (493
+        # follow-up, the G1/H1 correction).
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
             return undef;
         };
         my $h1 = _new_runner($d_lock_dir);
