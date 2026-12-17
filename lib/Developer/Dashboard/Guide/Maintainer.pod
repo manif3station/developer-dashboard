@@ -138,15 +138,19 @@ Linux source stays compile-checked. The Windows builds use
 Perl's configured path separator when assembling the same local library path.
 Workflow regression tests check these setup requirements.
 
-The System Menu native helper is optional, on macOS and for the
-unsupported helper code alike. On an operating system where no helper
-is carried, configure prints a notice and the install proceeds
-without the system menu feature: no helper rules are generated, and
+The System Menu native helper is optional only where configure can
+omit its target. On macOS the helper build is not optional:
+F<Makefile.PL> always selects the macOS helper compiler command and
+adds the helper to C<all>, so a helper compilation failure fails the
+normal build instead of continuing without it; the shipped Windows
+helper is likewise always in C<all>. The target is omitted only on
+Linux where the pkg-config modules its shipped source needs are
+missing, and on an operating system where no helper is carried:
+there configure prints a notice, no helper rules are generated, and
 the rest of the distribution builds and tests as usual. Setting
 C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> in the environment makes configure
-require the helper, and configure fails where the helper cannot be
-built - on an operating system that carries none, or on Linux where
-the pkg-config modules its shipped source needs are missing.
+require the helper, and configure fails where the target would
+otherwise be omitted.
 
 The Linux coverage gate passes C<blib/arch> and the local dependency library
 through C<PERL5LIB> after compiling the extension. It instruments C<lib/> rather

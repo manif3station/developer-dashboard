@@ -470,8 +470,9 @@ GoRoutine worker when the service returns or fails.
 
 The opt-in is a move, not a copy, and C<d2 ps1> output does not remain
 unchanged: on macOS a collector with C<macmenu> true leaves the C<d2 ps1>
-line, to save terminal space, while the menu carries it, and it leaves the
-page status strip too. On any other platform, where no supported system menu
+line, to save terminal space, while the menu carries it. It leaves the page
+status strip too, except a user-stopped collector, which stays in the strip
+as it does without the opt-in. On any other platform, where no supported system menu
 renders the collector, the opt-in changes nothing and the collector stays on
 the prompt line and in the strip exactly as if it had not opted in.
 

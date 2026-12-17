@@ -27,7 +27,7 @@ Developer Dashboard brings the everyday tools of local development into one plac
 
 ## Quick start
 
-Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the streamed installer:
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the streamed installer. The streamed form needs `curl` already present; where it is not, install it first with the system package manager (on Alpine, `apk add curl`):
 
 ```sh
 curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh

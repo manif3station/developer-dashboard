@@ -172,7 +172,10 @@ Windows.
 
 =head2 Installation
 
-Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with:
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with the
+streamed installer. The streamed form needs C<curl> already present; where it
+is not, install it first with the system package manager (on Alpine,
+C<apk add curl>):
 
   curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 

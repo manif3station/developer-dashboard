@@ -424,12 +424,20 @@ A refusal travels the same way: it arrives in an envelope
 naming the identity it answers, and the bridge delivers it
 only to that identity's handlers. What follows from it is
 read from C<refusal_kind>, not from its text. A subscription
-refusal marks the subscription not live: the bridge does not
-hold it, and on a reconnect it is not re-sent. A send refusal
-leaves the subscription live, the stream flowing on and the
-subscription resuming on a reconnect as usual. Live
-subscriptions resume on their own; a refused one stays
-refused until the page subscribes it again.
+refusal of the current subscription declaration marks the
+subscription not live: the bridge does not hold it, and on a
+reconnect it is not re-sent. One subscription refusal is not
+the current declaration's own. Where a finite command has
+already closed, C<D2WS.resubscribe> sends an unsubscribe for
+the ended subscription before its new subscription, and the
+server refuses that earlier unsubscribe because it no longer
+holds it; the bridge delivers the refusal but keeps the new
+subscription live, so it neither disables the new subscription
+nor stops its reconnect replay. A send refusal leaves the
+subscription live, the stream flowing on and the subscription
+resuming on a reconnect as usual. Live subscriptions resume
+on their own; a refused declaration stays refused until the
+page subscribes it again.
 
 A client frame the protocol does not support - anything that
 is not a subscription, an unsubscribe, a send or another

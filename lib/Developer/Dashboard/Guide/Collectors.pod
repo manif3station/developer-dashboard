@@ -316,14 +316,19 @@ Collector indicators follow the collector exit code automatically: C<0>
 stores an C<ok> indicator state and any non-zero exit code stores C<error>. When C<indicator.name> is omitted, the collector name is reused
 automatically.
 
-The collector name is an identity key, never display text.
-An omitted C<indicator.label>, and a label equal to that same
-name, count as no label at all: the name is never shown on
+The indicator name is an identity key, never display text.
+That is C<indicator.name> where one stands, and the collector
+name reused where it is omitted, so the comparison is against
+the indicator name, not always the collector's. An omitted
+C<indicator.label>, and a label equal to the indicator name,
+count as no label at all: the indicator name is never shown on
 the C<d2 ps1> line, in the menu below or in the page's top
 status strip, and without a different label those surfaces
 carry the status glyph and the icon alone, apart from any
 alias configured for the strip. A label can appear only when
-it differs from the name. Configured collector indicators
+it differs from the indicator name; a label equal to the
+collector name therefore shows where the indicator carries a
+different name of its own. Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
 
@@ -359,9 +364,9 @@ greyed text, and shows its collector the way C<d2 ps1> shows
 it: the status glyph, then the icon - the rendered icon
 where the configured icon is a template, never the template
 itself - then the label, when the label differs from the
-collector name; with no label, or a label equal to the name,
+indicator name; with no label, or a label equal to that name,
 the entry is the status glyph and the icon alone, and the
-name never stands in for the label. On macOS the opt-in is a
+indicator name never stands in for the label. On macOS the opt-in is a
 move, not a copy: a collector with C<macmenu> true leaves the
 C<d2 ps1> line, to save terminal space, while the menu
 carries it. On any other platform, where no system menu

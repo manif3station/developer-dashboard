@@ -1060,8 +1060,9 @@ icons. On macOS, the one supported system menu, the foreground web service
 can show the collectors that opted in in the native menu bar item. That
 opt-in is a move, not a copy, so the terminal prompt indicator path does not
 stay unchanged: a collector with C<macmenu> true leaves the C<d2 ps1> line
-while the menu carries it, and leaves the page status strip too; on any
-other platform the opt-in changes nothing. Separating this configuration
+while the menu carries it, and leaves the page status strip too, except a
+user-stopped collector, which stays in the strip as it does without the
+opt-in; on any other platform the opt-in changes nothing. Separating this configuration
 projection from the native adapter keeps Linux tests able to validate
 selection without pretending to display a desktop menu.
 
