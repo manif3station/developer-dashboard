@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 47 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 48 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4413,6 +4413,9 @@ K521DEAF
     my $k_menu = _slurp( File::Spec->catfile( $d_repo, 'lib', 'Developer', 'Dashboard', 'System', 'Menu.pm' ) );
     ok( $k_menu !~ /_stop\(\)\s+if\s+_running\(\)/,
         'issue 521: the public stop reaches pending collection, never gated on running' );
+    my ($k_public_stop) = $k_menu =~ /\nsub stop \{(.*?)\n\}/s;
+    ok( defined $k_public_stop && $k_public_stop !~ /^\s*_stop\(\);\s*$/m,
+        'issue 521: an unconfirmed native stop is reported, never discarded' );
 }
 
 done_testing;
