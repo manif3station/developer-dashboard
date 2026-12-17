@@ -602,6 +602,93 @@ sub _child_results {
     _reap($pid);
 }
 
+# Pin 12: EPERM is evidence a pid exists, never evidence it is
+# the owner (CodeRabbit, PR 569, on the 547 steward copy this
+# branch carries). A dead owner's pid recycled to another uid's
+# process answers kill(0) with EPERM while /proc still exposes a
+# start time that is not the recorded one; returning alive before
+# the identity comparison retains the dead owner's directory in
+# every sweep, and a steward whose watch meets it never exits.
+# The other-uid process cannot be staged from a suite that may
+# run as root or alone on its box, so the child fakes exactly the
+# syscall boundary - CORE::GLOBAL::kill answering signal 0 with
+# a named errno, installed before the module is required - and
+# everything past it is real: the module's own _owner_alive, a
+# real live process, its real /proc start time. Where the start
+# time cannot be had (none recorded, or /proc unreadable as
+# under hidepid) denied still reads alive, so a live owner that
+# changed credentials is never released under itself.
+SKIP: {
+    skip 'the EPERM identity cells need /proc start times', 8
+      if !-d '/proc' || !-f "/proc/$$/stat";
+    my $rdv    = File::Spec->catfile( $SCRATCH, 'eperm.rdv' );
+    my $stdout = File::Spec->catfile( $SCRATCH, 'eperm.out' );
+    my $stderr = File::Spec->catfile( $SCRATCH, 'eperm.err' );
+    my $code   = <<'CHILD';
+use Errno qw(EPERM ESRCH);
+our $FAKE_ERRNO;
+BEGIN {
+    *CORE::GLOBAL::kill = sub (@) {
+        my ( $signal, @pids ) = @_;
+        if ( defined $main::FAKE_ERRNO && $signal eq '0' ) {
+            $! = $main::FAKE_ERRNO;
+            return 0;
+        }
+        return CORE::kill( $signal, @pids );
+    };
+}
+require Local::TempSteward;
+my $starttime = Local::TempSteward::_starttime($$);
+my $gone;
+for my $candidate ( 4194303, 4000000, 999999, 888888, 777777 ) {
+    if ( !-e "/proc/$candidate" ) { $gone = $candidate; last }
+}
+my %r;
+$r{starttime} = defined $starttime && $starttime =~ /\A\d+\z/ ? 1 : 0;
+$r{normal_true} = Local::TempSteward::_owner_alive( $$, $starttime );
+$r{normal_mismatch}
+  = Local::TempSteward::_owner_alive( $$, $starttime + 999999 );
+$FAKE_ERRNO = EPERM;
+$r{eperm_mismatch}
+  = Local::TempSteward::_owner_alive( $$, $starttime + 999999 );
+$r{eperm_true}  = Local::TempSteward::_owner_alive( $$, $starttime );
+$r{eperm_undef} = Local::TempSteward::_owner_alive( $$, undef );
+$r{eperm_noproc}
+  = defined $gone ? Local::TempSteward::_owner_alive( $gone, 12345 ) : -1;
+$FAKE_ERRNO = ESRCH;
+$r{esrch} = Local::TempSteward::_owner_alive( $$, $starttime );
+open my $rf, '>', $ENV{RDV} or die $!;
+print {$rf} "$_=$r{$_}\n" for sort keys %r;
+close $rf;
+CHILD
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/lib", '-e', $code ],
+        {   cwd    => $Bin,
+            env    => { %ENV, RDV => $rdv },
+            stdout => $stdout,
+            stderr => $stderr,
+        } );
+    push @child_pids, $pid;
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    ok( $r->{starttime},
+        'EPERM identity premise: the staged process carries a real /proc start time' );
+    is( $r->{normal_true}, 1,
+        'EPERM identity guard: a signallable process with the recorded start time is the owner' );
+    is( $r->{normal_mismatch}, 0,
+        'EPERM identity guard: a signallable process with another start time is a recycled pid, not the owner' );
+    is( $r->{eperm_mismatch}, 0,
+        'EPERM identity: a pid this uid may not signal, carrying another start time, is a recycled pid and reads dead' );
+    is( $r->{eperm_true}, 1,
+        'EPERM identity: a pid this uid may not signal, carrying the recorded start time, is the live owner' );
+    is( $r->{eperm_undef}, 1,
+        'EPERM identity: denied with no recorded start time reads alive, never a guessed death' );
+    is( $r->{eperm_noproc}, 1,
+        'EPERM identity: denied with no readable /proc start time reads alive, never a guessed death' );
+    is( $r->{esrch}, 0,
+        'EPERM identity guard: no such process reads dead whatever start time was recorded' );
+}
+
 done_testing;
 
 __END__
