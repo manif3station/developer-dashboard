@@ -253,7 +253,7 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
 # refused subscription holds nothing, so the send verb
 # has no command to reach.
 SKIP: {
-    skip 'this perl is built without interpreter threads', 4
+    skip 'this perl is built without interpreter threads', 5
       if !$Config::Config{useithreads};
     require Developer::Dashboard::WebSocket;
     my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
@@ -309,6 +309,32 @@ SKIP: {
           && _count('ws.runs') == $before_ro_short,
         'socket short form: read-only refuses by name and nothing executes' )
       or diag "frames=$ro_short count=" . _count('ws.runs') . " before=$before_ro_short";
+    # Live flip: the server starts in normal mode and the
+    # operator turns read-only on under it. A gate captured
+    # at start time would keep executing commands.
+    my $port = Local::WebSocketProbe::free_port();
+    my $cfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    $cfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $port, no_editor => 0 );
+    my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+    $server->start;
+    $cfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $port, no_editor => 1 );
+    my $before_flip = _count('ws.runs');
+    my ( $sock, undef ) =
+      Local::WebSocketProbe::ws_handshake( $port, cookie => $cookie );
+    my @frames;
+    if ($sock) {
+        Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd:flip:wsfixture.probe' );
+        @frames = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
+        close $sock;
+    }
+    eval { $server->stop };
+    my $flipped = join "\n", @frames;
+    ok( $flipped =~ /read-only|no-editor/i
+          && _count('ws.runs') == $before_flip,
+        'socket live flip: read-only turned on under a running server refuses by name' )
+      or diag "frames=$flipped count=" . _count('ws.runs') . " before=$before_flip";
 }
 
 done_testing();
