@@ -437,8 +437,8 @@ SKIP: {
     my $detail = $entry{huge}{detail};
     my $hint   = $entry{huge}{hint};
 
-    cmp_ok( length($detail), '<=', 65_536 + 500,
-        'detail: capped at the 64 KB order, marker included' )
+    cmp_ok( length($detail), '<=', 65_536,
+        'detail: capped at 64 KB, marker included' )
       or diag 'detail bytes: ' . length($detail);
     cmp_ok( length($detail), '>=', 60_000,
         'detail: the kept head and tail are substantial, not tokens' );
@@ -450,8 +450,8 @@ SKIP: {
     like( $detail, qr/$total/,
         'detail: the marker carries the true byte count' );
 
-    cmp_ok( length($hint), '<=', 500 + 200,
-        'hint: capped at the 500 byte order, marker included' )
+    cmp_ok( length($hint), '<=', 500,
+        'hint: capped at 500 bytes, marker included' )
       or diag 'hint bytes: ' . length($hint);
     like( $hint, qr/\Aok - captured /,
         'hint: the status and capture time still lead' );
@@ -763,9 +763,9 @@ SKIP: {
     my $wire = Developer::Dashboard::SystemMenu->wire_items($items);
     my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
     my $hint_bytes = $bytes_of->( $entry{wide}{hint} );
-    cmp_ok( length($hint_bytes), '<=', 500 + 200,
-        'byte cap: a decoded multibyte hint is capped at the 500 '
-          . 'byte order, marker included, not by characters' )
+    cmp_ok( length($hint_bytes), '<=', 500,
+        'byte cap: a decoded multibyte hint is capped at 500 '
+          . 'bytes, marker included, not by characters' )
       or diag 'hint bytes: ' . length($hint_bytes);
     like( $hint_bytes, qr/@{[ length( $bytes_of->( $expected{wide} ) ) ]}/,
         'byte cap: the marker carries the true byte count, '
