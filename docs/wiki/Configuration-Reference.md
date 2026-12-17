@@ -36,6 +36,7 @@ over shallower ones. See [Namespacing](Namespacing).
 | `package.json`, `requirements.txt`, `cpanfile.local`, `Makefile`, `dockerfile` | A skill root | Node, Python, skill-local Perl, make and Docker dependency steps, in that install order | [Skills](Skills) |
 | `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` | The invocation directory | The local Compose base stack, when present | [Docker](Docker) |
 | `.disabled` | A skill root | Marker file. Its presence disables the skill | [Skills](Skills) |
+| `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so it wins where it sets a key. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing or empty, it changes nothing | [Runtime](Runtime) |
 
 Two environment variables move these locations:
 `DEVELOPER_DASHBOARD_CONFIGS` overrides the config directory and
@@ -56,6 +57,9 @@ keeps private settings, because the file has no imposed rich schema.
 | `path_aliases` | `config.json`, skills included | Object of directory alias name to path. Skill aliases are qualified `<skill>.<alias>` unless already qualified | [Namespacing](Namespacing) |
 | `file_aliases` | `config.json`, skills included | Object of file alias name to path, qualified the same way as path aliases | [Namespacing](Namespacing) |
 | `web` | `config.json` | Web service settings, persisted across restart so `d2 restart` inherits the previous serve session | [Runtime](Runtime) |
+| `indicators` | `config.json` | Array of system-menu indicator declarations, merged by `name`; see the top-level indicators table below. On macOS the menu is governed by `indicator.macmenu` instead | [Collectors](Collectors) |
+| `docker` | `config.json` | Compose overlays, services, addons, modes and environment; see the docker table below | [Docker](Docker) |
+| `claude` | `config.json` | Settings for the Claude backend of `d2 ask`; see the claude table below | [Features](Features) |
 | `watchdog` | `config.json` | Collector watchdog tunables. Each key returns nothing when unset or invalid, so the environment variable, which is checked first, and then the built-in default decide | [Collectors](Collectors) |
 | `_<repo-name>` | The merged view only, never written by hand | Where a skill's whole `config/config.json` is merged into the effective config | [Skills](Skills) |
 
@@ -73,6 +77,8 @@ keeps private settings, because the file has no imposed rich schema.
 | `web.ssl_validity_days` | `config.json` | How long a generated self-signed certificate is valid, defaulting to 365 when unset or unusable, and deliberately not capped | [Security](Security) |
 | `web.ssl_warn_days` | `config.json` | The window, default 30 days, inside which `d2 doctor` warns that the active certificate is near expiry; past expiry it reports a failure instead | [Security](Security) |
 
+| `web.no_indicators` | `config.json` | True hides the top-right browser indicators and context area while normal page rendering still works. Persisted by `d2 serve --no-indicators` (or `--no-indicator`) and cleared by `--indicators`; false when unset. It does not change the terminal prompt | [Access](Access) |
+
 ## watchdog
 
 | Key | Where | Meaning documented | Page |
@@ -80,6 +86,47 @@ keeps private settings, because the file has no imposed rich schema.
 | `watchdog.restart_limit` | `config.json` | Collector watchdog restart limit. The matching environment variable takes precedence; the built-in default is 3 | [Collectors](Collectors) |
 | `watchdog.restart_window_seconds` | `config.json` | The restart-tracking window in seconds. Environment first, then this key, then 300 | [Collectors](Collectors) |
 | `watchdog.stall_grace_seconds` | `config.json` | The stall grace period in seconds. Environment first, then this key, then 10 | [Collectors](Collectors) |
+
+## claude
+
+Read only by `d2 ask` for its Claude backend. A non-hash `claude`
+value is ignored. There is no matching config domain for the other
+backends: Nova reads its key from the environment and its model
+from `--model`, and the command-line backends take `--model` only.
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `claude.api_key` | `config.json` | The Anthropic key, used only when `ANTHROPIC_API_KEY` is unset or empty. With neither, the local `claude` command is the fallback and image attachments are refused. Prefer the environment or an env file: a key in a project config can be committed by accident | [Features](Features) |
+| `claude.default_model` | `config.json` | The Claude model when `--model` is not given, `claude-opus-4-8` when unset. It also names the model handed to the local `claude` command on the fallback path | [Features](Features) |
+| `claude.base_url` | `config.json` | The API base the direct path posts to, `https://api.anthropic.com` when unset; `/v1/messages` is appended | [Features](Features) |
+| `claude.max_tokens` | `config.json` | The reply token limit sent on the direct API path, `4096` when unset or zero | [Features](Features) |
+
+## docker
+
+Compose configuration in `config.json`, beside the service folders
+under `config/docker/`. File lists are expanded for `$NAME` and
+`${NAME}` environment references, made absolute against the project
+root when relative, deduplicated, and dropped when the file does not
+exist. Layers stack base, project, service, addon, then mode.
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `docker.files` | `config.json` | Array of project overlay Compose files, read before `docker.project_overlays` | [Docker](Docker) |
+| `docker.project_overlays` | `config.json` | Array of project overlay Compose files, appended after `docker.files` in the same project layer | [Docker](Docker) |
+| `docker.env` | `config.json` | Object of environment values for the Compose invocation, over the skill service environment and under addon and mode values. `DDDC` is set by the resolver after it, so it cannot be replaced here | [Docker](Docker) |
+| `docker.services` | `config.json` | Object of service name to definition. A name here is a known service even with no service folder, so it appears in `d2 docker list` | [Docker](Docker) |
+| `docker.services.<name>.files` | `config.json` | Array of Compose files that service contributes, before any files discovered in its service folder | [Docker](Docker) |
+| `docker.addons` | `config.json` | Object of addon name to definition, for addons named on the command line | [Docker](Docker) |
+| `docker.addons.<name>.files` | `config.json` | Array of Compose files the addon contributes, in the addon layer | [Docker](Docker) |
+| `docker.addons.<name>.modes` | `config.json` | Array of extra modes the addon switches on, added to the modes named on the command line | [Docker](Docker) |
+| `docker.addons.<name>.env` | `config.json` | Object of environment values applied when the addon is named, over `docker.env` and under mode values | [Docker](Docker) |
+| `docker.modes` | `config.json` | Object of mode name to definition, for modes named on the command line or injected by an addon | [Docker](Docker) |
+| `docker.modes.<name>.files` | `config.json` | Array of Compose files the mode contributes, in the last layer | [Docker](Docker) |
+| `docker.modes.<name>.env` | `config.json` | Object of environment values applied last, so a mode wins an environment clash with the project and any addon | [Docker](Docker) |
+
+A definition that is not an object, and a `files`, `modes` or `env`
+value of the wrong type, contribute nothing rather than failing the
+resolve.
 
 ## Aliases
 
@@ -111,6 +158,15 @@ keeps private settings, because the file has no imposed rich schema.
 | `collectors[].rotations` | `config.json` | The same retention object under its plural name; the two merge, `rotations` winning a clash | [Collectors](Collectors) |
 | `collectors[].indicator` | `config.json` | The indicator hash. A collector with no indicator hash at all is displayed nowhere: not in the menu, not on the dashboard, not in the prompt | [Collectors](Collectors) |
 
+| `collectors[].env` | `config.json` | Object of environment values for the run, the older spelling. Merged with `environment`, which wins a clash. The values apply to the command or code only, never to the runner itself | [Collectors](Collectors) |
+| `collectors[].environment` | `config.json` | The same environment object under its full name, the entry's own declaration, so it wins a clash with `env` | [Collectors](Collectors) |
+| `collectors[].timeout` | `config.json` | Run timeout in seconds. Unset, a run times out after 30 seconds; a timed-out run records exit code 124 and a timed-out flag | [Collectors](Collectors) |
+| `collectors[].timeout_ms` | `config.json` | The timeout in milliseconds, preferred over `timeout` when both stand. The watchdog stale window is built from the interval, this timeout (30 seconds when neither key is usable) and the stall grace | [Collectors](Collectors) |
+| `collectors[].output_format` | `config.json` | A free label copied into the collector job and status records. Nothing reads it back: it changes no parsing, display or scheduling, so set it only as your own note | [Collectors](Collectors) |
+
+Omitted `interval` reads as 30 seconds where an interval is needed,
+and omitted `cwd` is the directory the run starts from.
+
 ## Rotation keys
 
 Both rules cut on entry boundaries, so a rotated transcript always starts at
@@ -135,9 +191,86 @@ a complete entry header.
 | `indicator.macmenu` | A collector entry | The per-collector macOS menu bar opt-in. On macOS it is a move, not a copy: the collector leaves the `d2 ps1` line and the page status strip. On every other platform it changes nothing | [Collectors](Collectors) |
 | `indicator.alias` | A collector entry | The configured alias the page status strip prefers, before the icon and then a real label | [Collectors](Collectors) |
 
+| `indicator.page_status_icon` | A collector entry | An explicit page-header status icon. A non-empty value always wins over the run-state circle, in every state, so it hides the difference between running, ok and error | [Collectors](Collectors) |
+| `indicator.prompt_visible` | A collector entry | False keeps the indicator out of the prompt and the page status list while its record still stands. Unset, a collector indicator is visible | [Prompt](Prompt) |
+| `indicator.priority` | A collector entry | Sort number for indicator lists, lower first, `999` when unset. Ties fall to collector order, then name. | [Prompt](Prompt) |
+
 Collector indicators follow the exit code automatically: `0` stores `ok`,
 any non-zero code stores `error`, and a collector that has produced no real
 output appears as missing. Those are state, not configuration.
+
+## Top-level indicators entries
+
+The `indicators` array declares which stored indicators a system
+menu may show on a platform other than macOS. On macOS, the one
+supported system menu, this array governs nothing: the per-collector
+`indicator.macmenu` opt-in is the sole route in. The entries are
+still validated where they are read for another platform, and a
+malformed entry fails by name rather than being skipped.
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `indicators[].name` | `config.json` | The stored indicator name, a non-empty string, unique across the array. A duplicate is refused | [Collectors](Collectors) |
+| `indicators[].indicator` | `config.json` | The platform selector object. It must stand, and must be an object | [Collectors](Collectors) |
+| `indicators[].indicator.macos` | `config.json` | Boolean selector, JSON true or false or `1` or `0`. Validated, but the macOS menu itself reads `indicator.macmenu` on the collector instead | [Collectors](Collectors) |
+| `indicators[].indicator.windows` | `config.json` | The same boolean selector for Windows. No Windows system menu ships, so true selects the entry in the projection and shows nothing on screen today | [Collectors](Collectors) |
+| `indicators[].indicator.ubuntu` | `config.json` | The same boolean selector for Ubuntu, with the same standing as Windows | [Collectors](Collectors) |
+
+An entry is projected only when its selector for the platform is
+true and a stored indicator of that name exists. Any other platform
+name, and any other selector key, selects nothing.
+
+## providers entries and page actions
+
+`providers` declares generated pages beside the two built-ins,
+`system-status` and `project-context`. A saved page of the same id
+is found first. Entries merge by `id`, so a deeper layer can
+override one field of an inherited provider.
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `providers[].id` | `config.json` | The page id, listed by `d2 page list` and resolved after saved pages. An entry with no id is never matched | [Pages](Pages) |
+| `providers[].kind` | `config.json` | Only `builtin` is special, and only with one of the two built-in ids, which then generate the built-in page. Any other value, or none, takes the ordinary path below | [Pages](Pages) |
+| `providers[].title` | `config.json` | The page title, the id when unset | [Pages](Pages) |
+| `providers[].description` | `config.json` | The page description, `Generated provider page.` when unset | [Pages](Pages) |
+| `providers[].body` | `config.json` | The page body text, empty when unset. It is not a saved-page document: no directives and no code blocks are read from it | [Pages](Pages) |
+| `providers[].state` | `config.json` | Object of page state, empty when unset, returned by the `page.state` built-in action | [Pages](Pages) |
+| `providers[].actions` | `config.json` | Array of action objects, below | [Pages](Pages) |
+| `providers[].page` | `config.json` | A whole page object instead of the fields above. When it stands as an object it wins outright and `title`, `description`, `body`, `state` and `actions` beside it are not read | [Pages](Pages) |
+
+The `page` object carries `id`, `title` (`Untitled` when unset),
+`description`, `source_version` (`1` when unset), `mode` (`edit`
+when unset, replaced by the route's mode when rendered), `tags` and
+`inputs` (arrays carried in the page hash, read by no renderer
+today), `state`, `layout` (whose `layout.body` is the rendered
+body), `actions`, `permissions` (below) and `meta`. `meta` is the
+runtime's own space: the resolver overwrites `meta.source_kind`, and
+keys such as a head fragment or code blocks belong to saved-page
+documents, not to hand-written config.
+
+An action is run by `d2 action run <page> <action>` or the saved
+page action route. The full account, with an example, is in the
+Pages guide.
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `actions[].id` | A provider or page object | The name the action is run by. An action with no id gets no route | [Pages](Pages) |
+| `actions[].kind` | A provider or page object | `builtin` when unset, or `command`. Any other value is refused by name | [Pages](Pages) |
+| `actions[].builtin` | A builtin action | Which built-in runs: `page.source`, `page.state` or `paths.list`. Unset, the action `id` is read as the built-in name. Any other name is refused | [Pages](Pages) |
+| `actions[].command` | A command action | The shell command string, required. Run through the native platform shell | [Pages](Pages) |
+| `actions[].cwd` | A command action | The working directory: an absolute path, or a built-in accessor name such as `home` or `runtime_root`. Unset, the current directory. A directory that does not exist is refused, and configured path aliases are not resolved here | [Pages](Pages) |
+| `actions[].env` | A command action | Object of environment values for the command. A value that is not an object is ignored | [Pages](Pages) |
+| `actions[].timeout_ms` | A command action | Timeout in milliseconds, `30000` when unset or zero. A foreground run that times out records exit code 124 and a timed-out flag; a background supervisor ends its child tree at the deadline | [Pages](Pages) |
+| `actions[].background` | A command action | True starts the command under a supervisor and returns at once with the supervisor pid and start time, output going to the dashboard log. False or unset waits and returns stdout, stderr and the exit code | [Pages](Pages) |
+| `actions[].safe` | A command action | True marks the action trusted on a page that is neither saved nor provider. It buys nothing on those two, which are already trusted, and nothing at all through an encoded action token, which never runs a command | [Pages](Pages) |
+| `permissions.allow_untrusted_actions` | A page object | With `trusted_actions`, the other route to running a command action on a page that is neither saved nor provider. Alone it allows nothing | [Pages](Pages) |
+| `permissions.trusted_actions` | A page object | Array of action ids allowed under `allow_untrusted_actions`. An id not listed is refused | [Pages](Pages) |
+
+A `label` on an action is carried in the page hash and rendered
+nowhere today; the two built-in provider actions carry one as a
+note. Command actions are trusted only where the server loaded the
+page itself, a saved page or a provider, apart from the two
+explicit routes above.
 
 ## config/api.json
 
@@ -191,6 +324,10 @@ directives, in the order the editor rail emits them.
 | `STASH:` | A saved page | The page state, readable in templates as `stash` | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
 | `CODE0:` to `CODE1000:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break | [Pages](Pages) |
+
+The prompt has no configuration keys. `d2 ps1` is shaped by its own
+options and by the environment variables in the environment
+reference, and no `prompt` domain is read from `config.json`.
 
 ## What is not configuration
 

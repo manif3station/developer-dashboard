@@ -175,6 +175,110 @@ unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
 
+=head1 Configuring Page Actions
+
+Actions are configuration, not page directives. A saved-page
+document carries no action section; actions stand on a provider
+page declared in C<config.json> under C<providers>, or on the page
+object such a provider carries under C<page>. A provider needs an
+C<id>, and may carry C<title>, C<description>, C<body>, C<state> and
+C<actions>; a saved page of the same id is found first. Run an
+action with C<d2 action run E<lt>pageE<gt> E<lt>actionE<gt>> or
+through the saved page action route.
+
+  {
+    "providers": [
+      {
+        "id": "reports",
+        "title": "Reports",
+        "body": "Build the daily report.",
+        "actions": [
+          { "id": "state", "kind": "builtin", "builtin": "page.state" },
+          {
+            "id": "build",
+            "kind": "command",
+            "command": "make report",
+            "cwd": "home",
+            "env": { "REPORT": "daily" },
+            "timeout_ms": 120000,
+            "background": true
+          }
+        ]
+      }
+    ]
+  }
+
+Every key an action reads:
+
+=over 4
+
+=item C<id>
+
+The name the action is run by. An action with no id gets no route.
+
+=item C<kind>
+
+C<builtin> when unset, or C<command>. Any other value is refused
+by name.
+
+=item C<builtin>
+
+For a built-in action, which one runs: C<page.source>,
+C<page.state> or C<paths.list>. Unset, the action C<id> is read as
+the built-in name, and any other name is refused.
+
+=item C<command>
+
+For a command action, the shell command string. It is required,
+and it runs through the native platform shell.
+
+=item C<cwd>
+
+The working directory: an absolute path, or a built-in accessor
+name such as C<home> or C<runtime_root>. Unset, the current
+directory. A directory that does not exist is refused before
+anything runs, and configured path aliases are not resolved here,
+unlike a collector C<cwd>.
+
+=item C<env>
+
+An object of environment values for the command. A value that is
+not an object is ignored.
+
+=item C<timeout_ms>
+
+The timeout in milliseconds, C<30000> when unset or zero, so a
+long build must say so, as the example does. There is no seconds
+spelling on an action. A foreground run that times out returns
+exit code 124 with a timed-out flag; a background supervisor ends
+its child at the deadline.
+
+=item C<background>
+
+True starts the command under a supervisor and returns at once,
+with the supervisor pid and the start time, and the command's
+output goes to the dashboard log instead of back to the caller.
+False or unset waits for the command and returns its stdout,
+stderr, exit code and timed-out flag. Choose background for work
+nobody is waiting to read, and foreground where the output is the
+point.
+
+=item C<safe>
+
+True marks a command action trusted on a page that is neither a
+saved page nor a provider. Saved and provider pages are already
+trusted, so it buys nothing there, and an encoded action token
+never runs a command at all, whatever the action claims. The
+other route on such a page is its C<permissions> object:
+C<allow_untrusted_actions> true together with C<trusted_actions>,
+the array of action ids allowed. Either half alone allows
+nothing.
+
+=back
+
+A C<label> on an action is carried in the page hash and rendered
+nowhere today.
+
 =head1 SEE ALSO
 
 L<Developer::Dashboard>

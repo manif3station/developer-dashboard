@@ -104,6 +104,9 @@ The smallest useful config is one collector printing a line every minute:
 | `disable` | Read by truth value: `true` or any other non-empty value disables; `false`, `0`, `"false"`, `"no"` and `"off"` keep it enabled. A disabled collector is not started, named starts reject it, a running loop is stopped at the next lifecycle action, and its indicator state is removed. |
 | `rotation` / `rotations` | Log transcript retention, applied by the housekeeper. `lines` keeps a trailing line count; `minute(s)`, `hour(s)`, `day(s)`, `week(s)` and `month(s)` keep entries newer than the window. Both cut on entry boundaries. |
 | `allow_fast_poll` / `allow_fast_dashboard_poll` | Lifts the 30 second safety floor on collectors whose `command` re-enters `d2` through a shell path. `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` does the same globally. |
+| `env` / `environment` | Objects of environment values for the run. The two merge, `environment` winning a clash, and apply to the command or code only. |
+| `timeout` / `timeout_ms` | The run timeout in seconds, or in milliseconds, which is preferred when both stand. Unset, 30 seconds; a timed-out run records exit code 124. |
+| `output_format` | A free label copied into the job and status records and read back by nothing. It changes no parsing or display. |
 | `indicator` | Display metadata, below. No indicator hash at all means the collector is displayed nowhere: not in the menu, not on the dashboard, not in the prompt. |
 
 The indicator hash:
@@ -114,6 +117,9 @@ The indicator hash:
 | `label` | Display text. A label equal to the indicator name counts as no label at all. See [Prompt and ps1 Modes](Prompt-Modes) for where a real label shows in full, as one character, or not at all. |
 | `icon` | The icon, or a Template Toolkit template such as `[% a %]`: a collector printing `{"a":123}` on stdout renders the live icon `123`, and the rendered icon is kept between runs. |
 | `alias` | The configured alias the page status strip prefers, before the icon and then a real label. |
+| `page_status_icon` | An explicit page-header status icon. Non-empty, it wins over the run-state circle in every state. |
+| `prompt_visible` | `false` keeps the indicator out of the prompt and the page status list. Unset, visible. |
+| `priority` | Sort number, lower first, `999` when unset; ties fall to collector order, then name. |
 | `macmenu` | `true` opts the collector into the macOS menu bar item. macOS only; on every other platform it changes nothing. See [Platform Differences](Platform-Differences). |
 
 Status follows the exit code automatically: 0 stores `ok`, any non-zero code
@@ -157,7 +163,7 @@ and, for the operating-system ones, only on a matching host family:
 | `dnfile` | Fedora packages, missing ones only, through `dnf install -y` (`sudo` for a non-root user). |
 | `wingetfile` | Windows only. Each line is an exact winget package id, not a display name or a search term; each id is installed separately through `winget install --id <id> --exact --accept-package-agreements --accept-source-agreements --disable-interactivity`. Unlike `aptfile`, `apkfile` and `dnfile`, there is no missing-only check first, and a failed id fails the step. Skipped where the file is empty or the host is not Windows. |
 | `brewfile` | macOS Homebrew packages, one name per line, through `brew install`. |
-| `package.json` | Node dependencies, installed in a private staging workspace and then merged into `$HOME/node_modules`. |
+| `package.json` | Node dependencies, installed in a private staging workspace and then merged into `$HOME/node_modules`. Only four sections are read, all of them installed: `dependencies`, `devDependencies`, `optionalDependencies` and `peerDependencies`, each name at its stated version, or bare where the version is empty. A dependency name starting with `-` is refused by name, and every other key of the file is ignored. |
 | `requirements.txt` | Python dependencies through `python -m pip install --user --requirement requirements.txt`. |
 | `cpanfile` | Shared Perl dependencies into `~/perl5`. |
 | `cpanfile.local` | Skill-local Perl dependencies into the skill root's own `perl5`. |
@@ -165,6 +171,15 @@ and, for the operating-system ones, only on a matching host family:
 | `dockerfile` | Lower case exactly. Built through `docker build` with the skill root as context, tagged with the lower-cased skill root directory name. A failed build fails the install. |
 | `ddfile` | Dependent skills, installed after the package managers. |
 | `ddfile.local` | Skill-private dependent skills, into the owning skill's own `skills/<repo-name>/` tree, separate from the runtime-wide inventory. |
+
+The line manifests, `ddfile`, `ddfile.local`, `aptfile`, `apkfile`,
+`dnfile`, `wingetfile` and `brewfile`, share one line rule: one entry
+per line, surrounding whitespace trimmed, blank lines and lines
+starting with `#` skipped, order kept. There is no inline comment
+and no quoting, so a `#` inside an entry is part of the entry. A
+ddfile entry is a skill source exactly as `d2 skills install` takes
+one, a repository or a local checkout; no branch or version suffix
+is read from the line.
 
 The automatic order in the Skills guide is aptfile, apkfile, dnfile,
 wingetfile, brewfile, package.json, requirements.txt, cpanfile,

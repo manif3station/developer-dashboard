@@ -1851,6 +1851,21 @@ Dashboard. Matching collector and provider entries merge by logical identity,
 so deeper layers can override fields such as C<interval> or nested
 C<indicator> metadata without discarding inherited defaults.
 
+The merged view is the layered C<config/config.json> files, each
+skill's own config under C<_E<lt>repo-nameE<gt>>, and last the
+repo-local F<.developer-dashboard.json> at the current project
+root, which wins where it sets a key. The domains readers take
+from it are C<collectors>, C<providers> and C<indicators> (arrays
+merged by C<name>, C<id> and C<name>), C<path_aliases> and
+C<file_aliases>, C<web>, C<watchdog>, C<docker> (Compose overlays,
+services, addons, modes and environment, exposed by
+C<docker_config()>), and C<claude> (the C<d2 ask> Claude backend:
+C<api_key>, C<default_model>, C<base_url> and C<max_tokens>). No
+C<prompt> domain is read. Unknown keys are carried through the
+merge and ignored, which is how a skill keeps private settings.
+The key-by-key reference is the configuration reference in the
+wiki sources under F<docs/wiki>.
+
 =head1 METHODS
 
 =head2 new, for_paths, for_path_config, load_global, save_global, load_repo, merged, collectors, path_aliases, global_path_aliases, watchdog_restart_limit, watchdog_restart_window_seconds, watchdog_stall_grace_seconds, web_workers, save_global_web_workers, ssl_validity_days, web_settings, save_global_web_settings, save_global_path_alias, remove_global_path_alias, docker_config, api_keys, api_registry, writable_api_registry, save_writable_api_registry, providers
@@ -1905,8 +1920,9 @@ scan for every individual skill. Direct C<_skill_config_hash($name)> and
 C<_skill_api_hash($name)> calls retain their original lookup and merge behavior.
 
 The web_settings() and save_global_web_settings() methods manage web service settings
-including host, port, workers, ssl flag, the persisted C<no_editor> read-only
-browser flag, and optional C<ssl_subject_alt_names> entries used to extend the
+including host, port, websocket_port, workers, ssl flag, the persisted C<no_editor> read-only
+browser flag, the persisted C<no_indicators> flag that hides the top-right
+browser indicators area, and optional C<ssl_subject_alt_names> entries used to extend the
 generated HTTPS certificate. C<ssl_validity_days> sets how long a generated
 self-signed certificate is valid, defaulting to 365 when unset or unusable; it
 is deliberately not capped, because the 398-day ceiling browsers enforce applies
