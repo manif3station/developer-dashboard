@@ -832,6 +832,46 @@ trailing C<help>; the global form is C<d2 help E<lt>commandE<gt>
 manual. Shell completion calls the same catalog-backed C<d2
 complete> command for public command, action, and option candidates.
 
+=head2 Examples, defaults and exit behaviour
+
+Every command in the help catalogue carries its own working example,
+its defaults and the exit behaviour that differs from the shared
+contract here, so C<d2 help path>, for example, prints the path usage,
+actions, an example and what an unknown alias does. C<d2 help> alone
+prints the index. Asking for help on a command that does not exist
+dies non-zero naming it.
+
+The shared contract, checked against dispatch rather than promised:
+a command that completes exits 0. No command at all, and an unknown
+top-level command, print the synopsis and exit 1. An unhandled error
+dies with its message on standard error and a non-zero code that is
+not fixed - Perl leaves the system error number, the last child
+status or 255, so scripts should test for non-zero, never for one
+particular number. A main-gate hook that stops the invocation exits
+1, below. Commands that hand the terminal or the work to another
+program leave that program's code: C<d2 workspace> execs tmux, and a
+real C<d2 upgrade> returns the installer's code.
+
+Three shapes surprise script writers, and the catalogue names each
+where it applies. An unknown action after C<config>, C<indicator>,
+C<auth>, C<page> or C<action> is a silent no-op exiting 0. Reports
+exit 0 even when they have bad news: C<d2 doctor> lists its issues
+in the JSON, an unknown collector status is an empty JSON object,
+and an empty log is empty output. And idempotent operations stay 0:
+stopping a service that is not running, or removing an API key that
+does not exist, reports the state rather than failing. Read the
+output, not only the exit code.
+
+Output defaults follow one pattern unless the catalogue says
+otherwise: a human table where C<-o> exists, JSON with C<-o json>,
+and JSON always for the report commands. C<d2 serve> on a fresh
+runtime defaults to host 127.0.0.1, port 7890, websocket port 7531,
+one worker and SSL off, and saved settings then win. The prompt
+defaults to compact mode with a 300 second staleness limit. Dead
+forms get no example: C<d2 source --files> is catalogued but not
+registered by the switchboard, so it answers unknown command and
+exits 1, and there is no C<d2 skills update> action.
+
 =head2 The main gate
 
 Before any command is resolved - including C<d2> with no command,
