@@ -51,6 +51,32 @@ for my $name ( 'ws.unicode', $cjk_name ) {
     close $fh;
 }
 
+
+my $COOKIE;
+{
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::SessionStore;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+    $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+    my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session = $sessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+    $COOKIE = 'dashboard_session=' . $session->{session_id};
+    my $skill_dir = $paths->skill_root('wsfixture549');
+    make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
+    for my $pair (
+        [ 'SKILL.md', "# wsf\n" ],
+        [ File::Spec->catfile( 'cli', 'echo' ),
+          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(ready\\n);\n"
+          . "while (my \$line = <STDIN>) { chomp \$line; print qq(echo: \$line\\n); }\n" ] )
+    {
+        open my $fh, '>', File::Spec->catfile( $skill_dir, $pair->[0] ) or die $!;
+        print {$fh} $pair->[1];
+        close $fh;
+    }
+    chmod 0755, File::Spec->catfile( $skill_dir, 'cli', 'echo' );
+}
 my $port = Local::WebSocketProbe::free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 my $server = $LOADED
@@ -74,7 +100,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 16 if !$started;
+    skip 'server did not start', 17 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -198,6 +224,19 @@ SKIP: {
     ok( defined $drop_at && $drop_at >= 5 && $drop_at < 12,
         'the drop lands at the bound, measured, not at once' );
     close $raw;
+    # Stdin: Unicode sent to a command reaches it as the same
+    # UTF-8 bytes and echoes back as itself.
+    my ($cmd) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $cmd, 'ws:cmd@wsfixture549.echo' );
+    Local::WebSocketProbe::ws_collect_text( $cmd, 3 );
+    Local::WebSocketProbe::ws_send_text( $cmd,
+        encode_utf8("send ws:cmd\@wsfixture549.echo caf\x{00E9} \x{4E2D}") );
+    my @echoed = map { $_->{payload} // '' }
+      _payloads( Local::WebSocketProbe::ws_collect_text( $cmd, 5 ) );
+    ok( ( grep { $_ eq "echo: caf\x{00E9} \x{4E2D}" } @echoed ),
+        'Unicode stdin reaches the command byte-exact and echoes itself' )
+      or diag 'echoed: ' . join( ' | ', map { encode_utf8($_) } @echoed );
+    close $cmd;
 }
 
 $server->stop if $server && $started;
