@@ -280,7 +280,13 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
         $stage_outside->();
         $saw_record = ( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
-        $estore->sync_collectors( [$plain_job] );
+        # The whole fixture set, not plain alone: sync cleanup
+        # deletes managed records outside the synced set, and
+        # a plain-only sync here deleted the split records
+        # whose payloads are judged below - invisible until
+        # issue 472 made a missing bridge record withhold
+        # the capture, correctly.
+        $estore->sync_collectors( $config->{collectors} );
         $control_deleted = !( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
         $stage_outside->();
@@ -296,7 +302,7 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
             );
             $guarded_blind = !( grep { $_->{name} eq 'outside.status' }
                   $gstore->list_indicators ) ? 1 : 0;
-            $gstore->sync_collectors( [$plain_job] );
+            $gstore->sync_collectors( $config->{collectors} );
         }
         $guarded_left_standing =
           ( grep { $_->{name} eq 'outside.status' }
