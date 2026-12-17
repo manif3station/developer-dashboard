@@ -29,10 +29,16 @@ globalThis.WebSocket = FakeWS;
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
   const first = FakeWS.all[0];
   first.openNow();
+  globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+  const closedAt0 = realNow();
   now += 46000;
   await sleep(1600);
   const staleClosed = first.closed;
-  await sleep(2500);
-  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length }));
+  let reconnectDelay = -1;
+  for (let i = 0; i < 40 && FakeWS.all.length < 2; i++) await sleep(250);
+  if (FakeWS.all.length >= 2) reconnectDelay = (realNow() - closedAt0) / 1000;
+  let replayed = false;
+  if (FakeWS.all[1]) { FakeWS.all[1].openNow(); await sleep(400); replayed = FakeWS.all[1].sent.indexOf('ws:collector:flow549') >= 0; }
+  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay }));
   process.exit(0);
 })();

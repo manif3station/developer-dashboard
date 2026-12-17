@@ -100,7 +100,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 17 if !$started;
+    skip 'server did not start', 18 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -220,8 +220,8 @@ SKIP: {
             }
         }
     }
-    ok( defined $ping_at && $ping_at < 6, 'a protocol ping rides the liveness beat, measured' );
-    ok( defined $drop_at && $drop_at >= 5 && $drop_at < 12,
+    ok( defined $ping_at && $ping_at < 4.5, 'a protocol ping rides the liveness beat, measured' );
+    ok( defined $drop_at && $drop_at >= 5 && $drop_at < 10,
         'the drop lands at the bound, measured, not at once' );
     close $raw;
     # Stdin: Unicode sent to a command reaches it as the same
@@ -237,13 +237,23 @@ SKIP: {
         'Unicode stdin reaches the command byte-exact and echoes itself' )
       or diag 'echoed: ' . join( ' | ', map { encode_utf8($_) } @echoed );
     close $cmd;
+    # A busy client, traffic every second, is never dropped.
+    my ($busy) = Local::WebSocketProbe::ws_handshake($port);
+    for ( 1 .. 9 ) {
+        Local::WebSocketProbe::ws_send_text( $busy, 'ws:collector:no-such-one' );
+        Time::HiRes::sleep(1);
+    }
+    my @busy_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $busy, 3 ) );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @busy_envs ),
+        'a busy client is never dropped by the liveness clock' );
+    close $busy;
 }
 
 $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 2
+    skip 'node is not available', 5
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
@@ -251,6 +261,45 @@ SKIP: {
     my $obs = eval { JSON::PP->new->decode($out) } // {};
     ok( $obs->{staleClosed}, 'client half: a stale socket is closed, never permanent' );
     ok( ( $obs->{sockets} // 0 ) >= 2, 'client half: and the library reconnects' );
+    ok( $obs->{replayed}, 'client half: subscriptions replay on the reconnect' );
+    ok( ( grep { $_ eq 'stale' } @{ $obs->{states} // [] } )
+          && ( grep { $_ eq 'reconnected' } @{ $obs->{states} // [] } ),
+        'client half: states run stale then reconnected' );
+    ok( ( $obs->{reconnectDelay} // 0 ) >= 1.5,
+        'client half: reconnect waits its backoff, never a hot loop' );
+}
+
+
+{
+    # The slot is real: fill every client slot, the next client
+    # is dropped, and after the liveness bound reclaims the
+    # silent ones a fresh client stands.
+    my $port2 = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port2 } );
+    my $server2 = Developer::Dashboard::WebSocket->new(
+        paths => $paths, idle_seconds => 2, liveness_seconds => 10 );
+    my $started2 = eval { $server2->start; 1 };
+    SKIP: {
+        skip 'slot server did not start', 2 if !$started2;
+        my @socks;
+        for ( 1 .. 64 ) {
+            my ($c) = Local::WebSocketProbe::ws_handshake($port2);
+            push @socks, $c if $c;
+        }
+        my ($over) = Local::WebSocketProbe::ws_handshake($port2);
+        ok( $over && Local::WebSocketProbe::ws_socket_closed( $over, 4 ),
+            'premise: past the client cap the next client is dropped' );
+        close $over if $over;
+        Time::HiRes::sleep(13);
+        my ($fresh) = Local::WebSocketProbe::ws_handshake($port2);
+        Local::WebSocketProbe::ws_send_text( $fresh, 'ws:collector:no-such-one' ) if $fresh;
+        my @envs = $fresh ? _payloads( Local::WebSocketProbe::ws_collect_text( $fresh, 4 ) ) : ();
+        ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @envs ),
+            'liveness reclaims the slots and a fresh client is answered' );
+        close $fresh if $fresh;
+        close $_ for @socks;
+    }
+    $server2->stop if $started2;
 }
 
 done_testing();
@@ -293,6 +342,10 @@ Expected at master: mojibake, unrouted name, half-open held.
 
 Red at master on the Unicode, invalid, name, refusal, live,
 default-bound and half-open cells; the ponging control green.
+Stdin semantic, recorded: the send verb is a text frame, so
+its payload is decoded once and re-encoded as UTF-8 bytes for
+the command; arbitrary binary stdin is not a shape this
+protocol carries, and binary frames stay unjudged bytes.
 The client stale contract in t/1069 stays a neighbour: browsers
 pong protocol pings themselves, so a healthy page is never
 dropped by the server clock.
