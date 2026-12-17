@@ -153,6 +153,37 @@ const supersededTimers = timers.size;
 const supersededLate = [];
 lib.onstate((s) => supersededLate.push(String(s)));
 
+// A repeated close inside closed (CodeRabbit, PR 557): the
+// bridge stands down whole, then A answers the closed
+// notification by calling close() again. That call changes
+// no session and publishes nothing, so it must not
+// invalidate the standing closed dispatch - B, where the
+// page handler stands, must still hear closed and clear
+// its notice.
+const supersededASnapshot = supersededA.slice();
+const supersededBSnapshot = supersededB.slice();
+const supersededLateSnapshot = supersededLate.slice();
+lib.connect({ port: 7531 });
+const down = sockets[sockets.length - 1];
+if (down) down.deliverClose();
+const repeatA = [];
+const repeatB = [];
+let repeatOnce = true;
+lib.onstate((s) => {
+  repeatA.push(String(s));
+  if (repeatOnce && s === 'closed') {
+    repeatOnce = false;
+    lib.close();
+  }
+});
+lib.onstate((s) => repeatB.push(String(s)));
+repeatA.length = 0;
+repeatB.length = 0;
+lib.close();
+const repeatTimers = timers.size;
+const repeatLate = [];
+lib.onstate((s) => repeatLate.push(String(s)));
+
 process.stdout.write('OBS ' + JSON.stringify({
   endpoint: sockets.length ? sockets[0].url : null,
   constructions: sockets.length,
@@ -165,8 +196,12 @@ process.stdout.write('OBS ' + JSON.stringify({
   lateDownReplay,
   lateOpenReplay,
   lateClosedReplay,
-  supersededA,
-  supersededB,
+  supersededA: supersededASnapshot,
+  supersededB: supersededBSnapshot,
   supersededTimers,
-  supersededLate,
+  supersededLate: supersededLateSnapshot,
+  repeatA,
+  repeatB,
+  repeatTimers,
+  repeatLate,
 }) + '\n');

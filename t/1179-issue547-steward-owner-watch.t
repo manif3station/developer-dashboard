@@ -135,7 +135,7 @@ sub _collect {
 # its own process reading that owner from its environment,
 # exactly as _ensure_steward launches it.
 sub _spawn_steward {
-    my ( $name, $owner_pid ) = @_;
+    my ( $name, $owner_pid, $extra_inc ) = @_;
     my $stage = File::Spec->catdir( $SCRATCH, $name );
     my $dir   = File::Spec->catdir( $stage, 'owned-home' );
     my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
@@ -188,8 +188,39 @@ ok( Local::TempSteward::_owner_alive( $$, undef ),
     _collect($steward);
 }
 
+# The blind watch at its seam, every leg: the Windows check
+# is reachable directly, and with Win32::API staged absent
+# it must refuse loudly, never answer alive in silence -
+# that silent alive is the indefinite poll and the retained
+# directories. In a child, so the cached import failure
+# never touches this process's own watch.
+{
+    my $blind = File::Spec->catdir( $SCRATCH, 'blind-lib', 'Win32' );
+    make_path($blind);
+    open my $sf, '>', File::Spec->catfile( $blind, 'API.pm' ) or die $!;
+    print {$sf} "die \"Win32::API staged unavailable for issue 547\\n\";\n";
+    close $sf;
+    my $out_file = File::Spec->catfile( $SCRATCH, 'blind-probe.out' );
+    my $err_file = File::Spec->catfile( $SCRATCH, 'blind-probe.err' );
+    my $probe = Developer::Dashboard::GoRoutine::spawn(
+        [   $^X, '-I' . File::Spec->catdir( $SCRATCH, 'blind-lib' ),
+            "-I$Bin/lib", '-MLocal::TempSteward', '-e',
+            'print Local::TempSteward::_owner_alive_windows($$) ? "ALIVE\n" : "DEAD\n"' ],
+        { env => {%ENV}, stdout => $out_file, stderr => $err_file } );
+    push @children, $probe;
+    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($probe) } );
+    _collect($probe);
+    my ( $out, $err ) = ( '', '' );
+    if ( open my $of, '<', $out_file ) { local $/; $out = <$of> // ''; close $of }
+    if ( open my $ef, '<', $err_file ) { local $/; $err = <$ef> // ''; close $ef }
+    ok( $out !~ /ALIVE|DEAD/,
+        'issue 547: the blind watch answers neither alive nor dead in silence' );
+    like( $err, qr/Win32::API|owner watch|cannot[^\n]*judge/i,
+        'issue 547: it refuses loudly, naming the missing query' );
+}
+
 SKIP: {
-    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 7
+    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 10
       if $^O ne 'MSWin32';
 
     # Exact pid, unsignallable: kill(0) cannot open the System
@@ -239,6 +270,44 @@ SKIP: {
     # with the handle held, which is the whole point.
     _collect($steward);
     _collect($pid);
+
+    # A blind steward (CodeRabbit Major, PR 557): Win32::API
+    # unavailable, staged by a stub first in the steward's
+    # path that dies on require, exactly an absent module.
+    # The contract is a loud refusal, never a fallback: a
+    # kill(0) fallback reads a held exited owner alive for
+    # ever, which is the hang this file exists for, and
+    # answering alive for ever polls indefinitely and
+    # retains every directory. So a steward that cannot
+    # judge its owner exits inside a bound, names the
+    # missing query, and guesses no death - the living
+    # owner's directory stands.
+    {
+        my $blind = File::Spec->catdir( $SCRATCH, 'blind-lib', 'Win32' );
+        make_path($blind);
+        open my $sf, '>', File::Spec->catfile( $blind, 'API.pm' ) or die $!;
+        print {$sf} "die \"Win32::API staged unavailable for issue 547\\n\";\n";
+        close $sf;
+        my ( $living, $living_release ) = _spawn_owner('blind');
+        my ( $blind_steward, $blind_dir ) = _spawn_steward( 'blind', $living,
+            File::Spec->catdir( $SCRATCH, 'blind-lib' ) );
+        ok( _wait_until( 15,
+                sub { Developer::Dashboard::GoRoutine::process_exited($blind_steward) } ),
+            'issue 547: a steward without the Win32 query exits inside a bound, never polls blind for ever' );
+        my $log = '';
+        for my $file ( File::Spec->catfile( $SCRATCH, 'blind-steward.err' ),
+            File::Spec->catfile( $SCRATCH, 'blind-steward.out' ) )
+        {
+            if ( open my $lf, '<', $file ) { local $/; $log .= <$lf> // ''; close $lf }
+        }
+        like( $log, qr/Win32::API|owner watch|cannot[^\n]*judge/i,
+            'issue 547: and its refusal is loud, naming the missing query' );
+        ok( -d $blind_dir,
+            'issue 547: and no death is guessed - the living owner directory stands' );
+        _collect($blind_steward);
+        _touch($living_release);
+        _collect($living);
+    }
 }
 
 # Teardown inline and bounded: anything still standing is

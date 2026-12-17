@@ -751,6 +751,17 @@ SKIP: {
     ok( ( $obs->{supersededTimers} // -1 ) == 0
           && !@{ $obs->{supersededLate} // ['unreported'] },
         'issue 547: and no retry stands armed, a late handler hears nothing' );
+    # CodeRabbit, PR 557: A calls close() again inside its
+    # closed callback. A repeated close changes no session,
+    # so B behind it - the page handler's place - must still
+    # hear closed, or the notice stands over a stopped bridge.
+    is_deeply( $obs->{repeatA} // [], ['closed'],
+        'issue 547: the handler that closes again on closed hears closed once' );
+    is_deeply( $obs->{repeatB} // [], ['closed'],
+        'issue 547: a later handler still hears closed - a repeated close invalidates nothing' );
+    ok( ( $obs->{repeatTimers} // -1 ) == 0
+          && !@{ $obs->{repeatLate} // ['unreported'] },
+        'issue 547: and no retry stands, a late handler hears nothing' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
@@ -809,7 +820,7 @@ in the fixture home, and the page as the product renders
 it in jsdom (DD_JSDOM_NODE_MODULES, the t/1124 pattern;
 without that staging the five DOM cells skip by name). The backoff cells drive the bridge library in
 Node over a scripted transport with captured timers, so no
-wall clock is waited out; without Node they skip by name as fourteen cells. IO::Socket::SSL
+wall clock is waited out; without Node they skip by name as seventeen cells. IO::Socket::SSL
 is a product dependency, so its absence fails, never skips;
 explicit and expired pairs are staged with its Utils, so no
 openssl binary is a prerequisite on any leg.
