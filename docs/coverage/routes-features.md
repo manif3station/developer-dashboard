@@ -91,8 +91,8 @@ Perl API and errors are other AC2 classes and are not double-claimed here.
 | 62 | POST | `custom routes.json -> js` | HTTP-API |  |
 | 63 | GET | `custom routes.json -> css` | HTTP-API |  |
 | 64 | POST | `custom routes.json -> css` | HTTP-API |  |
-| 65 | GET | `custom routes.json -> others` | HTTP-API |  |
-| 66 | POST | `custom routes.json -> others` | HTTP-API |  |
+| 65 | GET | `custom routes.json -> others` | HTTP-API | request type ignored; skill configured type, else extension; runtime type dropped |
+| 66 | POST | `custom routes.json -> others` | HTTP-API | request type ignored; skill configured type, else extension; runtime type dropped |
 
 Other HTTP surfaces (4, not in the 66): skill `lib/Dashboard.pm` arbitrary
 Dancer routes and hooks inserted before the catch-all; SSL plain-HTTP
@@ -103,8 +103,8 @@ Parameters (12 named plus arbitrary): `instruction`, `mode`, `token`,
 `atoken`, `id`, `file`, `page`, `type`, `singleton`, `username`,
 `password`, `redirect_to`; arbitrary parameters pass to pages, CODE, Ajax
 and actions, plus routes.json `type` (effective on skill-owned routes
-only; a runtime route is re-dispatched without it). Body parameters
-are POST only on the generic routes; a skill Ajax route parses the body whatever
+only; a runtime route is re-dispatched without it; a request `type`
+overrides Ajax only and is never read for a js, css or others asset). Body parameters are POST only on the generic routes; a skill Ajax route parses the body whatever
 the method, GET included. Both read it as urlencoded pairs whatever
 the Content-Type says, with no check
 on it; a JSON body is never decoded as JSON, only split on `&`

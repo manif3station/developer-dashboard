@@ -177,7 +177,13 @@ Ajax route declared this way defaults to C<json> when no explicit
 C<type> is present, and the optional C<type> value can also be C<html>,
 C<text>, or an arbitrary raw mime type such as
 C<application/vnd.example+json>; a request that carries its own
-C<type> parameter does not get the configured one. A runtime-level
+C<type> parameter does not get the configured one. That request-level
+override is Ajax only: a static asset never reads a request C<type>. This
+flat schema refuses C<type> for app, js and css targets, so beside Ajax only
+an C</others/> target may declare one, and a served skill C<others> asset
+uses that configured type even where the request carries C<?type=...> - an
+asset configured C<text/html> stays C<text/html> under C<?type=text> - or the
+kind and extension type where none stands. A runtime-level
 route is instead re-dispatched to its smart path, C</ajax/...> and so
 on, without the configured type at all: the C<type> in a runtime
 C<routes.json>, explicit or the C<json> filled in for an Ajax entry, is
@@ -187,7 +193,11 @@ only a C<type> on the request can change that - put C<?type=json> on
 the request, not only in the file, where JSON is wanted. The smart
 path still resolves as itself, so a target that lands on a
 skill-local handler is served as that skill route, under the skill's
-own metadata and never the runtime type. Those saved Ajax handlers
+own metadata and never the runtime type. A runtime static alias is no
+exception to the static rule either: its dropped configured type cannot be
+replaced from the request, so the smart path's own skill metadata, where it
+lands on a skill asset, or its kind and extension decides. Those saved Ajax
+handlers
 run the stored file
 as a real process, defaulting to Perl unless the file starts with a shebang,
 and stream both C<stdout> and C<stderr> back to the browser as they happen.

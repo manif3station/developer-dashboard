@@ -279,10 +279,17 @@ fallback-only after smart route lookup misses, and a total miss still returns
 the normal C<404>. These skill-owned Ajax custom routes default to C<json>
 unless an explicit C<type> such as C<html>, C<text>, or a raw mime type
 string is supplied, and a request that carries its own C<type> parameter
-does not get the configured one. A runtime-level C<routes.json> route is
+does not get the configured one. That request-level override is Ajax only:
+a static asset never reads a request C<type>. This flat schema refuses
+C<type> for app, js and css targets, so beside Ajax only an C</others/>
+target may declare one, and a served skill C<others> asset uses that
+configured type even where the request carries C<?type=...>, or the kind and
+extension type where none stands. A runtime-level C<routes.json> route is
 different: it is re-dispatched to its smart path without the configured
 type, so its Ajax alias to a normal saved handler answers C<text/plain>
-unless the request itself sets C<type>.
+unless the request itself sets C<type>, while its static alias still ignores
+a request C<type> and the smart path's own skill metadata, where it lands on
+a skill asset, or its kind and extension decides.
 
 =over 4
 

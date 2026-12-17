@@ -148,8 +148,13 @@ only after the normal route misses, and a total miss is the normal 404.
 That `type` takes effect only on a skill-owned route. A skill-owned Ajax
 route declared this way defaults to `json` when no explicit `type` stands;
 `type` may be `html`, `text`, or a raw mime type, and a request that carries
-its own `type` parameter does not get the configured one. A runtime-level
-route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
+its own `type` parameter does not get the configured one. That
+request-level override is Ajax only: a static asset never reads a request
+`type`. This flat schema refuses `type` for app, js and css targets, so
+beside Ajax only an `/others/` target may declare one, and a served skill
+`others` asset uses that configured type even where the request carries
+`?type=...` - an asset configured `text/html` stays `text/html` under
+`?type=text` - or the kind and extension type where none stands. A runtime-level route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
 without the configured type at all: the `type` in a runtime `routes.json`,
 explicit or the `json` filled in for an Ajax entry, is dropped. So a runtime
 Ajax alias to a normal saved handler answers `text/plain; charset=utf-8`
@@ -157,8 +162,11 @@ when the request carries no `type`, and only a `type` on the request can
 change that - put `?type=json` on the request, not only in the file, where
 JSON is wanted. The smart path still resolves as
 itself, so a target that lands on a skill-local handler is served as that
-skill route, under the skill's own metadata and never the runtime type. Full
-detail in [Namespacing](Namespacing).
+skill route, under the skill's own metadata and never the runtime type. A
+runtime static alias is no exception to the static rule either: its dropped
+configured type cannot be replaced from the request, so the smart path's own
+skill metadata, where it lands on a skill asset, or its kind and extension
+decides. Full detail in [Namespacing](Namespacing).
 
 Skills may also register routes, settings and request hooks of their own
 through `lib/Dashboard.pm` on the shared Dancer2 app - see [Skills](Skills)
