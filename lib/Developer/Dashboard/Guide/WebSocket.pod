@@ -443,7 +443,11 @@ says disconnected, never why. C<disconnected> is a standing
 condition, not only a transition: a state hook registered
 late, while the bridge is down, is told C<disconnected> first
 and the standing state after it, never C<reconnecting> alone,
-and an open clears the condition.
+and an open clears the condition. Closing the bridge while it
+stands down fires C<closed> once to the hooks standing then, so
+the surface clears with the retry it announced; C<closed> is
+never remembered, and a hook registered after a user close
+still hears nothing until the next state fires.
 
 A page callback that throws does not fail silently. When a
 subscription handler throws, the bridge reports it on the

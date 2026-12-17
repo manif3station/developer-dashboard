@@ -145,11 +145,62 @@ sub _ssl_pair_or_die {
       ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
     if ( !defined $cert_file || !defined $key_file ) {
         require Developer::Dashboard::Web::Server;
-        my ( $dash_cert, $dash_key ) =
-          Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+
+        # A missing dashboard pair is a certificate death like
+        # any other (CodeRabbit, PR 557): the lookup throws
+        # before this module can name it, and an unmarked throw
+        # read as an ordinary companion warning - the serve
+        # stood with no bridge and no retry if the file came
+        # back. Marked here, it stops the ssl serve by name.
+        my @dash = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+          . ( $@ || 'the dashboard pair does not stand' ) . "\n"
+          if @dash != 2;
+        my ( $dash_cert, $dash_key ) = @dash;
         $cert_file = $dash_cert if !defined $cert_file;
         $key_file  = $dash_key  if !defined $key_file;
     }
+    my ( undef, $digest ) = _prove_ssl_pair( $cert_file, $key_file );
+    return ( $cert_file, $key_file, $digest );
+}
+
+# _prove_ssl_pair($cert_file, $key_file, $expected_digest)
+# The one proof, run at start() and again in the serving
+# setup that builds the context actually served (CodeRabbit,
+# PR 557): filenames alone carry no proof across that gap, so
+# a pair rotated, replaced or left expired between the start
+# and the setup - or between a serving failure and the
+# supervisor's recovery - was adopted on loadability alone.
+# Setup re-proves the validity window and the pair loading
+# together, and requires the certificate's digest to be the
+# one start() proved: the new pair is a restart's, as the
+# Guide says, never a silent adoption mid-serve.
+# Input: certificate file, key file, and the digest start()
+#        proved, when one stands.
+# Output: (server context, certificate digest); dies with
+#         the certificate sentinel on any unusable pair.
+sub _prove_ssl_pair {
+    my ( $cert_file, $key_file, $expected_digest ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+    require Digest::SHA;
+    my $digest = eval {
+        open my $fh, '<', $cert_file or die "$!\n";
+        binmode $fh;
+        my $sha = Digest::SHA->new(256);
+        $sha->addfile($fh);
+        close $fh;
+        $sha->hexdigest;
+    };
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+      . ( $@ || 'it does not read' ) . "\n"
+      if !defined $digest;
+    die CERTIFICATE_DEATH
+      . "websocket certificate $cert_file is not the pair this start proved; "
+      . "a rotated pair is a restart's\n"
+      if defined $expected_digest && $digest ne $expected_digest;
     my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
     die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
       . ( $@ || 'it does not parse as a certificate' ) . "\n"
@@ -170,7 +221,7 @@ sub _ssl_pair_or_die {
     die CERTIFICATE_DEATH . "websocket certificate $cert_file and its key are unusable together: "
       . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
       if !$context;
-    return ( $cert_file, $key_file );
+    return ( $context, $digest );
 }
 
 # start()
@@ -196,8 +247,8 @@ sub start {
     # Issue 547: the pair is proven before the bind, so an
     # unusable certificate is a failed start with no port held
     # and nothing serving plain under an ssl construction.
-    my ( $ssl_cert_file, $ssl_key_file ) =
-      $self->{ssl} ? $self->_ssl_pair_or_die : ( undef, undef );
+    my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
+      $self->{ssl} ? $self->_ssl_pair_or_die : ( undef, undef, undef );
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
         LocalPort => $port,
@@ -236,6 +287,7 @@ sub start {
             ssl          => $self->{ssl},
             ssl_cert_file => $ssl_cert_file,
             ssl_key_file  => $ssl_key_file,
+            ssl_cert_digest => $ssl_cert_digest,
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -1089,17 +1141,14 @@ sub _serve_setup {
     # every client in silence.
     my $ssl_context;
     if ( $cfg->{ssl} ) {
-        require IO::Socket::SSL;
-        $ssl_context = eval {
-            IO::Socket::SSL::SSL_Context->new(
-                SSL_server    => 1,
-                SSL_cert_file => $cfg->{ssl_cert_file},
-                SSL_key_file  => $cfg->{ssl_key_file},
-            );
-        };
-        die CERTIFICATE_DEATH . "websocket certificate $cfg->{ssl_cert_file} and its key are unusable together: "
-          . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
-          if !$ssl_context;
+
+        # Re-proven here, identity included, never loaded on
+        # filenames alone: this setup is also the supervisor's
+        # recovery road, and a recovery must not adopt an
+        # expired or rotated pair the start never proved.
+        ($ssl_context) = _prove_ssl_pair(
+            $cfg->{ssl_cert_file}, $cfg->{ssl_key_file},
+            $cfg->{ssl_cert_digest} );
     }
 
     return {
@@ -3345,7 +3394,18 @@ sub _reap_handshakes {
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
-    _drop_client( $cfg, $state, $_ ) for @stalled;
+    for my $client (@stalled) {
+
+        # A stalled TLS handshake is a failed one (CodeRabbit,
+        # PR 557): counted and logged on the same account as
+        # every other TLS failure, never dropped in silence
+        # because it expired instead of erroring. The websocket
+        # upgrade phase keeps its standing quiet reap.
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake stalled past its deadline and the connection was dropped' )
+          if $client->{phase} eq 'tls';
+        _drop_client( $cfg, $state, $client );
+    }
     return;
 }
 

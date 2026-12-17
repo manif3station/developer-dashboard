@@ -1336,7 +1336,16 @@
       // bridge down without reading the retry machinery.
       reconnectTimer = global.setTimeout(openSocket, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      var armedTimer = reconnectTimer;
       fireState('disconnected');
+      // A handler may answer disconnected by closing the
+      // library, synchronously (CodeRabbit, PR 557): that
+      // close cancels the timer and clears the remembered
+      // state, and publishing reconnecting behind it would
+      // tell every later handler a retry stands armed when
+      // none does. The second state is this session's only
+      // while the session and its very timer still stand.
+      if (closedByUser || reconnectTimer !== armedTimer) return;
       fireState('reconnecting');
     };
     ws.onerror = function () {
@@ -2270,6 +2279,7 @@
       if (ws && ws._d2Retire) ws._d2Retire();
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
+      var wasDown = bridgeDown;
       currentState = null;
       bridgeDown = false;
       // The backoff is this session's, not the next one's:
@@ -2281,6 +2291,17 @@
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) {
         try { ws.close(); } catch (err) {}
+      }
+      // A bridge closed while it stood down says so, once, to
+      // the handlers standing now (CodeRabbit, PR 557): the
+      // page surface shown for disconnected must not keep
+      // saying reconnecting after the user stopped the bridge
+      // and its retry. Closed is never remembered - the
+      // standing state was cleared above - so a late handler
+      // still hears nothing after a user close, and a close
+      // of a standing bridge publishes nothing at all.
+      if (wasDown) {
+        stateHandlers.slice().forEach(function (fn) { deliverState(fn, 'closed'); });
       }
     }
   };
