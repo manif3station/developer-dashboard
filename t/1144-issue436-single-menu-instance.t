@@ -1342,13 +1342,25 @@ for my $shape (
     close $blf or die "Unable to close publish lock '$pub_lock_b': $!";
     unlink "$pub_lock_b-arbiter";
     my $pub_worker_b = $spawn_branch->($pub_lock_b);
-    select undef, undef, undef, 3;
-    ok( -e "$pub_lock_b-arbiter",
+    # Issue 505: wait for the decision itself, never a
+    # fixed sleep core startup can outlast under load. The
+    # arbiter file names the publish opening; the
+    # superseded worker then ends, so its exit establishes
+    # the decision is complete before the record is judged.
+    my $pub_arbiter = _wait_for_file( "$pub_lock_b-arbiter", 30 );
+    my $pub_decided = 0;
+    for ( 1 .. 200 ) {
+        if ( process_exited($pub_worker_b) ) { $pub_decided = 1; last; }
+        select undef, undef, undef, 0.05;
+    }
+    ok( $pub_arbiter && $pub_decided,
         'the second worker reaches its publication decision (its publish opens the claim arbiter)' );
     ok( $read_pub_lock->($pub_lock_b) eq $pub_record_b,
         'a publish with no claim behind it preserves the standing record (AC1)' );
-    terminate_process( $pub_worker_b, 'KILL' );
-    wait_process($pub_worker_b);
+    if ( !$pub_decided ) {
+        terminate_process( $pub_worker_b, 'KILL' );
+        wait_process($pub_worker_b);
+    }
     terminate_process( $pub_holder, 'TERM' );
     wait_process($pub_holder);
     terminate_process( $pub_service, 'TERM' );
