@@ -142,6 +142,28 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         _spew( "$dir/result",
             sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
     }
+    elsif ( $mode eq 'stop-recycled' || $mode eq 'stop-reaped-orphan' ) {
+
+        # Hugo L1: the caller's reaped set says our backend is
+        # gone. A live leader standing at that id is by
+        # construction a recycled stranger, never the backend;
+        # only a leaderless group is still owed the teardown.
+        my $pid;
+        if ( $mode eq 'stop-recycled' ) {
+            $pid = _spawn_backend( $dir, 1, 1 );
+        }
+        else {
+            $pid = _spawn_backend( $dir, 1, 1, 'mixed' );
+            kill 'KILL', $pid;
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+        }
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend( $pid, { $pid => 1 } );
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 1 );
@@ -340,6 +362,38 @@ sub _run_helper {
     ok( _wait_file( "$dir/result", 25 ), 'orphan: the teardown returns' );
     ok( _wait_dead( $worker, 5 ),
         'orphan: the worker is down, a gone leader does not end the teardown' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# Hugo L1, the recycled id: the reaped set says our backend
+# is gone, so the live leader at that id is a stranger. It
+# and its worker must stand untouched.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-recycled', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 20 ), 'recycled premise: a live leader stands at the id' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && _alive($backend) && $worker && _alive($worker),
+        'recycled premise: leader and worker live and recorded' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'recycled: the teardown returns' );
+    ok( _alive($backend), 'recycled: the live leader at a reaped id is never signalled' );
+    ok( _alive($worker),  'recycled: its worker stands with it' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# Hugo L1, the other half: a leaderless group under a reaped
+# id is still owed the teardown.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-reaped-orphan', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 20 ), 'reaped orphan premise: the leader was reaped' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && !_alive($backend) && $worker && _alive($worker),
+        'reaped orphan premise: leader gone, worker standing' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'reaped orphan: the teardown returns' );
+    ok( _wait_dead( $worker, 5 ), 'reaped orphan: the leaderless group is brought down' );
     _cleanup( $backend, $worker, $stopper );
 }
 
