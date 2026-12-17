@@ -44,6 +44,7 @@ use File::Basename qw(dirname);
 use File::Find ();
 use File::Path qw(make_path remove_tree);
 use File::Temp ();
+use Fcntl qw(LOCK_EX);
 use FindBin ();
 use Getopt::Long ();
 
@@ -133,6 +134,10 @@ sub check_output {
           or die "$real_out/$marker_name: $!\n";
         my $text = do { local $/; <$fh> };
         close $fh;
+
+        # A Windows clone with autocrlf can hand the marker back
+        # with CRLF; the line is the same line either way.
+        $text =~ s/\r\n/\n/g if defined $text;
         die "refusing to clean $out: its marker $marker_name does not "
           . "carry the sync output line, so this script did not write it.\n"
           if !defined $text || index( $text, $marker_text ) != 0;
@@ -165,6 +170,16 @@ sub check_output {
     my @entries = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
     closedir $dh;
     return ( 'empty', $real_out ) if !@entries;
+
+    # A first run killed in staging leaves only its own staging
+    # directories and no marker yet. Named staging directories
+    # alone are this script's abandoned work, retryable; anything
+    # else beside them is still refused below.
+    return ( 'abandoned', $real_out )
+      if !grep {
+             $_ !~ /\A\.sync-wiki-staging-[A-Za-z0-9_]{6}\z/
+          || -l "$real_out/$_" || !-d "$real_out/$_"
+      } @entries;
     my @markdown = grep { /\.md\z/ } @entries;
     die "refusing to clean $out: it carries Markdown ("
       . join( ', ', @markdown )
@@ -174,7 +189,20 @@ sub check_output {
     die "refusing to clean $out: it is not empty and is neither a wiki "
       . "clone nor marked sync output, so nothing was deleted.\n";
 }
-check_output();
+my ( undef, $locked_out ) = check_output();
+
+# Two syncs into one output must not mix pages: an exclusive lock
+# is held from here through the final check, install, rollback and
+# cleanup, so a second run waits and then re-judges the directory
+# the first one left. The lock file stands beside the output,
+# never inside it, so a wiki clone gains no untracked file; it is
+# left standing, because unlinking a lock file under a waiter
+# hands the next run a different file to lock. flock is released
+# by the operating system if the run dies, on Windows too.
+make_path( dirname($locked_out) );
+open my $lock_fh, '>>', "$locked_out.sync-wiki.lock"
+  or die "$locked_out.sync-wiki.lock: $!\n";
+flock $lock_fh, LOCK_EX or die "cannot lock $locked_out for sync: $!\n";
 
 my $repo = 'https://github.com/manif3station/developer-dashboard';
 my $raw  = 'https://raw.githubusercontent.com/manif3station/developer-dashboard/master';
@@ -223,14 +251,17 @@ if ( !$allow_unpublished ) {
       . "fix the remote, or pass --allow-unpublished for branch work.\n"
       if $fetched;
     my ( $has_master, $master ) =
-      git( 'rev-parse', '--verify', '--quiet', 'origin/master' );
+      git( 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/master' );
     chomp $master;
     die "no origin/master in $src, so publication cannot be checked; "
       . "fetch first, or pass --allow-unpublished for branch work.\n"
       if $has_master;
     if ( $commit ne $master ) {
+        # The short name can be shadowed by a local branch called
+        # origin/master, so the ref above is named in full and the
+        # commit id it gave is what is compared here.
         my ($behind) =
-          git( 'merge-base', '--is-ancestor', $commit, 'origin/master' );
+          git( 'merge-base', '--is-ancestor', $commit, $master );
         die "HEAD $commit is behind origin/master $master: publishing "
           . "would roll the wiki backwards. Pull first, or pass "
           . "--allow-unpublished for branch work.\n"
@@ -258,16 +289,37 @@ if ( !$allow_dirty ) {
     $snapshot = File::Temp->newdir( 'sync-wiki-XXXXXX', TMPDIR => 1 );
     local $ENV{GIT_INDEX_FILE} = "$snapshot/index";
     my ($read) = git( 'read-tree', $commit );
+    # No checkout conversions: core.autocrlf=true would hand the
+    # templates back CRLF and the front matter parser would reject
+    # its own commit. The blobs render as committed.
     my ($checked) =
-      $read ? (1) : git( 'checkout-index', '-a', "--prefix=$snapshot/tree/" );
+      $read ? (1)
+      : git( '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+        'checkout-index', '-a', "--prefix=$snapshot/tree/" );
     die "cannot snapshot commit $commit from $src, so the pages "
       . "cannot be rendered from the commit that was checked.\n"
       if $read || $checked || !-f "$snapshot/tree/lib/Developer/Dashboard.pm";
     $tree = "$snapshot/tree";
 }
 
+# In snapshot mode a rendered source must be a regular file the
+# checked commit held: a committed symlink can point outside the
+# snapshot at a file no reader can fetch from the commit. Only
+# --allow-dirty, reading a working tree on purpose, follows links.
+sub require_regular {
+    my ($path) = @_;
+    return if $allow_dirty;
+    die "$path is a symlink, not a regular file in the checked "
+      . "commit; the wiki renders only what the commit holds.\n"
+      if -l $path;
+    die "$path is not a regular file in the checked commit.\n"
+      if !-f $path;
+    return;
+}
+
 sub slurp {
     my ($path) = @_;
+    require_regular($path);
     open my $fh, '<:encoding(UTF-8)', $path or die "$path: $!";
     my $text = do { local $/; <$fh> };
     close $fh;
@@ -487,10 +539,13 @@ sub cli_commands_markdown {
     my ($src) = @_;
     die "cli_commands_markdown: no source directory\n" if !$src;
     local @INC = ( "$src/lib", @INC );
+    require_regular("$src/lib/Developer/Dashboard/CLI/Help.pm");
+    require_regular("$src/lib/Developer/Dashboard/InternalCLI.pm");
     require Developer::Dashboard::CLI::Help;
 
     my $read = sub {
         my ($rel) = @_;
+        require_regular("$src/$rel");
         open my $fh, '<:encoding(UTF-8)', "$src/$rel" or die "$rel: $!";
         local $/;
         return <$fh>;
@@ -867,7 +922,7 @@ File::Find::find(
     },
     "$tree/lib"
 );
-die "no modules found under $src/lib\n" unless @modules;
+die "no modules found under $tree/lib\n" unless @modules;
 my @api = (
     '# API Reference', '',
     'Module documentation lives in the POD inside each module, beside the',
@@ -1031,14 +1086,23 @@ for my $name ( sort keys %pages ) {
     );
     for my $target (@targets) {
         $target =~ s/&amp;/&/g;
+        my $tree_link = $target =~ m{\A\Q$repo\E/tree/master/};
         if ( $target =~ m{\Ahttps://raw\.githubusercontent\.com/manif3station/developer-dashboard/(?:refs/heads/)?master/(.+)\z}
             || $target =~ m{\A\Q$repo\E/(?:blob|tree)/master/(.+)\z} )
         {
             my $path = $1;
             $path =~ s/[#?].*\z//;
             $path =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+
+            # In snapshot mode a linked file must be a regular file
+            # of the commit, never a symlink out of it; a tree link
+            # names a directory of the commit instead.
+            my $stands =
+                $allow_dirty ? -e "$tree/$path"
+              : $tree_link   ? ( -d "$tree/$path" && !-l "$tree/$path" )
+              :                ( -f "$tree/$path" && !-l "$tree/$path" );
             push @broken, "$name: $target (no $path in the source tree)"
-              unless -e "$tree/$path";
+              unless $stands;
             next;
         }
         next if $target =~ m{\A(?:https?|mailto):};
@@ -1071,6 +1135,26 @@ die "broken links in the generated wiki:\n  "
 my ( $output_kind, $checked_out ) = check_output();
 $out = $checked_out;
 make_path($out);
+if ( $output_kind eq 'abandoned' ) {
+
+    # Under the lock, and only the named staging directories the
+    # guard just judged: no standing page was ever installed here,
+    # so nothing of a reader's is in them.
+    opendir my $adh, $out or die "$out: $!";
+    my @abandoned = grep { /\A\.sync-wiki-staging-[A-Za-z0-9_]{6}\z/ } readdir $adh;
+    closedir $adh;
+    remove_tree("$out/$_") for @abandoned;
+}
+
+# A directory ending .md is not a page: one beside the pages
+# survives, and one standing where a generated page belongs dies
+# here, before any standing page moves.
+for my $file ( ( map { "$_.md" } sort keys %pages ), $marker_name ) {
+    die "$out/$file is a directory where a generated page belongs; "
+      . "move it aside yourself, because the sync replaces page "
+      . "files only and nothing was touched.\n"
+      if -d "$out/$file" && !-l "$out/$file";
+}
 my $staging = File::Temp->newdir( '.sync-wiki-staging-XXXXXX', DIR => $out );
 make_path( "$staging/new", "$staging/old" );
 for my $name ( sort keys %pages ) {
@@ -1080,7 +1164,7 @@ for my $name ( sort keys %pages ) {
       or die "$out/$name.md: $!";
     close $fh or die "$out/$name.md: $!";
 }
-my $stage_marker = $output_kind eq 'new' || $output_kind eq 'empty';
+my $stage_marker = $output_kind ne 'marked' && $output_kind ne 'wiki';
 if ($stage_marker) {
     open my $marker_fh, '>', "$staging/new/$marker_name"
       or die "$out/$marker_name: $!";
@@ -1090,7 +1174,8 @@ if ($stage_marker) {
 my ( @moved, @installed );
 my $installed_ok = eval {
     opendir my $out_dh, $out or die "$out: $!";
-    my @standing = grep { /\.md\z/ } readdir $out_dh;
+    my @standing = grep { /\.md\z/ && ( -f "$out/$_" || -l "$out/$_" ) }
+      readdir $out_dh;
     closedir $out_dh;
     for my $file (@standing) {
         rename "$out/$file", "$staging/old/$file"
@@ -1128,5 +1213,6 @@ if ( !$installed_ok ) {
     die $failure . "The previous pages stand as they were.\n";
 }
 remove_tree("$staging");
+close $lock_fh;
 print "$_.md\n" for sort keys %pages;
 print "source commit $commit\n";

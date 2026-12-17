@@ -2352,7 +2352,8 @@ parallel routines, channels, or subprocess lifecycle control.
 
     my $job = channel(receive => 'jobs');
     print $job->{status};
-    wait_all();
+    wait_all();    # receive already waited for the job; this drains
+                   # any routines still outstanding
 
     go sub {
         my $value = channel(receive => 'numbers');

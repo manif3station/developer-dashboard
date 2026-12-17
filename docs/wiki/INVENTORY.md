@@ -19,8 +19,12 @@ seam only a test suite sets are not exhibited either.
   `SECURITY.md` is not documented until the wiki has been regenerated
   from it.
 - Owner: Tim, the documentation member. Nobody edits the wiki by hand.
-- Method: from a clean checkout whose HEAD is on `origin/master`, run
-  `script/sync-wiki --out <wiki clone>`, then commit and push the wiki
+- Method: from a clean checkout whose HEAD is on `origin/master`, with
+  the source history present, run `script/sync-wiki --out <wiki clone>`.
+  A shallow checkout may lack the commits the templates'
+  `verified-at` lines name, and the script dies on a hash it cannot
+  find as a commit, so fetch the history first where the clone is
+  shallow (`git fetch --unshallow`). Then commit and push the wiki
   clone. The script dies on a dirty tree, an unpublished HEAD, POD
   errors, leftover POD spans, a guide with no placement, a template
   with no `verified-at` line, and any broken page link, anchor or raw

@@ -102,7 +102,7 @@ plan skip_all => 'git cannot read HEAD'
       && system( 'git', '-C', $fake, '-c', 'user.email=t@example.invalid',
         '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x' ) == 0;
   SKIP: {
-        skip 'git cannot stage a fake checkout', 46 if !$git_ok;
+        skip 'git cannot stage a fake checkout', 50 if !$git_ok;
         my $out = tempdir( CLEANUP => 1 );
 
         my ( $status, $output ) = _run( '--src', $fake, '--out', $out );
@@ -230,6 +230,9 @@ plan skip_all => 'git cannot read HEAD'
                 'and judges the resolved path, not the spelling' );
         }
 
+        my $abandoned = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $abandoned, '.sync-wiki-staging-AbC123', 'new' ) );
+        $write->( File::Spec->catfile( $abandoned, '.sync-wiki-staging-AbC123', 'new', 'Home.md' ), "half\n" );
         my $ssh_clone =
           $clone->('git@github.com:manif3station/developer-dashboard.wiki.git');
         my @allowed = (
@@ -241,6 +244,12 @@ plan skip_all => 'git cannot read HEAD'
                     [ 'Stale-Page.md', "old\n" ],
                 ),
                 'marked sync output' ],
+            [   $stage->(
+                    [ $marker_name, $marker_text =~ s/\n/\r\n/gr ],
+                    [ 'Stale-Page.md', "old\n" ],
+                ),
+                'marked sync output whose marker acquired CRLF' ],
+            [ $abandoned, 'a first run abandoned in staging, no marker yet' ],
             [ $ssh_clone, 'a wiki clone by its ssh origin' ],
             [   $clone->(
 'https://github.com/manif3station/developer-dashboard.wiki.git'
@@ -347,6 +356,11 @@ plan skip_all => 'git cannot read HEAD'
         $git->( $old, 'config', 'remote.origin.fetch',
             '+refs/heads/other:refs/remotes/origin/other' )
           or die 'cannot narrow the fetch refspec';
+        # A local branch named origin/master shadows the short
+        # name in ref lookup, so the check must name
+        # refs/remotes/origin/master itself.
+        $git->( $old, 'branch', 'origin/master', 'HEAD' )
+          or die 'cannot stage the shadowing branch';
         my ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
         isnt( $s, 0, 'a publishing run behind origin/master dies' );
         like( $o, qr/behind origin\/master/,
@@ -370,6 +384,12 @@ plan skip_all => 'git cannot read HEAD'
 # not a page, and the clone's own .git.
 my $out = tempdir( CLEANUP => 1 );
 make_path( File::Spec->catdir( $out, '.git' ) );
+make_path( File::Spec->catdir( $out, 'Archive.md' ) );
+{
+    open my $afh, '>', File::Spec->catfile( $out, 'Archive.md', 'notes.txt' ) or die $!;
+    print {$afh} "kept\n";
+    close $afh;
+}
 for my $seed (
     [   '.sync-wiki-output',
         "Developer Dashboard wiki sync output.\n"
@@ -392,7 +412,8 @@ is( $status, 0, 'the sync runs clean against the real tree' )
   or diag $output;
 
 opendir my $dh, $out or die "read $out: $!";
-my %page = map { s/\.md\z//r => 1 } grep { /\.md\z/ } readdir $dh;
+my %page = map { s/\.md\z//r => 1 }
+  grep { /\.md\z/ && -f File::Spec->catfile( $out, $_ ) } readdir $dh;
 closedir $dh;
 my %body = map { $_ => _slurp( File::Spec->catfile( $out, "$_.md" ) ) }
   keys %page;
@@ -401,11 +422,21 @@ ok( !$page{'Stale-Page'}, 'the stale page is cleaned out of the output' );
 ok( -f File::Spec->catfile( $out, 'keep.txt' ),
     'a file that is not a page is kept' );
 ok( -d File::Spec->catdir( $out, '.git' ), "the clone's .git is kept" );
+is( eval { _slurp( File::Spec->catfile( $out, 'Archive.md', 'notes.txt' ) ) } // '<missing>',
+    "kept\n", 'a directory ending .md is not a page and survives whole' );
 
 # A first run into a directory that does not exist yet marks it,
 # so the next run knows the Markdown there is sync output.
 {
     my $fresh = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'pages' );
+
+    # A first run killed in staging leaves only its staging
+    # directory and no marker; the retry must recognise its own
+    # abandoned staging rather than refuse the directory forever.
+    make_path( File::Spec->catdir( $fresh, '.sync-wiki-staging-AbC123', 'new' ) );
+    open my $jfh, '>', File::Spec->catfile( $fresh, '.sync-wiki-staging-AbC123', 'new', 'Home.md' ) or die $!;
+    print {$jfh} "half\n";
+    close $jfh;
     my ( $s, $o ) = _run(
         '--src', $repo, '--out', $fresh,
         '--allow-dirty', '--allow-unpublished',
@@ -418,6 +449,63 @@ ok( -d File::Spec->catdir( $out, '.git' ), "the clone's .git is kept" );
     );
     ok( -f File::Spec->catfile( $fresh, 'Home.md' ),
         'with the pages beside it' );
+    ok( !-e File::Spec->catdir( $fresh, '.sync-wiki-staging-AbC123' ),
+        'and the abandoned staging is cleared, not left to pollute' );
+}
+
+# A generated filename standing as a directory dies before any
+# standing page moves: directories are never pages to replace.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    make_path( File::Spec->catdir( $dir, 'Home.md' ) );
+    for my $seed (
+        [ '.sync-wiki-output',
+            "Developer Dashboard wiki sync output.\n"
+              . "Generated by script/sync-wiki; top-level Markdown here "
+              . "is replaced on each run.\n" ],
+        [ 'Stale-Page.md', "previous stale\n" ],
+      )
+    {
+        open my $fh, '>', File::Spec->catfile( $dir, $seed->[0] ) or die $!;
+        print {$fh} $seed->[1];
+        close $fh;
+    }
+    my ( $s, $o ) = _run( '--src', $repo, '--out', $dir,
+        '--allow-dirty', '--allow-unpublished' );
+    isnt( $s, 0, 'a generated page name standing as a directory dies' );
+    like( $o, qr/Home\.md.*directory/s, 'and the die names the directory' );
+    is( eval { _slurp( File::Spec->catfile( $dir, 'Stale-Page.md' ) ) } // '<missing>',
+        "previous stale\n", 'with every standing page unmoved' );
+}
+
+# Two syncs into one output serialise on an exclusive lock beside
+# the output (never inside a wiki clone), so their installs and
+# rollbacks cannot mix pages. Holding the lock here must hold the
+# whole run; releasing it lets the same run finish.
+SKIP: {
+    skip 'a lock probe needs fork', 3 if $^O eq 'MSWin32';
+    require Cwd;
+    require Fcntl;
+    require POSIX;
+    my $dir = Cwd::abs_path( tempdir( CLEANUP => 1 ) );
+    open my $lock_fh, '>>', "$dir.sync-wiki.lock" or die $!;
+    flock $lock_fh, Fcntl::LOCK_EX() or die $!;
+    my $pid = fork();
+    die "fork: $!" if !defined $pid;
+    if ( !$pid ) {
+        open STDOUT, '>', File::Spec->devnull;
+        open STDERR, '>', File::Spec->devnull;
+        exec $^X, $script, '--src', $repo, '--out', $dir,
+          '--allow-dirty', '--allow-unpublished';
+        exit 127;
+    }
+    sleep 7;
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    is( $waited, 0, 'a sync waits while another holds the output lock' );
+    close $lock_fh;
+    if ( $waited == 0 ) { waitpid( $pid, 0 ); }
+    is( $?, 0, 'and the same run completes once the lock is released' );
+    ok( -f File::Spec->catfile( $dir, 'Home.md' ), 'with its pages installed whole' );
 }
 
 # Replacement files are staged and closed before a standing
@@ -640,7 +728,7 @@ ok( ( grep { /\(https:\/\// } values %body ) > 5,
     my $clone = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'clone' );
     my $ok = system( 'git', 'clone', '-q', '--shared', $repo, $clone ) == 0;
   SKIP: {
-        skip 'git cannot clone the tree for template probes', 13 if !$ok;
+        skip 'git cannot clone the tree for template probes', 15 if !$ok;
         my $git = sub {
             return system( 'git', '-C', $clone,
                 '-c', 'user.email=t@example.invalid',
@@ -703,9 +791,18 @@ ok( ( grep { /\(https:\/\// } values %body ) > 5,
         print {$ifh} "<!-- verified-at: $clone_head -->\n\n"
           . "# Ignored Page\n\nNever committed.\n";
         close $ifh;
+        # core.autocrlf=true would turn the snapshot templates
+        # CRLF and the front matter parser would reject its own
+        # commit; the snapshot is checked out with no conversions.
         my $clean_out = tempdir( CLEANUP => 1 );
-        my ( $s, $o ) =
-          _run( '--src', $clone, '--out', $clean_out, '--allow-unpublished' );
+        my ( $s, $o );
+        {
+            local $ENV{GIT_CONFIG_COUNT}   = 1;
+            local $ENV{GIT_CONFIG_KEY_0}   = 'core.autocrlf';
+            local $ENV{GIT_CONFIG_VALUE_0} = 'true';
+            ( $s, $o ) =
+              _run( '--src', $clone, '--out', $clean_out, '--allow-unpublished' );
+        }
         is( $s, 0, 'a clean run with a valid reference link passes' )
           or diag $o;
         ok( !-e File::Spec->catfile( $clean_out, 'Ignored-Page.md' ),
@@ -789,6 +886,27 @@ ok( ( grep { /\(https:\/\// } values %body ) > 5,
         isnt( $s, 0, 'an invented verified-at hash dies' );
         like( $o, qr/deadbeef.*not a commit/s,
             'and the die names the hash that is not a commit' );
+
+      SKIP: {
+            # A committed symlink can point outside the snapshot,
+            # at a file the checked commit never held. Clean mode
+            # renders regular files only.
+            my $outside = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'outside.md' );
+            open my $ofh, '>', $outside or die $!;
+            print {$ofh} $original;
+            close $ofh;
+            unlink $template or die $!;
+            skip 'symlinks are not available here', 2
+              if !eval { symlink $outside, $template };
+            $commit_template->('symlink template');
+            ( $s, $o ) = _run(
+                '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+                '--allow-unpublished',
+            );
+            isnt( $s, 0, 'a symlink template dies on a clean run' );
+            like( $o, qr/Dictionary\.md.*(?:symlink|regular file)/s,
+                'and the die names the linked source' );
+        }
     }
 }
 
@@ -814,8 +932,12 @@ this-wiki-clone or marked directory, renders a clean run from
 a snapshot of the commit it checked rather than the live
 checkout, stages replacements before touching a standing
 page, fetches master by an explicit refspec, dies on a
-signal-killed git, a short verified-at word and a broken
-reference-style link, and produces a
+signal-killed git, a short verified-at word, a broken
+reference-style link, a symlink source and a page name standing
+as a directory, serialises two runs into one output on a lock
+beside it, retries a first run abandoned in staging, accepts a
+CRLF marker, names refs/remotes/origin/master in full, snapshots
+without checkout conversions, and produces a
 set whose links and raw master files all resolve and whose
 map and sidebar link every page.
 
