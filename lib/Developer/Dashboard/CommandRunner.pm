@@ -222,18 +222,32 @@ sub _teardown_command_group {
 # _capped_output($text)
 # Keeps one stream to 1,000,000 bytes: head and tail with the middle
 # elided behind a named marker carrying the true byte count, never a
-# silent cut and never a token slice. Output under the cap, and undef,
-# stand byte exact.
+# silent cut and never a token slice. The budget is bytes, not
+# characters: a caller whose handles carry an encoding layer gets
+# decoded text back from the capture, where a character count would
+# under-read a multibyte stream and let it past the cap. Decoded text
+# is measured and cut in UTF-8 bytes, the cuts moved to character
+# boundaries so no sequence is split, and returned decoded. Output
+# under the cap, and undef, stand byte exact.
 # Input: captured stream string or undef.
 # Output: the string to keep.
 sub _capped_output {
     my ($text) = @_;
-    return $text if !defined $text || length($text) <= 1_000_000;
-    my $total  = length($text);
+    return $text if !defined $text;
+    my $decoded = utf8::is_utf8($text);
+    my $bytes   = $decoded ? Encode::encode( 'UTF-8', $text ) : $text;
+    return $text if length($bytes) <= 1_000_000;
+    my $total  = length($bytes);
     my $marker = "\n[... elided: $total bytes of output in total, middle removed ...]\n";
     my $kept   = 1_000_000 - length($marker);
     my $head   = int( $kept / 2 );
-    return substr( $text, 0, $head ) . $marker . substr( $text, $total - ( $kept - $head ) );
+    my $tail   = $total - ( $kept - $head );
+    if ($decoded) {
+        $head-- while $head > 0 && ( ord( substr( $bytes, $head, 1 ) ) & 0xC0 ) == 0x80;
+        $tail++ while $tail < $total && ( ord( substr( $bytes, $tail, 1 ) ) & 0xC0 ) == 0x80;
+    }
+    my $capped = substr( $bytes, 0, $head ) . $marker . substr( $bytes, $tail );
+    return $decoded ? Encode::decode( 'UTF-8', $capped ) : $capped;
 }
 
 # _windows_perl_inline_command($command)
@@ -736,7 +750,12 @@ cleanup is needed - not only from CollectorRunner.
 
 Call C<run_command(source =E<gt> $shell_cmd, cwd =E<gt> $dir, env =E<gt>
 \%env, timeout_ms =E<gt> $ms)> for the whole spawn-capture-timeout-cleanup
-flow. The other nine functions are its own internal building blocks,
+flow. Every POSIX ending tears the command's own process group down,
+normal included, so no descendant is orphaned; kept output is capped
+at 1,000,000 bytes per stream, head and tail behind an elided marker
+carrying the true byte count; and the timeout is millisecond true,
+never rounded up to whole seconds (issue 552). The other nine
+functions are its own internal building blocks,
 exposed individually because CollectorRunner's forwarders and this
 module's own test suite call them directly too.
 
