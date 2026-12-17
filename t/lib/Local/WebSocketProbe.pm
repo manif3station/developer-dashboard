@@ -326,7 +326,12 @@ sub ws_recv_frame {
         my $payload = $len ? _read_exact( $sock, $len, $remain ) : '';
         return if !defined $payload;
         if ( $opcode == 9 ) {    # ping: reply pong, keep waiting
-            print {$sock} pack( 'CC', 0x8A, 0 ) ;
+            # Issue 549: a client frame must be masked, and a pong
+            # echoes the ping payload. The unmasked empty pong
+            # here was a protocol error the strict server drops
+            # the client for, so any collect long enough to meet
+            # a liveness ping died on the fixture, not the product.
+            ws_send_frame( $sock, opcode => 10, payload => $payload );
             next;
         }
         return ( $opcode, $payload );
