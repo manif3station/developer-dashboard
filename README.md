@@ -29,12 +29,17 @@ Developer Dashboard brings the everyday tools of local development into one plac
 
 ## Quick start
 
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the streamed installer. The streamed form is the primary route; running `./install.sh` from a checkout or an extracted tarball also works, and by default the installer then uses that checkout. The streamed form needs `curl` already present; where it is not, install it first with the system package manager (on Alpine, `apk add curl` as root, or `sudo apk add curl` where `sudo` is already available):
+
 ```sh
-./install.sh          # macOS or Linux, from a checkout
+curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 ```
 
+On Windows PowerShell, streamed, or from a checkout:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1   # Windows
+irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # from a checkout
 ```
 
 ```sh
@@ -127,7 +132,13 @@ Windows.
 
 ## Installation
 
-Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with:
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with the
+streamed installer. The streamed form is the primary route; running
+`./install.sh` from a checkout or an extracted tarball also works, and the
+installer then uses that checkout by default. The streamed form needs `curl` already
+present; where it is not, install it first with the system package manager
+(on Alpine, `apk add curl` as root, or `sudo apk add curl` where `sudo` is
+already available):
 
     curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 
@@ -136,15 +147,25 @@ Bootstrap a blank Windows PowerShell host from a checkout or the current shell w
     powershell -ExecutionPolicy Bypass -File .\install.ps1
     irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
 
-`install.sh` and `install.ps1` are checkout-only bootstrap helpers. They ship
-in the source tree and release tarball so operators can run them explicitly
-from a checkout, extracted tarball, or streamed bootstrap. CPAN and `cpanm`
-do not install them as global commands.
+`install.sh` and `install.ps1` are bootstrap helpers whose primary route is
+the streamed form above; running them from a checkout or an extracted tarball
+also works. They ship in the source tree and release tarball for that checkout
+route. CPAN and `cpanm` do not install them as global commands.
 
 When the Unix-like installer is streamed through `sh` without a checkout,
-such as `curl ... | sh`, it uses embedded package manifests and creates a
-temporary checkout before installing. This gives the bootstrap the same source
-snapshot as the installer rather than relying on an older published release.
+such as `curl ... | sh`, it uses embedded package manifests, with one
+exception: the installer looks beside itself first, and streamed through
+`sh` that is the working directory, so a `aptfile`, `apkfile`,
+`dnfile` or `brewfile` standing there is used instead of the embedded
+manifest for that host, whatever it lists and whatever it omits. Stream
+the installer from a directory carrying none of those files unless that
+manifest is the one meant. Unless
+`DD_INSTALL_CPAN_TARGET` names another target, clones the current GitHub
+`master` head at install time into a temporary checkout before installing.
+That clone is not pinned to the copy of the installer that was streamed, so
+it is not guaranteed to be the same source snapshot; it does avoid relying
+on an older published release. Run from a checkout or extracted tarball,
+`install.sh` instead installs that checkout by default.
 
 On Unix-like systems, the installer uses the package manifest for the host
 (Debian-family, Alpine, Fedora, or macOS) to install system prerequisites. It
@@ -157,8 +178,13 @@ runtime and shell configuration for future sessions; a terminal-backed
 installation also activates the new shell setup when possible.
 
 Security and release validation use a hardened Perl baseline: `5.44`. The
-Unix bootstrap accepts an existing host Perl from `5.38`; when it must build
-an isolated fallback, it installs `perlbrew --notest install perl-5.44.0`.
+Unix bootstrap accepts an existing host Perl from `5.40.5`
+(`5.040005` in `install.sh`), a bootstrap minimum stricter than the
+distribution's own `5.40.0` floor. The isolated perlbrew fallback is
+Linux only: on Alpine, Debian, Ubuntu, or Fedora, a host Perl below that
+minimum makes it install `perlbrew --notest install perl-5.44.0`. On macOS
+there is no such fallback; a Perl below `5.40.5` stops the installer with
+an error naming the required minimum, so install a newer Perl first.
 The dependency set also pins `HTTP::Tiny` to `0.096` so the transitive
 minimum inherited through Plack cannot resolve to versions with known TLS,
 request-validation, or cross-origin redirect credential vulnerabilities. It
@@ -212,10 +238,13 @@ bootstrap. The Windows bootstrap target stays literal: when
 through to `cpanm --notest` instead of trying to reinterpret it.
 
 When that
-override is unset in the streamed `irm .../install.ps1 | iex` path,
-`install.ps1` clones the current GitHub `master` checkout into a temporary
-local tree and installs that local checkout so the bootstrap installs the same
-snapshot that shipped the installer instead of an older CPAN release.
+override is unset, including in the streamed `irm .../install.ps1 | iex`
+path, `install.ps1` clones the current GitHub `master` head at install
+time into a temporary local tree and installs that clone instead of an older
+CPAN release. That clone is not pinned to the copy of the installer that
+ran, so it is not guaranteed to be the same snapshot that shipped the
+installer; to install a particular checkout or tarball, name it in
+`DD_INSTALL_CPAN_TARGET`.
 
 The Windows smoke gate also checks that a new profile-loaded PowerShell
 session can resolve `d2`, print `d2 version`, run
@@ -259,8 +288,11 @@ while Windows uses PowerShell and invokes `App::Prove` through the
 workflow-selected Perl. This avoids Git Bash selecting or rewriting paths for
 a different Perl installation. `Makefile.PL` always declares
 `Test::Harness` for test runs and declares `Devel::Cover` only outside
-Windows, where its supported test toolchain can install it; Windows runs the
-suite without coverage instrumentation.
+Windows, so an ordinary Windows configure does not require coverage tools;
+the comments beside that declaration and its `cpanfile` twin say Windows
+CI installs `Devel::Cover` explicitly and fails if coverage
+instrumentation is unavailable. `dist.ini` lists it with no platform
+condition. The Maintainer guide reads the sources separately.
 
 Or install from a checkout with:
 

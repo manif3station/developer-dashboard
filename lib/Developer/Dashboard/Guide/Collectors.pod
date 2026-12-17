@@ -143,6 +143,18 @@ For example, run a report at 09:00 on weekdays:
 Cron loops poll once per second and deduplicate execution within each matching
 minute. They use the machine's local time and timezone.
 
+An interval loop's ticks are anchored to a fixed schedule instead: the loop's
+start, then one due time every interval after it, rather than a full interval
+slept after each run's work. The schedule reads a monotonic clock, so a
+wall-clock step - an NTP correction, for example - does not stretch or shorten
+the cadence. A loop that wakes late ticks at once, subject to its singleton or
+multiple limit below; due times missed entirely during a stall are skipped,
+not replayed as a catch-up burst, and the next tick stands at its anchored
+time. For diagnosis the loop's recorded state, as C<loop_state> returns it,
+carries the C<ticks_due> and C<ticks_fired> counts and, once a tick has fired,
+C<last_tick_slip_ms>, the last fired tick's lateness in milliseconds. They are
+state fields, not a C<d2 collector list> column.
+
 A collector's C<cwd> may be an absolute or relative directory, a built-in
 directory accessor such as C<home>, a configured C<path_aliases> name, or a
 skill-qualified C<Folder.pm> alias such as C<collectorpaths.workspace>. Config
@@ -304,9 +316,30 @@ Collector indicators follow the collector exit code automatically: C<0>
 stores an C<ok> indicator state and any non-zero exit code stores C<error>. When C<indicator.name> is omitted, the collector name is reused
 automatically.
 
-When C<indicator.label> is omitted, it defaults to that same
-name. Configured collector indicators are seeded immediately, so prompt and
-page status strips show them before the first collector run.
+The indicator name is an identity key, never display text.
+That is C<indicator.name> where one stands, and the collector
+name reused where it is omitted, so the comparison is against
+the indicator name, not always the collector's. An omitted
+C<indicator.label>, and a label equal to the indicator name,
+count as no label at all: the indicator name is never shown on
+the C<d2 ps1> line, in the menu below or in the page's top
+status strip, and without a different label those surfaces
+carry the status glyph and the icon alone, apart from any
+alias configured for the strip. Differing from the indicator
+name is necessary for a label to appear, not enough on every
+surface, so a label equal to the collector name, where the
+indicator carries a different name of its own, is treated
+exactly as any other real label and no further. The menu entry
+below and C<d2 ps1 --mode extended> carry a real label in
+full. The default compact C<d2 ps1> line carries the icon
+where one stands and only the label's first character where
+none does, so the full label never stands there. The page's
+top status strip shows one text value, the first non-empty of
+the configured alias, the icon and the real label, so a real
+label shows there only where neither alias nor icon stands.
+Configured collector indicators
+are seeded immediately, so prompt and page status strips
+show them before the first collector run.
 
 =head2 The macOS menu bar item
 
@@ -339,8 +372,11 @@ configuration order. Each entry is a live menu item, not
 greyed text, and shows its collector the way C<d2 ps1> shows
 it: the status glyph, then the icon - the rendered icon
 where the configured icon is a template, never the template
-itself - then the label. On macOS the opt-in is a move, not
-a copy: a collector with C<macmenu> true leaves the
+itself - then the label, when the label differs from the
+indicator name; with no label, or a label equal to that name,
+the entry is the status glyph and the icon alone, and the
+indicator name never stands in for the label. On macOS the opt-in is a
+move, not a copy: a collector with C<macmenu> true leaves the
 C<d2 ps1> line, to save terminal space, while the menu
 carries it. On any other platform, where no system menu
 renders the collector, the opt-in changes nothing: the
@@ -426,9 +462,35 @@ outside its window reads as paused. Edits to F<config.json>
 land on the running service with no restart - a collector
 added, removed or toggled takes effect on the menu's own
 cycle. The counts and the listed statuses move as collectors
-change state, with no restart. The menu item is macOS only;
-Windows and Ubuntu keep their existing system menu
-behaviour.
+change state, with no restart. The supported system menu is
+macOS only. On Windows, Ubuntu and every other platform
+there is no supported system menu for collectors:
+C<macmenu> changes nothing there, and the collector stays
+on the C<d2 ps1> line and in the page's status strip exactly
+as if it had not opted in, as above.
+
+A menu that stops moving names itself. The menu worker
+overwrites one small diagnostic record in the runtime state
+root on each refresh cycle,
+F<system-menu-poll-heartbeat-E<lt>pidE<gt>.json>, named for
+the worker's own pid. It records the cycle's C<outcome> -
+C<advanced> when the cycle's refresh computation returned a
+fresh summary, C<skipped-failed> when that computation failed
+and skipped the beat, with the C<error> text when the failure
+carries one, or C<membership-changed> when the listed set
+changed - beside the C<cycle> count, a
+C<stamp> and the worker C<pid>. A cycle that finds the
+service ended is not a refresh cycle and writes no new
+record. The write is best effort: a heartbeat that cannot
+be written never takes the menu down. C<advanced> is written
+as soon as the fresh summary stands, before that summary is
+turned into the helper's wire items and before any icon, hint
+or detail update is handed to the menu, so it proves the
+refresh computation returned, not that the cycle reached the
+menu: a failure in those later steps leaves the C<advanced>
+record standing for a cycle the menu never received. Only a
+membership change overwrites it, with C<membership-changed>,
+later in the same cycle.
 
 Before a
 collector has produced real output it appears as missing.

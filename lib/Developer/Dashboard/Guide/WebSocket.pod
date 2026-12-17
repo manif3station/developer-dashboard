@@ -70,10 +70,53 @@ Inside that lifecycle, serving looks after itself. An error
 thrown while the server is accepting, reading, writing or
 ticking a producer is logged with the step that failed, and
 serving carries on with the next step, so ordinary client
-activity cannot end serving. If the serving routine ever exits
+activity cannot end serving. If the serving loop ever exits
 for any reason other than the web stopping, it is started
-again after a short pause: serving resumes on its own, without
-a web service restart.
+again after a short pause: a loop failure resumes on its own,
+without a web service restart, provided the setup for the new
+attempt succeeds.
+
+What is bounded differs at the first start and on a restart,
+and a bind failure is not a setup failure. At the first start
+the listener is bound first, and the setup that follows is
+under a 5 second deadline: a setup that fails, or that does
+not complete within 5 seconds, is a failed start of the stream
+server, the failure is reported as a warning and the listener
+is shut down and closed, so no bound but unserved port is left
+behind. That setup failure is not itself a staging verdict:
+subject only to the port-table verdict below, the web serves
+on with no companion. A failure to bind the stream port at
+all is also a warning inside the web process, but it is recorded for the process staging a
+background start, and there it can fail the whole start: on a
+background start other than on Windows, where the stream port
+differs from the web's own, a staging process that reads its
+own child's recorded bind failure terminates that child and
+fails the start, naming the port another process holds. It
+reaches the same verdict without the record where the port
+table, once the web port has listeners, shows every listener
+contending the companion's own address on the stream port to
+be foreign to the child it spawned - the shape that proves
+the companion does not hold its port, whatever left it
+unheld. Where neither proof reaches the staging process -
+as where the record could not be published on either of its
+paths and the table does not show that shape - no such
+verdict is read from the failure. A foreground start, and a
+background start on Windows, run no companion staging
+verdict at all, so a bind failure there leaves the web serving with no companion,
+as a setup failure does.
+
+On a restart after the loop has exited there is no deadline:
+the setup runs unguarded by any bound, so only a setup that
+throws is counted. A throwing setup is tried three times
+running, each failure logged, with a short pause between
+attempts. If the third attempt throws, serving stays down and
+is not retried again until a fresh start, as a web service
+restart gives it. A setup that succeeds clears the run of
+failures, so the three are three in a row, never a lifetime
+total. A restart setup that hangs instead of throwing never
+returns to be counted: no deadline interrupts it, it counts
+toward none of the three, and no further attempt is made
+while it stands, however long that is.
 
 =head1 Subscribing
 
@@ -329,9 +372,9 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
-=item * C<D2WS.runCommand(command, options)> - the one-shot form of a command subscription, for a command the page wants once, whole. It subscribes to the command under a stream name - C<options.identity> when given, a generated unique name otherwise, so the call has a run of its own unless the name is shared on purpose. The command is written as a command line: its first word is the dotted command and the rest, when any, is the argument text, carried in the subscription as the command's arguments. It collects the output lines, and returns a promise that settles when the stream's closing line arrives: it resolves with the complete output as one string, the closing line itself excluded and a final line without a newline included like any other. It rejects with an error whose C<kind> names the outcome - C<refused> when the subscription is refused, C<connection> when the socket closes while the call is pending (a stale socket alone never rejects), C<timeout> when C<options.timeoutMs> elapses (no timeout is set when it is absent), C<cancelled> when C<options.signal>, an C<AbortSignal>, aborts (an already-aborted signal rejects before anything is subscribed), C<error> when the stream closes with the output-could-not-be-read line, and C<invalid> when the call itself is malformed - no command string - and nothing was subscribed - and every rejection carries the output collected before the outcome on the error's C<output> property. A call under a supplied name follows the replacement run a later subscription under that name declares for the same command with different arguments, receiving the replacement's output in full once the replacement stands; a refused replacement leaves the call on its own run, untouched. On every outcome the call removes its own handler and its state handler and leaves the identity, and the subscription entry it created is deleted once nothing remains registered on it; a handler of the page's own on a shared identity is left registered and untouched. An explicit C<D2WS.close()> settles every pending call as C<connection>. The cleanup detaches the subscription only, as an unsubscribe does: it does not stop the run, which continues for any remaining listener and, with none, ends under the Idle Rule below. C<runCommand> is for commands with a closing line - the call settles on that line. C<d2.ws.status> has none: it is subscribe-only, its snapshots arriving on the standing subscription, and it is not called as a one-shot.
+=item * C<D2WS.runCommand(command, options)> - the one-shot form of a command subscription, for a command the page wants once, whole. It subscribes to the command under a stream name - C<options.identity> when given, a generated unique name otherwise, so the call has a run of its own unless the name is shared on purpose. The command is written as a command line: its first word is the dotted command and the rest, when any, is the argument text, carried in the subscription as the command's arguments. It collects the output lines, and returns a promise that settles when the stream's closing frame arrives, known by its C<kind> field as L<Frames and Routing> describes, never by output text resembling a closing line: it resolves with the complete output as one string, the closing frame's own line excluded and a final line without a newline included like any other. It rejects with an error whose C<kind> names the outcome - C<refused> when a refusal reaches the call - the subscription's own refusal, a send refusal on the call's identity, or the ended case's earlier-unsubscribe refusal delivered to all handlers, none of which the call tells apart by C<refusal_kind>, subject to the stale-leave consumption and buffering under L<Frames and Routing>, which can keep a refusal from it - C<connection> when the connection ends while the call is pending (a stale socket alone never rejects, and a transport that delivers an error and never a close still settles every pending call that way, exactly once, the error running the same close path the close event would have run, that path running once per socket however the two events arrive; no reconnect is armed off the error alone, the reconnect staying the close event's own), C<timeout> when C<options.timeoutMs> elapses (no timeout is set when it is absent), C<cancelled> when C<options.signal>, an C<AbortSignal>, aborts (an already-aborted signal rejects before anything is subscribed), C<error> when the closing frame carries the output-could-not-be-read line, and C<invalid> when the call itself is malformed - no command string - and nothing was subscribed - and every rejection carries the output collected before the outcome on the error's C<output> property. A call under a supplied name follows the replacement run a later subscription under that name declares for the same command with different arguments, receiving the replacement's output in full once the replacement stands; a refused replacement leaves the call on its own run, untouched. On every outcome the call removes its own handler and its state handler and leaves the identity, and the subscription entry it created is deleted once nothing remains registered on it; a handler of the page's own on a shared identity is left registered and untouched. An explicit C<D2WS.close()> settles every pending call as C<connection>. The cleanup detaches the subscription only, as an unsubscribe does: it does not stop the run, which continues for any remaining listener and, with none, ends under the Idle Rule below. C<runCommand> is for commands whose run ends in a closing frame - the call settles on that frame's C<kind> field, so a command that prints its own closing line as output does not settle it early. C<d2.ws.status> has none: it is subscribe-only, its snapshots arriving on the standing subscription, and it is not called as a one-shot.
 
-=item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing. A command subscription under a name that stood when the socket dropped resumes by attaching: the resumption names the name and the command, claims no arguments, and rejoins the run standing under that name and command as it stands at the reconnect - even a run another subscription replaced the original with while the connection was down - and it never replaces a run. Where no run stands under that name and command, the attach is refused by name, no run is created for it, and the subscription it answers is not live, as a refused subscription is. Where entries share the one id, one attach goes out for them all, and a refusal answers one entry of the id: an entry it does not answer is not marked not live by it. A subscription declared while the connection was down - a new subscription, or a replacement issued inside the window - resumes as its own explicit subscription under its spelling, after any rejoin for its id: it can start a run, and it replaces a standing run whose arguments differ, as an explicit subscription does. The built-in status command stands outside the attach under a name: its run is keyed by its short form, so an attach naming C<d2.ws.status> under a name is refused as finding no standing run even while the status stream stands; a page recovers the stream by subscribing with the short form, C<ws:cmd@d2.ws.status>, not under a name, since the snapshots travel under the short form and reach no named handler. The short form has no attach in either spelling - the spelling with the name equal to the command is the same form spelled long and is held as the short form - so it resumes by its spelling rather than by attaching, and a resumed spelling is an ordinary subscription, which starts a run where none stands: its runs are keyed by their full spelling and stand outside this account.
+=item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing. A command subscription under a name that stood when the socket dropped resumes by attaching: the resumption names the name and the command, claims no arguments, and rejoins the run standing under that name and command as it stands at the reconnect - even a run another subscription replaced the original with while the connection was down - and it never replaces a run. Where no run stands under that name and command, the attach is refused by name, no run is created for it, and the subscription it answers is not live, as a refused subscription is. Where entries share the one id, one attach goes out for them all, and a refusal answers one entry of the id: an entry it does not answer is not marked not live by it. A subscription declared while the connection was down - a new subscription, or a replacement issued inside the window - resumes as its own explicit subscription under its spelling, after any rejoin for its id: it can start a run, and it replaces a standing run whose arguments differ, as an explicit subscription does. A lapsed named command subscription revived by C<D2WS.resubscribe(identity)> while the connection is down is such a declaration, never an attach: any replacement spelling recorded on the wire before it lapsed is spent at the revival, so the replay declares the entry's own spelling, with its own arguments, not the replacement's spelling or the replacement's arguments. The built-in status command stands outside the attach under a name: its run is keyed by its short form, so an attach naming C<d2.ws.status> under a name is refused as finding no standing run even while the status stream stands; a page recovers the stream by subscribing with the short form, C<ws:cmd@d2.ws.status>, not under a name, since the snapshots travel under the short form and reach no named handler. The short form has no attach in either spelling - the spelling with the name equal to the command is the same form spelled long and is held as the short form - so it resumes by its spelling rather than by attaching, and a resumed spelling is an ordinary subscription, which starts a run where none stands: its runs are keyed by their full spelling and stand outside this account.
 
 =back
 
@@ -375,20 +418,117 @@ the identity alone, so a handler hears only its own
 subscription's frames, however many subscriptions share the
 connection.
 
+The envelope is the whole wire contract, so a raw client
+that does not use the bridge can read it directly. C<identity>
+names the subscription the frame belongs to or answers,
+C<payload> carries the line or the JSON value, and every
+frame answering a subscription also carries a C<kind> field
+saying what the frame is:
+
+=over 4
+
+=item * C<output> - the producer's own output: a command's or a collector's line, a collector's recent lines, and the collectors and status snapshots and updates.
+
+=item * C<refusal> - a named refusal, its payload naming the cause. A refusal, and only a refusal, also carries C<refusal_kind>: C<subscription> for a refused subscription, an attach that finds no standing run included, and for an unsubscribe naming an identity the connection does not hold; C<send> for a refused send of input.
+
+=item * C<closing> - the frame that ends a run: a command's final line, clean or output-could-not-be-read, after which the server detaches that run's subscribers and frees that run's record - the identity's slot with it only where the record still holds the slot, never evicting a fresh record that has taken it, as the terminating window below describes; or a collector's stopped line, which ends only that run of the stream, the subscription itself staying attached and following the collector when it starts again, as described above.
+
+=back
+
+What a typed frame is, is decided by C<kind> alone, never by
+reading its payload text. Output whose text begins like a
+refusal, or reads exactly like the closing line, is ordinary
+output and is delivered as output: it refuses nothing, ends
+nothing and settles nothing. The payload of a frame already
+known by its C<kind> to be a closing still says which closing
+it is - a clean end or output that could not be read - but
+that reading classifies no output. One more read of an
+already typed frame's payload stands beside it, and it
+classifies no output either: a frame already known by its
+C<kind> to be a subscription refusal may have its text read
+to tell which attempt it answers, where an outstanding stale
+leave is counted against the identity, as the next passage
+describes. Apart from those two reads inside a frame whose
+kind is already known, the bridge keeps a text test only to
+classify an envelope carrying no C<kind> at all, a shape the
+server does not send for a subscription; the one envelope
+without a C<kind> is the liveness beat below, which answers
+no subscription.
+
 A refusal travels the same way: it arrives in an envelope
-naming the identity it answers, and the bridge delivers it
-only to that identity's handlers. A refused subscription is
+naming the identity it answers, and, the consumed stale-leave
+refusal below apart, the bridge delivers it only to that
+identity's handlers. C<refusal_kind> decides first whether it
+is a subscription refusal or a send refusal; within a
+subscription refusal, the one text read named above may then
+decide which attempt it answers. A subscription refusal of
+the current subscription declaration marks the subscription
 not live: the bridge does not hold it, and on a reconnect it
-is not re-sent. Live subscriptions resume on their own; a
-refused one stays refused until the page subscribes it again.
+is not re-sent. Two subscription refusals are not the current
+declaration's own.
+
+The first is the ended case. Where a finite command has
+already closed, C<D2WS.resubscribe> sends an unsubscribe for
+the ended subscription before its new subscription, and the
+server refuses that earlier unsubscribe because it no longer
+holds it; the bridge delivers the refusal to all of the
+identity's handlers but the refusal path itself keeps the new
+subscription live, so it neither disables the new subscription
+nor stops its reconnect replay. A pending C<D2WS.runCommand>
+call that joined the live entry before that refusal arrives is
+the exception, exactly as with a send refusal below: the call
+does not tell the refusal apart, takes it, rejects as
+C<refused>, and its cleanup then marks the entry not live as it
+leaves it.
+
+The second is the stale leave. Where C<D2WS.resubscribe>
+restarts an entry the bridge has marked displaced - its run
+ended when a replacement took this connection's held
+subscription, and that replacement has since been withdrawn -
+it sends an unsubscribe for the displaced entry before its new
+subscription, and counts one outstanding leave on that socket
+for each such leave actually sent. Whether a refusal is owed
+cannot be judged at the send: the leave may resolve silently
+to a run the connection holds, or be refused. So, while a
+count stands on that socket, a typed subscription refusal
+whose payload begins with the not-subscribed refusal naming
+that identity - the answer no subscription verb draws, a
+declaration's own refusal carrying its own reason - is taken
+as one outstanding leave's answer. That refusal is consumed:
+one count is spent, it is delivered to no handler at all, and
+it does not mark the new subscription not live. A subscription
+refusal of any other shape is not consumed that way; the
+counts are spent with it, and it takes the path its own case
+gives it. A pending one-shot call that inherited an outstanding
+count holds the frames that reach it while the count stands:
+a count resolved by a refusal discards what was held, and a
+count retired by the current run's closing frame, the leave
+having succeeded silently, flushes what was held into the call
+in arrival order, a held refusal keeping its classification.
+
+A send refusal, by its C<refusal_kind>, is not marked against
+the subscription's liveness by the refusal path itself, and
+where no pending one-shot call takes it the stream flows on
+and the subscription resumes on a reconnect as usual. It is
+still a refusal on the identity, though, and a pending
+C<D2WS.runCommand> call does not read C<refusal_kind>: a send
+refusal that reaches the call - unheld, or flushed to it when
+a stale-leave count retires silently - rejects the call as
+C<refused>, exactly as a subscription refusal does, and the
+call's cleanup then marks the entry not live as it leaves it,
+so the stream-flowing-on account does not hold for an identity
+a pending call was standing on. Live subscriptions resume on
+their own; a refused declaration stays refused until the page
+subscribes it again.
 
 A client frame the protocol does not support - anything that
 is not a subscription, an unsubscribe, a send or another
 supported operation - draws one protocol error frame, a text
 frame beginning C<Protocol error:> and naming the problem.
-The error is its own stable shape, distinct from a
-subscription refusal; the connection stays open and remains
-fully usable for supported frames afterwards.
+The error is its own stable shape, a bare text frame rather
+than an envelope, with no identity and no C<kind>, distinct
+from a subscription refusal; the connection stays open and
+remains fully usable for supported frames afterwards.
 
 =head1 Connection Liveness
 
@@ -452,7 +592,25 @@ that is born and orphaned inside the final interval before
 termination, its parent already gone, can escape the set.
 
 A page that subscribes again afterwards starts a fresh producer
-for the identity.
+for the identity, and it does not have to wait for the
+teardown to finish first. An explicit subscription for an
+identity whose command producer is still in its terminating
+window - the stop begun and the record not yet freed - does
+not join the dying run. The dying record is displaced from
+the identity's slot, its teardown running on beside the
+slot exactly as it would have from it, and a fresh producer starts under the identity for
+the new subscriber, subject to the usual refusals. The dying
+record's own subscribers, if any remain on it, are not moved
+to the fresh producer: displacement is not the replacement
+described above, and when the dying record is finally freed
+it cannot evict the fresh record that took its slot. The
+usual replacement rule still governs a separate run standing
+under the same name and command, whose subscribers a fresh
+run with different arguments carries over as always. An
+attach does none of this: a terminating run is no standing
+run, so the attach joins a separate standing run where one
+stands and is refused by name where none does, creating
+nothing either way.
 
 One case stands outside that shape: a command that moves its
 real work outside the producer's supervision, so the work

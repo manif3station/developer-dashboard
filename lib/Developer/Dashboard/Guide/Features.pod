@@ -449,40 +449,50 @@ back.
 
 =head2 System menu indicator configuration
 
-C<Developer::Dashboard::SystemMenu-E<gt>items_for_platform> projects the
-system menu for the current host, and the route in differs by platform. For
-C<windows> and C<ubuntu> it projects configured indicator names and their
-current icons from the top-level indicators array, under the C<windows> or
-C<ubuntu> selector. Each platform selector is opt-in; a missing
-or false value disables that item. Invalid values for any supported selector
-are rejected even when the current host is another platform. The projection
-preserves configuration order and does not start a native menu by itself. For
-C<macos> the sole route in is the per-collector C<macmenu> opt-in in the
-collector's own indicator hash, described in the Collectors guide: the
-projection is either empty, when no collector opted in and no menu item
-exists at all, or the one C<D2> summary item carrying the four counts and
-the click list of the opted-in collectors that are not disabled. The
-private C<web-foreground> runtime supplies merged configuration and the shared
-indicator store to C<Developer::Dashboard::SystemMenu::Runner>. The runner
-starts the menu only when the projection for the current host is non-empty and
-keeps the helper active for the foreground web-service lifetime. It stops and
-joins the GoRoutine worker when the service returns or fails; disabled or
-unsupported platform settings do not load the native adapter. The existing
-C<d2 ps1> output remains unchanged.
+The supported system menu is macOS only at this time. Windows and Ubuntu
+selectors and native helpers still ship in the code, so they have not been
+removed, but they are not a supported configuration route and this guide
+does not describe setting a menu up on either platform.
 
-The native System::Menu adapter starts the platform helper in a controlled
-GoRoutine worker. On Ubuntu, the helper uses Ayatana AppIndicator3 and a GTK
-menu; rendered status icons are kept in a private temporary icon-theme
-directory and removed when the helper shuts down. Building from source
-requires the Ayatana AppIndicator3 and GTK3 development packages; runtime
-requires a desktop session with AppIndicator support. The helper reports a
-clear error when no desktop session is available. Source and compile tests do
-not prove that a desktop shell visibly displayed the menu; hosted platform
-verification is required for each supported operating system. Linux CI and
-the published Docker image install those native development packages before
-building the helper. The macOS helper uses ARC and treats deprecated AppKit APIs
-as errors. The Windows full-suite job installs Test::Harness without
-Devel::Cover, which does not configure on its supported Windows runner; the
+On macOS, C<Developer::Dashboard::SystemMenu-E<gt>items_for_platform>
+projects the menu from the collectors themselves. The sole route in is the
+per-collector C<macmenu> opt-in in the collector's own indicator hash,
+described in the Collectors guide; the top-level indicators array plays no
+part. The projection preserves configuration order, does not start a native
+menu by itself, and is either empty, when no collector opted in or every
+collector that opted in is disabled, so no menu item exists at all in either
+case, or the one C<D2> summary item carrying the four counts
+and the list of the opted-in collectors that are not disabled; clicks are built when the menu is wired, not carried by the projection. The
+private C<web-foreground> runtime supplies merged configuration and the shared
+indicator store to C<Developer::Dashboard::SystemMenu::Runner>. On macOS the
+runner starts the menu only when the projection is non-empty and keeps the
+helper active for the foreground web-service lifetime. The menu worker is a
+plain separate process, explicitly out of the GoRoutine engine, so the
+foreground web service never has to pump an engine while it blocks in its
+server loop; the runner terminates that process and waits for it to exit when
+the service returns or fails.
+
+The opt-in is a move, not a copy, and C<d2 ps1> output does not remain
+unchanged: on macOS a collector with C<macmenu> true leaves the C<d2 ps1>
+line, to save terminal space. It leaves the page
+status strip too, except a user-stopped collector, which stays in the strip
+as it does without the opt-in. Neither surface checks that a menu is
+actually running: the platform and the opt-in alone settle the suppression,
+so with no menu standing the collector is still suppressed on both
+surfaces, apart from the user-stopped strip exception above, with no menu
+carrying it instead. The strip half needs the web service that serves the
+strip; the C<d2 ps1> half needs nothing running at all. On any other platform, where no supported system menu
+renders the collector, the opt-in changes nothing and the collector stays on
+the prompt line and in the strip exactly as if it had not opted in.
+
+The native System::Menu adapter runs inside that plain separate menu worker
+process and starts the macOS helper from there; no GoRoutine worker carries
+the menu. Source and compile tests do not prove that a desktop shell
+visibly displayed the menu; that takes verification on macOS itself. The
+macOS helper uses ARC and treats deprecated AppKit APIs as errors. An
+ordinary Windows configure does not require Devel::Cover, while the
+comments beside that declaration say Windows CI installs it explicitly;
+the Maintainer guide reads the coverage sources separately, and the
 four-metric coverage gate remains on Linux.
 
 

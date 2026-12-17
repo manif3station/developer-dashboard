@@ -1056,67 +1056,102 @@ framework during ordinary command startup.
 =head1 WHY IT EXISTS
 
 The Dashboard already records named indicators and their current display
-icons. The foreground web service can show the enabled indicators in a native
-operating-system menu while leaving the existing terminal prompt indicator
-path unchanged. Separating this configuration projection from the native
-adapter keeps Linux tests able to validate selection without pretending to
-display a desktop menu.
+icons. On macOS, the one supported system menu, the foreground web service
+can show the collectors that opted in in the native menu bar item. That
+opt-in is a move, not a copy, so the terminal prompt indicator path does not
+stay unchanged: a collector with C<macmenu> true leaves the C<d2 ps1> line
+and leaves the page status strip too, except a
+user-stopped collector, which stays in the strip as it does without the
+opt-in. Neither surface checks that a menu is actually running, so with no
+menu standing the collector is still suppressed on both, apart from that
+strip exception; on any other platform the opt-in changes nothing. Separating this configuration
+projection from the native adapter keeps Linux tests able to validate
+selection without pretending to display a desktop menu.
 
 =head1 WHEN TO USE
 
 Use C<items_for_platform> from C<Developer::Dashboard::SystemMenu::Runner>
 after loading merged Dashboard configuration and current indicator records.
-The runner supports C<macos>, C<windows>, and C<ubuntu> selectors and owns the
-native menu's blocking event loop on a controlled GoRoutine worker. The
-foreground service must stop and join that worker during shutdown. Ordinary
-commands must not start a blocking menu loop.
+The supported system menu is macOS only at this time. The C<windows> and
+C<ubuntu> selectors and their native helpers still ship in the code and the
+runner still accepts those platform keys, so this module describes their
+code shape below, but neither is a supported menu and no user guide should
+tell a Windows or Ubuntu reader to configure one. The runner owns the native
+menu's blocking event loop in a plain separate process, explicitly out of
+the GoRoutine engine. The foreground
+service must terminate that process and wait for it during shutdown. Ordinary commands
+must not start a blocking menu loop.
 
 =head1 HOW TO USE
 
     my $items = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => $config,
         indicators => \@indicator_states,
-        platform   => 'windows',
+        platform   => 'macos',
     );
 
-The method returns an ordered array reference containing C<name> and C<icon>
-for each configured indicator whose selector for the requested C<windows> or
-C<ubuntu> platform is enabled and has a current state. A missing or false
-selector disables that item. Other platform names return an empty array
-reference. Invalid configuration types and non-boolean values for any
-supported platform selector are errors, even when the current host is not that
-platform.
-
-For C<macos> the projection is the collectors' own summary instead: the
-collectors that opted in through a true C<macmenu> key inside their own
+For C<macos>, the supported platform, the projection is the collectors' own
+summary: the collectors that opted in through a true C<macmenu> key inside
+their own
 indicator hash, joined with their current states. The top-level indicators
 array plays no part on macOS in either direction. The result is an empty
-array when no collector opted in, and otherwise exactly one summary item,
-C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> 'D2 ...', menu =E<gt>
-[...] }>, whose menu lists the opted-in collectors in configuration order
-with their icon, label and status. The counts bucket the listed collectors
+array when no collector opted in or every collector that opted in is
+disabled, and otherwise exactly one summary item,
+C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> $title, menu =E<gt>
+[...] }>, whose menu lists the opted-in collectors that are not disabled in
+configuration order
+with their name, icon, label and status. The counts bucket the listed
+collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
-collecting, and C<missing> is not started. The summary's title carries the
-four bucket symbols in the same order, each with its count beside it.
+collecting, and anything else, C<missing> included, is not started. The
+summary's title is not the four bucket symbols and carries no C<D2> text:
+a face chosen by the bucket state leads it, and only the buckets whose
+count is non-zero follow, in good, done, collecting, not started order,
+each as its symbol with its count beside it, so a zero-count bucket does
+not show at all. The face is the see-no-evil monkey where at least one
+collector is done, otherwise the monkey where at least one is collecting,
+otherwise the hear-no-evil monkey where at least one is not started,
+otherwise the plain monkey face where at least one is good, and the
+speak-no-evil monkey alone where all four counts are zero.
 C<refresh_summary> recomputes such
 a summary against the listed collectors' live source records - their own
-status records' running flags and last completed exit codes - with its
-membership unchanged, which is how the running menu worker follows state
+status records' running flags and last completed exit codes. Handed no
+configuration it keeps the summary's membership; handed the current
+configuration, as the running menu worker hands it, membership itself is
+rebuilt on the cycle, which is how the worker follows state and membership
 changes between service starts. C<wire_items> translates projected items
 into the native helper's wire form: a summary item becomes the root D2 item
-carrying the symbol title, with one live entry per listed collector whose
-text renders that collector the way C<d2 ps1> renders it.
+carrying the face and non-zero bucket title above, with one live entry per
+listed collector whose text is the status glyph, the icon and the real
+label in full - the extended prompt's composition, not the default compact
+C<d2 ps1> line's - beside that entry's click, hint and detail.
+
+The unsupported C<windows> and C<ubuntu> selectors still stand in the code,
+and their shape is this: the method returns an ordered array reference
+containing C<name> and C<icon> for each top-level configured indicator whose
+selector for the requested platform is enabled and has a current state. A
+missing or false selector disables that item. On those calls, invalid
+configuration types and non-boolean values for any of the C<macos>,
+C<windows> or C<ubuntu> selectors are errors, even when the requested
+platform is another one; other platform names return an empty array
+reference after that configuration validation. None of this makes a Windows
+or Ubuntu menu supported.
 
 Pass the already merged configuration, current indicator records from
-C<Developer::Dashboard::IndicatorStore>, and the platform key. The returned
-array preserves declaration order and contains only currently available,
-enabled indicators. To run a native menu, pass the merged configuration and
+C<Developer::Dashboard::IndicatorStore>, and the platform key. The
+projection preserves configuration order: on macOS an opted-in collector is
+listed even before it has a current state, reading as not started, while the
+unsupported selectors list only enabled indicators that have one. To run the
+native menu, pass the merged configuration and
 indicator store to C<Developer::Dashboard::SystemMenu::Runner> and use
 C<run_with> around the foreground service callback.
 
 =head1 EXAMPLES
 
     {
+        collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+        ],
         indicators => [
             { name => 'build', indicator => { macos => 1, windows => 1 } },
             { name => 'tests', indicator => { ubuntu => 1 } },
@@ -1124,11 +1159,18 @@ C<run_with> around the foreground service callback.
     }
 
 Given current states C<{ name =E<gt> 'build', icon =E<gt> 'OK' }> and
-C<{ name =E<gt> 'tests', icon =E<gt> 'FAIL' }>, a C<macos> or C<windows> call
-contains the C<build> entry, while an C<ubuntu> call contains C<tests>. This is
-configuration projection only; it does not assert that any native menu is
-started or visible. Native integration is opt-in per platform; Ubuntu requires
-Ayatana AppIndicator3 and GTK3 development packages to build its helper.
+C<{ name =E<gt> 'tests', icon =E<gt> 'FAIL' }>, a C<macos> call contains
+exactly one item, the C<D2> summary, whose menu lists the C<build> collector
+because that collector opted in through C<macmenu>. The top-level indicators
+array plays no part in it: the C<macos> selector on the C<build> indicator
+adds nothing, and without the collector opt-in the same call returns an empty
+array, top-level entries and all. For the code shape only, the unsupported
+C<windows> call contains the top-level C<build> entry and the unsupported
+C<ubuntu> call contains C<tests>. This is configuration projection only; it
+does not assert that any native menu is started or visible. The supported
+native integration is macOS only; the Linux helper source that still ships
+needs the Ayatana AppIndicator3 and GTK3 development packages to build, which
+does not make an Ubuntu menu supported.
 
 =head1 WHAT USES IT
 

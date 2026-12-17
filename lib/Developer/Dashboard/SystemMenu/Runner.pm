@@ -1178,8 +1178,14 @@ indicator, and it retains one explicit stop-and-wait lifecycle for enabled
 menus. The worker is a separate process because the foreground callback blocks
 in the web server (Starman for plain HTTP, the SSL frontend for HTTPS), and
 neither server loop pumps the GoRoutine engine: a timer routine driving the
-menu would never fire. The menu items are plain data (name and icon only, no
-code references), so they travel to the worker as JSON on its stdin.
+menu would never fire. The projected menu items are plain data, with no
+code references, so they travel to the worker as JSON on its stdin. On
+macOS that projection is the one C<D2> summary item - its C<name>,
+C<counts>, C<title> and C<menu>, each listed collector carrying its
+C<name>, C<icon>, C<label> and C<status> - and the click, hint and detail
+the helper needs are built in the worker when it turns the summary into
+wire items, never carried across. Name and icon alone is only the shape
+the unsupported C<windows> and C<ubuntu> selectors project.
 
 =head1 WHEN TO USE
 
@@ -1218,15 +1224,25 @@ error).
 
 =head1 EXAMPLES
 
-An opt-in macOS configuration can select the build indicator:
+An opt-in macOS configuration selects the build collector through the
+collector's own indicator hash, the sole route in on that platform:
 
     {
-        indicators => [
-            { name => 'build', indicator => { macos => 1 } },
+        collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
         ],
     }
 
-The same runner accepts C<windows> or C<ubuntu> as its platform key. Tests may
+That projects the one C<D2> summary item listing C<build>, reading as not
+started until it has a current state. The top-level C<indicators> array
+plays no part on macOS: a top-level C<{ name =E<gt> 'build', indicator =E<gt>
+{ macos =E<gt> 1 } }> entry there selects nothing and projects an empty
+array, and a collector whose configuration disables it is no menu member
+either, whatever its indicator says.
+
+The supported system menu is macOS only at this time. The same runner still
+accepts C<windows> or C<ubuntu> as its platform key in code, but those keys
+are not a supported configuration route. Tests may
 pass a C<worker_command> array reference to substitute a fake worker process
 instead of the private helper; production callers omit it. A disabled
 configuration returns no worker and does not spawn a process.
