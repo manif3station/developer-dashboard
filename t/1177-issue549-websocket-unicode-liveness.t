@@ -302,10 +302,15 @@ SKIP: {
     SKIP: {
         skip 'slot server did not start', 2 if !$started2;
         my @socks;
+        my $answered = 0;
+        my $fill_t0 = Time::HiRes::time();
         for ( 1 .. 64 ) {
-            my ($c) = Local::WebSocketProbe::ws_handshake($port2);
+            my ( $c, $status ) = Local::WebSocketProbe::ws_handshake($port2);
+            $answered++ if defined $status && $status =~ /101/;
             push @socks, $c if $c;
         }
+        diag sprintf 'slot fill: %d sockets, %d answered 101, %.1f seconds',
+          scalar(@socks), $answered, Time::HiRes::time() - $fill_t0;
         my ($over) = Local::WebSocketProbe::ws_handshake($port2);
         ok( $over && Local::WebSocketProbe::ws_socket_closed( $over, 4 ),
             'premise: past the client cap the next client is dropped' );
