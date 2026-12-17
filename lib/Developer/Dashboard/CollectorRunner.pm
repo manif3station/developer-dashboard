@@ -2527,7 +2527,11 @@ sub _run_code {
     my $timed_out = 0;
     my ( $stdout, $stderr, $exit_code ) = capture {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        Time::HiRes::alarm( $timeout_ms / 1000 );    # issue 552: code mode keeps the same millisecond promise
+        # Issue 552: code mode keeps the millisecond promise;
+        # Time::HiRes::alarm is unimplemented on Windows, where
+        # the whole-second alarm is the route.
+        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
+        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
         my $result = eval $code;
         if ($@) {
             if ( $@ =~ /__COLLECTOR_TIMEOUT__/ ) {

@@ -132,7 +132,10 @@ sub run_command {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
         # Issue 552: a sub-second timeout means what it says.
         # The whole-second alarm rounded 100 ms up to 1.01 s.
-        Time::HiRes::alarm( $timeout_ms / 1000 );
+        # Time::HiRes::alarm is unimplemented on Windows; the
+        # whole-second alarm is that platform's route.
+        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
+        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
         my $ok = eval {
             system { $launcher[0] } @launcher;
             return exit_code_from_status($?);
@@ -279,15 +282,21 @@ sub _teardown_command_session {
     my ($pid) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
     return 1 if $pid == _own_session();
-    my @members = _session_pids($pid);
-    return 1 if !@members;
-    kill 'TERM', @members;
-    for ( 1 .. 50 ) {
-        @members = grep { kill 0, $_ } @members;
+    # The census refreshes each round: a replacement started
+    # from a TERM handler stands in the same session and must
+    # not outlive the snapshot that ended its parent.
+    for ( 1 .. 5 ) {
+        my @members = _session_pids($pid);
         return 1 if !@members;
-        sleep 0.01;
+        kill 'TERM', @members;
+        for ( 1 .. 50 ) {
+            @members = grep { kill 0, $_ } @members;
+            last if !@members;
+            sleep 0.01;
+        }
     }
-    kill 'KILL', grep { kill 0, $_ } @members;
+    my @standing = _session_pids($pid);
+    kill 'KILL', @standing if @standing;
     return 1;
 }
 
