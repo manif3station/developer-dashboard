@@ -200,6 +200,12 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
         _spew( "$dir/frontend-done", "$$\n" );
     }
+    elsif ( $mode eq 'frontend-normal' ) {
+        $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
+        my $pid = _spawn_backend( $dir, 1, 0, 'mixed' );
+        Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
+        _spew( "$dir/frontend-done", "$$\n" );
+    }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 1 );
@@ -492,6 +498,27 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
     ok( _wait_dead( $backend, 25 ), 'watchdog: the resistant backend is not orphaned' );
     ok( _wait_dead( $worker, 5 ),   'watchdog: its worker is down with it' );
     _cleanup( $backend, $worker );
+}
+
+# The watchdog and a normal backend: TERM is taken at once,
+# and the watcher must not burn the grace over a backend
+# already gone. Judged by its own exiting line, inside four
+# seconds of the frontend leaving - the grace is five.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    _run_helper( 'frontend-normal', $dir );
+    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog normal premise: the frontend left' );
+    my $t0 = Time::HiRes::time();
+    my ($backend) = _pids($dir);
+    my $exiting = 0;
+    while ( Time::HiRes::time() - $t0 < 4 ) {
+        if ( _slurp("$dir/watchdog.log") =~ /watcher exiting/ ) { $exiting = 1; last }
+        Time::HiRes::sleep(0.1);
+    }
+    ok( $exiting, 'watchdog: a backend that takes TERM burns no grace, the watcher exits inside four seconds' )
+      or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
+    ok( $backend && _wait_dead( $backend, 5 ), 'watchdog normal: the backend is down' );
+    _cleanup($backend);
 }
 
 done_testing();
