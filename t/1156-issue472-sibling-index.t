@@ -3094,6 +3094,146 @@ HAMMER
           . 'when the log write fails' );
 }
 
+# --- Terminal identity is the run's own capture --------
+#
+# Hostile read of dd3f2597. The runner reads collector
+# status after mark_run_finished returns, so a successor
+# capture landing between this run's capture commit and
+# that read is written into this run's terminal record.
+# Both records then carry the successor's exact
+# identity; with the successor record removed, the wrong
+# record is uniquely identified. Identity must come
+# from the capture this run committed, not a later
+# status read.
+
+{
+    my $job_n7a = {
+        name    => 'n7',
+        command => 'echo N7_A_RUN',
+        cwd     => $home,
+        indicator => {
+            name => 'n7a.status', macmenu => 1, icon => 'N', label => 'N7'
+        },
+    };
+    my $job_n7b = {
+        %{$job_n7a},
+        command   => 'echo N7_B_RUN',
+        indicator => {
+            name => 'n7b.status', macmenu => 1, icon => 'N', label => 'N7'
+        },
+    };
+    $store->sync_collectors( [ $job_n7a, $job_n7b ] );
+    $collectors->write_job( 'n7', $job_n7a );
+    my $n7_lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    my $orig_wr_n7 = \&Developer::Dashboard::Collector::write_result;
+    my $n7_landed  = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::write_result = sub {
+            my $result = $orig_wr_n7->(@_);
+            if ( !$n7_landed ) {
+                $n7_landed = 1;
+                $collectors->write_job( 'n7', $job_n7b );
+                $runner->run_once($job_n7b);
+                unlink $n7_lock;
+                make_path($n7_lock);
+            }
+            return $result;
+        };
+        $runner->run_once($job_n7a);
+    }
+    remove_tree($n7_lock);
+    $collectors->write_job( 'n7', $job_n7a );
+    my ($n7_a_rec) =
+      grep { $_->{name} eq 'n7a.status' } $store->list_indicators;
+    my $n7_status = $collectors->read_status('n7');
+    ok( $n7_landed
+          && $collectors->read_output('n7')->{combined} eq "N7_B_RUN\n"
+          && $n7_a_rec->{write_seq} < $n7_status->{capture_seq},
+        'successor identity, premise held: B committed '
+          . 'after A capture and before A terminal write, '
+          . 'whose allocation then failed' );
+    my $n7_detail = sub {
+        my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+            config     => { collectors => [$job_n7a] },
+            indicators => [ $store->list_indicators ],
+            platform   => 'macos',
+        )->[0];
+        my $wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+        my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+        return $entry{'n7a.status'}{detail};
+    };
+    is( $n7_detail->(), 'No captured result yet.',
+        'successor identity: A does not claim B capture '
+          . 'from an identity read after B committed' );
+    unlink File::Spec->catfile(
+        ( $paths->indicators_roots )[0], 'n7b.status', 'status.json' );
+    is( $n7_detail->(), 'No captured result yet.',
+        'successor identity: removing B does not leave '
+          . 'A uniquely identified as B generation' );
+}
+
+# --- Direct empty evidence withholds too ---------------
+#
+# Hostile read of dd3f2597. The empty-evidence live
+# lookup and withhold were added only for the indexed
+# path. A direct per-entry call whose only candidate
+# vanishes before evidence still returns not judged and
+# displays the sibling capture, so threaded and live
+# resolutions differ.
+
+{
+    my $job_n8a = {
+        name    => 'n8',
+        command => 'echo N8_A_RUN',
+        cwd     => $home,
+        indicator => {
+            name => 'n8a.status', macmenu => 1, icon => 'N', label => 'N8'
+        },
+    };
+    my $job_n8b = {
+        %{$job_n8a},
+        command   => 'echo N8_B_RUN',
+        indicator => {
+            name => 'n8b.status', macmenu => 1, icon => 'N', label => 'N8'
+        },
+    };
+    $store->sync_collectors( [ $job_n8a, $job_n8b ] );
+    $collectors->write_job( 'n8', $job_n8a );
+    $runner->run_once($job_n8a);
+    $collectors->write_job( 'n8', $job_n8b );
+    $runner->run_once($job_n8b);
+    $collectors->write_job( 'n8', $job_n8a );
+    my $n8_ind = ( $paths->indicators_roots )[0];
+    unlink File::Spec->catfile( $n8_ind, 'n8b.status', 'status.json' );
+    my $orig_gen_n8 =
+      \&Developer::Dashboard::SystemMenu::_capture_generation;
+    my $n8_deleted = 0;
+    my $n8_direct;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_capture_generation = sub {
+            if ( !$n8_deleted ) {
+                unlink File::Spec->catfile(
+                    $n8_ind, 'n8a.status', 'status.json' );
+                $n8_deleted = 1;
+            }
+            return $orig_gen_n8->(@_);
+        };
+        ( undef, $n8_direct ) =
+          Developer::Dashboard::SystemMenu::_entry_payloads(
+            { name => 'n8a.status' }, $collectors );
+    }
+    ok( $n8_deleted,
+        'direct empty evidence, premise held: the only '
+          . 'candidate vanished before the direct evidence pass' );
+    is( $n8_direct, 'No captured result yet.',
+        'direct empty evidence: no live ownership '
+          . 'evidence withholds on the per-entry call too' );
+}
+
 done_testing();
 
 __END__
