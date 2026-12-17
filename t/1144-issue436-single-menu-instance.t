@@ -268,11 +268,28 @@ HOLDER
         open my $hfh, '<', File::Spec->catfile( $child2_dir, 'holding' ) or die $!;
         <$hfh>;
     };
-    if ( $holding_text && $holding_text =~ /holding ([0-9]+)/ ) {
-        terminate_process( $1, 'TERM' );
-    }
+    my $recorded_worker
+      = $holding_text && $holding_text =~ /holding ([0-9]+)/ ? $1 : undef;
     my $dir_f = tempdir( CLEANUP => 1 );
     my $f = _new_runner($dir_f);
+    if ($recorded_worker) {
+        my $worker_token = _standing_token($recorded_worker);
+        terminate_process( $recorded_worker, 'TERM' );
+        # The fresh start judges the recorded worker, and a
+        # worker still exiting is standing - the yield would
+        # be the design working, not a latch. Establish the
+        # worker's death before the start, so the cell below
+        # asserts the latch question and not the race
+        # (issue 493, proof 938: the TERM-to-judgement
+        # window measured at 2.5 to 4.6 ms, read standing
+        # in ten of ten probes).
+        for ( 1 .. 200 ) {
+            last
+              if !$f->_standing_instance_alive( $recorded_worker, $worker_token )
+              && !process_running($recorded_worker);
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_f = $f->start;
     ok( $pid_f && _wait_for_file( File::Spec->catfile( $dir_f, 'entered.json' ), 10 ),
         'a start succeeds after the holding process is killed outright' );
