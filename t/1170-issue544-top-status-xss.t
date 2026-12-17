@@ -97,9 +97,9 @@ while ( $page =~ /id="([\w-]+)"/g ) { $ids{$1} = 1 }
 my @ids = sort keys %ids;
 
 SKIP: {
-    skip 'the library or the header script was not served', 24
+    skip 'the library or the header script was not served', 25
       if $library !~ /D2WS/ || !defined $header_script;
-    skip 'node is not available on this machine', 24 if !command_in_path('node');
+    skip 'node is not available on this machine', 25 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
     my $write = sub {
@@ -171,11 +171,13 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 23 if !$facts;
+        skip 'the driver produced no facts', 24 if !$facts;
         my $html = $facts->{top_html} // '';
         ok( $html ne '', 'premise: the top status area painted' );
         ok( $html !~ /<img\b/, 'status data makes no img element' );
         ok( $html !~ /<svg\b/, 'row status data makes no svg element' );
+        like( $html, qr/id="status-alpha">&lt;svg onload=pwn\(\)&gt;A<\/span>/,
+            'the row update stands as escaped text, not dropped' );
         ok( $html !~ /<script\b/, 'alias data makes no script element' );
         ok( $html !~ /<[a-z][^>]*\bon(?:error|load|mouseover)\s*=/i,
             'no field lands as an event handler attribute' );
@@ -264,6 +266,13 @@ SKIP: {
                     cron      => '0 0 1 1 *',
                     indicator => { alias => '&#xD800;' },
                 },
+                {   name      => 'hostile-status',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { alias => 'HS', page_status_icon => '<svg onload=pwn()>S' },
+                },
                 {   name      => 'sleeper',
                     code      => 'return 0;',
                     cwd       => 'home',
@@ -300,6 +309,8 @@ SKIP: {
         'server first paint: mixed text and entity in an alias is escaped whole' );
     ok( ( $span // '' ) =~ /&amp;copy;/ && ( $span // '' ) =~ /&amp;#xD800;/,
         'server first paint: named and surrogate aliases stay escaped' );
+    ok( ( $span // '' ) =~ /&lt;svg onload=pwn\(\)&gt;SHS/ && ( $span // '' ) !~ /<svg\b/,
+        'server first paint: a hostile page status icon is escaped in the status itself' );
 }
 
 done_testing();
