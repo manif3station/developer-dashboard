@@ -184,13 +184,29 @@ design conformance harness is Node and jsdom staged outside the
 checkout, with `DD_JSDOM_NODE_MODULES` naming that `node_modules`
 directory by absolute path. As built there is a fallback: where that
 variable is unset, the harness also accepts `node_modules/jsdom` at
-the repository root, and only where neither staging stands (or Node
-itself is missing) does the gate fail as a named staging failure
-rather than skipping. A root
+the repository root. In Node's eyes that root copy is not merely a
+fallback, though. The harness passes the selected directory as
+`NODE_PATH`, and Node resolves `node_modules` in the ancestors of
+the render driver, which lives under `t/`, before `NODE_PATH`. A
+root `node_modules/jsdom` can therefore win even where
+`DD_JSDOM_NODE_MODULES` is set, and the run can silently use a
+different jsdom from the one the operator selected. Remove the root
+installation where the external staging must be the one used. A root
 `node_modules` tree does not leak into the release either: `dist.ini`
 and `MANIFEST.SKIP` both exclude it. External staging stays the
 procedure to follow; the fallback is what the code tolerates, not
-the setup to copy. See
+the setup to copy.
+
+The gate's named assertion is not by itself proof that staging is
+missing. It fails, rather than skipping, whenever no rendered page
+comes back: Node missing or jsdom unresolvable, but also a launch
+failure, a render that exceeds its deadline, a driver error such as
+a page that never builds, or empty output. For a deadline, launch or
+driver failure the test first prints a diagnostic saying the
+script-executing read did not produce the rendered page, carrying
+the driver's error or the deadline it exceeded; read that diagnostic
+before attributing the failure to staging. Where Node itself is not
+found there is no driver diagnostic to read. See
 [Contributing](Contributing). And the two Auth files the maintainer
 guide names probe a child process first where a second libcrypto can
 abort the load: only the affected classification skips, any other
