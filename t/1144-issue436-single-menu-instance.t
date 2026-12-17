@@ -268,11 +268,28 @@ HOLDER
         open my $hfh, '<', File::Spec->catfile( $child2_dir, 'holding' ) or die $!;
         <$hfh>;
     };
-    if ( $holding_text && $holding_text =~ /holding ([0-9]+)/ ) {
-        terminate_process( $1, 'TERM' );
-    }
+    my $recorded_worker
+      = $holding_text && $holding_text =~ /holding ([0-9]+)/ ? $1 : undef;
     my $dir_f = tempdir( CLEANUP => 1 );
     my $f = _new_runner($dir_f);
+    if ($recorded_worker) {
+        my $worker_token = _standing_token($recorded_worker);
+        terminate_process( $recorded_worker, 'TERM' );
+        # The fresh start judges the recorded worker, and a
+        # worker still exiting is standing - the yield would
+        # be the design working, not a latch. Establish the
+        # worker's death before the start, so the cell below
+        # asserts the latch question and not the race
+        # (issue 493, proof 938: the TERM-to-judgement
+        # window measured at 2.5 to 4.6 ms, read standing
+        # in ten of ten probes).
+        for ( 1 .. 200 ) {
+            last
+              if !$f->_standing_instance_alive( $recorded_worker, $worker_token )
+              && !process_running($recorded_worker);
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_f = $f->start;
     ok( $pid_f && _wait_for_file( File::Spec->catfile( $dir_f, 'entered.json' ), 10 ),
         'a start succeeds after the holding process is killed outright' );
@@ -359,6 +376,7 @@ HOLDER
     my $pid_g = $g->start;
     ok( $pid_g && _wait_for_file( File::Spec->catfile( $dir_g, 'entered.json' ), 10 ),
         'an instance stands before its worker is killed (premise)' );
+    my $worker_token = $pid_g ? _standing_token($pid_g) : undef;
     kill 9, $pid_g;
     # The dead worker is deliberately NOT reaped: a service
     # that never waits for its menu worker leaves it standing
@@ -366,6 +384,22 @@ HOLDER
     # yield must judge that row as no instance, not as one.
     my $dir_h = tempdir( CLEANUP => 1 );
     my $h = _new_runner($dir_h);
+    # The kill is delivered, but the worker becomes the
+    # zombie this case judges only when it has finished
+    # exiting - until then its row reads live, token and
+    # all, and a start that yields to it is judging
+    # rightly. Establish the zombie state before the
+    # fresh start, so the cell asserts the zombie gate
+    # and not the race (issue 493, proof 945: the
+    # kill-to-judgement window measured at 1.6 to 7.0 ms,
+    # read standing in eighteen of twenty probes).
+    if ($pid_g) {
+        for ( 1 .. 200 ) {
+            my $verdict = $h->_standing_instance_alive( $pid_g, $worker_token );
+            last if defined $verdict && !$verdict;
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_h = eval { $h->start };
     ok( $pid_h && _wait_for_file( File::Spec->catfile( $dir_h, 'entered.json' ), 10 ),
         'a start stands a new instance when the standing worker has died' );
@@ -1975,6 +2009,12 @@ F1CHILD
         local *Developer::Dashboard::CollectorRunner::_process_start_ticks_posix = sub {
             my ( $class, $pid ) = @_;
             return $class->$real_ticks($pid) if $pid == $$;
+            return undef;
+        };
+        my $real_row = Developer::Dashboard::GoRoutine->can('process_row');
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($pid) = @_;
+            return $real_row->($pid) if defined $pid && $pid == $$;
             return undef;
         };
         my $h4 = _new_runner( $h4_dir, [ $^X, $h4_worker, $h4_dir ] );
