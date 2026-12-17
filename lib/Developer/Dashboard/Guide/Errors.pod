@@ -88,7 +88,8 @@ collector faster; a collector timing out every run is not collecting.
 =item C<128 + signal> - a child was killed by a signal
 
 Where the product reports a child process it ran - a collector command,
-the installer under C<d2 upgrade> - a signal death is reported as 128 plus
+a streaming command under C<d2 skills install>, the installer under
+C<d2 upgrade> - a signal death is reported as 128 plus
 the signal number, so 137 is SIGKILL and 143 is SIGTERM, never as a
 success or a bare small number.
 
