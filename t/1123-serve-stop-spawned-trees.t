@@ -1619,6 +1619,22 @@ sub _diag_staging_failure {
     return 1;
 }
 
+# Issue 479, cover 48: a separate home gets its own
+# realtime port. Unconfigured, every companion bound the
+# box-wide default 7531 and collided across the cover pool
+# - t/05's real serves included. Explicit registry, never
+# the singleton, and the port is returned for the caller.
+sub _configure_home_ws {
+    my ($home) = @_;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::PathRegistry;
+    my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $config = Developer::Dashboard::Config->for_paths($paths);
+    my $port   = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    return $port;
+}
+
 sub _start_serve {
     my ( $home, $port, $workers, $tag, %opts ) = @_;
     my $before = _masters();
@@ -2151,6 +2167,7 @@ sub _await_frame1 {
 my $by_port = Local::WebSocketProbe::free_port();
 my $by_home = Local::WebSocketProbe::make_home();
 _write_fixtures($by_home);
+    _configure_home_ws($by_home);
 # The bystander home is deliberately NOT configured in
 # this process: the paths registry is a per-process
 # singleton bound to the first home it reads, so a second
@@ -2685,6 +2702,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $tk_home = Local::WebSocketProbe::make_home();
     _write_fixtures($tk_home);
+    _configure_home_ws($tk_home);
     my $tk_port = Local::WebSocketProbe::free_port();
     my $empty   = File::Spec->catdir( $tk_home, 'wscratch', 'empty-procfs' );
     make_path($empty);
@@ -2836,6 +2854,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $es_home = Local::WebSocketProbe::make_home();
     _write_fixtures($es_home);
+    _configure_home_ws($es_home);
     my $es_port = Local::WebSocketProbe::free_port();
     my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
     ok( $ready, 'escapee plus slow exit: the serve staged' );
@@ -2995,6 +3014,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $zn_home = Local::WebSocketProbe::make_home();
     _write_fixtures($zn_home);
+    _configure_home_ws($zn_home);
     my $zn_empty = File::Spec->catdir( $zn_home, 'wscratch', 'empty-procfs' );
     make_path($zn_empty);
     my $zn_log = File::Spec->catfile( $zn_home, 'wscratch', 'ajaxstaged-zn.log' );
@@ -3358,6 +3378,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $nl_home = Local::WebSocketProbe::make_home();
     _write_fixtures($nl_home);
+    _configure_home_ws($nl_home);
     my $nl_port = Local::WebSocketProbe::free_port();
     my ( $ready, $master, $cli ) = _start_serve( $nl_home, $nl_port, 2, 'escnl' );
     ok( $ready, 'newline census: the serve staged' );
