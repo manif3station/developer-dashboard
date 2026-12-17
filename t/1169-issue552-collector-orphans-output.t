@@ -379,12 +379,14 @@ use warnings;
 setpgrp( 0, 0 );
 $SIG{TERM} = 'IGNORE';
 use Time::HiRes ();
-open my $out, '>', $ARGV[0] or die $!;
-print {$out} "$$\n";
-close $out;
+# The timestamp stands complete before the pid publishes, so a
+# parent that can see the pid can always read a valid start.
 open my $t, '>', $ARGV[0] . '.started' or die $!;
 print {$t} Time::HiRes::time(), "\n";
 close $t;
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
 sleep 60;
 FIXTURE
     close $fh;
@@ -418,10 +420,17 @@ DRIVER
     # time before the alarm cannot move the overlap: TERM lands
     # about 0.3 seconds before the 4 second timeout, and the
     # resistant session poll alone stands 0.5.
-    open my $sfh, '<', "$pidfile.started" or die "read start: $!";
-    my $started = <$sfh>;
-    close $sfh;
-    chomp $started;
+    my $started;
+    for ( 1 .. 100 ) {
+        if ( open my $sfh, '<', "$pidfile.started" ) {
+            my $line = <$sfh>;
+            close $sfh;
+            $started = $1 if defined $line && $line =~ /\A(\d+(?:\.\d+)?)/;
+        }
+        last if $started;
+        select undef, undef, undef, 0.05;
+    }
+    die 'descendant start never stood valid' if !$started;
     my $wait = $started + 3.7 - Time::HiRes::time();
     select undef, undef, undef, $wait if $wait > 0;
     kill 'TERM', $child;
