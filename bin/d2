@@ -574,6 +574,16 @@ sub _exec_switchboard_command {
     # source-tree path so packaged helpers and shell bootstraps re-enter the
     # current dashboard tree instead of a stale parent environment.
     $ENV{DEVELOPER_DASHBOARD_ENTRYPOINT} = abs_path($0) || $0;
+    # Issue 479: a serve carries its runtime state root in its
+    # INITIAL environ, set here before exec because a post-exec
+    # write never reaches /proc. A stop claims a tokenless
+    # starter only on this marker, never on the configured
+    # port alone, so a neighbour's starter is never signalled.
+    if ( $cmd eq 'serve' || $cmd eq 'restart' ) {
+        my $root = eval { _switchboard_paths()->state_root };
+        $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $root
+          if defined $root && $root ne '';
+    }
     $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = $dashboard_lib if defined $dashboard_lib && -d $dashboard_lib;
 
     if ( -d $path ) {

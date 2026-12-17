@@ -911,7 +911,10 @@ sub running_web {
             %$state,
             pid          => $proc->{pid},
             host         => $state->{host} || '127.0.0.1',
-            port         => $state->{port} || 7890,
+            # Issue 479, CodeRabbit 4968508206: a scoped scan
+            # carries the validated own port, never a fallback
+            # a neighbour may hold and the sweeps would move to.
+            port         => exists $args{own_port} ? $args{own_port} + 0 : ( $state->{port} || 7890 ),
             process_name => $proc->{args},
             status       => 'running',
         };
@@ -1412,7 +1415,7 @@ sub _web_start_processes_for_port {
         # by the first would tear down a serve starting on
         # another port while the one for this port walks
         # past the scan.
-        my @named_ports = $rest =~ /(?:^|\s)--port(?:\s+|=)(\d+)(?=\s|$)/g;
+        my @named_ports = $rest =~ /(?:^|\s)--p(?:o(?:rt?)?)?(?:\s+|=)(\d+)(?=\s|$)/g;
         if (@named_ports) {
             next if $named_ports[-1] != $port;
         }
@@ -5985,12 +5988,26 @@ sub _web_process_for_port {
         return $1 == $port ? 1 : 0;
     }
     return 0 if $args =~ /^d2 web:/;
-    my @named = $args =~ /(?:^|\s)"?--port(?:"?\s+"?|=)(\d+)(?="?(?:\s|$))/g;
+    my @named = $args =~ /(?:^|\s)"?--p(?:o(?:rt?)?)?(?:"?\s+"?|=)(\d+)(?="?(?:\s|$))/g;
     if (@named) {
         return $named[-1] == $port ? 1 : 0;
     }
+    # Tokenless (issue 479, CodeRabbit 4968508243, Ryan's
+    # ruling): positive candidate evidence only, never the
+    # configured port alone. The launcher marks a serve's
+    # initial environ with its runtime state root; matching
+    # marker at the configured port is claimed, another
+    # runtime's marker never, and no readable marker fails
+    # safe - no neighbour-kill path stands. Where environ
+    # cannot be read (Windows, macOS) tokenless starters are
+    # simply not swept by name; recorded routes still stop.
     my $configured = $self->_configured_web_port;
-    return defined $configured && $configured == $port ? 1 : 0;
+    return 0 if !defined $configured || $configured != $port;
+    return 0 if !$self->{paths} || !$proc->{pid};
+    my $marker = $self->_read_process_env_marker( $proc->{pid},
+        'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+    return defined $marker && $marker ne ''
+      && $marker eq $self->{paths}->state_root ? 1 : 0;
 }
 
 # _find_legacy_web_processes($rows, $port)
