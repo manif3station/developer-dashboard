@@ -631,7 +631,7 @@ Check the name exists in the layer you are standing in, that the target is the k
 
 =head2 Configuration, environment and state files
 
-The file named in the message is the one to fix: valid JSON, the right types, owner-only where required, and no symbolic link where the message refuses one. C<d2 config show> shows the effective configuration and C<d2 doctor> audits the runtime.
+The file named in the message is the one to fix: valid JSON, the right types, owner-only where required, and no symbolic link where the message refuses one. C<d2 config show> shows the effective configuration and C<d2 doctor> audits the runtime. The standing write-sequence counter is the exception to fixing by hand: it is never reset, a counter that cannot be read or does not hold a bare number is left exactly as it stood, and no number is issued, because numbers already carried by records and captures must never be issued again.
 
   - <value> contains an invalid environment key
   - <value> must contain a JSON array of environment keys
@@ -692,6 +692,8 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
   - skill_config_entries must be an array reference
   - skill_config_entries must contain hash references
   - skill_config_entries_out must be an array reference
+  - The standing counter <value> does not hold a number
+  - The standing counter <value> is at its maximum
   - Unable to chmod RESULT tempfile <value> to 0600: <system error>
   - Unable to clear close-on-exec for RESULT file descriptor: <system
     error>
@@ -704,10 +706,13 @@ The file named in the message is the one to fix: valid JSON, the right types, ow
   - Unable to encode the value at <value>: it is a blessed value of class
     '<value>', <value>
   - Unable to inspect RESULT file descriptor flags: <system error>
+  - Unable to lock <value>: <system error>
   - Unable to normalize a recursive value at <value>
+  - Unable to open <value>: <system error>
   - Unable to read <value> file <value>: <system error>
   - Unable to read <value>: <system error>
   - Unable to read temp directory <value>: <system error>
+  - Unable to read the standing counter <value>: <system error>
   - Unable to remove stale <value> <value>
   - Unable to remove stale <value> <value>: <system error>
   - Unable to rename <value> to <value>: <system error>
