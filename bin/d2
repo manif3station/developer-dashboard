@@ -767,8 +767,12 @@ The query commands take a file and a query in either order, read standard
 input with no file, and accept a dotted path or a Perl expression over
 C<$d> as the query. The first argument naming an existing file is taken
 as the input file, so a plain query that also names a file is read as
-that file instead of querying standard input; write it in the C<$d.foo>
-form to keep it a query. Workspace C<-C> needs C<-d> or C<--docker>, and
+that file instead of querying standard input; write it quoted for the
+shell as C<'$d.foo'> to keep it a query, provided no file of that literal
+name exists either. The C<$d.> form takes only letters, digits and
+underscores in each segment, so a hash key with other punctuation needs a
+Perl expression with the key quoted, such as C<< '$d->{"my-key"}' >>,
+under the same no-such-file condition. Workspace C<-C> needs C<-d> or C<--docker>, and
 Docker needs C<-c> or C<-C> with a registered path alias. A Compose
 C<--dry-run> needs no Compose arguments and prints the resolved
 configuration. C<pjq>, C<pyq>, C<ptomq>, C<pjp>, C<skill> and C<logs>
