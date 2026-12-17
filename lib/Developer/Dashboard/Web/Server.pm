@@ -1020,6 +1020,21 @@ sub _ssl_backend_stranger {
     return defined $live && length $live && $live ne $record ? 1 : 0;
 }
 
+# _ssl_backend_exited($pid)
+# Exited, zombie included: signal 0 and a non-parent waitid
+# both answer for a zombie, but it holds no port, runs no
+# code and takes no signal, so it counts exited on every
+# teardown road. The native row names the state on both
+# POSIX platforms.
+# Input: process id integer.
+# Output: boolean.
+sub _ssl_backend_exited {
+    my ($pid) = @_;
+    return 1 if Developer::Dashboard::GoRoutine::process_exited($pid);
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
+}
+
 # _ssl_backend_group($pid)
 # The backend's own process group, verified, or 0. Verified is
 # the caller standing outside it and either the backend leading
@@ -1065,7 +1080,7 @@ sub _escalate_ssl_backend {
     my $deadline = time() + 5;
     my $reaped   = 0;
     while (1) {
-        if ( !$reaped && Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( !$reaped && _ssl_backend_exited($pid) ) {
             Developer::Dashboard::GoRoutine::wait_process($pid);
             $reaped = 1;
         }
@@ -1137,6 +1152,11 @@ while (1) {
         # Identity first, standing alone: ticks on record and
         # a live leader whose token differs is a recycled
         # stranger, never signalled on this road either.
+        my $backend_exited = sub {
+            return 1 if Developer::Dashboard::GoRoutine::process_exited($backend_pid);
+            my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
+            return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
+        };
         my $stranger = 0;
         my $check_stranger = sub {
         $stranger = 0;
@@ -1195,13 +1215,13 @@ while (1) {
             $signal->('TERM');
             my $deadline = Time::HiRes::time() + 5;
             while (1) {
-                last if Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                last if $backend_exited->()
                   && ( !$group || !kill 0, -$group );
                 last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.05;
             }
             if ( !$check_stranger->()
-                && ( !Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                && ( !$backend_exited->()
                     || ( $group && kill 0, -$group ) ) )
             {
                 $signal->('KILL');
@@ -1211,7 +1231,7 @@ while (1) {
                 # written.
                 my $landed = Time::HiRes::time() + 5;
                 while ( Time::HiRes::time() < $landed ) {
-                    last if Developer::Dashboard::GoRoutine::process_exited($backend_pid)
+                    last if $backend_exited->()
                       && ( !$group || !kill 0, -$group );
                     select undef, undef, undef, 0.05;
                 }
@@ -1219,7 +1239,9 @@ while (1) {
         }
         $_watchdog_log->(
             "watcher exiting backend_alive="
-              . ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ? 1 : 0 )
+              . ( $^O eq 'MSWin32'
+                  ? ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ? 1 : 0 )
+                  : ( $backend_exited->() ? 0 : 1 ) )
               . " " . time()
         );
         exit 0;
