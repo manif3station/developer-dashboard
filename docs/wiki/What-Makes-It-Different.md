@@ -97,9 +97,12 @@ prompt, the browser status strip, a two-line tmux status block, and on
 macOS a single menu bar item for collectors that opt in, with live
 membership, click to run once, a hover hint and a detail window.
 
-The tmux work is session-local. Developer Dashboard never edits your
-tmux configuration file and never touches unrelated sessions on the
-same server. The menu is macOS only, by ruling rather than by accident:
+The shell prompt hook sets its tmux status options on the session it
+is running in, and Developer Dashboard never edits your tmux
+configuration file. One path is wider, and it is worth naming:
+`d2 workspace` sets the status options globally on that tmux server,
+so another session that inherits those options can pick up the same
+two-line status. The menu is macOS only, by ruling rather than by accident:
 elsewhere an opted-in collector simply stays in the prompt and the page
 strip, so shared configuration is safe to carry between machines.
 See [Collectors](Collectors) and
@@ -180,7 +183,11 @@ conversation transcript, so follow-up questions have context, and speaks
 to five backends - Claude, Codex, Copilot, Gemini and Nova - through an
 API key or a local command line tool, with file and image attachments
 where the backend supports them. It is an option, not a dependency:
-nothing else in the product needs it, and no key means no call.
+nothing else in the product needs it, and it only runs when you run
+`d2 ask` yourself. No API key is not by itself a guarantee of no
+call, because the Claude backend can use an installed `claude`
+command line tool and that tool's own sign-in; not invoking it is
+the guarantee.
 
 **Standalone, or plain PSGI.** `d2 serve` runs the managed service,
 lifecycle and streams included. `app.psgi` assembles the same web stack
@@ -190,7 +197,7 @@ application should be hostable the Perl way.
 ## Local first, and it means it
 
 - The runtime is file-backed. There is no database server to install, migrate or back up separately; your runtime is files you can read and keep in Git.
-- Loopback requests are local admin. Until at least one helper user exists, outsider access is disabled entirely - not a login page waiting to be guessed at, disabled.
+- Loopback requests are local admin. Until at least one helper user exists, browser-helper access from outside is disabled entirely - not a login page waiting to be guessed at, disabled. Configured machine API access is separate: valid API credentials can still reach the exact registered `/ajax/...` routes they are scoped to, so removing helper users does not switch that off.
 - Helper sessions are file-backed, bound to the originating address, and expire.
 - API secrets for saved Ajax routes are stored as SHA-256 digests, scoped to exact routes.
 - `d2 serve --ssl` generates a self-signed certificate, per user, regenerated on demand.
@@ -232,8 +239,7 @@ Perl, without apologising for it.
 - The coverage gate requires 100.0 percent statement, branch, condition and subroutine coverage for the library. All four metrics, not the flattering one.
 - Native XS behaviour is checked by functional tests; the tests that cannot be instrumented safely still run, uninstrumented, and a failure in either suite prevents a verdict.
 - 488 test files stood in the suite at the commit this page was verified against.
-- The release workflow runs the tests and the all-metric coverage gate before building or publishing, so a failed gate leaves the previous release standing.
-- Releases carry a tarball, a checksum, a detached signature and build provenance.
+- The coverage checker itself lives in the tree, where it can be read and tested like everything else. No GitHub Actions workflow stands in this tree, and a test pins that absence so one cannot creep back in unnoticed - so this page claims no release workflow, and no release assets, that the tree does not contain.
 
 Even this wiki is held to it. Nobody edits the wiki by hand: pages are
 generated from the POD and the authored templates in the repository,

@@ -23,8 +23,8 @@ That is a deliberate split, and it is the old Perl wisdom done
 properly: Perl for the shape of the product, where text, hashes and
 fast change win; C underneath for the things Perl should never be
 asked to do - start in milliseconds on every shell draw, run
-interpreters in true parallel on operating system threads, pin a
-process so a recycled pid can never be signalled by mistake, and
+interpreters in true parallel on operating system threads, check a
+process's identity before signalling it, and
 speak to the kernel in its own language. No shelling out to `ps`. No
 `git branch` in the prompt. No thread module loaded by your code.
 One compiled extension, loaded once, about 200 KB on x86_64 Linux
@@ -202,9 +202,14 @@ unless the work itself is a shell command.
   the token was captured for. On Linux with pidfd (probed once, on
   the calling process itself) the signal goes through
   `pidfd_send_signal` on the descriptor the kernel pinned at open,
-  so a pid recycled after the comparison cannot receive it. A
-  token mismatch is a refusal, not an error, and nothing is
-  signalled. That is the difference between stopping your service
+  so nothing that reuses the pid after that open can receive it.
+  Said plainly, the token check runs before the pidfd is opened, so
+  a pid recycled in the narrow gap between the two could still be
+  the process pinned; the fallback's separate check and `kill` has
+  the same gap. The check removes the ordinary stale-pid mistake,
+  not every race the kernel leaves open. A token mismatch is a
+  refusal, not an error, and nothing is signalled. That is the
+  difference between stopping your service
   and stopping a stranger's process that inherited the number.
 - **The small, correct things**: non-reaping exit checks, waits
   that report real status, termination by signal name or number,
@@ -384,12 +389,16 @@ shows the programs that shape makes possible.
   only per-platform program, built beside the extension - AppKit
   and Foundation on macOS, GTK 3 and AppIndicator through
   `pkg-config` on Linux, shell32, user32 and gdi32 on Windows.
-- **A missing helper toolchain is not a failed install.** No
+- **A missing Linux helper toolchain is not a failed install.** No
   `pkg-config`, no GTK development packages, or an operating system
   with no helper at all: the build prints the reason, skips the
   optional helper, and installs the rest. Set
   `DD_REQUIRE_SYSTEM_MENU_HELPER=1` and the same condition is a hard
-  error, for builds that must not silently lose it.
+  error, for builds that must not silently lose it. That skip is the
+  Linux dependency probe and unsupported operating systems only. On
+  macOS and Windows the helper is a prerequisite of the ordinary
+  build, so a missing helper SDK or compiler capability there can
+  fail the build whether or not that variable is set.
 
 | Piece | If the native path is unavailable |
 | --- | --- |

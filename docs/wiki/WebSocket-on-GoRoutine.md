@@ -285,8 +285,9 @@ frame's `kind`, never on output text.
 <script src="/js/websocket.js"></script>
 <script>
 D2WS.connect();
-D2WS.subscribe('ws:collector:demo.clock', function (line) {
-    document.getElementById('log').textContent += line + '\n';
+// The handler gets one frame object per frame; frame.raw is its text.
+D2WS.subscribe('ws:collector:demo.clock', function (frame) {
+    document.getElementById('log').textContent += frame.raw + '\n';
 });
 </script>
 ```

@@ -253,7 +253,8 @@ my $fired = choose(
     { receive => 'slow', into => \$slow },
 );
 print $fired == 0 ? "fast won: $fast\n" : "slow won: $slow\n";
-print 'then: ', channel(receive => 'slow'), "\n";
+# The other channel, whichever one did not win.
+print 'then: ', channel(receive => $fired == 0 ? 'slow' : 'fast'), "\n";
 wait_all();
 ```
 
@@ -312,7 +313,10 @@ complete in Go's shape: `background` and `todo` roots, `with_cancel`,
 `cancel`, `err`, `cause`, `deadline`, `after` (Go's `AfterFunc`, with a
 stop function) and `set` / `get` values that a child reads up the
 derivation chain. Cancelling a parent cancels everything derived from
-it; the cascade never runs up. Every context has a done channel, the
+it that is still attached; the cascade never runs up. A context made
+with `without_cancel` is the deliberate exception: it is detached, so
+its done channel does not wake just because its parent was cancelled.
+Every context has a done channel, the
 channel named with the reserved `:done` suffix, so a routine can watch
 for cancellation with a plain receive or a `choose` case, using the
 machinery it already has.
