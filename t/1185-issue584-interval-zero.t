@@ -110,6 +110,15 @@ elsif ( $case eq 'negative' ) { $args{interval} = -5 }
 elsif ( $case eq 'word' )     { $args{interval} = 'abc' }
 elsif ( $case eq 'manual' )   { $args{interval} = 0; $args{schedule_mode} = 'manual' }
 elsif ( $case eq 'cadence' )  { $args{interval} = 0.2; $args{single_tick} = 0 }
+elsif ( $case eq 'exponent' ) {
+    # The reachable route, not a hand-typed string: the job
+    # value passes _effective_interval_seconds and comes back
+    # numeric, stringifying in exponent form.
+    $args{interval} = $runner->_effective_interval_seconds(
+        { command => 'printf child', interval => '0.00001' } );
+}
+elsif ( $case eq 'plain' )    { $args{interval} = 0.5 }
+elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
 # 'undef' passes no interval at all.
 
 if ( $case eq 'cadence' ) {
@@ -122,6 +131,31 @@ if ( $case eq 'cadence' ) {
     };
     my $ok = eval { $runner->_run_loop_child(%args); 1 };
     exit( !$ok && $@ =~ /584-cadence-sentinel/ ? 0 : 3 );
+}
+
+if ( $case eq 'rounding' ) {
+
+    # A fake monotonic clock, so the float boundary is exact
+    # and no timing race decides the cell. The only
+    # clock_gettime reads in the product are the loop's anchor,
+    # its cycle and its sleep, in that order: anchored at
+    # 10000, the first cycle wakes at 10000.9 on a 0.3 second
+    # interval, owing the due times 10000, 10000.3, 10000.6
+    # and 10000.9.
+    my $reads = 0;
+    local *Time::HiRes::clock_gettime = sub {
+        return ++$reads == 1 ? 10000 : 10000.9;
+    };
+    local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick = sub {
+        my ( $self, %sleep ) = @_;
+        open my $sfh, '>', "$marker.sleep"
+          or die "Unable to write sleep marker: $!";
+        printf {$sfh} "%.9f\n", $sleep{interval};
+        close $sfh or die "Unable to close sleep marker: $!";
+        die "584-rounding-sentinel\n";
+    };
+    my $ok = eval { $runner->_run_loop_child(%args); 1 };
+    exit( !$ok && $@ =~ /584-rounding-sentinel/ ? 0 : 3 );
 }
 
 my $ok = $runner->_run_loop_child(%args);
@@ -166,6 +200,13 @@ sub _run_case {
         @ticks = <$fh>;
         close $fh;
     }
+    my $sleep_seconds;
+    if ( -f "$marker.sleep" ) {
+        open my $sfh, '<', "$marker.sleep" or die "Unable to read sleep marker: $!";
+        $sleep_seconds = <$sfh>;
+        close $sfh;
+        chomp $sleep_seconds if defined $sleep_seconds;
+    }
     my $state = eval { $runner->loop_state($name) };
     return {
         pid     => $pid,
@@ -173,6 +214,7 @@ sub _run_case {
         code    => $code,
         elapsed => $elapsed,
         ticks   => scalar @ticks,
+        sleep   => $sleep_seconds,
         state   => $state,
     };
 }
@@ -239,6 +281,74 @@ for my $case (
         'positive cadence: no loop child left standing' );
 }
 
+# CodeRabbit on PR 597, first Minor: a small positive interval
+# that _effective_interval_seconds accepts comes back numeric
+# and stringifies in exponent form (0.00001 reads 1e-05), and
+# the loop's own regex then rejects the very value the gate
+# passed, silently standing thirty seconds in its place. The
+# child takes the reachable route through the effective rule,
+# never a hand-typed exponent string.
+{
+    my $effective = $runner->_effective_interval_seconds(
+        { command => 'printf child', interval => '0.00001' } );
+    ok( $effective == 0.00001 && "$effective" =~ /e/i,
+        'exponent interval: the effective rule passes 0.00001 back numeric in exponent form (premise)' )
+      or diag("effective=$effective");
+    my $r = _run_case( 'exponent', 'issue584.exponent' );
+    ok( $r->{pid}, 'exponent interval: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0 && $r->{elapsed} < $bound_seconds,
+        "exponent interval: single_tick returns cleanly inside $bound_seconds seconds" )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'exponent interval: exactly one tick fired at once' );
+    my $state = $r->{state} || {};
+    ok( defined $state->{interval}
+          && abs( $state->{interval} - 0.00001 ) < 0.000000001,
+        'exponent interval: the loop keeps the small positive interval the gate passed, never the thirty second fallback' )
+      or diag( 'state interval='
+          . ( defined $state->{interval} ? $state->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'exponent interval: no loop child left standing' );
+
+    my $c = _run_case( 'plain', 'issue584.plain' );
+    is( $c->{ticks}, 1, 'plain decimal control: exactly one tick fired at once' );
+    my $control = $c->{state} || {};
+    ok( defined $control->{interval} && $control->{interval} == 0.5,
+        'plain decimal control: an ordinary positive decimal stands untouched' )
+      or diag( 'state interval='
+          . ( defined $control->{interval} ? $control->{interval} : 'undef' ) );
+    ok( $c->{pid} && !Developer::Dashboard::GoRoutine::process_running( $c->{pid} ),
+        'plain decimal control: no loop child left standing' );
+}
+
+# CodeRabbit on PR 597, second Minor: the arithmetic advance
+# loses a beat on a float boundary. Anchored at 10000 on a 0.3
+# second interval and waking at 10000.9, the loop owes four due
+# times, but (10000.9 - 10000) / 0.3 reads just under three, so
+# int() plus one counts three and the next due time lands
+# exactly on the cycle time: a zero sleep and an immediate
+# extra cycle, with ticks_due short one beat. A fake monotonic
+# clock in the child makes the boundary exact, so this pins the
+# behaviour, never a statement spelling.
+{
+    my $r = _run_case( 'rounding', 'issue584.rounding' );
+    ok( $r->{pid}, 'rounding boundary: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0,
+        'rounding boundary: the loop reaches its sleep and the sentinel' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'rounding boundary: the owed beats fire once, never burst' );
+    my $state = $r->{state} || {};
+    is( $state->{ticks_due}, 4,
+        'rounding boundary: ticks_due counts all four due times, the float boundary losing none' )
+      or diag( 'ticks_due=' . ( defined $state->{ticks_due} ? $state->{ticks_due} : 'undef' ) );
+    ok( defined $r->{sleep} && $r->{sleep} > 0.29 && $r->{sleep} < 0.31,
+        'rounding boundary: the next due time stands strictly after the cycle, so the sleep is a full interval and never zero' )
+      or diag( 'sleep=' . ( defined $r->{sleep} ? $r->{sleep} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'rounding boundary: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -256,7 +366,12 @@ _effective_interval_seconds rule, single_tick ticks at once
 and returns inside a named bound, and the issue 464 anchored
 cadence for positive intervals keeps its semantics - missed
 beats counted in ticks_due, skipped rather than burst, and
-the slip measured in the loop state.
+the slip measured in the loop state. Two later cells carry
+the CodeRabbit Minors on PR 597: a small positive interval
+the effective rule returns in exponent form stands kept,
+never rejected to the fallback, and the arithmetic advance
+loses no beat on a float boundary, pinned on a fake
+monotonic clock so the boundary is exact.
 
 =head1 WHY IT EXISTS
 
