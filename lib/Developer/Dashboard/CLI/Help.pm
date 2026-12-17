@@ -26,9 +26,9 @@ my %COMMANDS = (
     },
     ask => {
         usage => 'd2 ask [--claude|--codex|--copilot|--gemini|--nova] [options] [question ...]',
-        description => 'Ask a configured coding assistant with optional file and workspace context. Question words are joined with spaces; piped standard input supplies the question, or is appended to it. Example: d2 ask --docs, which prints the onboarding summary and contacts no backend; d2 ask explain this project sends the question to the default claude backend. A backend failure dies non-zero with the backend error.',
+        description => 'Ask a configured coding assistant with optional file and workspace context. Question words are joined with spaces; piped standard input supplies the question, or is appended to it. Example: d2 ask --docs, which prints the onboarding summary and contacts no backend; d2 ask --claude explain this project sends the question to claude. With no backend flag the backend saved for the workspace is reused, and claude is only the fallback when none is saved, a successful flagged ask without --no-memory saves that backend for next time, so an unflagged ask after such a --codex one goes to codex. A backend failure dies non-zero with the backend error.',
         options => [
-            '--claude|--codex|--copilot|--gemini|--nova  Select the assistant backend (default: claude)',
+            '--claude|--codex|--copilot|--gemini|--nova  Select the assistant backend (default: the workspace saved backend, else claude)',
             '--model, -m <name>                              Select a backend model',
             '--file, -f <path>                               Include a file; may be repeated',
             '--new, --reset                                  Start a fresh conversation',
@@ -133,7 +133,7 @@ my %COMMANDS = (
     jq => { usage => 'd2 jq [file] [query]', description => 'Query JSON input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition. Example: d2 jq app.json name, which prints the name value plain. Malformed input dies non-zero with the parser error.' },
     log => {
         usage => 'd2 log [-t] [-f] [web|all] [--tail <lines>|--tail=<lines>] [-n <lines>]',
-        description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, and logs is an alias for this command. Collector logs on their own are d2 collector log [name]. Example: d2 log web -n 5, which prints the last five web log lines. Without -n or --tail the whole log prints, and a log with nothing in it is empty output or a no-entries line, still exit 0.',
+        description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, and logs is an alias for this command. Collector logs on their own are d2 collector log [name]. Example: d2 log web -n 5, which prints the last five web log lines. Without -n or --tail the whole log prints, and an empty web log is empty output, while a known collector with no entries prints a no-entries line naming it, both still exit 0, so empty output does not detect an empty collector log.',
         actions => {
             web       => [ 'd2 log web [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Read, timestamp, follow, or tail the web service log.' ],
         },
@@ -194,7 +194,7 @@ my %COMMANDS = (
     },
     shell => {
         usage => 'd2 shell [bash|zsh|sh|ps|powershell|pwsh]',
-        description => 'Print shell bootstrap code; with no shell named the native shell is used, and powershell.exe and pwsh.exe are also accepted. The bootstrap defines cdr, dd_cdr and which_dir, tab completion and the prompt. Example: d2 shell bash, which prints the Bash bootstrap to evaluate from a shell startup file. It only prints; it changes no file itself.',
+        description => 'Print shell bootstrap code; with no shell named the native shell is used, and powershell.exe and pwsh.exe are also accepted. The bootstrap defines cdr, dd_cdr and which_dir, tab completion and the prompt. Example: d2 shell bash, which prints the Bash bootstrap to evaluate from a shell startup file. The bash, zsh and sh forms only print and change no file. The PowerShell forms are not read-only: ps, powershell and pwsh, and plain d2 shell on Windows, where the native shell is pwsh when present and powershell otherwise, first write powershell-bootstrap.ps1 and powershell-env.ps1 into the home-layer cache, then print the bootstrap.',
         actions => {
             bash       => [ 'd2 shell bash', 'Print Bash bootstrap code.' ],
             zsh        => [ 'd2 shell zsh', 'Print Zsh bootstrap code.' ],

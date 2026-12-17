@@ -857,7 +857,11 @@ where it applies. An unknown action after C<config>, C<indicator>,
 C<auth>, C<page> or C<action> is a silent no-op exiting 0. Reports
 exit 0 even when they have bad news: C<d2 doctor> lists its issues
 in the JSON, an unknown collector status is an empty JSON object,
-and an empty log is empty output. And idempotent operations stay 0:
+and an empty web log is empty output. An empty collector log is not
+empty output: C<d2 collector log demo>, for a known collector with no
+entries, prints C<No log entries are available yet for collector
+'demo'.> and exits 0, so a script cannot detect an empty collector
+log by testing for empty output. And idempotent operations stay 0:
 stopping a service that is not running, or removing an API key that
 does not exist, reports the state rather than failing. Read the
 output, not only the exit code.
