@@ -312,9 +312,17 @@ PowerShell needs a profile step of its own. `d2 shell ps` writes the cached
 environment and bootstrap files under `~/.developer-dashboard/cache/` and
 prints the bootstrap; it does not edit any profile. The Windows installer
 adds a loader for those files to the current user's profile, so installer
-users already have it. For a CPAN install, or a new profile, run
-`d2 shell ps` once, then add this loader to `$PROFILE` (creating that file
-first where none exists):
+users already have it. For a CPAN install, or a new profile, check the
+effective execution policy first, with `Get-ExecutionPolicy`: where it is
+`Restricted` no profile script runs at all, and where it is `AllSigned` an
+unsigned profile is refused, so the loader below would never take effect.
+Where you are permitted to change it, set the current user's policy the way
+the installer does, with
+`Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`. If
+the effective policy still reads `Restricted` or `AllSigned` afterwards, a
+higher-precedence policy is in force and only whoever manages the machine
+can lift it. Then run `d2 shell ps` once, and add this loader to `$PROFILE`
+(creating that file first where none exists):
 
 ```powershell
 if ([string]::IsNullOrWhiteSpace($env:HOME)) { $env:HOME = $HOME }
@@ -442,7 +450,9 @@ entrypoint, last because skills and layers both contribute services.
   `workspace` service, which is where steps 7 and 10 meet. The reference
   must be a registered directory alias, and `-d` on its own is refused:
   `-c` is the directory change Docker mode requires, and `-C -d` asks for a
-  cached build first.
+  cached build first only where the service is stopped. A service already
+  running is reused without building, so a changed image source is not
+  picked up until the service has been stopped.
 
 An addon and a mode are declarations in the `docker` hash of
 `config/config.json`, not discovered files: each name carries its Compose

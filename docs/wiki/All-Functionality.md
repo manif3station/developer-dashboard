@@ -124,7 +124,7 @@ full account, with the commands, options and limits.
 | Java source lookup | Live sources, then local archives and caches, then a fetched Maven source jar, cached | [Namespacing](Namespacing) |
 | Data queries | `jq`, `yq`, `tomq`, `propq`, `iniq`, `csvq`, `xmlq`: dotted path or a Perl expression over `$d` | [Namespacing](Namespacing) |
 | User CLI extensions | Executable `cli/` commands in Perl, Python, JavaScript, Go, Java, shell and PowerShell forms | [Namespacing](Namespacing) |
-| Workspace | `d2 workspace <ref> [-c]`, an interactive tmux workspace; `-c -d` (or `-C -d` to build) puts a registered alias inside a Compose service, `-d` alone refused | [CLI-Reference](CLI-Reference) |
+| Workspace | `d2 workspace <ref> [-c]`, an interactive tmux workspace; `-c -d` (or `-C -d` to build a stopped service; a running one is reused without building) puts a registered alias inside a Compose service, `-d` alone refused | [CLI-Reference](CLI-Reference) |
 | `d2 config init` and `show` | Init creates `{}` without seeding collectors; `show` prints the merged runtime configuration | [Collectors](Collectors) |
 | `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
 | `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |

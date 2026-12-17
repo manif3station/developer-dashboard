@@ -223,7 +223,10 @@ session on this machine; C<-d>, in long form C<--docker>, puts that
 workspace in a container instead. Docker mode requires the
 directory-change flag and a registered directory alias, never an absolute
 path: C<d2 workspace demo -c -d> starts without building, C<d2 workspace
-demo -C -d> asks for a cached build first, and C<-d> on its own is refused
+demo -C -d> asks for a cached build first where the service is stopped -
+a service already running is reused without building, so a changed
+Dockerfile is not picked up until the service has been stopped - and
+C<-d> on its own is refused
 before Compose starts. Docker mode uses the Compose service
 named C<workspace>, which must mount the path alias at F</workspace>,
 so the service is yours to declare and the command will not invent
