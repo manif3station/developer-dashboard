@@ -30,9 +30,12 @@ not claimed here.
 `POST /app/<id>` is neither Play nor a save: it renders the stored page,
 merges body parameters into runtime state, and ignores an `instruction`
 field, so posting an edited instruction there silently returns the old
-page. Body parameters are parsed only for POST and only as
-`application/x-www-form-urlencoded`; a JSON body to any route is silently
-ignored. Named parameters are `instruction`, `mode`, `token`, `atoken`,
+page. Body parameters are parsed only for POST, always as
+urlencoded `key=value` pairs and with no Content-Type check at all:
+`colour=blue` sent as `text/plain` still becomes a parameter, and a
+JSON body is never decoded as JSON - its text is split on `&` and `=`
+like any other body, so it can land as a stray parameter name rather
+than being cleanly ignored. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
 `redirect_to`, beside arbitrary parameters passed to pages, CODE, Ajax and
 actions. `instruction` in the query string on `GET /` renders but does not
@@ -80,7 +83,7 @@ Helper-session auth still works on the same routes.
 | GET, POST | `/js/<...>`, `/css/<...>`, `/others/<...>` | Public assets: the effective runtime public tree first, then the saved bookmark root; skill trees at `/js/<skill>/...` and friends, with fallback to the nested saved-bookmark asset path. |
 | GET | `/favicon.ico` | Served outside the authorisation gate on every trust tier, from the bundled icon; `dashboard/public/others/favicon.ico` in any runtime layer overrides it. |
 | GET | `/login` | Unauthenticated, the 401 login form (fields `username`, `password`, `redirect_to`); authorised, a 302 to `/`. |
-| POST | `/login` | The helper login submission, `redirect_to` included. An authorised request to `/login` is redirected to the dashboard home route instead. |
+| POST | `/login` | The helper login submission, `redirect_to` included, cross-site checks first. The authorised home redirect is GET only: POST validates the submitted credentials whatever session already stands, so bad or empty credentials answer 401 (the login form, or an empty 401 where helper access is disabled) and a successful login sets the session cookie and 302s to the sanitised `redirect_to`, `/` where it is absent or unsafe. |
 | GET | `/logout` | The Logout link the chrome shows a helper session. It asks storage to delete that one session and, for a helper account, the account record named by it - no other session is revoked, see [Access](Access) - expires the cookie, and redirects (302) to `/` for the loopback-admin tier or `/login` for a challenged tier. The deletion results are not checked: the cookie is expired and the same redirect returned even where storage refused a removal, so the redirect does not confirm that both records are gone. The cross-site checks run first: a GET is refused where `Sec-Fetch-Site` says `cross-site` or `same-site`, unless the `Origin` or `Referer` names this dashboard or a trusted local alias. There is no separate `Origin` check on a GET carrying no fetch metadata. The `SameSite=Strict` session cookie blocks cross-site cookie attachment in browsers that support it, but a same-site request from a browser that omits `Sec-Fetch-Site` stands outside that protection, so this is not an unqualified guarantee that no foreign-origin request can log a helper out. |
 | GET, POST | `/marked.min.js` | A compatibility shim, not the marked library: it defines `window.marked` only where none stands, with a `parse` that returns its input unchanged. A page that needs real Markdown rendering must load a real library itself. |
 | GET, POST | `/tiff.min.js` | A compatibility shim, not a TIFF decoder: it defines `window.Tiff` only where none stands, as a function that does nothing. |
@@ -96,14 +99,20 @@ Traps and errors worth naming. The provider pages `/app/system-status` and
 blank missing-page editor and `/source` 404s, because the editable lookup
 checks saved then skill only; saving that blank editor shadows the
 built-in. A raw-entry bookmark can target a scheme-relative
-`//host/path`; a non-HTTP(S) scheme, an empty path or control characters
-are 400, and a local-token exception (the local port,
-127.0.0.1 and `?token=`) forwards inside instead of redirecting. An
+`//host/path`; a non-HTTP(S) scheme is 400. An external HTTP(S) or
+scheme-relative target redirects even with no path - `http://example.com`
+is a 302 - control characters in that target or the appended query
+being its 400; the empty-path 400 belongs to the internal forward
+alone. A local-token exception (the local port, 127.0.0.1 and `?token=`
+in the target) forwards inside instead of redirecting, empty-path
+rule included. An
 invalid page id is 400 before dispatch; a missing Ajax handler is 404, a
 missing token 400, and a bad token 400 with the decoder error as the body.
 
-On `/ajax`, `?file=` and `?page=` name the handler where no token stands
-(no token and no file is 400 "missing token"), and a token beats a file.
+On `/ajax`, `?file=` names the handler where no token stands (no token
+and no file is 400 "missing token"), and a token beats a file.
+`?page=` selects nothing: it is runtime page context only, the page id
+the handler runs under, and `?page=` on its own is still that 400.
 `type` accepts `html`, `text`, `json`, `js`, `xml`, `yml`, `yaml`, `xslt`
 and a raw mime type.
 

@@ -102,8 +102,10 @@ catch-all plain 404.
 Parameters (12 named plus arbitrary): `instruction`, `mode`, `token`,
 `atoken`, `id`, `file`, `page`, `type`, `singleton`, `username`,
 `password`, `redirect_to`; arbitrary parameters pass to pages, CODE, Ajax
-and actions, plus routes.json `type`. Body parameters are POST urlencoded
-only; a JSON body is silently ignored. Ajax `type`: html, text, json, js,
+and actions, plus routes.json `type`. Body parameters are POST only,
+parsed as urlencoded pairs whatever the Content-Type says, with no
+check on it; a JSON body is never decoded as JSON, only split on `&`
+and `=` like any other. Ajax `type`: html, text, json, js,
 xml, yml, yaml, xslt, raw mime. All in HTTP-API.
 
 Method traps, all in HTTP-API: POST live on formerly GET-documented routes;
@@ -129,7 +131,10 @@ Outbound (6): `kind=output`; `kind=closing`; `kind=refusal` with
 `Protocol error: ...` text.
 
 Frame layer (8): text; binary routed exactly as text; fragmentation and
-continuation; ping answered with pong; pong ignored; close echoed;
+continuation; ping answered with pong; pong ignored; close answered
+best-effort with an empty close frame, its status and reason not
+echoed - one flush attempt, then the socket drops, so a blocked or
+partial write can leave that answer unsent;
 reserved opcodes close the connection; frame cap.
 
 Bridge D2WS (9): `connect`, `subscribe`, `unsubscribe`, `resubscribe`,
@@ -158,7 +163,9 @@ negative is stated in the Pages guide.
 Editor interactions (9): plain Tab seeding (shift, ctrl, alt and meta
 excluded); `:---` separator expansion; rail add; addable sections in place;
 Play (saves a saved page first); Save page; syntax overlay; resize resync;
-focusout auto-submit (saves a named saved page unasked). No other keyboard
+focusout auto-submit (saves a named saved page unasked, and a blank
+root editor page under its typed `BOOKMARK` id, replacing an existing
+page of that id). No other keyboard
 shortcut exists, Ctrl-S included.
 
 Section model: TITLE, ICON, BOOKMARK, STASH, NOTE, HEAD, HTML,

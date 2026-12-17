@@ -33,7 +33,7 @@ repository; no single summed feature number is claimed.
 | Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE0 to CODE1000 | [Pages](Pages) |
 | Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
 | Block editing | One visible block per section, Tab seeds the next, `:---` expands, syntax-highlighted overlay stays aligned | [Pages](Pages) |
-| Editor auto-save and Play | Leaving the form submits it in edit mode, saving a named saved page unasked; Play saves before rendering, not a no-save preview; a skill page edit writes nothing. No keyboard shortcut beyond Tab and `:---`, Ctrl-S included, and no dialogs anywhere | [Pages](Pages) |
+| Editor auto-save and Play | Leaving the form submits it in edit mode, saving a named saved page unasked - and from the blank root editor a typed `BOOKMARK` id saves the same way, replacing that page where the id already exists; Play saves before rendering, not a no-save preview; a skill page edit writes nothing. No keyboard shortcut beyond Tab and `:---`, Ctrl-S included, and no dialogs anywhere | [Pages](Pages) |
 | Template Toolkit rendering | `[% title %]`, `[% stash.foo %]`, `env.current_page`; raw placeholders survive edit and source views | [Pages](Pages) |
 | CODE blocks | Run before rendering, feed the stash, dump returned hashes and arrays, share one clean sandpit per run | [Pages](Pages) |
 | `hide` helper | Suppresses a Perl return value without discarding printed STDOUT | [Pages](Pages) |
@@ -97,7 +97,7 @@ repository; no single summed feature number is claimed.
 | Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` after too many crashes | [Runtime](Runtime) |
 | Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
 | Indicator status words | `yes`, `running`, `secure`, `ok`, `clean`, `wrong`, `stopped`, `paused`, `insecure`, `reloading`, `missing`, `error`, `dirty`, `down`, plus `none`; the legacy words are settable with `d2 indicator set` | [Collectors](Collectors) |
-| Capture write order | Collector and indicator writes carry sequence numbers in one counter domain; menu capture ownership follows the sequence, mtime only as fallback, and a torn counter fails the write and is preserved, never reset | [Collectors](Collectors) |
+| Capture write order | Collector and indicator writes carry sequence numbers in one counter domain; menu capture ownership follows the sequence, mtime only as fallback; a torn or non-number counter is preserved and never reset, stopping a collector capture before any output is replaced while an indicator write still lands with its previous sequence, or no new number | [Collectors](Collectors) |
 | Templated icons | A Template Toolkit icon renders from the collector's JSON stdout; invalid JSON is an explicit error, the indicator stays red | [Features](Features) |
 | Indicator commands | `indicator list`, `set` and `refresh-core`, as `d2 help indicator` describes them | [CLI-Reference](CLI-Reference) |
 | `d2 ps1` | Timestamp, status, workspace info, directory, jobs, branch marker from git metadata, in the native C engine | [Prompt](Prompt) |
@@ -220,7 +220,7 @@ repository; no single summed feature number is claimed.
 | Materialised stack | Layered files merged to a temporary Compose file, project directory preserved, UTF-8 normalised | [Docker](Docker) |
 | Compose env | `DDDC` and per-skill roots exported; participating skills' `.env` loaded, `.env.pl` not executed | [Docker](Docker) |
 | Local base stack | A compose file in the invocation directory is the base and the working directory | [Docker](Docker) |
-| Exec dashboard rewrite | `d2 docker compose exec <service> dashboard ...` is rewritten to `d2` inside the container; service names are also inferred from compose arguments where they stand there | [Docker](Docker) |
+| Exec dashboard rewrite | `d2 docker compose exec <service> dashboard ...` is rewritten to `d2` inside the container; service names are also inferred from compose arguments by value, not position, so a service named `up` is selected by a plain `up foo` too | [Docker](Docker) |
 
 ## Embedding in Perl
 

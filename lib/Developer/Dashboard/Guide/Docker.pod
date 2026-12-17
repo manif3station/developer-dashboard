@@ -207,7 +207,16 @@ exec E<lt>serviceE<gt> dashboard ...> is rewritten to run C<d2>
 inside the container, so C<dashboard> there names this product,
 not a binary the image must carry. Service names are also
 inferred from the compose arguments where they stand there,
-which is how a plain C<up foo> scopes its environment.
+which is how a plain C<up foo> scopes its environment. The
+inference is by value, not position: every non-flag argument
+that names a known service counts, wherever it stands, with no
+check on what part of the command it is. So in a stack carrying
+services named C<up> and C<foo>, a plain C<up foo> selects both
+for environment resolution and can load the unrelated C<up>
+skill environment too, and a service name standing as a flag value or
+a container command word counts the same way. Naming the
+services outright with C<--service> is what stops the inference
+for environment resolution where that matters.
 
 =head2 Addons, modes and configured files
 

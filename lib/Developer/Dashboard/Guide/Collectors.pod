@@ -390,9 +390,15 @@ counter in the state root, the records carry their sequence and
 counter domain, and menu capture ownership is ordered by that
 sequence inside one domain, with a three-way consistency check
 across status, sidecar and marker and modification time only as
-fallback. A counter that stands is never reset; a torn or
-non-number counter fails the write and is preserved as it
-stands, rather than being repaired into a wrong order.
+fallback. A counter that stands is never reset, and a torn or
+non-number counter is preserved as it stands rather than being
+repaired into a wrong order. What it stops differs by writer, so
+do not read one as the other: a collector capture fails before
+any output is replaced, the previous result standing entire and
+no completion recorded, while an indicator write still lands,
+carrying its previous sequence where one stands and taking no
+new number where none does - a terminal indicator state is not
+lost to a counter that is unavailable at that moment.
 
 =head2 The macOS menu bar item
 

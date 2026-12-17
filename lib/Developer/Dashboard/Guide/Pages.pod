@@ -122,10 +122,14 @@ Saved URL bookmark compatibility is preserved. A saved bookmark whose raw
 content is an HTTP(S) URL returns a C<302> redirect to that URL and appends the
 current query string. A local route is forwarded inside the dashboard instead;
 bookmark parameters are merged with request parameters. A
-scheme-relative C<//host/path> target stands too; a non-HTTP(S)
-scheme, an empty path or control characters are refused with
-400, and a local-token request from 127.0.0.1 forwards inside
-instead of redirecting. There is no array-parameter selection:
+scheme-relative C<//host/path> target stands too, and a
+non-HTTP(S) scheme is refused with 400. An external HTTP(S) or
+scheme-relative target redirects even with no path -
+C<http://example.com> is a 302, not a refusal - control
+characters in that target or the appended query being its 400;
+the empty-path 400 belongs to the internal forward alone. A
+local-token request from 127.0.0.1 forwards inside instead of
+redirecting, empty-path rule included. There is no array-parameter selection:
 the legacy C<E<lt>nameE<gt>.selected.pos> code needs an array
 parameter the shipped query parser never produces, so it is
 dead in the served product and nothing should be built on it.
