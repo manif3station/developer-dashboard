@@ -194,6 +194,13 @@ matching skill env while preserving all-service operations. When C<--dry-run> is
 terminal sees the normal streaming output from C<docker compose> itself
 instead of a dashboard JSON wrapper.
 
+One rewrite stands inside the wrapper: C<d2 docker compose
+exec E<lt>serviceE<gt> dashboard ...> is rewritten to run C<d2>
+inside the container, so C<dashboard> there names this product,
+not a binary the image must carry. Service names are also
+inferred from the compose arguments where they stand there,
+which is how a plain C<up foo> scopes its environment.
+
 =head2 Addons, modes and configured files
 
 An addon and a mode are not files the resolver discovers by name: both are

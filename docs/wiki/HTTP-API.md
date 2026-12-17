@@ -1,4 +1,4 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
 # HTTP and API Routes
 
 The web service binds `127.0.0.1:7890` by default; a wider bind happens only
@@ -8,19 +8,50 @@ the local admin, helper and machine API tiers, and the cross-site checks
 that run before all of them. This page is the route map; the guides linked
 from each row carry the behaviour in full.
 
+## Methods, in full
+
+The shipped stack serves 66 HTTP method and path patterns, listed one by
+one in `docs/coverage/routes-features.md` in the repository, plus four
+other surfaces (skill `lib/Dashboard.pm` routes, the SSL plain-HTTP
+redirect, the unauthenticated any-path 401, and the catch-all 404). Do not
+read a GET row below as GET-only unless it says so: a POST that misses a
+GET-only Dancer route falls into the catch-all and the largely
+method-agnostic dispatcher serves it. `POST /apps`, `POST /system/status`,
+the bundled assets, `POST /js|css|others/<asset>` (saved and skill),
+`POST /app/<id>/source`, `POST /app/<id>` and all three
+`/skill/<name>/...` shapes are live, cross-site checks first. The genuine
+exceptions: `POST /logout` and `POST /favicon.ico` reach only a custom
+route or the 404 in the served product; `GET /app/<id>/action/<a>` is
+swallowed as the page id `<id>/action/<a>` (blank editor or 404), and
+`GET /action` is 404. No 405 exists anywhere; PUT and DELETE have no
+registered routes, and whether Dancer2 synthesises HEAD for a GET route is
+not claimed here.
+
+`POST /app/<id>` is neither Play nor a save: it renders the stored page,
+merges body parameters into runtime state, and ignores an `instruction`
+field, so posting an edited instruction there silently returns the old
+page. Body parameters are parsed only for POST and only as
+`application/x-www-form-urlencoded`; a JSON body to any route is silently
+ignored. Named parameters are `instruction`, `mode`, `token`, `atoken`,
+`id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
+`redirect_to`, beside arbitrary parameters passed to pages, CODE, Ajax and
+actions. `instruction` in the query string on `GET /` renders but does not
+save (saving is body-only); `mode=source` stands on `/` and on
+`POST /app/<id>/edit`, and any unrecognised mode falls through to edit.
+
 ## Pages and the editor
 
 | Method | Route | What it does |
 | --- | --- | --- |
 | GET, POST | `/` | The free-form bookmark editor with no bookmark path. Posting a document with `BOOKMARK: some-id` saves it so `/app/some-id` resolves at once. Transient `?token=` execution is disabled by default (403) unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is enabled. See [Pages](Pages), [Namespacing](Namespacing). |
-| GET | `/apps` | Redirects (302) to `/app/index`. |
-| GET | `/app/<id>` | Renders a saved bookmark document, a saved ajax/url bookmark file, or an installed skill index page when the smart route resolves to a skill (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included). A saved bookmark whose raw content is an HTTP(S) URL returns a 302 to that URL with the current query string appended; a local route is forwarded inside the dashboard. |
+| GET, POST | `/apps` | Redirects (302) to `/app/index`. |
+| GET, POST | `/app/<id>` | Renders a saved bookmark document, a saved ajax/url bookmark file, or an installed skill index page when the smart route resolves to a skill (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included). A saved bookmark whose raw content is an HTTP(S) URL returns a 302 to that URL with the current query string appended; a local route is forwarded inside the dashboard. |
 | GET | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark on `/app/<skill>/edit` and nested forms. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
-| POST | `/app/<id>/edit` | Saves the page from the browser editor. Play submits the same form in render mode against `/app/<id>`, so editing never falls back to transient token URLs. |
-| GET | `/app/<id>/source` | The raw bookmark text. `/app/<skill>/source` returns the raw skill bookmark. Denied in read-only mode. |
+| POST | `/app/<id>/edit` | Saves a saved page from the browser editor. A skill page does not save: the instruction is decorated and re-rendered with no write, so edits there are lost. Play sets `mode=render` and submits this same form, whose action is `/app/<id>/edit` - Play therefore saves a saved page before rendering and is not a no-save preview. Leaving the form entirely (`focusout`) also submits it in edit mode, saving a named saved page without Save being pressed. View Source links here, to `/edit`, not to `/source`; `/source` is reached by typing it. |
+| GET, POST | `/app/<id>/source` | The raw bookmark text. `/app/<skill>/source` returns the raw skill bookmark. Denied in read-only mode. |
 | POST | `/app/<id>/action/<action>` | Runs a named action on a saved page. Saved-file action routes keep working under the default transient-token deny policy. |
 | POST | `/action` | Transient action route (`?atoken=`). Disabled by default, 403 unless transient URLs are enabled. |
-| GET | `/skill/<repo-name>/bookmarks` and `/skill/<repo-name>/bookmarks/<id>` | The older skill compatibility routes: list top-level skill bookmarks, and render one directly (nested files included when the path is known). Render surfaces, not edit surfaces. The dispatcher accepts `/skill/<name>/<route>` generally and hands the tail to the skill dispatcher. See [Skills](Skills). |
+| GET, POST | `/skill/<repo-name>/bookmarks` and `/skill/<repo-name>/bookmarks/<id>` | The older skill compatibility routes: list top-level skill bookmarks, and render one directly (nested files included when the path is known). Render surfaces, not edit surfaces. The bookmarks list returns JSON `{skill, bookmarks}`, and 404 where the skill has dashboards but no entries. Any other tail in `/skill/<name>/<route>` is a page id; the regex needs a tail, so `/skill/<name>` alone is 404 or a custom route. See [Skills](Skills). |
 
 ## Ajax handlers and the machine API
 
@@ -43,19 +74,38 @@ Helper-session auth still works on the same routes.
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| GET | `/system/status` | JSON status payload behind the page top chrome: collector and indicator status keyed by name, the same shape the `ws:collectors` stream snapshots. The page indicators now run on that stream rather than polling this endpoint. See [WebSocket](WebSocket). |
-| GET | `/js/jquery.js`, `/js/jquery-4.0.0.min.js` | The bundled jQuery 4.0.0; the versioned name is a compatibility alias for the same payload. |
-| GET | `/js/websocket.js` | The page bridge library pages load instead of hand-rolling sockets. See [WebSocket](WebSocket). |
-| GET | `/js/<...>`, `/css/<...>`, `/others/<...>` | Public assets: the effective runtime public tree first, then the saved bookmark root; skill trees at `/js/<skill>/...` and friends, with fallback to the nested saved-bookmark asset path. |
+| GET, POST | `/system/status` | JSON status payload behind the page top chrome, shaped `{array: [{prog, alias, status}], hash, status}`, the same shape the `ws:collectors` stream snapshots. The page indicators now run on that stream rather than polling this endpoint. See [WebSocket](WebSocket). |
+| GET, POST | `/js/jquery.js`, `/js/jquery-4.0.0.min.js` | The bundled jQuery 4.0.0; the versioned name is a compatibility alias for the same payload. |
+| GET, POST | `/js/websocket.js` | The page bridge library pages load instead of hand-rolling sockets. See [WebSocket](WebSocket). |
+| GET, POST | `/js/<...>`, `/css/<...>`, `/others/<...>` | Public assets: the effective runtime public tree first, then the saved bookmark root; skill trees at `/js/<skill>/...` and friends, with fallback to the nested saved-bookmark asset path. |
 | GET | `/favicon.ico` | Served outside the authorisation gate on every trust tier, from the bundled icon; `dashboard/public/others/favicon.ico` in any runtime layer overrides it. |
-| POST | `/login` | The helper login submission. An authorised request to `/login` is redirected to the dashboard home route instead. |
+| GET | `/login` | Unauthenticated, the 401 login form (fields `username`, `password`, `redirect_to`); authorised, a 302 to `/`. |
+| POST | `/login` | The helper login submission, `redirect_to` included. An authorised request to `/login` is redirected to the dashboard home route instead. |
 | GET | `/logout` | The Logout link the chrome shows a helper session. It asks storage to delete that one session and, for a helper account, the account record named by it - no other session is revoked, see [Access](Access) - expires the cookie, and redirects (302) to `/` for the loopback-admin tier or `/login` for a challenged tier. The deletion results are not checked: the cookie is expired and the same redirect returned even where storage refused a removal, so the redirect does not confirm that both records are gone. The cross-site checks run first: a GET is refused where `Sec-Fetch-Site` says `cross-site` or `same-site`, unless the `Origin` or `Referer` names this dashboard or a trusted local alias. There is no separate `Origin` check on a GET carrying no fetch metadata. The `SameSite=Strict` session cookie blocks cross-site cookie attachment in browsers that support it, but a same-site request from a browser that omits `Sec-Fetch-Site` stands outside that protection, so this is not an unqualified guarantee that no foreign-origin request can log a helper out. |
-| GET | `/marked.min.js` | A compatibility shim, not the marked library: it defines `window.marked` only where none stands, with a `parse` that returns its input unchanged. A page that needs real Markdown rendering must load a real library itself. |
-| GET | `/tiff.min.js` | A compatibility shim, not a TIFF decoder: it defines `window.Tiff` only where none stands, as a function that does nothing. |
-| GET | `/loading.webp` | A placeholder that answers 200 with content type `image/webp` and an empty body. It is not a spinner image; a page that wants one ships its own asset. |
+| GET, POST | `/marked.min.js` | A compatibility shim, not the marked library: it defines `window.marked` only where none stands, with a `parse` that returns its input unchanged. A page that needs real Markdown rendering must load a real library itself. |
+| GET, POST | `/tiff.min.js` | A compatibility shim, not a TIFF decoder: it defines `window.Tiff` only where none stands, as a function that does nothing. |
+| GET, POST | `/loading.webp` | A placeholder that answers 200 with content type `image/webp` and an empty body. It is not a spinner image; a page that wants one ships its own asset. |
 
 Anything unmatched returns the normal plain-text 404, after the custom
-paths below have been tried.
+paths below have been tried. The bundled jQuery and `websocket.js` win over
+a runtime file of the exact same name; the favicon is the overridable
+exception. Static serving applies a content-type map and path containment.
+
+Traps and errors worth naming. The provider pages `/app/system-status` and
+`/app/project-context` render and their actions run, but `/edit` opens a
+blank missing-page editor and `/source` 404s, because the editable lookup
+checks saved then skill only; saving that blank editor shadows the
+built-in. A raw-entry bookmark can target a scheme-relative
+`//host/path`; a non-HTTP(S) scheme, an empty path or control characters
+are 400, and a local-token exception (the local port,
+127.0.0.1 and `?token=`) forwards inside instead of redirecting. An
+invalid page id is 400 before dispatch; a missing Ajax handler is 404, a
+missing token 400, and a bad token 400 with the decoder error as the body.
+
+On `/ajax`, `?file=` and `?page=` name the handler where no token stands
+(no token and no file is 400 "missing token"), and a token beats a file.
+`type` accepts `html`, `text`, `json`, `js`, `xml`, `yml`, `yaml`, `xslt`
+and a raw mime type.
 
 ## Custom paths: config/routes.json
 
@@ -102,7 +152,12 @@ naming what it wants:
 | `ws:attach:<name>:<dotted.command>` | Join the run already standing under that name and command, claiming no arguments. It never starts or replaces a run; an attach carrying arguments, or finding no standing run, is refused by name. This is the spelling the page bridge resumes a named command with. |
 | `unsubscribe <identity>` | Leave one stream; accepted in silence. |
 
-Gating, frames, refusals and the idle rule are in [WebSocket](WebSocket).
+Gating, frames, refusals and the idle rule are in [WebSocket](WebSocket),
+including the wire layer: binary frames routed as text, ping answered with
+pong, pong ignored, fragmentation, reserved opcodes closing the
+connection, and the frame cap. The handshake accepts any path on the
+WebSocket port; the cookie gate applies per subscription, not per
+handshake.
 Load `/js/websocket.js` rather than hand-rolling a socket.
 
 ## Running it under PSGI

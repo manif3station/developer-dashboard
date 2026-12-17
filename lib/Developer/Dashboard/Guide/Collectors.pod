@@ -365,6 +365,27 @@ Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
 
+The status words an indicator can carry are C<yes>, C<running>,
+C<secure>, C<ok> and C<clean> in the healthy family, and
+C<wrong>, C<stopped>, C<paused>, C<insecure>, C<reloading>,
+C<missing>, C<error>, C<dirty> and C<down> in the other, plus
+C<none>. The legacy words - C<yes>, C<secure>, C<wrong>,
+C<insecure>, C<reloading>, C<down> - are settable with
+C<d2 indicator set>, not only produced by collectors; paused
+sits in the error icon family with a pause glyph. A collector
+schedule that is none of interval, cron or manual falls into
+the cron path, explicit schedule winning even where bogus.
+
+Which capture is newest is decided by sequence, not by clock.
+Collector and indicator writes take numbers from one standing
+counter in the state root, the records carry their sequence and
+counter domain, and menu capture ownership is ordered by that
+sequence inside one domain, with a three-way consistency check
+across status, sidecar and marker and modification time only as
+fallback. A counter that stands is never reset; a torn or
+non-number counter fails the write and is preserved as it
+stands, rather than being repaired into a wrong order.
+
 =head2 The macOS menu bar item
 
 On macOS a collector can also appear in the menu bar. The

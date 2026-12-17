@@ -549,6 +549,25 @@ than an envelope, with no identity and no C<kind>, distinct
 from a subscription refusal; the connection stays open and
 remains fully usable for supported frames afterwards.
 
+The wire layer, for a hand-rolled client: a binary frame is
+routed to the subscription router exactly as a text frame is;
+fragmentation and continuation frames are assembled; a ping is
+answered with a pong and a pong is ignored; a close is echoed;
+a reserved opcode closes the connection; and a frame cap
+bounds one frame. The handshake accepts any path on the
+WebSocket port, and the cookie gate applies per subscription,
+not per handshake, with the loopback-peer exemption and the
+wide-bind gating of collector kinds. Grammar edges: a collector
+name may contain colons, taken whole; an attach name may be
+empty, split on the first colon; C<ws:collectors> with anything
+appended is refused by name; and every spelling of
+C<d2.ws.status> - named, or with arguments - canonicalises to
+the one status producer, arguments discarded, so a named
+status subscription is not a private run. The bridge's
+C<runCommand> outcomes are invalid, cancelled, connection,
+refused, error and timeout, an C<AbortSignal> is honoured, and
+C<send> answers a boolean.
+
 =head1 Connection Liveness
 
 The server keeps every connection speaking. On a connection

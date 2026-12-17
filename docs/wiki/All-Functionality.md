@@ -1,10 +1,13 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
 # All Functionality
 
 The documented features from the feature reference, the manual and the
 guides, grouped by area. This is an index, not a promise that nothing
 else exists: each row is short on purpose, and the linked page is the
-full account, with the commands, options and limits.
+full account, with the commands, options and limits. The auditable unit
+lists behind this index - every HTTP method and pattern, WebSocket form,
+view, picture and named exclusion - stand in `docs/coverage/` in the
+repository; no single summed feature number is claimed.
 
 ## Install and first run
 
@@ -25,11 +28,12 @@ full account, with the commands, options and limits.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Browser interface | Pages, status, editing and helper access on port 7890, loopback by default | [Features](Features) |
+| Browser interface | Pages, status, editing and helper access on port 7890, loopback by default; 66 HTTP method and path patterns plus four other surfaces, listed in `docs/coverage/routes-features.md` | [Features](Features) |
 | Saved pages | `page new`, `save`, `list`, `show`, `render`, `source`, `urls`; render uses the same runtime path as the browser | [Pages](Pages) |
 | Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE0 to CODE1000 | [Pages](Pages) |
 | Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
 | Block editing | One visible block per section, Tab seeds the next, `:---` expands, syntax-highlighted overlay stays aligned | [Pages](Pages) |
+| Editor auto-save and Play | Leaving the form submits it in edit mode, saving a named saved page unasked; Play saves before rendering, not a no-save preview; a skill page edit writes nothing. No keyboard shortcut beyond Tab and `:---`, Ctrl-S included, and no dialogs anywhere | [Pages](Pages) |
 | Template Toolkit rendering | `[% title %]`, `[% stash.foo %]`, `env.current_page`; raw placeholders survive edit and source views | [Pages](Pages) |
 | CODE blocks | Run before rendering, feed the stash, dump returned hashes and arrays, share one clean sandpit per run | [Pages](Pages) |
 | `hide` helper | Suppresses a Perl return value without discarding printed STDOUT | [Pages](Pages) |
@@ -46,14 +50,14 @@ full account, with the commands, options and limits.
 | Page data helpers | `fetch_value()`, `stream_value()`, `stream_data()` bind Ajax endpoints into DOM targets, text, JSON or HTML | [Namespacing](Namespacing) |
 | Custom routes | `config/routes.json` publishes canonical paths for pages, Ajax, JavaScript, CSS and other assets | [Namespacing](Namespacing) |
 | Smart routes | Longest-prefix `/app`, `/ajax`, `/js`, `/css`, `/others` for runtime, skill and nested-skill content | [Namespacing](Namespacing) |
-| Static assets | Runtime public tree first, then the bookmark root; bundled `/js/jquery.js` and favicon, both overridable | [Namespacing](Namespacing) |
+| Static assets | Runtime public tree first, then the bookmark root; the bundled jQuery and `websocket.js` win over a runtime file of the exact same name, the favicon is overridable | [Namespacing](Namespacing) |
 | Top chrome | Share and source links, status strip, username, host or IP link, live date-time | [Access](Access) |
 | Read-only mode | `serve --no-editor` hides Share, Play and View Source, blocks editor, source and save routes, persists | [Features](Features) |
 | No-indicators mode | `serve --no-indicators` clears the top-right chrome only, persists | [Features](Features) |
 | Heading-section pages | A saved file may use `=== NAME ===` sections, `DESCRIPTION` for `NOTE` included; saving writes the canonical separator form back | [Namespacing](Namespacing) |
 | Legacy JSON pages | A `.json` page file is migrated to the canonical file on init and the page commands, and `d2 page save` accepts JSON on standard input | [Namespacing](Namespacing) |
 | CODE block helpers | `stash`, `hide`, `void`, `stop`, `params`, `zip`, `unzip` and `acmdx`, beside `Ajax` | [Namespacing](Namespacing) |
-| Browser page helpers | `fetch_value`, `stream_value`, `stream_data`, `set_chain_value`, `ready` and `window.configs` on every rendered page | [Namespacing](Namespacing) |
+| Browser page helpers | `fetch_value`, `stream_value`, `stream_data`, `set_chain_value`, `ready`, `window.configs` and `ready_status` on every rendered page | [Namespacing](Namespacing) |
 | Compatibility asset shims | `/marked.min.js` and `/tiff.min.js` define do-nothing stand-ins only where none stands, and `/loading.webp` answers an empty body; none is the real library or image | [HTTP-API](HTTP-API) |
 | Visible render errors | A dying CODE block, block STDERR and a Template Toolkit syntax error each show a `runtime-error` block on a page that still renders, not raw source | [Features](Features) |
 
@@ -92,10 +96,12 @@ full account, with the commands, options and limits.
 | Housekeeper | Always-present collector clearing stale state roots and temp files and rotating logs; overridable | [Collectors](Collectors) |
 | Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` after too many crashes | [Runtime](Runtime) |
 | Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
+| Indicator status words | `yes`, `running`, `secure`, `ok`, `clean`, `wrong`, `stopped`, `paused`, `insecure`, `reloading`, `missing`, `error`, `dirty`, `down`, plus `none`; the legacy words are settable with `d2 indicator set` | [Collectors](Collectors) |
+| Capture write order | Collector and indicator writes carry sequence numbers in one counter domain; menu capture ownership follows the sequence, mtime only as fallback, and a torn counter fails the write and is preserved, never reset | [Collectors](Collectors) |
 | Templated icons | A Template Toolkit icon renders from the collector's JSON stdout; invalid JSON is an explicit error, the indicator stays red | [Features](Features) |
 | Indicator commands | `indicator list`, `set` and `refresh-core`, as `d2 help indicator` describes them | [CLI-Reference](CLI-Reference) |
 | `d2 ps1` | Timestamp, status, workspace info, directory, jobs, branch marker from git metadata, in the native C engine | [Prompt](Prompt) |
-| Shell bootstraps | Bash, zsh, POSIX sh and PowerShell, same functions, job counts per shell | [Prompt](Prompt) |
+| Shell bootstraps | Bash, zsh, POSIX sh and PowerShell (`pwsh`, `ps` included); `cdr`, `dd_cdr`, `which_dir`, completion in bash and zsh and none in sh, job counts per shell | [Prompt](Prompt) |
 | Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
 | tmux status modes | `d2 ps1 --mode tmux-status`, `tmux-status-top` and `tmux-status-bottom`: the indicator strip alone, split by `--width`, runnable yourself | [Prompt-Modes](Prompt-Modes) |
 | Core indicators | Built-in `project` and `git` records from `d2 indicator refresh-core`, never prompt-visible; no built-in Docker indicator | [Prompt-Modes](Prompt-Modes) |
@@ -174,6 +180,7 @@ full account, with the commands, options and limits.
 | Attach | `ws:attach:<name>:<dotted.command>` joins the standing run, claims no arguments, and never starts or replaces one | [WebSocket](WebSocket) |
 | Page bridge | `D2WS` connect, subscribe, unsubscribe, resubscribe, `unsubscribeAll`, send, onstate, `runCommand`, close, automatic reconnect | [WebSocket](WebSocket) |
 | Frames and routing | JSON envelopes, `kind` decides what a frame is, handlers hear only their own identity | [WebSocket](WebSocket) |
+| WebSocket wire | Binary frames routed as text, ping and pong, fragmentation, reserved opcodes close, frame cap; six outbound shapes, the kind-less liveness envelope and bare protocol-error text included | [WebSocket](WebSocket) |
 | Liveness | A frame at least every 15 seconds on a quiet connection; stale after 45 | [WebSocket](WebSocket) |
 | Sharing and the idle rule | One producer per identity; no listener for 30 seconds terminates it and frees the identity | [WebSocket](WebSocket) |
 | Stream access gate | The web's helper session, with the loopback-peer exemption | [WebSocket](WebSocket) |
@@ -186,7 +193,7 @@ full account, with the commands, options and limits.
 | Reinstall and update | The same command refreshes; bare install updates everything in the root ddfile | [Skills](Skills) |
 | `--ddfile` installs | A directory's `ddfile` to the home skills root, `ddfile.local` to its nested tree | [Skills](Skills) |
 | Isolated skill roots | Own `cli/`, `dashboards/`, `config/`, state and logs, never merged into the runtime folders | [Skills](Skills) |
-| Dependency manifests | System packages, Node, Python, Perl shared and local, Makefile, dockerfile, dependent skills, in order | [Skills](Skills) |
+| Dependency manifests | 13 manifests: `aptfile`, `apkfile`, `dnfile`, `wingetfile`, `brewfile`, `package.json`, `requirements.txt`, `cpanfile`, `cpanfile.local`, `Makefile`, `dockerfile`, `ddfile`, `ddfile.local`, in order | [Skills](Skills) |
 | Install progress | Task board, live detail window, before and after version table, `-o json` | [Skills](Skills) |
 | List and usage | Table or JSON inventory; one skill's commands, hooks, pages, Docker, config key and collectors | [Skills](Skills) |
 | Enable and disable | Out of lookup without uninstalling, still listed and inspectable | [Skills](Skills) |
@@ -213,6 +220,7 @@ full account, with the commands, options and limits.
 | Materialised stack | Layered files merged to a temporary Compose file, project directory preserved, UTF-8 normalised | [Docker](Docker) |
 | Compose env | `DDDC` and per-skill roots exported; participating skills' `.env` loaded, `.env.pl` not executed | [Docker](Docker) |
 | Local base stack | A compose file in the invocation directory is the base and the working directory | [Docker](Docker) |
+| Exec dashboard rewrite | `d2 docker compose exec <service> dashboard ...` is rewritten to `d2` inside the container; service names are also inferred from compose arguments where they stand there | [Docker](Docker) |
 
 ## Embedding in Perl
 
