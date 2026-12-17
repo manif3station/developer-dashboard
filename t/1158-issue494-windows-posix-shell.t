@@ -126,334 +126,446 @@ sub _read_file {
     return $content;
 }
 
-SKIP: {
-    skip 'the staged shells are perl scripts, which cmd cannot run', 1
-      if $^O eq 'MSWin32';
+# The staged shells are perl scripts, which the Windows
+# command host cannot run, so the staged body below does
+# not stage on a real Windows host at all: the file skips
+# whole there. (Issue 501 review hygiene: this guard
+# previously sat in a SKIP block declaring a count of 1
+# over the body's forty-one tests - inert under
+# done_testing, but a wrong number, and a plan trap if
+# the file ever took a fixed plan.)
+if ( $^O eq 'MSWin32' ) {
+    plan skip_all =>
+      'the staged shells are perl scripts, which cmd cannot run';
+}
 
-    my $home = tempdir( CLEANUP => 1 );
-    local $ENV{HOME} = $home;
 
-    # The fake POSIX shell: it execs the leg's real shell
-    # with the argv it was handed, so a script file it is
-    # given runs exactly as a real sh would run it.
-    my $fake_sh_body =
-        "#!/usr/bin/env perl\n"
-      . "use strict;\nuse warnings;\n"
-      . "exec { '/bin/sh' } '/bin/sh', \@ARGV;\n";
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
 
-    my $fakebin = File::Spec->catdir( $home, 'fakebin' );
-    mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
-    for my $name ( 'sh', 'bash' ) {
-        _write_file( File::Spec->catfile( $fakebin, $name ),
-            $fake_sh_body );
-    }
-    my $perl_link = File::Spec->catfile( $fakebin, 'perl' );
-    symlink $^X, $perl_link or die "Unable to link perl: $!";
+# The fake POSIX shell: it execs the leg's real shell
+# with the argv it was handed, so a script file it is
+# given runs exactly as a real sh would run it.
+my $fake_sh_body =
+    "#!/usr/bin/env perl\n"
+  . "use strict;\nuse warnings;\n"
+  . "exec { '/bin/sh' } '/bin/sh', \@ARGV;\n";
 
-    my $gitloc = File::Spec->catdir( $home, 'gitloc' );
-    mkdir $gitloc or die "Unable to mkdir $gitloc: $!";
-    for my $name ( 'sh.exe', 'bash.exe' ) {
-        _write_file( File::Spec->catfile( $gitloc, $name ),
-            $fake_sh_body );
-    }
+my $fakebin = File::Spec->catdir( $home, 'fakebin' );
+mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
+for my $name ( 'sh', 'bash' ) {
+    _write_file( File::Spec->catfile( $fakebin, $name ),
+        $fake_sh_body );
+}
+my $perl_link = File::Spec->catfile( $fakebin, 'perl' );
+symlink $^X, $perl_link or die "Unable to link perl: $!";
 
-    my $emptybin = File::Spec->catdir( $home, 'emptybin' );
-    mkdir $emptybin or die "Unable to mkdir $emptybin: $!";
+my $gitloc = File::Spec->catdir( $home, 'gitloc' );
+mkdir $gitloc or die "Unable to mkdir $gitloc: $!";
+for my $name ( 'sh.exe', 'bash.exe' ) {
+    _write_file( File::Spec->catfile( $gitloc, $name ),
+        $fake_sh_body );
+}
 
-    # The fake powershell: decodes the -EncodedCommand it is
-    # handed and reproduces the recorded build-912 behaviour
-    # for an unresolvable command - the CLIXML not-found
-    # stream on stderr, nothing on stdout, exit 0.
-    my $fake_ps = File::Spec->catfile( $fakebin, 'powershell' );
-    _write_file(
-        $fake_ps,
-        "#!/usr/bin/env perl\n"
-          . "use strict;\nuse warnings;\nuse MIME::Base64 ();\nuse Encode ();\n"
-          . "my \$encoded;\n"
-          . "for ( my \$i = 0; \$i < \@ARGV; \$i++ ) { if ( \$ARGV[\$i] eq '-EncodedCommand' ) { \$encoded = \$ARGV[\$i + 1]; } }\n"
-          . "exit 0 if !defined \$encoded;\n"
-          . "my \$script = Encode::decode( 'UTF-16LE', MIME::Base64::decode_base64(\$encoded) );\n"
-          . "my (\$term) = \$script =~ /;\\s*(\\S+)/;\n"
-          . "\$term = 'printf' if !defined \$term;\n"
-          . "print STDERR \"#< CLIXML\\n\";\n"
-          . "print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
-          . "  . '<S S=\"Error\">' . \$term . \" : The term '\" . \$term . \"' is not recognized as the name of a cmdlet, function, script file, or operable program. </S>\"\n"
-          . "  . '<S S=\"Error\">    + CategoryInfo          : ObjectNotFound: (' . \$term . ':String) [], CommandNotFoundException</S>'\n"
-          . "  . '</Objs>' . \"\\n\";\n"
-          . "exit 0;\n"
-    );
+my $emptybin = File::Spec->catdir( $home, 'emptybin' );
+mkdir $emptybin or die "Unable to mkdir $emptybin: $!";
 
-    # Run one command through the staged Windows path: the
-    # platform, spawn and locations seams doubled, everything
-    # else the real code. The spawn double also reads the
-    # out-of-band script file while it exists - at spawn
-    # time, before the run's lifecycle unlinks it. Returns
-    # the run's outputs and a record of the spawn: its argv,
-    # the script path and the script's content.
-    my $run_windows = sub {
-        my (%opts) = @_;
-        my %record;
-        my $spawn_double = sub {
-            my (@argv) = @_;
-            $record{argv} = [@argv];
-            if ( @argv == 2 && $argv[0] ne 'powershell' ) {
-                $record{script_path}    = $argv[1];
-                $record{script_content} = _read_file( $argv[1] );
-            }
-            if ( $argv[0] eq 'powershell' ) {
-                return Developer::Dashboard::GoRoutine::spawn(
-                    [ $fake_ps, @argv[ 1 .. $#argv ] ], {} );
-            }
-            return Developer::Dashboard::GoRoutine::spawn(
-                [ @argv ], {} );
-        };
-        my ( $stdout, $stderr, $exit );
-        {
-            local $ENV{PATH} = $opts{path};
-            no warnings 'redefine';
-            local *Developer::Dashboard::CommandRunner::is_windows =
-              sub { return 1 };
-            local *Developer::Dashboard::CommandRunner::spawn_windows_command =
-              $spawn_double;
-            local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
-              sub { return @{ $opts{locations} } };
-            use warnings 'redefine';
-            ( $stdout, $stderr, $exit ) =
-              Developer::Dashboard::CommandRunner::run_command(
-                source     => $opts{command},
-                cwd        => $home,
-                env        => {},
-                timeout_ms => 15000,
-              );
+# The fake powershell: decodes the -EncodedCommand it is
+# handed and reproduces the recorded build-912 behaviour
+# for an unresolvable command - the CLIXML not-found
+# stream on stderr, nothing on stdout, exit 0.
+my $fake_ps = File::Spec->catfile( $fakebin, 'powershell' );
+_write_file(
+    $fake_ps,
+    "#!/usr/bin/env perl\n"
+      . "use strict;\nuse warnings;\nuse MIME::Base64 ();\nuse Encode ();\n"
+      . "my \$encoded;\n"
+      . "for ( my \$i = 0; \$i < \@ARGV; \$i++ ) { if ( \$ARGV[\$i] eq '-EncodedCommand' ) { \$encoded = \$ARGV[\$i + 1]; } }\n"
+      . "exit 0 if !defined \$encoded;\n"
+      . "my \$script = Encode::decode( 'UTF-16LE', MIME::Base64::decode_base64(\$encoded) );\n"
+      . "my (\$term) = \$script =~ /;\\s*(\\S+)/;\n"
+      . "\$term = 'printf' if !defined \$term;\n"
+      . "print STDERR \"#< CLIXML\\n\";\n"
+      . "print STDERR '<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">'\n"
+      . "  . '<S S=\"Error\">' . \$term . \" : The term '\" . \$term . \"' is not recognized as the name of a cmdlet, function, script file, or operable program. </S>\"\n"
+      . "  . '<S S=\"Error\">    + CategoryInfo          : ObjectNotFound: (' . \$term . ':String) [], CommandNotFoundException</S>'\n"
+      . "  . '</Objs>' . \"\\n\";\n"
+      . "exit 0;\n"
+);
+
+# Run one command through the staged Windows path: the
+# platform, spawn and locations seams doubled, everything
+# else the real code. The spawn double also reads the
+# out-of-band script file while it exists - at spawn
+# time, before the run's lifecycle unlinks it. Returns
+# the run's outputs and a record of the spawn: its argv,
+# the script path and the script's content.
+my $run_windows = sub {
+    my (%opts) = @_;
+    my %record;
+    my $spawn_double = sub {
+        my (@argv) = @_;
+        die "staged spawn failure\n" if $opts{spawn_dies};
+        $record{argv} = [@argv];
+        if ( @argv == 2 && $argv[0] ne 'powershell' ) {
+            $record{script_path}    = $argv[1];
+            $record{script_content} = _read_file( $argv[1] );
         }
-        return ( $stdout, $stderr, $exit, \%record );
+        if ( $argv[0] eq 'powershell' ) {
+            return Developer::Dashboard::GoRoutine::spawn(
+                [ $fake_ps, @argv[ 1 .. $#argv ] ], {} );
+        }
+        return Developer::Dashboard::GoRoutine::spawn(
+            [ @argv ], {} );
     };
-
-    my $path_with_sh = join( ':', $fakebin, '/usr/bin', '/bin' );
-    my $path_bare    = $emptybin;
-
-    # The boundary assertions for one POSIX-route record:
-    # the argv is the shell and one script path of our own
-    # making, no element of it carries a quote or any
-    # fragment of the command, and the file is gone once
-    # the run has returned.
-    my $assert_boundary = sub {
-        my ( $record, $label ) = @_;
-        my $argv = $record->{argv};
-        is( scalar @$argv, 2,
-            "$label: the spawn argv is the shell and the script path, nothing else" );
-        my ($base) = $argv->[1] =~ m{([^/\\]+)\z};
-        like( $base // '', qr/\Adashboard-posix-command-.*\.sh\z/,
-            "$label: the script path is the run's own temp script file" );
-        ok( !scalar( grep { /"/ } @$argv ),
-            "$label: no element of the argv carries a quote" );
-        ok( !scalar( grep { /printf|cpu|Write-Output/ } @$argv ),
-            "$label: no fragment of the command crosses the argv boundary" );
-        ok( !-e $record->{script_path},
-            "$label: the script file is unlinked once the run returns" );
-    };
-
-    # --- Premises: the staged shells behave as their reals --
+    my ( $stdout, $stderr, $exit );
     {
-        my $fake_sh = File::Spec->catfile( $fakebin, 'sh' );
-        open my $sh_fh, '-|', $fake_sh, '-c', $PRINTF_CMD
-          or die "Unable to run the staged shell: $!";
-        my $out = do { local $/; <$sh_fh> };
-        close $sh_fh;
-        is( $out, $JSON,
-            'premise: the staged shell runs a POSIX builtin for real' );
-        my @argv =
-          Developer::Dashboard::CommandRunner::_windows_powershell_argv(
-            $PRINTF_CMD);
-        my $err = qx{$fake_ps -EncodedCommand $argv[-1] 2>&1 1>/dev/null};
-        like( $err, qr/The term 'printf' is not recognized/,
-            'premise: the staged powershell carries the recorded not-found text for printf' );
-    }
-
-    # --- The PATH shape: a shell on the run's PATH ----------
-    {
-        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => $PRINTF_CMD,
-        );
-        is( $exit, 0, 'PATH shape: the run records exit 0' );
-        is( $stdout, $JSON,
-            'PATH shape: a printf command runs as written and its output is the run output' );
-        like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
-            'PATH shape: the run resolves through the shell the PATH offers' );
-        is( $record->{script_content}, $PRINTF_CMD,
-            'PATH shape: the script file carries the command exactly as written' );
-        $assert_boundary->( $record, 'PATH shape' );
-    }
-
-    # --- The well-known shape: a shell at a ruled location --
-    {
-        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
-            path      => $path_bare,
-            locations => [$gitloc],
-            command   => $PRINTF_CMD,
-        );
-        is( $exit, 0, 'well-known shape: the run records exit 0' );
-        is( $stdout, $JSON,
-            'well-known shape: with no shell on the PATH, a shell at a ruled location runs the command as written' );
-        like( $record->{argv}[0], qr{gitloc[/\\](?:sh|bash)\.exe\z},
-            'well-known shape: the run resolves through the shell at the ruled location' );
-        is( $record->{script_content}, $PRINTF_CMD,
-            'well-known shape: the script file carries the command exactly as written' );
-        $assert_boundary->( $record, 'well-known shape' );
-
-        my @defaults = eval {
-            no warnings 'redefine';
-            my $sub = Developer::Dashboard::CommandRunner->can(
-                '_windows_posix_shell_locations');
-            $sub ? $sub->() : ();
-        };
-        my $joined = join( "\n", @defaults );
-        like( $joined, qr{C:\\Git\\usr\\bin},
-            'well-known shape: the ruled locations include the box path the ticket names, C:\Git\usr\bin' );
-        like( $joined, qr{Program Files\\Git\\usr\\bin},
-            'well-known shape: the ruled locations include the standard Git for Windows install path' );
-        like( $joined, qr{Program Files \(x86\)\\Git\\usr\\bin},
-            'well-known shape: the ruled locations include the 32-bit Git for Windows install path' );
-    }
-
-    # --- No shell anywhere: the PowerShell route stands -----
-    {
-        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
-            path      => $path_bare,
-            locations => [],
-            command   => $PRINTF_CMD,
-        );
-        is_deeply(
-            $record->{argv},
-            [ Developer::Dashboard::CommandRunner::_windows_powershell_argv(
-                    $PRINTF_CMD) ],
-            'no shell: the argv is today\'s PowerShell construction, byte for byte' );
-        is( $stdout, '',
-            'no shell: an unresolvable command still produces no output - the honest failure stands' );
-        like( $stderr, qr/The term 'printf' is not recognized/,
-            'no shell: the run still carries the command\'s own not-found text' );
-    }
-
-    # --- The 468 composition --------------------------------
-    #
-    # Issue 468's conversion judges a Windows run that exits
-    # 0 with no stdout and a CLIXML error stream on stderr as
-    # a command that never ran, and records 255. That
-    # inference belongs to the PowerShell route, where the
-    # shape is the masquerade's fingerprint. On the POSIX
-    # route the shape proves nothing of the kind: the shell
-    # ran the command, and a command may carry a CLIXML-shaped
-    # stream as its own output (a wrapped PowerShell call is
-    # the standing example) while succeeding silently. The
-    # conversion must not fire there. (The PowerShell-route
-    # direction is t/1155's own ground and is not restaged
-    # here.)
-    {
-        my $clixml_cmd =
-          q{printf '%s\n' '#< CLIXML' '<S S="Error">boom</S>' >&2};
-        my ( $stdout, $stderr, $exit ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => $clixml_cmd,
-        );
-        is( $exit, 0,
-            '468 composition: a POSIX-route run carrying a CLIXML-shaped stream records the success it was' );
-        is( $stdout, '',
-            '468 composition: the run\'s own empty stdout stands as recorded' );
-        like( $stderr, qr/#< CLIXML/,
-            '468 composition: the run\'s stderr stands as its own, unconverted' );
-    }
-
-    # --- The perl-inline composition ------------------------
-    #
-    # Two spellings, two fates, corrected in the pair loop
-    # (16 Dec 2026): the double-quoted spelling is the
-    # PowerShell route's form, the one the temp-file rewrite
-    # exists for; through a shell route its inner double
-    # quotes are the shell's own syntax (dash and bash alike
-    # consume them, and the printed text loses its quotes),
-    # so no POSIX run of that spelling can return the quoted
-    # output. The arrival assertion therefore uses that
-    # spelling - what the run hands the shell is the
-    # question, and on the POSIX route that is now the
-    # script file's content - and the runs-as-written
-    # assertion uses the POSIX spelling of the same command,
-    # single-quoted, which is how the POSIX route's commands
-    # are written.
-    {
-        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => $PERL_CMD,
-        );
-        is( $record->{script_content}, $PERL_CMD,
-            'perl-inline: under a POSIX resolution the command reaches the shell exactly as written, unrewritten' );
-
-        my ( $out_posix, $err_posix, $exit_posix ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => $PERL_CMD_POSIX,
-        );
-        is( $exit_posix, 0,
-            'perl-inline: the POSIX-spelled perl command records exit 0 under the POSIX shell' );
-        is( $out_posix, $JSON,
-            'perl-inline: the perl command runs as written under the POSIX shell' );
-
-        my ( undef, undef, undef, $record_ps ) = $run_windows->(
-            path      => $path_bare,
-            locations => [],
-            command   => $PERL_CMD,
-        );
-        require MIME::Base64;
-        require Encode;
-        my $script = Encode::decode( 'UTF-16LE',
-            MIME::Base64::decode_base64( $record_ps->{argv}[-1] ) );
-        like( $script, qr/dashboard-perl-inline-.*\.pl/,
-            'perl-inline: on the PowerShell route the temp-file rewrite still applies, as today' );
-    }
-
-    # --- The total rerouting, and exit honesty --------------
-    {
-        my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => q{Write-Output 'x'},
-        );
-        like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
-            'total rerouting: on a present machine even a PowerShell-grammar command takes the POSIX shell' );
-        is( $record->{script_content}, q{Write-Output 'x'},
-            'total rerouting: its text travels in the script file, as every command\'s does' );
-        is( $exit, 127,
-            'total rerouting: it fails there as a POSIX failure, exit 127' );
-        ok( !-e $record->{script_path},
-            'total rerouting: the script file is unlinked even on a failing run' );
-
-        my ( undef, undef, $exit3, $record3 ) = $run_windows->(
-            path      => $path_with_sh,
-            locations => [],
-            command   => q{printf 'x'; exit 3},
-        );
-        is( $exit3, 3,
-            'exit honesty: a command\'s own exit code comes back exactly through the POSIX route' );
-        is( $record3->{script_content}, q{printf 'x'; exit 3},
-            'exit honesty: the script file carries the command exactly as written' );
-    }
-
-    # --- Guard: off Windows nothing moves -------------------
-    {
-        my ( $stdout, $stderr, $exit ) =
+        local $ENV{PATH} = $opts{path};
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::is_windows =
+          sub { return 1 };
+        local *Developer::Dashboard::CommandRunner::spawn_windows_command =
+          $spawn_double;
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return @{ $opts{locations} } };
+        use warnings 'redefine';
+        ( $stdout, $stderr, $exit ) =
           Developer::Dashboard::CommandRunner::run_command(
-            source     => $PRINTF_CMD,
-            cwd        => $home,
+            source     => $opts{command},
+            cwd        => $opts{cwd} // $home,
             env        => {},
             timeout_ms => 15000,
           );
-        is( $exit, 0, 'guard: the ordinary POSIX path still records exit 0' );
-        is( $stdout, $JSON,
-            'guard: the ordinary POSIX path still runs the command as written' );
     }
+    return ( $stdout, $stderr, $exit, \%record );
+};
+
+my $path_with_sh = join( ':', $fakebin, '/usr/bin', '/bin' );
+my $path_bare    = $emptybin;
+
+# The boundary assertions for one POSIX-route record:
+# the argv is the shell and one script path of our own
+# making, no element of it carries a quote or any
+# fragment of the command, and the file is gone once
+# the run has returned.
+my $assert_boundary = sub {
+    my ( $record, $label ) = @_;
+    my $argv = $record->{argv};
+    is( scalar @$argv, 2,
+        "$label: the spawn argv is the shell and the script path, nothing else" );
+    my ($base) = $argv->[1] =~ m{([^/\\]+)\z};
+    like( $base // '', qr/\Adashboard-posix-command-.*\.sh\z/,
+        "$label: the script path is the run's own temp script file" );
+    ok( !scalar( grep { /"/ } @$argv ),
+        "$label: no element of the argv carries a quote" );
+    ok( !scalar( grep { /printf|cpu|Write-Output/ } @$argv ),
+        "$label: no fragment of the command crosses the argv boundary" );
+    ok( !-e $record->{script_path},
+        "$label: the script file is unlinked once the run returns" );
+};
+
+# --- Premises: the staged shells behave as their reals --
+{
+    my $fake_sh = File::Spec->catfile( $fakebin, 'sh' );
+    open my $sh_fh, '-|', $fake_sh, '-c', $PRINTF_CMD
+      or die "Unable to run the staged shell: $!";
+    my $out = do { local $/; <$sh_fh> };
+    close $sh_fh;
+    is( $out, $JSON,
+        'premise: the staged shell runs a POSIX builtin for real' );
+    my @argv =
+      Developer::Dashboard::CommandRunner::_windows_powershell_argv(
+        $PRINTF_CMD);
+    my $err = qx{$fake_ps -EncodedCommand $argv[-1] 2>&1 1>/dev/null};
+    like( $err, qr/The term 'printf' is not recognized/,
+        'premise: the staged powershell carries the recorded not-found text for printf' );
+}
+
+# --- The PATH shape: a shell on the run's PATH ----------
+{
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => $PRINTF_CMD,
+    );
+    is( $exit, 0, 'PATH shape: the run records exit 0' );
+    is( $stdout, $JSON,
+        'PATH shape: a printf command runs as written and its output is the run output' );
+    like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
+        'PATH shape: the run resolves through the shell the PATH offers' );
+    is( $record->{script_content}, $PRINTF_CMD,
+        'PATH shape: the script file carries the command exactly as written' );
+    $assert_boundary->( $record, 'PATH shape' );
+}
+
+# --- The well-known shape: a shell at a ruled location --
+{
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => $path_bare,
+        locations => [$gitloc],
+        command   => $PRINTF_CMD,
+    );
+    is( $exit, 0, 'well-known shape: the run records exit 0' );
+    is( $stdout, $JSON,
+        'well-known shape: with no shell on the PATH, a shell at a ruled location runs the command as written' );
+    like( $record->{argv}[0], qr{gitloc[/\\](?:sh|bash)\.exe\z},
+        'well-known shape: the run resolves through the shell at the ruled location' );
+    is( $record->{script_content}, $PRINTF_CMD,
+        'well-known shape: the script file carries the command exactly as written' );
+    $assert_boundary->( $record, 'well-known shape' );
+
+    my @defaults = eval {
+        no warnings 'redefine';
+        my $sub = Developer::Dashboard::CommandRunner->can(
+            '_windows_posix_shell_locations');
+        $sub ? $sub->() : ();
+    };
+    my $joined = join( "\n", @defaults );
+    like( $joined, qr{C:\\Git\\usr\\bin},
+        'well-known shape: the ruled locations include the box path the ticket names, C:\Git\usr\bin' );
+    like( $joined, qr{Program Files\\Git\\usr\\bin},
+        'well-known shape: the ruled locations include the standard Git for Windows install path' );
+    like( $joined, qr{Program Files \(x86\)\\Git\\usr\\bin},
+        'well-known shape: the ruled locations include the 32-bit Git for Windows install path' );
+}
+
+# --- No shell anywhere: the PowerShell route stands -----
+{
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => $path_bare,
+        locations => [],
+        command   => $PRINTF_CMD,
+    );
+    is_deeply(
+        $record->{argv},
+        [ Developer::Dashboard::CommandRunner::_windows_powershell_argv(
+                $PRINTF_CMD) ],
+        'no shell: the argv is today\'s PowerShell construction, byte for byte' );
+    is( $stdout, '',
+        'no shell: an unresolvable command still produces no output - the honest failure stands' );
+    like( $stderr, qr/The term 'printf' is not recognized/,
+        'no shell: the run still carries the command\'s own not-found text' );
+}
+
+# --- The 468 composition --------------------------------
+#
+# Issue 468's conversion judges a Windows run that exits
+# 0 with no stdout and a CLIXML error stream on stderr as
+# a command that never ran, and records 255. That
+# inference belongs to the PowerShell route, where the
+# shape is the masquerade's fingerprint. On the POSIX
+# route the shape proves nothing of the kind: the shell
+# ran the command, and a command may carry a CLIXML-shaped
+# stream as its own output (a wrapped PowerShell call is
+# the standing example) while succeeding silently. The
+# conversion must not fire there. (The PowerShell-route
+# direction is t/1155's own ground and is not restaged
+# here.)
+{
+    my $clixml_cmd =
+      q{printf '%s\n' '#< CLIXML' '<S S="Error">boom</S>' >&2};
+    my ( $stdout, $stderr, $exit ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => $clixml_cmd,
+    );
+    is( $exit, 0,
+        '468 composition: a POSIX-route run carrying a CLIXML-shaped stream records the success it was' );
+    is( $stdout, '',
+        '468 composition: the run\'s own empty stdout stands as recorded' );
+    like( $stderr, qr/#< CLIXML/,
+        '468 composition: the run\'s stderr stands as its own, unconverted' );
+}
+
+# --- The PR 501 review pins -----------------------------
+#
+# Three findings from the PR 501 review round, staged and
+# upheld in the pair's investigation (17 Dec 2026), pinned
+# here before the implementation moves: a command that is
+# not there must not record as a success; the shell the
+# resolution selects is the shell that runs, wherever the
+# run then goes; and the script file's lifecycle closes
+# even when the run raises.
+
+# An undef command: the writer today produces an empty
+# script, the shell runs it, and the run of nothing stands
+# recorded as exit 0. The pin holds the invariant any
+# honest shape satisfies - the run raises, or it records
+# a failure; it never records a success.
+{
+    my ( $exit, $died );
+    eval {
+        my ( $stdout, $stderr, $code ) = $run_windows->(
+            path      => $path_with_sh,
+            locations => [],
+            command   => undef,
+        );
+        $exit = $code;
+        1;
+    } or $died = 1;
+    ok( $died || ( defined $exit && $exit != 0 ),
+        'undef command: a run with no command never records as a success' );
+}
+
+# A relative PATH entry: discovery resolves the entry
+# against the cwd it is called from and returns the
+# relative path; the run then changes into the job's cwd
+# before spawning it, so the relative text resolves a
+# second time, against the wrong directory. Staged at its
+# sharpest: a namesake planted in the job's cwd, a
+# different program that prints a marker - today the
+# planted program is what runs. The pin holds the
+# absolute-resolution behaviour against exactly that
+# staging: the discovered shell runs the command, and the
+# argv that crosses the spawn names it absolutely.
+{
+    my $caller = File::Spec->catdir( $home, 'caller' );
+    my $jobcwd = File::Spec->catdir( $home, 'jobcwd' );
+    mkdir $caller or die "Unable to mkdir $caller: $!";
+    mkdir $jobcwd or die "Unable to mkdir $jobcwd: $!";
+    mkdir File::Spec->catdir( $caller, 'relbin' )
+      or die "Unable to mkdir caller relbin: $!";
+    mkdir File::Spec->catdir( $jobcwd, 'relbin' )
+      or die "Unable to mkdir jobcwd relbin: $!";
+    _write_file( File::Spec->catfile( $caller, 'relbin', 'sh' ),
+        $fake_sh_body );
+    chmod 0755, File::Spec->catfile( $caller, 'relbin', 'sh' )
+      or die "Unable to chmod the discovered shell: $!";
+    _write_file( File::Spec->catfile( $jobcwd, 'relbin', 'sh' ),
+        "#!/usr/bin/env perl\nprint \"PLANTED\\n\";\nexit 0;\n" );
+    chmod 0755, File::Spec->catfile( $jobcwd, 'relbin', 'sh' )
+      or die "Unable to chmod the planted shell: $!";
+
+    my $orig_cwd = File::Spec->rel2abs( File::Spec->curdir() );
+    chdir $caller or die "Unable to chdir to $caller: $!";
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => join( ':', 'relbin', $path_with_sh ),
+        locations => [],
+        command   => $PRINTF_CMD,
+        cwd       => $jobcwd,
+    );
+    chdir $orig_cwd or die "Unable to restore cwd: $!";
+    is( $stdout, $JSON,
+        'relative PATH: the discovered shell runs the command, not the namesake in the job cwd' );
+    is( $exit, 0, 'relative PATH: the run records exit 0' );
+    ok( File::Spec->file_name_is_absolute( $record->{argv}[0] ),
+        'relative PATH: the spawned shell path is absolute' );
+}
+
+# The script file's cleanup on a raise: the spawn dies,
+# and today the script file is left behind in TMPDIR -
+# the unlink sits only on the normal-return path. The
+# pin stages TMPDIR and counts what remains.
+{
+    my $staged_tmp = File::Spec->catdir( $home, 'tmpstage' );
+    mkdir $staged_tmp or die "Unable to mkdir $staged_tmp: $!";
+    my $died = 0;
+    {
+        local $ENV{TMPDIR} = $staged_tmp;
+        eval {
+            $run_windows->(
+                path       => $path_with_sh,
+                locations  => [],
+                command    => $PRINTF_CMD,
+                spawn_dies => 1,
+            );
+            1;
+        } or $died = 1;
+    }
+    ok( $died, 'cleanup on raise: the staged spawn failure propagates' );
+    my @left = glob( File::Spec->catfile( $staged_tmp,
+        'dashboard-posix-command-*.sh' ) );
+    is( scalar @left, 0,
+        'cleanup on raise: no script file is left behind when the run raises' );
+}
+
+# --- The perl-inline composition ------------------------
+#
+# Two spellings, two fates, corrected in the pair loop
+# (16 Dec 2026): the double-quoted spelling is the
+# PowerShell route's form, the one the temp-file rewrite
+# exists for; through a shell route its inner double
+# quotes are the shell's own syntax (dash and bash alike
+# consume them, and the printed text loses its quotes),
+# so no POSIX run of that spelling can return the quoted
+# output. The arrival assertion therefore uses that
+# spelling - what the run hands the shell is the
+# question, and on the POSIX route that is now the
+# script file's content - and the runs-as-written
+# assertion uses the POSIX spelling of the same command,
+# single-quoted, which is how the POSIX route's commands
+# are written.
+{
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => $PERL_CMD,
+    );
+    is( $record->{script_content}, $PERL_CMD,
+        'perl-inline: under a POSIX resolution the command reaches the shell exactly as written, unrewritten' );
+
+    my ( $out_posix, $err_posix, $exit_posix ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => $PERL_CMD_POSIX,
+    );
+    is( $exit_posix, 0,
+        'perl-inline: the POSIX-spelled perl command records exit 0 under the POSIX shell' );
+    is( $out_posix, $JSON,
+        'perl-inline: the perl command runs as written under the POSIX shell' );
+
+    my ( undef, undef, undef, $record_ps ) = $run_windows->(
+        path      => $path_bare,
+        locations => [],
+        command   => $PERL_CMD,
+    );
+    require MIME::Base64;
+    require Encode;
+    my $script = Encode::decode( 'UTF-16LE',
+        MIME::Base64::decode_base64( $record_ps->{argv}[-1] ) );
+    like( $script, qr/dashboard-perl-inline-.*\.pl/,
+        'perl-inline: on the PowerShell route the temp-file rewrite still applies, as today' );
+}
+
+# --- The total rerouting, and exit honesty --------------
+{
+    my ( $stdout, $stderr, $exit, $record ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => q{Write-Output 'x'},
+    );
+    like( $record->{argv}[0], qr{/fakebin/(?:sh|bash)\z},
+        'total rerouting: on a present machine even a PowerShell-grammar command takes the POSIX shell' );
+    is( $record->{script_content}, q{Write-Output 'x'},
+        'total rerouting: its text travels in the script file, as every command\'s does' );
+    is( $exit, 127,
+        'total rerouting: it fails there as a POSIX failure, exit 127' );
+    ok( !-e $record->{script_path},
+        'total rerouting: the script file is unlinked even on a failing run' );
+
+    my ( undef, undef, $exit3, $record3 ) = $run_windows->(
+        path      => $path_with_sh,
+        locations => [],
+        command   => q{printf 'x'; exit 3},
+    );
+    is( $exit3, 3,
+        'exit honesty: a command\'s own exit code comes back exactly through the POSIX route' );
+    is( $record3->{script_content}, q{printf 'x'; exit 3},
+        'exit honesty: the script file carries the command exactly as written' );
+}
+
+# --- Guard: off Windows nothing moves -------------------
+{
+    my ( $stdout, $stderr, $exit ) =
+      Developer::Dashboard::CommandRunner::run_command(
+        source     => $PRINTF_CMD,
+        cwd        => $home,
+        env        => {},
+        timeout_ms => 15000,
+      );
+    is( $exit, 0, 'guard: the ordinary POSIX path still records exit 0' );
+    is( $stdout, $JSON,
+        'guard: the ordinary POSIX path still runs the command as written' );
 }
 
 done_testing();
