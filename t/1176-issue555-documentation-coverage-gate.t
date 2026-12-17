@@ -1,0 +1,480 @@
+use strict;
+use warnings;
+
+# Issue 555 AC22 (R9): 100 percent documentation is held by a test,
+# not by memory.
+#
+# The 17 Dec 2026 counted audit found documentation partial and in
+# places false, with no test holding any of the numbers, so 100
+# percent would have been a day, not a gate. This file enumerates
+# the public surface FROM THE CODE, never from the documentation,
+# and fails by name when a unit lands undocumented:
+#
+#   1. Public subs. Every lib/**/*.pm, named sub declarations owned
+#      by the package standing at that point, heredoc bodies skipped
+#      (PageRuntime generates Perl programs whose subs are not its
+#      own), documented by name in that module's own POD (a heading
+#      or item, C<...>, a method, fully qualified or plain call, or
+#      leading a verbatim line). Every module must also carry NAME,
+#      SYNOPSIS and DESCRIPTION. Underscore subs are private by the
+#      product's own convention and lifecycle boilerplate is not a
+#      caller face; both are named below, and import IS in.
+#   2. CLI commands and aliases. InternalCLI helper_names and
+#      helper_aliases plus the bin/d2 switchboard words help and
+#      version, each command named as "d2 <command>" in the Help
+#      catalogue and in the bin/d2 POD. The catalogue carries the
+#      aliases by delegating to helper_aliases, so no literal stands
+#      there to check; each alias is named in the bin/d2 POD.
+#   3. CLI actions. Dispatch literals: $action/$sub comparisons
+#      under each $cmd section of share/private-cli/_dashboard-core,
+#      and the lib dispatchers for api, file, path and skills, each
+#      named as "<command> <action>" in the Help catalogue or the
+#      bin/d2 POD. Internal foreground commands and skills _exec
+#      are excluded by name below.
+#   4. CLI options. Every GetOptionsFromArray specification in lib
+#      and in the public _dashboard-core sections (a "!" boolean
+#      also owes its --no- spelling), the manual option literals in
+#      bin/d2, CLI::Ticket and CLI::Upgrade, and the ps1 option
+#      table in xlib/Ps1Engine.h. Delegated argument sets (grep, rg,
+#      Docker Compose) belong to those tools and are not enumerated.
+#   5. Configuration keys. Hash keys read off the configuration
+#      carrying variables named below, in lib and _dashboard-core.
+#      This is the one face Perl cannot enumerate exactly: a key
+#      read through a differently named variable, or only written,
+#      is outside it, and the header says so rather than pretending.
+#      Computed and state fields that share those variables are
+#      excluded per file and key, with reasons.
+#   6. Environment variables. $ENV{...}, $env:... and shell
+#      DD_/DEVELOPER_DASHBOARD_ reads over lib, bin, share, script,
+#      app.psgi and the installers. Internal markers, test seams
+#      and CI variables are excluded by name with reasons, never
+#      silently.
+#
+# Documented, for faces 4 to 6, means named in the documentation
+# corpus: docs/wiki templates, guide POD, module POD, bin/d2 POD,
+# README and the Help catalogue. That is named, not a quality
+# grade; truth is the hostile read's job. What this gate promises
+# is narrower and mechanical: nothing new lands unnamed.
+#
+# Every exclusion must still be enumerated. A stale exclusion fails
+# here too, so the lists below cannot rot into a silent allowlist.
+# Denominators have floors, so an enumeration that quietly breaks
+# and finds nothing fails instead of passing empty.
+#
+# Positional slots, special forms, routes, pictures and prose truth
+# are not mechanically enumerable this way and are not claimed.
+# docs/, share/ and xlib/ do not all ship in the distribution, so a
+# tarball run skips cleanly, as t/1166 does.
+
+use FindBin qw($Bin);
+use File::Find qw(find);
+use File::Spec;
+use Test::More;
+
+my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+
+plan skip_all => 'docs/wiki, share/private-cli and xlib do not all ship in the distribution'
+  if !-d File::Spec->catdir( $repo, 'docs', 'wiki' )
+  || !-f File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' )
+  || !-f File::Spec->catfile( $repo, 'xlib', 'Ps1Engine.h' );
+
+sub _path { return File::Spec->catfile( $repo, split m{/}, $_[0] ) }
+
+sub _slurp {
+    my ($path) = @_;
+    open my $fh, '<:encoding(UTF-8)', $path or die "read $path: $!";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+sub _files_under {
+    my ( $dir, $pattern ) = @_;
+    my @files;
+    find(
+        {   no_chdir => 1,
+            wanted   => sub { push @files, $File::Find::name if -f $_ && $_ =~ $pattern },
+        },
+        File::Spec->catdir( $repo, split m{/}, $dir ),
+    );
+    return sort @files;
+}
+
+sub _relative {
+    my ($path) = @_;
+    $path =~ s{\A\Q$repo\E[\\/]}{};
+    $path =~ s{\\}{/}g;
+    return $path;
+}
+
+# Split one Perl source into code and POD. With skip_heredocs, heredoc
+# bodies leave the code too: generated-script text is not the module's
+# own declarations. The environment face keeps them, because a
+# generated runner really does read those variables.
+sub _split_pod {
+    my ( $text, $skip_heredocs ) = @_;
+    my ( @code, @pod, @heredoc );
+    my ( $in_pod, $ended ) = ( 0, 0 );
+    for my $line ( split /\n/, $text ) {
+        if ( @heredoc && !$ended ) {
+            my $stripped = $line;
+            $stripped =~ s/\A\s+|\s+\z//g;
+            shift @heredoc if $stripped eq $heredoc[0];
+            next;
+        }
+        if ( !$ended && $line =~ /\A__(?:END|DATA)__\s*\z/ ) { $ended = 1; next }
+        if ($ended) { push @pod, $line; next }
+        $in_pod = $line !~ /\A=cut/ ? 1 : 0 if $line =~ /\A=[a-zA-Z]/;
+        push @{ $in_pod ? \@pod : \@code }, $line;
+        $in_pod = 0 if $line =~ /\A=cut/;
+        if ( $skip_heredocs && !$in_pod ) {
+            while ( $line =~ /<<~?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Z_]\w*))/g ) {
+                push @heredoc, $1 // $2 // $3;
+            }
+        }
+    }
+    return ( join( "\n", @code ), join( "\n", @pod ) );
+}
+
+my @modules = _files_under( 'lib', qr/\.pm\z/ );
+my %module_parts;
+for my $path (@modules) {
+    my ( $code, $pod ) = _split_pod( _slurp($path), 1 );
+    $module_parts{$path} = { code => $code, pod => $pod };
+}
+my ( $bin_code, $bin_pod ) = _split_pod( _slurp( _path('bin/d2') ), 1 );
+my $help = _slurp( _path('lib/Developer/Dashboard/CLI/Help.pm') );
+my $core = _slurp( _path('share/private-cli/_dashboard-core') );
+
+my $corpus = join "\n",
+  ( map { _slurp($_) } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
+  ( map { _slurp($_) } _files_under( 'lib', qr/\.pod\z/ ) ),
+  ( map { $module_parts{$_}{pod} } @modules ),
+  $bin_pod, _slurp( _path('README.md') ), $help;
+
+my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
+my %corpus_options = map { $_ => 1 }
+  $corpus =~ /(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g;
+
+sub _judge {
+    my ( $face, $units, $missing, $floor ) = @_;
+    cmp_ok( $units, '>=', $floor, "$face: enumeration still finds its surface ($units units)" );
+    is_deeply( $missing, [], "$face: every enumerated unit is documented" )
+      or diag "$face undocumented (" . scalar(@$missing) . " of $units):\n  "
+      . join( "\n  ", @$missing );
+    return;
+}
+
+# ---- 1. Public subs and module POD shape ---------------------------
+
+my %boilerplate = map { $_ => 1 }
+  qw(DESTROY BUILD BUILDARGS DEMOLISH AUTOLOAD BEGIN END INIT CHECK UNITCHECK CLONE
+  STORABLE_freeze STORABLE_thaw);
+
+sub _sub_documented {
+    my ( $name, $pod ) = @_;
+    my $n = quotemeta $name;
+    return 1 if $pod =~ /^=(?:head[1-4]|item)\b[^\n]*\b$n\b/m;
+    return 1 if $pod =~ /[CBLFI]<[^>\n]*\b$n\b[^>\n]*>/;
+    return 1 if $pod =~ /(?:->|::)$n\b/;
+    return 1 if $pod =~ /\b$n\s*\(/;
+    return 1 if $pod =~ /^\s+$n\b/m;
+    return 0;
+}
+
+{
+    my ( @missing, @shape, $units );
+    for my $path (@modules) {
+        my ( $code, $pod ) = @{ $module_parts{$path} }{qw(code pod)};
+        my $relative = _relative($path);
+        for my $head (qw(NAME SYNOPSIS DESCRIPTION)) {
+            push @shape, "$relative has no =head1 $head" if $pod !~ /^=head1 \Q$head\E\s*$/m;
+        }
+        my $package = '?';
+        my %seen;
+        for my $line ( split /\n/, $code ) {
+            if ( $line =~ /^package\s+([\w:]+)/ ) { $package = $1; next }
+            next if $line !~ /^sub\s+([A-Za-z_]\w*)/;
+            my $name = $1;
+            next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$package\0$name"}++;
+            $units++;
+            push @missing, "${package}::$name ($relative)"
+              if !_sub_documented( $name, $pod );
+        }
+    }
+    is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
+      or diag join "\n  ", '', @shape;
+    _judge( 'public subs', $units, [ sort @missing ], 600 );
+}
+
+# ---- 2. CLI commands and aliases -----------------------------------
+
+my $internal_cli = $module_parts{ _path('lib/Developer/Dashboard/InternalCLI.pm') }{code};
+my ($helper_list) = $internal_cli =~ /sub helper_names \{\s*return qw\((.*?)\)/s;
+my @helpers = split ' ', $helper_list // '';
+my ($alias_block) = $internal_cli =~ /sub helper_aliases \{(.*?)\n\}/s;
+my %aliases = ( $alias_block // '' ) =~ /(\w[\w-]*)\s*=>\s*'([\w-]+)'/g;
+
+{
+    my @missing;
+    for my $command ( @helpers, qw(help version) ) {
+        push @missing, "d2 $command is not in the Help catalogue"
+          if $help !~ /\bd2 \Q$command\E\b/;
+        push @missing, "d2 $command is not in the bin/d2 POD"
+          if $bin_pod !~ /\bd2 \Q$command\E\b/;
+    }
+    for my $alias ( sort keys %aliases ) {
+        push @missing, "alias $alias is not in the bin/d2 POD" if $bin_pod !~ /\b\Q$alias\E\b/;
+    }
+    _judge( 'CLI commands and aliases',
+        scalar(@helpers) + 2 + scalar( keys %aliases ), \@missing, 45 );
+}
+
+# Internal dispatch names, excluded from the action and option faces:
+# foreground service entries the switchboard never offers a user.
+my %internal_commands = map { $_ => 1 } qw(
+  web-foreground system-menu-foreground web-ssl-backend-foreground
+  collector-loop-foreground collector-worker-foreground
+  collector-supervisor-foreground
+);
+
+# Split _dashboard-core into its $cmd sections, in order.
+my @core_sections;
+{
+    my $current = '';
+    my %by_command;
+    for my $line ( split /\n/, $core ) {
+        if ( $line =~ /^\s*(?:elsif|if)\s*\(\s*\$cmd eq '([\w-]+)'/ ) {
+            $current = $1;
+            push @core_sections, $by_command{$current} //= { command => $current, lines => [] }
+              if !grep { $_->{command} eq $current } @core_sections;
+        }
+        push @{ $by_command{$current}{lines} }, $line if $current ne '';
+    }
+    $_->{text} = join "\n", @{ $_->{lines} } for @core_sections;
+}
+
+# ---- 3. CLI actions -------------------------------------------------
+
+{
+    my %actions;
+    for my $section (@core_sections) {
+        next if $internal_commands{ $section->{command} };
+        $actions{"$section->{command} $_"} = 1
+          for $section->{text} =~ /\$(?:action|sub) eq '([\w-]+)'/g;
+    }
+    my %dispatchers = (
+        'lib/Developer/Dashboard/CLI/API.pm'    => 'api',
+        'lib/Developer/Dashboard/CLI/Files.pm'  => 'file',
+        'lib/Developer/Dashboard/CLI/Paths.pm'  => 'path',
+        'lib/Developer/Dashboard/CLI/Skills.pm' => 'skills',
+    );
+    for my $file ( sort keys %dispatchers ) {
+        $actions{"$dispatchers{$file} $_"} = 1
+          for $module_parts{ _path($file) }{code} =~ /\$action eq '([\w-]+)'/g;
+    }
+    # skills _exec is the skill command runner seam, never typed by a
+    # user; docker help and -h are the universal help words.
+    my %excluded = map { $_ => 1 } ( 'skills _exec', 'docker help', 'docker -h' );
+    my @stale = grep { !$actions{$_} } sort keys %excluded;
+    is_deeply( \@stale, [], 'CLI actions: no stale exclusion' ) or diag "@stale";
+    my @units = grep { !$excluded{$_} } sort keys %actions;
+    my @missing = grep { $help !~ /\b\Q$_\E\b/ && $bin_pod !~ /\b\Q$_\E\b/ } @units;
+    _judge( 'CLI actions', scalar @units, \@missing, 50 );
+}
+
+# ---- 4. CLI options -------------------------------------------------
+
+# Every GetOptionsFromArray( ... ) block in one source, parentheses
+# balanced with quoted strings stepped over.
+sub _getopt_blocks {
+    my ($text) = @_;
+    my @blocks;
+    while ( $text =~ /GetOptionsFromArray\s*\(/g ) {
+        my $start = pos($text);
+        my ( $depth, $index ) = ( 1, $start );
+        while ( $index < length $text && $depth > 0 ) {
+            my $char = substr $text, $index, 1;
+            if ( $char eq q{'} || $char eq q{"} ) {
+                $index++;
+                while ( $index < length $text ) {
+                    my $inside = substr $text, $index, 1;
+                    $index++;
+                    last if $inside eq $char;
+                    $index++ if $inside eq '\\';
+                }
+                next;
+            }
+            $depth++ if $char eq '(';
+            $depth-- if $char eq ')';
+            $index++;
+        }
+        push @blocks, substr $text, $start, $index - $start;
+        pos($text) = $index;
+    }
+    return @blocks;
+}
+
+{
+    my %options;
+    my @sources = ( map { $module_parts{$_}{code} } @modules );
+    push @sources, map { $_->{text} }
+      grep { !$internal_commands{ $_->{command} } } @core_sections;
+    for my $source (@sources) {
+        for my $block ( _getopt_blocks($source) ) {
+            while ( $block =~ /'([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?|:[sif][\@\%]?)?'\s*=>/g ) {
+                my ( $names, $kind ) = ( $1, $2 // '' );
+                for my $name ( split /\|/, $names ) {
+                    $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
+                    $options{"--no-$name"} = 1 if $kind eq '!' && length($name) > 1;
+                }
+            }
+        }
+    }
+    # Manual parsers: option literals compared against an argument.
+    my @manual = (
+        $bin_code,
+        $module_parts{ _path('lib/Developer/Dashboard/CLI/Ticket.pm') }{code},
+        $module_parts{ _path('lib/Developer/Dashboard/CLI/Upgrade.pm') }{code},
+    );
+    for my $source (@manual) {
+        $options{$_} = 1 for $source =~ /eq '(--[a-z][a-z0-9-]*|-[A-Za-z])'/g;
+    }
+    # The ps1 engine's own option table; its two booleans also take
+    # the --no- spelling, which the catalogue must name.
+    my $ps1 = _slurp( _path('xlib/Ps1Engine.h') );
+    my ($table) = $ps1 =~ /static const char \*names\[\d+\] = \{([^}]*)\}/;
+    my @ps1_names = ( $table // '' ) =~ /"([a-z][a-z0-9-]*)"/g;
+    cmp_ok( scalar @ps1_names, '>=', 5, 'CLI options: the ps1 option table still parses' );
+    $options{"--$_"} = 1 for @ps1_names;
+    $options{'--no-color'}         = 1;
+    $options{'--no-no-indicators'} = 1;
+
+    my @units   = sort keys %options;
+    my @missing = grep { !$corpus_options{$_} } @units;
+    _judge( 'CLI options', scalar @units, \@missing, 60 );
+}
+
+# ---- 5. Configuration keys ------------------------------------------
+
+{
+    my @variables = qw(cfg config merged global repo web watchdog claude docker
+      job entry provider action indicator collector permissions manifest
+      settings overlay service addon mode defaults claude_conf docker_cfg
+      web_settings rotation);
+    my $variable = join '|', @variables;
+    my %keys;
+    my @sources = ( map { [ _relative($_), $module_parts{$_}{code} ] } @modules );
+    push @sources, [ 'share/private-cli/_dashboard-core', $core ];
+    for my $source (@sources) {
+        my ( $file, $text ) = @$source;
+        $keys{"$file\0$_"} = 1
+          for $text =~ /\$(?:$variable)->\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g;
+        $keys{"$file\0$_"} = 1
+          for $text =~ /\$(?:$variable)->\{[A-Za-z_]\w*\}(?:->)?\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g;
+    }
+    # Computed, state and in-memory fields sharing a configuration
+    # variable, per file and key so a public key of the same name
+    # elsewhere still owes documentation:
+    #   WebSocket $cfg is the in-memory server state, not a file.
+    #   IndicatorStore collector_name and managed_by_collector are
+    #     fields the collector sync writes into indicator state.
+    #   Config config_write_location is an annotation PathRegistry
+    #     adds to a resolved entry. SkillManager has_indicator is
+    #     counted for a listing. PathRegistry masked marks a shadowed
+    #     layer entry in memory. TempSteward starttime is its own
+    #     registry record.
+    my %excluded = map { $_ => 1 } (
+        ( map { "lib/Developer/Dashboard/WebSocket.pm\0$_" }
+              qw(chan_registry chan_setup ctx_run listener_fd wg wide_open) ),
+        "lib/Developer/Dashboard/IndicatorStore.pm\0collector_name",
+        "lib/Developer/Dashboard/IndicatorStore.pm\0managed_by_collector",
+        "lib/Developer/Dashboard/Config.pm\0config_write_location",
+        "lib/Developer/Dashboard/SkillManager.pm\0has_indicator",
+        "lib/Developer/Dashboard/PathRegistry.pm\0masked",
+        "lib/Developer/Dashboard/Platform/TempSteward.pm\0starttime",
+    );
+    my @stale = grep { !$keys{$_} } sort keys %excluded;
+    is_deeply( \@stale, [], 'configuration keys: no stale exclusion' )
+      or diag join "\n  ", '', map { s/\0/ /r } @stale;
+    my ( %units, @missing );
+    for my $unit ( sort keys %keys ) {
+        next if $excluded{$unit};
+        my ( $file, $key ) = split /\0/, $unit;
+        $units{$key} = 1;
+        push @missing, "$key (read in $file)" if !$corpus_words{$key};
+    }
+    _judge( 'configuration keys', scalar keys %units, \@missing, 80 );
+}
+
+# ---- 6. Environment variables ---------------------------------------
+
+{
+    my %variables;
+    my @sources;
+    for my $path (@modules) {
+        my ($code) = _split_pod( _slurp($path), 0 );
+        push @sources, [ _relative($path), $code ];
+    }
+    push @sources, [ 'bin/d2', $bin_code ];
+    for my $path (
+        _files_under( 'share/private-cli', qr/./ ),
+        _files_under( 'script',            qr/./ ),
+        map { _path($_) } qw(app.psgi install.sh install.ps1),
+      )
+    {
+        push @sources, [ _relative($path), _slurp($path) ] if -f $path;
+    }
+    for my $source (@sources) {
+        my ( $file, $text ) = @$source;
+        my @names = (
+            $text =~ /\$ENV\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g,
+            $text =~ /\$env:([A-Za-z_][A-Za-z0-9_]*)/g,
+            $text =~ /\$\{?(DD_[A-Z0-9_]+|DEVELOPER_DASHBOARD_[A-Z0-9_]+)\}?/g,
+        );
+        $variables{$_}{$file} = 1 for @names;
+    }
+    # Internal markers and seams (set by the product for its own
+    # children, never a setting), test-only overrides, and CI or
+    # maintainer-script variables. Counted here, never published as
+    # product settings, and never folded into the headline.
+    my %excluded = map { $_ => 1 } qw(
+      DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR
+      DEVELOPER_DASHBOARD_DEPENDENCY_MANIFEST
+      DEVELOPER_DASHBOARD_INSTALL_STACK
+      DEVELOPER_DASHBOARD_LOOP_NAME
+      DEVELOPER_DASHBOARD_LOOP_RUNTIME
+      DEVELOPER_DASHBOARD_LOOP_STATUS
+      DEVELOPER_DASHBOARD_REPO_LIB
+      DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY
+      DEVELOPER_DASHBOARD_SYSTEM_MENU_SERVICE_TOKEN
+      DEVELOPER_DASHBOARD_WEB_SERVICE
+      DEVELOPER_DASHBOARD_WEB_SSL
+      DEVELOPER_DASHBOARD_WEB_WORKERS
+      DD_PRODUCT_STEWARD_CHILD
+      DD_PRODUCT_STEWARD_OWNER_PID
+      DD_PRODUCT_STEWARD_OWNER_STARTTIME
+      DD_STATE_ROOT_USER
+      DD_INSTALL_OS_OVERRIDE
+      DD_INSTALL_DEBIAN_VERSION_ID
+      DD_INSTALL_UBUNTU_VERSION_ID
+      DD_TEST_ALPINE DD_TEST_DEBIAN_LIKE DD_TEST_FEDORA DD_TEST_OS
+      HARNESS_ACTIVE
+      DD_INSTALL_JENKINS DD_INSTALL_JENKINS_AGENT_ROOT
+      DD_INSTALL_JENKINS_JAVA DD_INSTALL_JENKINS_LIST_DIR
+      DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT GIT_INDEX_FILE
+      _PORT
+    );
+    # _PORT stands in that list under protest, named so it is not
+    # silent: Web::App reads it for the local bookmark token check
+    # and nothing in the product sets it, only tests do. If it is
+    # ever set for real it is a product variable and leaves the list.
+    my @stale = grep { !$variables{$_} } sort keys %excluded;
+    is_deeply( \@stale, [], 'environment variables: no stale exclusion' ) or diag "@stale";
+    my @units = grep { !$excluded{$_} } sort keys %variables;
+    my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
+      grep { !$corpus_words{$_} } @units;
+    _judge( 'environment variables', scalar @units, \@missing, 70 );
+}
+
+done_testing();
