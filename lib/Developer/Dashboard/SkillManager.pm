@@ -16,7 +16,12 @@ use File::Temp qw(tempdir);
 use Capture::Tiny qw(capture);
 use IO::Handle ();
 use IO::Select;
-use IPC::Open3;
+# Loaded here, at compile time under the real platform, although
+# the streaming spawn no longer calls it (issue 525): a later
+# require under a mocked platform would fix its spawn path for
+# the wrong operating system, which is what the Windows-shaped
+# tests rely on this load to prevent.
+use IPC::Open3 ();
 use JSON::XS qw(decode_json encode_json);
 use Symbol qw(gensym);
 use Time::HiRes ();
@@ -1511,8 +1516,9 @@ sub _run_streaming_command {
     # which is the empty drain 231 showed. Only those three ends are
     # flagged; the read ends and the stdin write end stay non-inheritable,
     # so the child cannot hold them open and the read ends still see end
-    # of file when the child exits. Off Windows open3 keeps creating the
-    # pipes, as before.
+    # of file when the child exits. Off Windows the child is forked
+    # into its own process group by _spawn_streaming_child_posix
+    # (issue 525), which creates the pipes there.
     my ( $stdout_write, $stderr_write, $stdin_read, $stdin_write );
     if ( $^O eq 'MSWin32' ) {
         pipe( $stdout_handle, $stdout_write )
@@ -1552,7 +1558,8 @@ sub _run_streaming_command {
             );
         }
         else {
-            $pid = open3( $stdin_handle, $stdout_handle, $stderr_handle, @{$command} );
+            ( $pid, $stdin_handle, $stdout_handle, $stderr_handle ) =
+              $self->_spawn_streaming_child_posix($command);
         }
     };
 
@@ -1645,7 +1652,23 @@ sub _run_streaming_command {
         }
     };
 
-    if ($timeout_ms) {
+    if ( $^O ne 'MSWin32' ) {
+        # Issue 525: off Windows the direct child's own exit is
+        # polled beside the pipes, so a descendant holding them
+        # can neither hang the call nor turn a finished command
+        # into a timeout, and the child's whole process group is
+        # torn down on every ending. The Windows path below is
+        # unchanged: its CreateProcessA pipe spawn has no job
+        # object (the GoRoutine job_object shape covers path
+        # redirects, not these pipes), so the descendant policy
+        # is not carried there yet and the difference stands on
+        # issue 525 rather than being claimed here.
+        my $status;
+        ( $timed_out, $status ) = $self->_drain_streaming_command_posix(
+            $pid, $selector, \%target_for, $timeout_ms );
+        $? = $status if defined $status;
+    }
+    elsif ($timeout_ms) {
         local $SIG{ALRM} = sub { die "__STREAMING_COMMAND_TIMEOUT__\n" };
         alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
         my $ok = eval { $read_loop->(); 1 };
@@ -1666,6 +1689,133 @@ sub _run_streaming_command {
         exit      => $timed_out ? -1 : $? >> 8,
         timed_out => $timed_out,
     };
+}
+
+# The bounded grace a streaming command's pipes get after the
+# direct child exits (issue 525, ruled at 5 seconds): output a
+# descendant still writes inside it is kept, and nothing a
+# descendant does extends it.
+my $STREAMING_EXIT_GRACE_SECONDS = 5;
+
+# _spawn_streaming_child_posix($command)
+# Forks one streaming child off Windows in its own process
+# group, with pipes for its three standard streams (issue
+# 525). The group is established in the child before the exec,
+# because that is the only moment it can be established
+# without a race: a parent-side setpgid after the spawn can
+# lose to the exec, and once the child dies its descendants
+# reparent and the tree is no longer nameable from the direct
+# pid alone. The group id is the child's own pid, so teardown
+# can never address the caller's group. An error pipe whose
+# write end closes on exec carries a grouping or exec failure
+# back to the parent, so a missing binary still dies at the
+# launch exactly as it did through open3, instead of returning
+# a manufactured exit code. The command is exec'd as an argv
+# list, never through a shell, as every caller passes it.
+# Input: command array reference.
+# Output: child pid, stdin write handle, stdout and stderr
+# read handles.
+sub _spawn_streaming_child_posix {
+    my ( $self, $command ) = @_;
+    local $?;
+    require POSIX;
+    pipe( my $stdin_read,  my $stdin_write )  or die "Cannot pipe streaming stdin: $!\n";
+    pipe( my $stdout_read, my $stdout_write ) or die "Cannot pipe streaming stdout: $!\n";
+    pipe( my $stderr_read, my $stderr_write ) or die "Cannot pipe streaming stderr: $!\n";
+    pipe( my $error_read,  my $error_write )  or die "Cannot pipe streaming launch errors: $!\n";
+    my $pid = fork();
+    die "Cannot fork a streaming command: $!\n" if !defined $pid;
+    if ( !$pid ) {
+        my $launched = eval {
+            defined POSIX::setpgid( 0, 0 )
+              or die "unable to isolate the streaming child in its own process group: $!\n";
+            POSIX::dup2( fileno($stdin_read),   0 ) or die "unable to connect streaming stdin: $!\n";
+            POSIX::dup2( fileno($stdout_write), 1 ) or die "unable to connect streaming stdout: $!\n";
+            POSIX::dup2( fileno($stderr_write), 2 ) or die "unable to connect streaming stderr: $!\n";
+            exec { $command->[0] } @{$command};
+            die "$!\n";
+        };
+        syswrite( $error_write, $@ ) if !$launched;
+        POSIX::_exit(127);
+    }
+    close $stdin_read;
+    close $stdout_write;
+    close $stderr_write;
+    close $error_write;
+    my $error = '';
+    while (1) {
+        my $chunk = '';
+        my $read  = sysread( $error_read, $chunk, 4096 );
+        last if !$read;
+        $error .= $chunk;
+    }
+    close $error_read;
+    if ( $error ne '' ) {
+        waitpid $pid, 0;
+        chomp $error;
+        die "Unable to exec streaming command $command->[0]: $error\n";
+    }
+    return ( $pid, $stdin_write, $stdout_read, $stderr_read );
+}
+
+# _drain_streaming_command_posix($pid, $selector, $target_for, $timeout_ms)
+# Reads a POSIX streaming child's pipes until the call is
+# decided by the direct child's own ending (issue 525). The
+# child's exit is polled beside the pipes: while it stands,
+# only a caller timeout ends the call, so an unbounded caller
+# keeps its meaning and a child that closed its output and
+# works on is waited for. Once the child exits, the pipes get
+# the bounded grace - a descendant's output inside it is kept,
+# pipes that reach end of file end the call at once, and a
+# descendant writing forever is closed at the grace. A timeout
+# is only ever reported over a child still standing, so a
+# finished command answers with its true exit. Every ending,
+# an error in the drain included, tears the child's whole
+# process group down before returning or rethrowing, so no
+# descendant in the group survives the call. A descendant that
+# setsids itself out of the group is the named honesty limit:
+# the call still returns the true exit inside the bound, and
+# the escapee is not claimed as caught.
+# Input: child pid (also its process group), IO::Select over
+# the two read handles, hash reference from fileno to transcript
+# scalar reference, timeout in milliseconds (zero unbounded).
+# Output: timed-out flag and the child's wait status, the
+# status undef only on a timeout.
+sub _drain_streaming_command_posix {
+    my ( $self, $pid, $selector, $target_for, $timeout_ms ) = @_;
+    local $?;
+    my $deadline = $timeout_ms ? Time::HiRes::time() + $timeout_ms / 1000 : undef;
+    my ( $status, $exited_at, $timed_out );
+    my $drained = eval {
+        while (1) {
+            if ( !defined $status && waitpid( $pid, 1 ) == $pid ) {
+                $status    = $?;
+                $exited_at = Time::HiRes::time();
+            }
+            last if defined $status && !$selector->count;
+            last if defined $exited_at
+              && Time::HiRes::time() >= $exited_at + $STREAMING_EXIT_GRACE_SECONDS;
+            if ( !defined $status && defined $deadline && Time::HiRes::time() >= $deadline ) {
+                $timed_out = 1;
+                last;
+            }
+            my @ready = $selector->count ? $selector->can_read(0.05) : ();
+            select( undef, undef, undef, 0.05 ) if !$selector->count;
+            for my $handle (@ready) {
+                my $chunk_ref = $self->_drain_ready_handle( $selector, $handle ) or next;
+                my $chunk = ${$chunk_ref};
+                ${ $target_for->{ fileno($handle) } } .= $chunk;
+                for my $line ( split /\n/, $chunk ) {
+                    $self->_progress_detail_line($line);
+                }
+            }
+        }
+        1;
+    };
+    my $error = $@;
+    $self->_terminate_streaming_command( $pid, $pid );
+    die $error if !$drained;
+    return ( $timed_out ? 1 : 0, $status );
 }
 
 # _make_stream_handle_inheritable($fh)
@@ -1831,8 +1981,9 @@ sub _spawn_streaming_child {
     return $pid;
 }
 
-# _terminate_streaming_command($pid)
-# Terminates a timed-out _run_streaming_command child with a bounded
+# _terminate_streaming_command($pid, $group)
+# Terminates a _run_streaming_command child, as its whole process
+# group when one is named, with a bounded
 # TERM-then-KILL sequence, matching this project's established
 # CollectorRunner::_terminate_command_process discipline. A GoRoutine
 # child is terminated and collected through the GoRoutine API instead:
@@ -1841,8 +1992,34 @@ sub _spawn_streaming_child {
 # Input: direct command child pid integer.
 # Output: true value after bounded TERM/KILL cleanup or a no-op skip.
 sub _terminate_streaming_command {
-    my ( $self, $pid ) = @_;
+    my ( $self, $pid, $group ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+
+    # Issue 525: a child spawned in its own process group is
+    # torn down as a group, so descendants still standing in
+    # it - on the exit path as much as the timeout path - end
+    # with the call. TERM gets a bounded window, KILL closes
+    # what ignored it, and group members this process can reap
+    # are reaped while waiting, so a zombie never reads as a
+    # survivor. The group id is the child's own pid, never the
+    # caller's group, and a group already empty is left alone:
+    # nothing outside the staged tree is ever signalled. A
+    # descendant that setsids itself out of the group is the
+    # named honesty limit on issue 525, not caught here.
+    if ( defined $group && $group =~ /^\d+$/ && $group > 0 ) {
+        for my $signal ( 'TERM', 'KILL' ) {
+            last if !kill 0, -$group;
+            kill $signal, -$group;
+            my $until = Time::HiRes::time() + 2;
+            while ( Time::HiRes::time() < $until ) {
+                while ( waitpid( -$group, 1 ) > 0 ) { }
+                last if !kill 0, -$group;
+                select( undef, undef, undef, 0.02 );
+            }
+        }
+        waitpid( $pid, 1 );
+        return 1;
+    }
 
     my $is_goroutine = eval {
         require Developer::Dashboard::GoRoutine;
