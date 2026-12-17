@@ -521,7 +521,6 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
-        item.toolTip = hint.length ? hint : [[detail componentsSeparatedByString:@"\n"] firstObject];
         if ([spec[@"click"] isKindOfClass:[NSString class]]) [self.clickNames addObject:name];
         else [self.clickNames removeObject:name];
 
@@ -532,6 +531,12 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         }
         else if ([spec[@"click"] isKindOfClass:[NSString class]] || hint.length || detail.length) {
             item.enabled = YES;
+            // Leaf entries only, mirroring where the action is
+            // wired: a real-children item opens its submenu and
+            // carries no tooltip. The nil coalesce matches the
+            // payloads update path exactly, so the same empty
+            // state reads the same whichever road reached it.
+            item.toolTip = hint.length ? hint : [[(detail ?: @"") componentsSeparatedByString:@"\n"] firstObject];
             if (!clickStay) {
                 // The entry's activation rides the item's standard
                 // target and action, with the entry name held on
@@ -552,7 +557,11 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
                 // reached nothing and the menu simply closed
                 // (issue 443). Payloads do not change this: the
                 // hint is the tooltip and the detail is recorded
-                // by name for Option-click (issue 550).
+                // by name for Option-click (issue 550). A
+                // payload-only leaf is wired too, on purpose:
+                // Option reaches its detail, and a plain press
+                // emits nothing (the clickNames gate) and simply
+                // closes the menu - no click was ever carried.
                 item.target = self;
                 item.action = @selector(menuItemClicked:);
                 item.representedObject = name;
