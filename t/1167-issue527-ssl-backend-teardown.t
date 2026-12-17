@@ -112,7 +112,8 @@ sub _seed_identity {
 if ( @ARGV && $ARGV[0] eq '--helper' ) {
     my ( undef, $mode, $dir ) = @ARGV;
     my @extra = @ARGV[ 3 .. $#ARGV ];
-    if ( $mode eq 'worker' ) {
+    if ( $mode eq 'worker' || $mode eq 'worker-newline' ) {
+        $0 = "ws\nworker" if $mode eq 'worker-newline';
         $SIG{TERM} = 'IGNORE';
         _spew( "$dir/worker-ready", "ready\n" );
         sleep 1 while 1;
@@ -122,7 +123,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         $SIG{TERM} = 'IGNORE' if $kind eq 'resistant';
         my $worker = 0;
         if ($with_worker) {
-            $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), 'worker', $dir ], {} );
+            $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), $kind eq 'mixed-newline' ? 'worker-newline' : 'worker', $dir ], {} );
             die "worker never ready" if !_wait_file( "$dir/worker-ready", 40 );
         }
         _spew( "$dir/backend-pids",
@@ -239,6 +240,13 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my ($pid) = _slurp("$dir/backend-pids") =~ /backend=(\d+)/;
         Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
         _spew( "$dir/frontend-done", "$$\n" );
+    }
+    elsif ( $mode eq 'stop-newline' ) {
+        my $pid = _spawn_backend( $dir, 1, 1, 'mixed-newline' );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result", "returned\n" );
     }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
@@ -607,6 +615,22 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
       or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
     like( $line // '', qr/backend_alive=0/, 'zombie: and logs it dead, not alive' );
     _cleanup( $backend, $holder );
+}
+
+# A live worker whose process name carries a newline: the
+# census may skip its procfs row, but the group is not stopped
+# while it stands. Linux shape; elsewhere it skips by name.
+SKIP: {
+    skip 'newline process names are a procfs shape', 3 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-newline', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 40 ), 'newline premise: master and worker stand' );
+    my ( $backend, $worker ) = _pids($dir);
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 40 ), 'newline: the teardown returns' );
+    ok( $worker && _wait_dead( $worker, 5 ),
+        'newline: a live worker the census cannot parse does not survive the teardown' );
+    _cleanup( $backend, $worker, $stopper );
 }
 
 done_testing();
