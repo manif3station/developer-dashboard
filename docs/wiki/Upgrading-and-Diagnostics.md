@@ -173,5 +173,8 @@ Reading the failures:
   that still answers 200. A dying block stops the blocks after it; a failed
   template leaves that body empty.
 
-There is no standalone troubleshooting document in the repository; [FAQ](FAQ),
-this page and each guide's own error presentations are what exists.
+The messages themselves - every error and warning verbatim, the HTTP error
+responses, and the exit codes a script can rely on, including the cases
+where 0 is not success - are in [Errors, Warnings and Exit Codes](Errors).
+This page is the diagnostic commands; that page is what they say. [FAQ](FAQ)
+covers the common cases in question form.

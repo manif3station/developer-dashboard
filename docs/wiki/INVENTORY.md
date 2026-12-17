@@ -59,7 +59,7 @@ seam only a test suite sets are not exhibited either.
 | Source | Wiki page | How |
 | --- | --- | --- |
 | `lib/Developer/Dashboard.pm` POD | Manual, Installation, First-Run | Generated; Installation and First Run are extracts of its own sections |
-| `lib/Developer/Dashboard/Guide/*.pod`, 13 of 14 | Access, Collectors, Docker, Embedding, EnvFiles, FAQ, Features, Namespacing, Pages, Prompt, Runtime, Skills, WebSocket | Generated, discovered from the directory; a guide with no placement in the script dies by name |
+| `lib/Developer/Dashboard/Guide/*.pod`, 14 of 15 | Access, Collectors, Docker, Embedding, EnvFiles, Errors, FAQ, Features, Namespacing, Pages, Prompt, Runtime, Skills, WebSocket | Generated, discovered from the directory; a guide with no placement in the script dies by name |
 | `bin/d2` POD | CLI-Reference | Generated |
 | `lib/Developer/Dashboard/CLI/Help.pm` | CLI-Commands | Generated from the help catalogue itself, switchboard forms checked against `bin/d2`; public commands only |
 | `lib/**/*.pm` module POD | API-Reference | Indexed, not copied: every module, its NAME abstract, MetaCPAN and source links. The POD beside the code stays the API reference |

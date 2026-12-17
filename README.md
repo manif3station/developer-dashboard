@@ -682,6 +682,7 @@ The deep topics live in their own guides:
 - [Developer::Dashboard::Guide::EnvFiles](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AEnvFiles) - layered environment files and variables
 - [Developer::Dashboard::Guide::Namespacing](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ANamespacing) - module namespacing and built-in command help
 - [Developer::Dashboard::Guide::FAQ](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AFAQ) - frequently asked questions
+- [Developer::Dashboard::Guide::Errors](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AErrors) - errors, warnings and exit codes
 - [Developer::Dashboard::Guide::Embedding](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AEmbedding) - embedding in Perl code
 - [Developer::Dashboard::Guide::Maintainer](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AMaintainer) - maintainer guide
 

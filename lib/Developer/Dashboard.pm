@@ -734,6 +734,8 @@ The deep topics live in their own guides:
 
 =item * L<Developer::Dashboard::Guide::FAQ> - frequently asked questions
 
+=item * L<Developer::Dashboard::Guide::Errors> - errors, warnings and exit codes
+
 =item * L<Developer::Dashboard::Guide::Embedding> - embedding in Perl code
 
 =item * L<Developer::Dashboard::Guide::Maintainer> - maintainer guide
