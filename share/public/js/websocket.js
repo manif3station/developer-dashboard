@@ -2535,6 +2535,16 @@
               && ('exit_code' in env || 'signal' in env)) {
               fail('error', 'D2WS.runCommand: ' + line, true);
             }
+            else if (exitCode === null && line !== expected.end) {
+              // A fieldless closing is the older protocol
+              // only under the ordinary finished line, whose
+              // text was its whole contract. Any other typed
+              // closing text with no status fields - a
+              // failure line above all - names an outcome
+              // the fields cannot confirm, so it is an
+              // error, never a success read from silence.
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
             else {
               settle(resolve, collected(), true);
             }
