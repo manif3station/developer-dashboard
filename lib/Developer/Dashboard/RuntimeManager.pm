@@ -73,6 +73,28 @@ sub new {
     }, $class;
 }
 
+# refuse_mismatched_config_listener($running)
+# Issue 546 preflight: a standing listener launched under
+# another config directory dies loudly, before any platform
+# start path can clean its state, adopt it, or record it as
+# this caller's scope, and before the CLI commits an explicit
+# editor marker the standing instance would read live. Other
+# mismatches keep the standing lifecycle.
+# Input: optional running web state already discovered.
+# Output: true value when no mismatched listener stands.
+sub refuse_mismatched_config_listener {
+    my ( $self, $running ) = @_;
+    $running = $self->running_web if !defined $running;
+    if ( $running && defined $running->{config_root}
+        && !_same_config_root( $running->{config_root}, $self->{paths}->config_root ) )
+    {
+        die "Dashboard web service is already running under a different config directory "
+          . "($running->{config_root}); stop it before serving under "
+          . $self->{paths}->config_root . "\n";
+    }
+    return 1;
+}
+
 # start_web(%args)
 # Starts the dashboard web service in foreground or background mode.
 # Input: host, port, worker count, ssl flag, and foreground options.
@@ -96,6 +118,7 @@ sub start_web {
     my $foreground = $args{foreground} ? 1 : 0;
 
     if ($foreground) {
+        $self->refuse_mismatched_config_listener;
         $self->_close_inherited_fds( preserve_harness => 1 );
         local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
         local $ENV{DEVELOPER_DASHBOARD_WEB_HOST}    = $host;
@@ -116,18 +139,7 @@ sub start_web {
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
-    # Issue 546: a standing listener launched under another
-    # config directory dies loudly here, before any platform
-    # start path can clean its state, adopt it, or record it
-    # as this caller's scope. Other mismatches keep the
-    # standing lifecycle.
-    if ( $running && defined $running->{config_root}
-        && !_same_config_root( $running->{config_root}, $self->{paths}->config_root ) )
-    {
-        die "Dashboard web service is already running under a different config directory "
-          . "($running->{config_root}); stop it before serving under "
-          . $self->{paths}->config_root . "\n";
-    }
+    $self->refuse_mismatched_config_listener($running);
 
     if (is_windows()) {
         return $self->_start_web_windows_background(
@@ -813,7 +825,9 @@ sub _same_config_root {
     return 1 if $recorded eq $current;
     my @a = stat $recorded;
     my @b = stat $current;
-    return 1 if @a && @b && $a[1] && $a[0] == $b[0] && $a[1] == $b[1];
+    if ( @a && @b && $a[1] && $b[1] ) {
+        return ( $a[0] == $b[0] && $a[1] == $b[1] ) ? 1 : 0;
+    }
     my $ca = File::Spec->canonpath($recorded);
     my $cb = File::Spec->canonpath($current);
     return is_windows() ? ( lc($ca) eq lc($cb) ? 1 : 0 ) : ( $ca eq $cb ? 1 : 0 );
