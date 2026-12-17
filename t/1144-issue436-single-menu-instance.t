@@ -376,6 +376,7 @@ HOLDER
     my $pid_g = $g->start;
     ok( $pid_g && _wait_for_file( File::Spec->catfile( $dir_g, 'entered.json' ), 10 ),
         'an instance stands before its worker is killed (premise)' );
+    my $worker_token = $pid_g ? _standing_token($pid_g) : undef;
     kill 9, $pid_g;
     # The dead worker is deliberately NOT reaped: a service
     # that never waits for its menu worker leaves it standing
@@ -383,6 +384,22 @@ HOLDER
     # yield must judge that row as no instance, not as one.
     my $dir_h = tempdir( CLEANUP => 1 );
     my $h = _new_runner($dir_h);
+    # The kill is delivered, but the worker becomes the
+    # zombie this case judges only when it has finished
+    # exiting - until then its row reads live, token and
+    # all, and a start that yields to it is judging
+    # rightly. Establish the zombie state before the
+    # fresh start, so the cell asserts the zombie gate
+    # and not the race (issue 493, proof 945: the
+    # kill-to-judgement window measured at 1.6 to 7.0 ms,
+    # read standing in eighteen of twenty probes).
+    if ($pid_g) {
+        for ( 1 .. 200 ) {
+            my $verdict = $h->_standing_instance_alive( $pid_g, $worker_token );
+            last if defined $verdict && !$verdict;
+            select undef, undef, undef, 0.05;
+        }
+    }
     my $pid_h = eval { $h->start };
     ok( $pid_h && _wait_for_file( File::Spec->catfile( $dir_h, 'entered.json' ), 10 ),
         'a start stands a new instance when the standing worker has died' );
