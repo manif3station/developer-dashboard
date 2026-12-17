@@ -107,8 +107,13 @@ tree-copy fallback when it is not. Each explicit install, including every
 source in a multi-source command, also appends the exact source to the home
 root F<~/.developer-dashboard/ddfile> unless the same non-comment entry
 already exists. Bare C<d2 skills install> reads that root F<ddfile>
-and reinstalls every listed source, which gives operators one update command
-for all registered skills. Install prints a progress rundown before long work
+and reinstalls every listed source into the home skills root. It is not one
+update command for every installed copy: a copy an explicit install placed
+in a deeper project layer is not refreshed by it, and lookup checks the
+deepest layer first, so that stale copy can shadow the updated home copy
+until the source is installed again from inside that layer, and sources a
+C<--ddfile> manifest installed are not registered in the root F<ddfile> at
+all. Install prints a progress rundown before long work
 starts and defaults to a table summary with each skill's F<.env> C<VERSION>
 before and after the install; first-time installs from that root F<ddfile>
 still report C<installed> even when the skill ships no F<.env> C<VERSION>
@@ -305,6 +310,14 @@ skills root as the current skill install target.
 Optional Debian-family system package declaration. When present, Developer
 Dashboard checks each listed package first, prints only the missing packages,
 and installs those through C<sudo apt-get install -y>.
+
+=item B<wingetfile>
+
+Optional Windows package declaration, one winget package id per line. When
+present on a Windows host, Developer Dashboard installs each listed id
+through C<winget install --id ... --exact --accept-package-agreements
+--accept-source-agreements --disable-interactivity>. On any other host it
+is skipped.
 
 =item B<brewfile>
 
@@ -697,13 +710,17 @@ a C<cpanfile.local> when that skill also needs a skill-local C<./perl5> tree.
 Yes. Ship a C<ddfile> for dependent skills, a C<ddfile.local> for dependent
 skills that must stay at the current install level, an C<aptfile> for
 Debian-family packages, an C<apkfile> for Alpine packages, a C<dnfile> for
-Fedora packages, a C<brewfile> for
+Fedora packages, a C<wingetfile> for Windows packages (one winget package
+id per line, installed by exact id), a C<brewfile> for
 macOS packages, or a C<package.json> for Node dependencies that should land under
 C<$HOME/node_modules>. The
 explicit operator manifest order for C<d2 skills install --ddfile> is
-the deferred C<ddfile -> ddfile.local> pass, while the automatic per-skill
-dependency order is C<aptfile -> apkfile -> dnfile -> brewfile -> package.json ->
-cpanfile -> cpanfile.local -> ddfile -> ddfile.local>.
+the deferred C<< ddfile -> ddfile.local >> pass, while the automatic per-skill
+dependency order is C<< aptfile -> apkfile -> dnfile -> wingetfile ->
+brewfile -> package.json -> requirements.txt -> cpanfile ->
+cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local >>. Each system-package
+step runs only on its own host kind, so a C<wingetfile> does nothing off
+Windows.
 
 =head2 Where is the long-form guide?
 

@@ -102,9 +102,9 @@ whichever caller's convention got extracted first.
 
 Any module in this codebase that needs to convert an ISO-8601 timestamp
 string to epoch seconds should C<use> this module rather than writing a
-private C<_iso8601_to_epoch>, choosing C<on_error => 'die'> when an
+private C<_iso8601_to_epoch>, choosing C<< on_error => 'die' >> when an
 unparseable timestamp indicates a real defect worth failing loudly on, or
-C<on_error => 'zero'> when the caller specifically wants a fail-closed
+C<< on_error => 'zero' >> when the caller specifically wants a fail-closed
 "treat as already expired / always in the past" default.
 
 =head1 HOW TO USE
@@ -119,9 +119,9 @@ defaulting - a caller must state which contract it needs.
 
 =head1 WHAT USES IT
 
-C<Developer::Dashboard::Collector> (C<on_error => 'die'>, via its
+C<Developer::Dashboard::Collector> (C<< on_error => 'die' >>, via its
 C<_entry_timestamp_epoch> instance-method wrapper);
-C<Developer::Dashboard::SessionStore> (C<on_error => 'zero'>, at its
+C<Developer::Dashboard::SessionStore> (C<< on_error => 'zero' >>, at its
 C<from_cookie> expiry check and its housekeeping cleanup sweep) - the 2
 call sites the DD-904 extraction migrated.
 

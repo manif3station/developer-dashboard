@@ -114,7 +114,14 @@ F<~/.developer-dashboard/.gitiignore> spelling as a compatibility safety net.
 
 Calling bare C<d2 skills install> with no source reads that root
 F<ddfile> and reinstalls every listed skill as an update batch, showing the
-same progress rundown and before/after version table.
+same progress rundown and before/after version table. That batch writes
+the home skills root only, and lists explicit installs only: a copy an
+explicit install placed in a deeper project layer is not refreshed by it,
+and because lookup checks the deepest layer first, that stale project
+copy can shadow the updated home copy. Run C<d2 skills install
+E<lt>sourceE<gt>> again from inside that layer to update it. Sources a
+C<--ddfile> manifest installed are not registered in the root F<ddfile>
+either; re-run C<d2 skills install --ddfile> where that manifest stands.
 
 If no listed skill
 changes version, the summary explicitly says C<No update.>. First-time installs
@@ -555,11 +562,11 @@ request
 =head2 Additional Skill Behaviour
 
 When F<~/.developer-dashboard/.gitignore> exists, skill installs add
-C<skills/<repo-name>/> entries without duplication so cloned skill trees stay
+C<< skills/<repo-name>/ >> entries without duplication so cloned skill trees stay
 out of the tracked runtime tree.
 
 Skill-shipped pages mount under app-style routes such as
-C</app/<repo-name>> and C</app/<repo-name>/<page>>.
+C<< /app/<repo-name> >> and C<< /app/<repo-name>/<page> >>.
 
 Under C<DD-OOP-LAYERS>, same-name skills shadow by the deepest matching repo
 name while missing files still fall back to the base skill layer.
@@ -847,9 +854,9 @@ C<CODE1:>, browser helpers such as C<fetch_value()> and C<stream_data()>, and
 configuration merge keys such as C<_example-skill>.
 
 The guide describes automatic dependency installation order:
-C<aptfile -> apkfile -> dnfile -> wingetfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local>.
+C<< aptfile -> apkfile -> dnfile -> wingetfile -> brewfile -> package.json -> requirements.txt -> cpanfile -> cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local >>.
 The explicit C<d2 skills install --ddfile> option handles the deferred
-C<ddfile -> ddfile.local> pass separately.
+C<< ddfile -> ddfile.local >> pass separately.
 
 It also explains shared and skill-local dependency directories, the install
 targets used for Node and Python packages, optional Makefile commands, Docker

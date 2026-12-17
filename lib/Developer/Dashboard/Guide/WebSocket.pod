@@ -42,10 +42,13 @@ runs a real command, and every subscription under a 0.0.0.0
 bind. Inside that gate, a connection whose peer is loopback
 (127.0.0.1) needs no session for a subscription of any kind -
 command, collector or the all-collectors status subscription
-below - on either bind and on both ports the streams are
-served on, 7890 and 7531: the exemption follows the peer, not
-the bind and not the kind, decided once when the connection
-is accepted. A connection from anywhere else must present
+below - on either bind, on the one port the streams are served
+on, the companion C<websocket_port>, 7531 by default: the
+exemption follows the peer, not the bind and not the kind,
+decided once when the connection is accepted. The web port,
+7890 by default, serves pages and HTTP routes only and accepts
+no WebSocket handshake, so there is no stream, and no stream
+login question, on the web port at all. A connection from anywhere else must present
 the session wherever the gate applies, and a collector or
 status subscription on a loopback bind never reaches the
 gate at all. The security shape is the web's shape, not a
@@ -194,8 +197,8 @@ environment could not be loaded, in general words, with no
 value from the failing file shown.
 
 When the command finishes, the stream closes with a final
-line naming the command: C<Command '<command>' finished -
-stream ended>. The output is delivered whole: a last piece
+line naming the command: C<< Command '<command>' finished -
+stream ended >>. The output is delivered whole: a last piece
 of output with no newline at its end is still delivered, as
 a final line of its own, before that closing line. A partial
 line is held only while the command runs, never discarded
@@ -203,8 +206,8 @@ at the end.
 
 If a command's output can no longer be read after some of
 it was already delivered, the stream does not close as a
-clean end: the closing line reads C<Command '<command>'
-finished - output could not be read, stream ended>, and the
+clean end: the closing line reads C<< Command '<command>'
+finished - output could not be read, stream ended >>, and the
 server logs a warning naming the producer. An output file
 that is simply not there yet when a producer starts is not
 an error and is never reported as one: the failure is a

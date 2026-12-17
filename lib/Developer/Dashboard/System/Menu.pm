@@ -496,9 +496,12 @@ invalid item operations raise explicit errors.
 =head1 WHAT USES IT
 
 C<Developer::Dashboard::SystemMenu> builds menu data from configured
-indicators. C<Developer::Dashboard::SystemMenu::Runner> starts this menu in a
-controlled GoRoutine worker and requests shutdown when the Dashboard runtime
-stops. The XSUBs are registered in the existing Dashboard XS bundle.
+indicators. C<Developer::Dashboard::SystemMenu::Runner> starts this menu in a plain
+separate worker process, explicitly out of the GoRoutine engine, and
+requests shutdown when the Dashboard runtime stops. The process is spawned
+through the GoRoutine child-process API, but no routine drives the menu:
+the foreground web service blocks in its server loop and never pumps the
+engine, so a timer routine would never fire. The XSUBs are registered in the existing Dashboard XS bundle.
 
 =head1 EXAMPLES
 

@@ -98,11 +98,11 @@ the same pages or commands.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/init.png" alt="A terminal session: d2 init reports the runtime it created in the home directory, and d2 page list shows the two seeded starter pages, project-context and system-status." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/init.png" alt="A terminal session: d2 init reports the runtime it created in the home directory, and d2 page list shows the two built-in provider pages, project-context and system-status." /></p>
 
 =end html
 
-First run: C<d2 init> creates the runtime and reports where it lives, and a fresh install starts with two seeded pages.
+First run: C<d2 init> creates the runtime and reports where it lives. It seeds no saved pages; C<system-status> and C<project-context> are built-in provider pages generated when they are asked for.
 
 =head2 Start Here
 
@@ -182,15 +182,23 @@ already available):
 
   curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 
-Bootstrap a blank Windows PowerShell host from a checkout or the current shell with:
+Bootstrap a blank Windows PowerShell host with the streamed installer, the
+primary route, or by running the script from a checkout:
 
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
   irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
+  powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+The two Windows forms do not install different code by default. Unless
+C<DD_INSTALL_CPAN_TARGET> names another target, F<install.ps1> clones the
+current GitHub C<master> head into a temporary checkout and installs that,
+streamed or run from a checkout alike: running it from a checkout does not
+install that checkout. To install a particular tree on Windows, set
+C<DD_INSTALL_CPAN_TARGET> to it first. That is the opposite of
+F<install.sh>, which installs the checkout it is run from by default.
 
 F<install.sh> and F<install.ps1> are bootstrap helpers whose primary route is
-the streamed form above; running them from a checkout or an extracted tarball
-also works. They ship in the source tree and release tarball for that checkout
-route. CPAN and C<cpanm> do not install them as global commands.
+the streamed form above. They ship in the source tree and release tarball.
+CPAN and C<cpanm> do not install them as global commands.
 
 When the Unix-like installer is streamed through C<sh> without a checkout,
 such as C<curl ... | sh>, it uses embedded package manifests, with one

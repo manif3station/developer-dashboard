@@ -1,0 +1,190 @@
+<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+# Environment Variables
+
+Documented environment variables for users, hooks, commands, skill code
+and saved Ajax handlers. Variables the program uses only to talk to
+itself are not settings and are not listed. No value of any secret is
+shown, only names.
+
+Layered `.env` and `.env.pl` files, their order and their expansion forms are
+in [EnvFiles](EnvFiles). Values exported by the invoking shell have the
+highest precedence and no env file can replace them. See also
+[Namespacing](Namespacing), [Runtime](Runtime), [Collectors](Collectors),
+[Skills](Skills), [Dictionary](Dictionary), [Setup](Setup) and [Home](Home).
+
+## Customisation variables you may set
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DEVELOPER_DASHBOARD_BOOKMARKS` | The path registry | Overrides the saved page or bookmark directory. A leading home reference is expanded, and the layered dashboards roots collapse to this one directory |
+| `DEVELOPER_DASHBOARD_CONFIGS` | The path registry | Overrides the config directory |
+| `DEVELOPER_DASHBOARD_CHECKERS` | The config loader | Limits enabled collector or checker jobs to a colon-separated list of names |
+| `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` | The page runtime and the web app | Allows browser execution of transient token, action and older Ajax payloads. The default is off, so the web UI only executes saved bookmark files unless this is truthy, such as `1`, `true`, `yes` or `on`. Saved routes work without it. See [Security](Security) |
+| `DEVELOPER_DASHBOARD_CONFIG_OVERLAY` | The path registry; set by the workspace container route | The optional extra config root used for container-local overrides without replacing the normal home and project config lookup chain. When set it is the writable config root |
+| `DEVELOPER_DASHBOARD_PATH_<NAME>` | The folder resolver | An environment override for a named folder alias, tried after built-in accessors and configured aliases. The name is upper-cased |
+| `DEVELOPER_DASHBOARD_FILE_<NAME>` | The file resolver | The same override for a named file alias |
+| `DEVELOPER_DASHBOARD_PROGRESS` | The lifecycle and skills commands | Forces the task board even when output is captured instead of attached to an interactive terminal |
+| `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` | The collector runner | The safety floor for collectors whose command re-enters `d2`, 30 seconds by default. Set it, or the collector keys in [Collectors](Collectors), when a faster cadence is intentional |
+| `DEVELOPER_DASHBOARD_RESULT_INLINE_MAX` | The hook result channel | The byte limit, 65536 by default, above which a hook payload spills from `RESULT` into its file-backed channel |
+| `DEVELOPER_DASHBOARD_SKILL_INSTALL_TIMEOUT_MS` | The skill manager | The skill install timeout in milliseconds, generous by default at 300000 because an install runs far longer than a typical action command |
+| `ANTHROPIC_API_KEY` | `d2 ask` | The Anthropic key for the Claude backend, preferred over the `claude` config domain. With no key, the local `claude` command is the fallback, and image attachments need the key |
+| `NOVA_API_KEY` | `d2 ask` | The plain bearer key the Amazon Nova backend requires. It is not an AWS credential |
+
+## Collector and runtime tunables
+
+The first three outrank the `watchdog` config keys; see [Collectors](Collectors).
+Invalid or non-positive values fall through to the next source.
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DEVELOPER_DASHBOARD_COLLECTOR_RESTART_LIMIT` | The runtime manager | Collector watchdog restart limit, checked before `watchdog.restart_limit`, then the default of 3 |
+| `DEVELOPER_DASHBOARD_COLLECTOR_RESTART_WINDOW_SECONDS` | The runtime manager | The restart-tracking window, before `watchdog.restart_window_seconds`, then 300 |
+| `DEVELOPER_DASHBOARD_COLLECTOR_STALL_GRACE_SECONDS` | The runtime manager | The stall grace period, before `watchdog.stall_grace_seconds`, then 10 |
+| `DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR_POLL_INTERVAL` | The runtime manager | How often the watchdog supervisor scans the collector fleet, in fractional seconds, 5 by default |
+| `DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR_PARENT_GRACE_SECONDS` | The runtime manager | How long a supervisor waits after its parent goes, covering the restart handover where the old web is dead and the new one is not up yet. Default 30 |
+| `DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR_QUIESCE_SECONDS` | The runtime manager | How long a sustained dead state lasts before the supervisor quiesces instead of watching dead loops for ever. A healthy supervisor resets the timer on every pass. Default 600 |
+| `DEVELOPER_DASHBOARD_RESTART_TIME_BUDGET` | The runtime manager | The total wall-clock seconds one restart may spend bringing its listener up, including every retry, before it fails fast |
+| `DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS` | The runtime manager | The readiness polls used to prove a replacement runtime had enough time to become visible before it is declared dead on arrival |
+| `DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS` | The runtime manager | The consecutive ready polls required after startup first becomes visible before the runtime is declared stable. Default 3 |
+
+## Set for hooks, commands and skill code
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DEVELOPER_DASHBOARD_COMMAND` | Set by the `d2` entrypoint before the main gate; read by the result channel | The top-level command name. A hook's own arguments already carry it; this is the secondary signal, and the fallback command name for result reports |
+| `DEVELOPER_DASHBOARD_MAIN_GATE` | Set for main-gate hooks; read by the entrypoint | A dashboard started by a hook inherits it and skips the gate, so a hook may call `d2` without re-firing itself |
+| `RESULT` | Hooks and commands | The structured hook state so far, as JSON, when it fits inline. Read it through the helpers rather than by hand |
+| `RESULT_FILE` | Hooks and commands | The file-backed channel an oversized `RESULT` payload spills into before a later exec would hit the kernel argument and environment limit |
+| `LAST_RESULT` | Hooks and commands | The immediate previous hook payload |
+| `LAST_RESULT_FILE` | Hooks and commands | Its file-backed overflow channel |
+| `DEVELOPER_DASHBOARD_SKILL_NAME` | Set by the skill dispatcher | One of the variables skill hooks and commands receive: the skill name |
+| `DEVELOPER_DASHBOARD_SKILL_ROOT` | Set by the skill dispatcher | The skill root directory |
+| `DEVELOPER_DASHBOARD_SKILL_COMMAND` | Set by the skill dispatcher | The command being run |
+| `DEVELOPER_DASHBOARD_SKILL_CLI_ROOT` | Set by the skill dispatcher | The skill `cli/` directory |
+| `DEVELOPER_DASHBOARD_SKILL_CONFIG_ROOT` | Set by the skill dispatcher | The skill `config/` directory |
+| `DEVELOPER_DASHBOARD_SKILL_DOCKER_ROOT` | Set by the skill dispatcher | The skill `config/docker/` directory, the reserved root for skill-local Compose files |
+| `DEVELOPER_DASHBOARD_SKILL_STATE_ROOT` | Set by the skill dispatcher | The skill `state/` directory, persistent skill-owned state |
+| `DEVELOPER_DASHBOARD_SKILL_LOGS_ROOT` | Set by the skill dispatcher | The skill `logs/` directory, persistent skill-owned logs |
+| `DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT` | Set by the skill dispatcher | The skill local root the dispatcher resolved for this run |
+| `DDDC` | Set by the Compose resolver | The runtime `config/docker` directory for the current runtime, so Compose YAML can use `${DDDC}` paths inside itself. See [Docker](Docker) |
+| `<skill-name>_DDDC` | Set by the Compose resolver | One per participating skill, the leaf name with non-identifier characters normalised to underscores, pointing at the owning `config/docker/` root. Nested services also export the cumulative alias, such as `foo_bar_zzz_DDDC`, while the leaf alias stays available |
+
+Skill hooks and commands also receive `PERL5LIB`, prefixed with the shared
+`~/perl5/lib/perl5` tree and then any participating skill-local trees. See
+[Skills](Skills).
+
+## Set for saved Ajax processes
+
+The saved Ajax environment is built from the file path, page id, type,
+optional singleton name and request parameters, plus the skill env overlay.
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DEVELOPER_DASHBOARD_AJAX_FILE` | Set by the page runtime | The saved Ajax file path being run |
+| `DEVELOPER_DASHBOARD_AJAX_PAGE` | Set by the page runtime | The page id |
+| `DEVELOPER_DASHBOARD_AJAX_TYPE` | Set by the page runtime | The requested response type |
+| `DEVELOPER_DASHBOARD_AJAX_SINGLETON` | Set by the page runtime | The normalised singleton name, empty when none was asked for |
+| `DEVELOPER_DASHBOARD_AJAX_PARAMS` | Set by the page runtime; read by the Perl Ajax runner | The request parameters as JSON, or an empty object when they spilled to the file below |
+| `DEVELOPER_DASHBOARD_AJAX_PARAMS_FILE` | Set by the page runtime; read by the Perl Ajax runner | A temporary JSON file holding parameters too long for the inline environment |
+| `DEVELOPER_DASHBOARD_AJAX_QUERY_STRING_FILE` | Set by the page runtime; read by the Perl Ajax runner | A temporary file holding an over-long query string, restored into `QUERY_STRING` |
+| `QUERY_STRING` | Set by the page runtime | The request query string, empty when it spilled to its file |
+| `REQUEST_METHOD` | Set by the page runtime | `GET` for a saved Ajax run |
+
+## Workspace and prompt
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `WORKSPACE_REF` | Set by the workspace workflow; read by the prompt and `d2 ask` | The workspace reference seeded into the tmux session. `d2 ps1` also reads it from tmux when the shell does not export it, and ask transcripts are keyed by it |
+| `TICKET_REF` | Set by the workspace workflow; read by the prompt | The older session reference, still treated as a fallback signal so older workspace sessions do not duplicate indicators |
+| `DEVELOPER_DASHBOARD_TMUX_STATUS` | Set by the workspace workflow; read by the prompt and shell bootstraps | With `1` in a `d2 workspace` session, indicators appear on the first row of the two-line tmux status block, and the second row keeps the session and window list. See [Prompt](Prompt) |
+
+## Web host and port variables
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DEVELOPER_DASHBOARD_WEB_HOST` | `app.psgi` | Read by `app.psgi` (default `127.0.0.1`) and handed to the web server object. It does not choose the listener under a PSGI host: `psgi_app` binds nothing, so the host tool's own host option decides where it listens |
+| `DEVELOPER_DASHBOARD_WEB_PORT` | `app.psgi` | Read by `app.psgi` (default `7890`) the same way. It does not set the PSGI listening port; give the port to the host tool, for example `plackup -s Starman --port 7891 app.psgi` |
+
+## Install scripts
+
+`install.sh` is the Unix installer and `install.ps1` the Windows one. See
+[Installation](Installation) and [Setup](Setup).
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DD_INSTALL_CPAN_TARGET` | Both installers | The archive, checkout or other target to install instead of the default. On Windows this is how a particular checkout is installed: without it `install.ps1` clones current GitHub `master`, even when run from a checkout |
+
+## Standard and third-party variables read
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `HOME` | Everywhere | The home directory, tried first. The runtime anchors `~/.developer-dashboard` under it, which can differ from PowerShell's own home on hosts that export `HOME` |
+| `USERPROFILE` | The path registry and installers | The Windows home, tried after `HOME` |
+| `HOMEDRIVE` | The path registry | With `HOMEPATH`, the last home spelling tried, so HTTPS also starts on a Windows session that exports no `HOME` |
+| `HOMEPATH` | The path registry | The path half of that pair |
+| `USER` | The path registry and web app | The interactive Unix username, for state namespacing and the displayed local username |
+| `LOGNAME` | The path registry | The next username tried |
+| `USERNAME` | The path registry and platform | The Windows username a non-interactive session still carries |
+| `USERDOMAIN` | The platform | Qualifies the Windows account name when present |
+| `PATH` | Command lookup, installers, child environments | Where commands are found. Child Perl environments put the current Perl in front |
+| `PATHEXT` | The platform | The Windows executable extensions tried in command lookup |
+| `SHELL` | The platform and installer | The user's shell |
+| `ComSpec` | The platform | The Windows command interpreter |
+| `SystemRoot` | The Perl environment and supervision | The Windows system directory |
+| `ProgramFiles` | The platform and Windows installer | The Windows program files directory |
+| `PROCESSOR_ARCHITECTURE` | The Windows installer | The process architecture |
+| `PROCESSOR_ARCHITEW6432` | The Windows installer | The native architecture seen from a 32-bit process, under the spelling Windows itself uses |
+| `PWD` | Path identity | An absolute logical working directory is preserved only when its device and inode match the process directory, so valid symlink paths survive and stale ones do not |
+| `TZ` | The collector runner | Set to `UTC` locally for one conversion; collector timestamps and cron otherwise use machine local time |
+| `TMPDIR` | The Unix installer | The temporary directory the installer works under |
+| `EDITOR` | The open-file chooser | The editor, after an explicit choice and `VISUAL`, before `vim` |
+| `VISUAL` | The open-file chooser | The preferred editor |
+| `JAVA_HOME` | The Java source opener | A JDK root to look for sources under |
+| `JDK_HOME` | The Java source opener | The same, tried second |
+| `PERL5LIB` | The env loader, child environments, installers | Perl library paths. Layered files merge it rather than replacing an exported value, and children get the current tree in front |
+| `PERL5OPT` | The command runner and runtime manager | Perl switches a child would inherit; readiness polling allows for a slower start under them |
+| `OBJC_DISABLE_INITIALIZE_FORK_SAFETY` | The platform | The macOS fork-safety guard for serving processes. A serve entry that had to set it re-execs so it is born under the protection; other commands set nothing |
+| `GOCACHE` | The platform | Set locally to a dashboard cache directory when a Go hook runs |
+| `GOMODCACHE` | The platform | The Go module cache, set the same way |
+| `SERVER_STARTER_PORT` | The Starman handler | Its presence swaps in the Server::Starter pre-fork class, exactly as the stock handler does |
+| `TMUX` | The prompt and shell bootstraps | Whether the shell is inside tmux. The tmux probe is skipped entirely when it is not |
+| `TMUX_TMPDIR` | The workspace command | The tmux socket directory, honoured and set for workspace sessions |
+| `PS1` | The generated shell bootstraps | The prompt the bootstrap exports |
+| `PROMPT_COMMAND` | The generated bash bootstrap | The hook that refreshes the prompt |
+| `NO_COLOR` | The Unix installer | Any value turns installer colour off |
+| `ENV` | The Unix installer | Pointed at the activation file for a POSIX shell run |
+
+## Third-party variables the program sets
+
+| Variable | Set where | Meaning |
+| --- | --- | --- |
+| `PERLBREW_ROOT` | `install.sh` | The perlbrew root, under the install root by default, exported and written into the shell file |
+| `PERLBREW_HOME` | `install.sh` | The perlbrew home, defaulting to that root |
+| `CPPFLAGS` | `install.sh` on macOS | OpenSSL include flags, exported and written into the shell file |
+| `LDFLAGS` | `install.sh` on macOS | OpenSSL library flags |
+| `OPENSSL_PREFIX` | `install.sh` on macOS | The Homebrew OpenSSL prefix |
+| `PKG_CONFIG_PATH` | `install.sh` on macOS | The OpenSSL pkg-config directory |
+| `HOMEBREW_NO_AUTO_UPDATE` | `install.sh` | Stops Homebrew updating itself mid-install |
+| `HOMEBREW_NO_INSTALL_CLEANUP` | `install.sh` | Stops Homebrew cleaning up mid-install |
+| `PERL_MM_USE_DEFAULT` | Skill dependency installs | Answers MakeMaker prompts with their defaults |
+| `NONINTERACTIVE_TESTING` | Skill dependency installs | Tells dependency builds nobody is watching |
+| `PERL_CANARY_STABILITY_NOPROMPT` | Skill dependency installs | Suppresses the Perl canary prompt |
+| `LC_CTYPE` | The workspace container route | Set to `C.UTF-8` for the container workspace session |
+
+## Not environment variables
+
+PSGI request keys such as `PATH_INFO`, `REMOTE_ADDR` and the `HTTP_` header
+spellings are request data, not process environment, so they are not listed.
+Shell variables local to an install script and C macros in the native
+helpers are not environment a reader can set either, so they are not
+listed.
+
+Configuration keys are in the configuration reference; locations are in the
+file layout. Commands are in [CLI-Reference](CLI-Reference) and
+[CLI-Commands](CLI-Commands), access in [Access](Access), streams in
+[WebSocket](WebSocket), pages in [Pages](Pages), the manual in
+[Manual](Manual), first steps in [First-Run](First-Run), and the module view
+in [API-Reference](API-Reference), [Perl-Modules](Perl-Modules),
+[Architecture](Architecture) and [All-Functionality](All-Functionality). See
+also [Features](Features), [Embedding](Embedding), [FAQ](FAQ) and
+[Contributing](Contributing).

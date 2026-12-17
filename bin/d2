@@ -705,10 +705,10 @@ d2 - thin command switchboard for Developer Dashboard
   d2 collector restart [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
   d2 housekeeper
   d2 skills install [-b branch] <git-url-or-local-dir>
+  d2 skills install
   d2 skills enable <repo-name>
   d2 skills disable <repo-name>
   d2 skills uninstall <repo-name>
-  d2 skills update <repo-name>
   d2 skills list
   d2 skills usage <repo-name> [-o json|table]
   d2 which [--edit] <cmd>|<skill>.<cmd>|<skill1>.<skill2>...<cmd>

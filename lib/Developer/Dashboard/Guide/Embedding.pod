@@ -21,15 +21,21 @@ scoped to the current working directory:
 
     my $foo = d2->paths->{foo};                    # in-process, no subprocess
     my $out = d2->doctor->();                       # shells to `d2 doctor`
-    my $lst = d2->collector->list->();               # `d2 collector.list`
+    my $lst = d2->collector->list->();               # shells to `d2 collector list`
     my $res = d2->run( 'tira.ticket.show', '--ref', 'DD-726' );
                                                       # run() takes words separately
 
 C<< d2->paths >> resolves in-process, the same table C<d2 paths>
 prints. Any other bareword method name starts a B<lazy chain> that mirrors
-the CLI's own dotted dispatch at arbitrary depth - C<< d2->foo->bar->() >>
-runs C<d2 foo.bar> - and B<nothing executes until the chain is
-terminated with a call>, the trailing C<< ->() >>.
+the CLI's own dispatch at arbitrary depth: a chain onto an installed skill
+keeps the dotted form the switchboard accepts for skill commands, such as
+C<d2 example-skill.hello>, and any other chain dispatches its segments as
+separate words, the spaced form multi-word built-ins accept, such as
+C<d2 collector list>. Underscores become hyphens in every segment, because
+a Perl method name cannot contain a hyphen; C<< d2->run(...) >> below is
+verbatim, for a command genuinely spelled with an underscore.
+B<Nothing executes until the chain is terminated with a call>, the
+trailing C<< ->() >>.
 
 An un-terminated chain is
 inert in boolean, numeric and string context, and stringifies to something
@@ -73,70 +79,93 @@ directive this method mirrors.
 
 The same runtime from Perl: paths resolve in-process, and a run call returns a command's output as data.
 
-=head1 Native concurrent work and shared Perl data
+=head1 Native concurrent work and child processes
 
 C<Developer::Dashboard::GoRoutine> provides a distribution-owned XS API for
-native worker callbacks, shared Perl data, and explicit child-process
-supervision. It is part of the Developer Dashboard Perl namespace; callers do
-not need to install or load a separate GoRoutine distribution.
+parallel Perl routines, the channels they exchange values through, and
+explicit child-process supervision. It is part of the Developer Dashboard
+Perl namespace; callers do not need to install or load a separate GoRoutine
+distribution. It requires the compiled XS bundle and dies without it; there
+is no Perl fallback.
 
 For a single-import interface, C<use Developer::Dashboard> exports C<d2> and
-the GoRoutine functions C<go>, C<wait_all>, C<share>, C<channel>, C<spawn>,
-C<process_running>, C<process_exited>, C<wait_process>, and
-C<terminate_process>. The GoRoutine source syntax for C<go sub { ... }> and
-C<share my $value = ...> is installed by that import as well. The original
+the GoRoutine functions C<go>, C<wait_all>, C<channel>, C<choose>,
+C<waitgroup>, C<context>, C<spawn>, C<process_running>, C<process_exited>,
+C<wait_process>, C<write_stdin>, C<close_stdin>, and
+C<terminate_process>. The GoRoutine source syntax for C<go sub { ... }> is
+installed by that import as well. The original
 C<use Developer::Dashboard::GoRoutine> import remains available.
 
-Use C<go> to run a Perl callback on a native worker and C<wait_all> when the
-parent needs a completion barrier. Workers execute in cloned Perl interpreters.
-On Windows, cloning also requests the host-clone flag when the active Perl
-headers provide it, while retaining the pointer table needed to map callbacks.
-The process-wide worker count is drained during normal interpreter shutdown,
-and callback exceptions are reported as Perl warnings rather than silently
-discarded.
+Routines run genuinely in parallel on a C engine reached through the XS
+bundle. No Perl code ever sees a thread: there is no C<fork()> and no Perl
+C<threads> module, and the exported functions are the whole surface.
 
-The GoRoutine 0.04 contract adds graph-based sharing through C<share>; it is
-distinct from the GoRoutine 0.05 routine-control API. GoRoutine 0.05 makes
-C<go> return a C<Developer::Dashboard::GoRoutine::Routine> handle with
-C<is_running>, C<age>, C<status>, C<kill>, C<timeout>, and C<is_killed>
-methods. Timeouts can be replaced or disabled with zero, and Perl C<exit>
-inside a worker ends that worker rather than the parent process. Cancellation
-is cooperative at Perl opcode boundaries. POSIX workers can also be woken from
-blocking waits, but an opaque native or system call is not forcibly terminated;
-use C<spawn> when an independently terminable process is required.
+There is no shared state between routines. An earlier form of this engine
+offered C<share> for that; the module POD marks C<share> as retired, and it
+is not exported, so do not write new code around shared variables, whatever
+an older example shows. Routines exchange values through named channels, a
+set of routines is waited on with a C<waitgroup>, and cancellation and
+deadlines travel through a C<context>.
 
-C<share> makes an object graph visible across the parent and worker
-interpreters. Supported values are scalars, hashes, arrays, nested combinations,
-scalar references, and ordinary blessed objects whose data is held by those
-Perl reference types. The API preserves aliases, cycles, blessing, normal
-dereferencing, and methods that operate on shared Perl data. Perl Unicode string
-semantics are preserved across the XS boundary. Compiled regular expressions
-are shared as pattern text and reconstructed as native C<REGEXP> references,
-including inline modifiers. Named format references are shared as fully
-qualified symbol names and resolved as native C<FORMAT> references in each
-interpreter. Scalar updates and hash/array structural operations are protected
-by a native lock. References to
-opaque interpreter or library resources, including code references, file or
-socket handles, and objects backed by native pointers, are not supported as
-shared data.
+A plain C<go> returns nothing. There is no handle, no process id and no
+name to wait on: waiting for one routine is receiving on a channel it sends
+on when it finishes, waiting for a set is a C<waitgroup>, and waiting for
+everything is C<wait_all>. A plain routine that dies has its error caught by
+the engine and simply ends. C<< go(sub { ... }, \%opts) >> with triggers -
+C<after>, C<every>, C<readable>, C<writable>, C<pid> - is a service routine
+instead: it keeps its main-thread dispatch and returns a routine handle,
+with C<status>, C<is_running>, C<age>, C<error>, C<timeout>, C<kill>,
+C<cancel_requested> and C<is_killed>. Those methods are the triggered
+form's alone.
+
+A plain engine routine may block; a blocked plain routine stalls only
+itself. That guarantee does not cover a triggered service routine: its
+callback runs synchronously on the main-thread dispatcher, so a callback
+that blocks in an ordinary read, sleep or other call that does not return
+to the dispatcher prevents the other triggered callbacks from running
+until it returns. Keep triggered callbacks short, and hand blocking work
+to a plain routine or C<spawn>. Output printed
+by routines running at the same time interleaves, so routines that must
+present output in order should pass it through a channel to one place that
+prints it. Cancellation is cooperative and travels through a C<context>: a
+routine that never looks is never forced, and an opaque XS or C call that
+never returns cannot be forcibly torn down safely; use C<spawn> when an
+independently terminable process is required. Inside a routine, Perl
+C<exit> unwinds that routine instead of terminating the whole process.
+
+A channel name is the channel, and the first use of a name creates it. With
+no C<slot> set, a send waits until a receiver takes the value hand to hand,
+so receive the results before calling C<wait_all> on an unbuffered channel,
+or set a C<slot> first. What a channel carries is decided by the value's
+kind, and each kind has its limits, set out in full in the module POD.
+C<wait_all()> waits until no finite routine is still running; repeating
+routines are services, not tasks, and are not waited for.
 
 For example:
 
     use Developer::Dashboard;
 
-    share my $state = { completed => 0, results => [] };
-    go sub {
-        $state->{completed}++;
-        push $state->{results}->@*, { ok => 1 };
-    } for 1 .. 4;
+    for ( 1 .. 4 ) {
+        go sub {
+            channel( send => 'results', { ok => 1 } );
+        };
+    }
+    my @results = map { channel( receive => 'results' ) } 1 .. 4;
     wait_all();
 
-C<spawn>, C<process_running>, C<process_exited>, C<wait_process>, and
-C<terminate_process> are a separate API for OS child processes. C<spawn> takes
-an executable argument vector and optional working-directory and standard-
-stream paths; it does not invoke a shell. Use it where a distinct process ID,
-process isolation, or child-process lifecycle is required. Worker threads are
-not substitutes for those process semantics.
+C<spawn> and its companions - C<process_running>, C<process_exited>,
+C<wait_process>, C<write_stdin>, C<close_stdin> and C<terminate_process> -
+are a separate API for operating-system child processes. C<spawn> takes an
+executable argument vector and optional working-directory, environment and
+standard-stream options; it does not invoke a shell. Use it where a
+distinct process id, process isolation, or child-process lifecycle is
+required. Worker routines are not substitutes for those process semantics.
+
+The module POD's FUNCTIONS section is the reference for every public
+function in the package, exported and fully qualified alike. Read it before
+using channels for code references, handles or database handles, and before
+relying on process behaviour on Windows, where the spawn wrapper keeps one
+handle open per child until C<wait_process> collects it.
 
 =head1 SEE ALSO
 

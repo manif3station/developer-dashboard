@@ -1,0 +1,180 @@
+<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+# Format Reference: Pages, Collectors and Skills
+
+The three file formats you write by hand, in one place. The guides carry the
+behaviour around them: [Pages](Pages), [Collectors](Collectors) and
+[Skills](Skills).
+
+## Page documents
+
+A bookmark document is plain text in the original separator-line format:
+directive headers such as `TITLE:`, each section separated by the long
+separator line. A standalone `---` line also works as a section break. The
+browser editor shows one block per section and recomposes the same canonical
+source on save, so the file format and the editor never diverge; pressing
+Tab in a block seeds the next section in the sequence TITLE, BOOKMARK, NOTE,
+STASH, HTML, CODE1, CODE2 - Tab never creates a HEAD block.
+
+Sections are emitted in this order:
+
+| Section | Purpose |
+| --- | --- |
+| `TITLE:` | The page title. It populates only the HTML `<title>` element, and Template Toolkit exposes it as `title`, so `[% title %]` in `HTML:` shows it in the body if you want it there. A page with no title is `Untitled`. |
+| `ICON:` | The page icon. Shown in the editor rail; ICON, BOOKMARK and NOTE appear in the rail only on a first run. |
+| `HEAD:` | Trusted raw HTML inserted inside the rendered document's `<head>` - browser title and meta information. Never place untrusted or user-supplied text there. Most first pages can leave it out, and it is added from the section list, never seeded by Tab. |
+| `BOOKMARK:` | The saved id. Posting a document with `BOOKMARK: some-id` through the root editor saves it so `/app/some-id` resolves immediately. |
+| `NOTE:` | The page description. |
+| `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form; the older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. |
+| `HTML:` | The main content visitors see, rendered as Template Toolkit. Raw placeholders such as `[% title %]` are preserved in edit and source views, not baked into rendered values. |
+| `CODE0:`, `CODE1:`, ... `CODE1000:` | Perl blocks, `CODE0` to `CODE1000`, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. Earlier CODE blocks run before Template Toolkit rendering, so a block returning a hash can feed `[% stash.a %]` in the body; returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, printed STDOUT becomes visible runtime output and STDERR visible error output. The `hide` helper suppresses a block's return value without discarding what it already printed. |
+
+Only those fixed names and `CODE0` to `CODE1000` sections are recognised in the separator-line format; anything
+else in a section position is not a section. That is also why a standalone
+`---` after a code block matters: it stops pasted prose being compiled into
+the saved CODE body.
+
+Rules that bite:
+
+- Template Toolkit includes are skill-aware: `[% INCLUDE "fragment.tt" %]`
+  beside a skill dashboard, or an explicit
+  `[% INCLUDE "skills/foobar/dashboards/fragment.tt" %]`; normal bookmarks
+  resolve includes from their layered dashboards roots.
+- A Template Toolkit syntax error in `HTML:` or a shared `nav/*.tt` fragment
+  shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
+  source.
+- The `Ajax` helper in a CODE block should name its file:
+  `Ajax( file => 'name.json', ... )` stores a stable saved handler at
+  `/ajax/name.json` (see [HTTP and API Routes](HTTP-API)). With
+  `data => { ... }` the supplied `code` is rendered as a template first.
+  Omitting `code` targets the existing executable at `dashboards/ajax/name`.
+- Browser helpers on the page: `fetch_value(url, target, options, formatter)`,
+  `stream_value(...)` and `stream_data(...)`, plus the bundled
+  `/js/jquery.js` and `/js/websocket.js`.
+- A saved bookmark whose raw content is just an HTTP(S) URL is a redirect
+  bookmark, not a document - see [HTTP and API Routes](HTTP-API).
+
+Commands, as the Pages guide gives them. `page save` reads the
+document from standard input, and `page show` needs an id:
+
+```sh
+d2 page new sample "Sample Page"
+d2 page new sample "Sample Page" | d2 page save sample
+d2 page list
+d2 page show sample
+d2 page render sample
+d2 page urls sample
+d2 page source sample
+d2 page show sample | d2 page encode | d2 page decode
+d2 action run system-status paths
+```
+
+`d2 page render` uses the same runtime preparation as the browser
+route, Template Toolkit included.
+
+## Collectors
+
+Collectors are declared in `config/config.json` under `collectors`.
+`d2 config init` creates that file as `{}` if missing and seeds nothing.
+The smallest useful config is one collector printing a line every minute:
+
+```json
+{
+  "collectors": [
+    {
+      "command": "printf 'example collector output\\n'",
+      "cwd": "home",
+      "interval": 60,
+      "name": "example.collector"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The collector name. Skill collectors are qualified with the repo name, so `status` in a skill becomes `example-skill.status`. |
+| `command` | A shell command string through the native platform shell: `sh -lc` on Unix-like systems, PowerShell on Windows. |
+| `code` | Perl code run directly inside the collector runtime, instead of a shell command. |
+| `cwd` | An absolute or relative directory, a built-in accessor such as `home`, a configured `path_aliases` name, or a skill-qualified `Folder.pm` alias such as `collectorpaths.workspace`. Config aliases win over skill aliases. |
+| `interval` | Polling interval in seconds. Ticks are anchored to the loop start plus whole intervals on a monotonic clock; missed due times are skipped, never replayed as a catch-up burst. |
+| `cron` | A standard five-field local-time expression: minute, hour, day-of-month, month, day-of-week. Numbers, lists, ranges, range steps, `*/step` and case-insensitive month and weekday names. When both day fields are restricted, either match makes the date due. Hourly is `0 */1 * * *`; `* */1 * * *` runs every minute. Malformed expressions are rejected when the loop starts. |
+| `schedule` | An explicit mode, for example `"schedule": "cron"`. It takes precedence over inferred scheduling; the list column resolves explicit `schedule` first, then `cron`, then `interval`. |
+| `mode` | `singleton` (the default: a due run is skipped while an older run is active) or `multiple`. |
+| `multiple` | In multiple mode, how many runs may be in flight. Omitted, the runtime uses 2. |
+| `disable` | Read by truth value: `true` or any other non-empty value disables; `false`, `0`, `"false"`, `"no"` and `"off"` keep it enabled. A disabled collector is not started, named starts reject it, a running loop is stopped at the next lifecycle action, and its indicator state is removed. |
+| `rotation` / `rotations` | Log transcript retention, applied by the housekeeper. `lines` keeps a trailing line count; `minute(s)`, `hour(s)`, `day(s)`, `week(s)` and `month(s)` keep entries newer than the window. Both cut on entry boundaries. |
+| `allow_fast_poll` / `allow_fast_dashboard_poll` | Lifts the 30 second safety floor on collectors whose `command` re-enters `d2` through a shell path. `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` does the same globally. |
+| `indicator` | Display metadata, below. No indicator hash at all means the collector is displayed nowhere: not in the menu, not on the dashboard, not in the prompt. |
+
+The indicator hash:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | An identity key, never display text. Omitted, the collector name is reused. |
+| `label` | Display text. A label equal to the indicator name counts as no label at all. See [Prompt and ps1 Modes](Prompt-Modes) for where a real label shows in full, as one character, or not at all. |
+| `icon` | The icon, or a Template Toolkit template such as `[% a %]`: a collector printing `{"a":123}` on stdout renders the live icon `123`, and the rendered icon is kept between runs. |
+| `alias` | The configured alias the page status strip prefers, before the icon and then a real label. |
+| `macmenu` | `true` opts the collector into the macOS menu bar item. macOS only; on every other platform it changes nothing. See [Platform Differences](Platform-Differences). |
+
+Status follows the exit code automatically: 0 stores `ok`, any non-zero code
+stores `error`. Configured indicators are seeded immediately, so they show
+before the first run; before real output a collector appears as missing.
+
+One collector is always present: the built-in `housekeeper`, every 900
+seconds, Perl `code` rather than a shell command, clearing stale runtime
+state and temp files and rotating transcripts. Defining your own
+`housekeeper` overrides it and inherits the built-in `code` and `cwd`, so
+changing only `interval` or adding `indicator` metadata is enough. Run it on
+demand with `d2 housekeeper`.
+
+## Skills
+
+A skill is a Git repository. Use the parts you need; the prepared layout is:
+
+| Path | What it is |
+| --- | --- |
+| `cli/` | Executable file-based commands (a nested skill may also ship `cli/__init__` as its default command), run as `d2 <repo-name>.<command>`, never installed into PATH. Nested skills extend the dotted form: `skills/foo/skills/bar/cli/baz` is `d2 <repo-name>.foo.bar.baz`. |
+| `cli/<command>.d/` | Hook files for a command, run in sorted order before it. Results serialise into `RESULT`, the previous hook into `LAST_RESULT`, oversized payloads spill to `RESULT_FILE` or `LAST_RESULT_FILE`. Later hooks stop only when a hook writes `[[STOP]]` to stderr. Executable `.go` hooks run through `go run`; `.java` hooks compile with `javac` and run through `java`. |
+| `lib/` | Perl modules. The layer providing a command or page stands first in `@INC`, so `use DB;` works without a manual library path. `lib/Dashboard.pm` may register Dancer2 routes, settings and hooks on the shared app, loaded once at server startup. `lib/Folder.pm` can provide path aliases. |
+| `config/config.json` | Skill-owned JSON, guaranteed to exist, no rich schema imposed, merged into the effective config under `_<repo-name>`. Collectors declared here join the managed fleet under repo-qualified names. |
+| `config/api.json` | Optional machine-auth entries for exact saved `/ajax/...` routes owned by the skill. |
+| `config/routes.json` | Optional canonical custom paths - see [HTTP and API Routes](HTTP-API). |
+| `config/docker/` | Skill-local Docker and Compose files, exposed as `DEVELOPER_DASHBOARD_SKILL_DOCKER_ROOT`. |
+| `dashboards/` | Bookmark files in the page format above, `dashboards/index` for `/app/<repo-name>`; `dashboards/ajax/*` handlers and `dashboards/public/js`, `css` and `others` assets. |
+| `dashboards/nav/` | Nav fragments, loaded into the skill routes and into the shared strip above normal saved pages. |
+| `state/`, `logs/` | Persistent skill-owned state and logs. |
+| `skills/` | Nested dependent skills, each its own skill root, reached through longer dotted commands and routes. |
+| `.disabled` | Marker file. Its presence disables the skill without deleting it. |
+| `.env`, `.env.pl` | Skill environment, including `VERSION=...`. A direct local directory install is accepted only as a checked-out Git repository with `.git/` plus a `.env` declaring `VERSION`. Skill CODE blocks and saved skill Ajax handlers load the skill's root-to-leaf `.env` and `.env.pl`; values are request-local or child-process only and never leak into the web worker. |
+
+Dependency manifests, all optional, each run only when the file really exists
+and, for the operating-system ones, only on a matching host family:
+
+| File | Installs |
+| --- | --- |
+| `aptfile` | Debian-family system packages, missing ones only, through `sudo apt-get install -y`. |
+| `apkfile` | Alpine packages, missing ones only, through `apk add --no-cache` (`sudo` for a non-root user). |
+| `dnfile` | Fedora packages, missing ones only, through `dnf install -y` (`sudo` for a non-root user). |
+| `wingetfile` | Windows only. Each line is an exact winget package id, not a display name or a search term; each id is installed separately through `winget install --id <id> --exact --accept-package-agreements --accept-source-agreements --disable-interactivity`. Unlike `aptfile`, `apkfile` and `dnfile`, there is no missing-only check first, and a failed id fails the step. Skipped where the file is empty or the host is not Windows. |
+| `brewfile` | macOS Homebrew packages, one name per line, through `brew install`. |
+| `package.json` | Node dependencies, installed in a private staging workspace and then merged into `$HOME/node_modules`. |
+| `requirements.txt` | Python dependencies through `python -m pip install --user --requirement requirements.txt`. |
+| `cpanfile` | Shared Perl dependencies into `~/perl5`. |
+| `cpanfile.local` | Skill-local Perl dependencies into the skill root's own `perl5`. |
+| `Makefile` | `make`, then one test step unless `--notest` (`make test` where that target exists, otherwise `make tests` where only that exists, none where neither does), then `make install`, and `make clean` where a `clean` target exists. |
+| `dockerfile` | Lower case exactly. Built through `docker build` with the skill root as context, tagged with the lower-cased skill root directory name. A failed build fails the install. |
+| `ddfile` | Dependent skills, installed after the package managers. |
+| `ddfile.local` | Skill-private dependent skills, into the owning skill's own `skills/<repo-name>/` tree, separate from the runtime-wide inventory. |
+
+The automatic order in the Skills guide is aptfile, apkfile, dnfile,
+wingetfile, brewfile, package.json, requirements.txt, cpanfile,
+cpanfile.local, Makefile, dockerfile, ddfile, ddfile.local. The explicit
+`d2 skills install --ddfile` handles the deferred ddfile then ddfile.local
+pass from the current directory separately.
+
+Installed skills live isolated under the active layers, for example
+`~/.developer-dashboard/skills/<repo-name>/`; nothing is merged into the
+normal runtime folders. A same-named deeper skill layers over the home base
+rather than flattening it, and the deepest layer wins each file or config
+key. The long-form authoring reference ships as the
+`Developer::Dashboard::SKILLS` POD, indexed in [API Reference](API-Reference).

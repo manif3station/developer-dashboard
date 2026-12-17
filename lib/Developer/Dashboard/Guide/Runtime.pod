@@ -79,7 +79,7 @@ C<d2 serve --foreground> keeps the web service attached to the terminal
 
 =item *
 
-C<d2 serve --ssl> enables HTTPS in Starman with the generated local
+C<d2 serve --ssl> enables HTTPS in the web service, whose PSGI backend is the dashboard's own Starman handler on POSIX and Plack's Standalone server on Windows, with the generated local
 certificate and key, keeps that certificate on a browser-correct SAN profile
 covering localhost, loopback IPs, the concrete non-wildcard bind host, and any
 configured C<web.ssl_subject_alt_names>, regenerates older dashboard certs when
@@ -133,8 +133,11 @@ final 100 lines and then follows new output.
 
 =item *
 
-C<d2 serve workers N> saves the default Starman worker count and starts
-the web service immediately when it is currently stopped; C<--host HOST> and
+C<d2 serve workers N> saves the default worker count and starts
+the web service immediately when it is currently stopped. The count is
+passed to the server only on POSIX, where the Starman handler uses it; on
+Windows the Standalone server takes no worker option, so the saved count
+does not change how that listener serves. C<--host HOST> and
 C<--port PORT> can steer that auto-start path, and both
 C<d2 serve --workers N> and C<d2 restart --workers N> can still
 override the worker count for one run
@@ -342,7 +345,7 @@ shell completion suggests registered collector names
 =item *
 
 interactive restart and stop task boards mark the active step with a blue
-C<->, stream active detail lines in blue, mark completed steps with a green
+C<< -> >>, stream active detail lines in blue, mark completed steps with a green
 C<[OK]>, mark failed steps with a red C<[X]> plus red failure detail lines,
 keep the final table or JSON summary on C<stdout>, and use numeric POSIX
 shutdown signals so minimal Alpine/iSH Perl builds that reject C<TERM> by
@@ -377,8 +380,8 @@ F<~/.developer-dashboard/config/config.json> intact. If the file is missing,
 init creates it as C<{}>. The command refreshes dashboard-managed helpers in
 F<~/.developer-dashboard/cli/dd/> and preserves user-owned saved pages.
 
-When C<d2 init> refreshes a dashboard-managed helper or shipped
-starter file, it compares the existing content against the shipped content by
+When C<d2 init> refreshes a dashboard-managed helper, it compares the
+existing content against the shipped content by
 MD5 inside Perl first. If the content already matches, init skips the copy
 instead of rewriting the file unnecessarily.
 
@@ -411,12 +414,17 @@ only at the moment a server is actually built. A process that never
 builds a server, the C<d2 auth> commands included, never loads any
 of it.
 
-The shipped starter bookmark source lives under
-F<share/seeded-pages/>, and the shipped helper scripts live under
-F<share/private-cli/>, so neither bookmark bodies nor helper script bodies
-are embedded directly in the command script. Installed copies resolve the same seeded pages and helper assets from the
-distribution share directory, so C<d2 init> works after a C<cpanm>
-install and not just from a source checkout.
+No F<share/seeded-pages/> tree ships, and C<d2 init> seeds no saved pages:
+it creates or preserves the config, stages the managed helpers, and reports
+the runtime. The two pages a fresh install can already open,
+C<system-status> and C<project-context>, are built-in provider pages that
+C<Developer::Dashboard::PageResolver> generates when they are asked for,
+not files copied into the runtime, so C<d2 page list> shows them beside any
+saved pages and there is no shipped copy for init to refresh. The shipped
+helper scripts live under F<share/private-cli/>, so helper script bodies
+are not embedded directly in the command script. Installed copies resolve
+those helper assets from the distribution share directory, so C<d2 init>
+works after a C<cpanm> install and not just from a source checkout.
 
 Those helper-backed built-ins
 also rewrite their live process title to C<developer-dashboard ...>, so
