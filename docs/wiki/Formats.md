@@ -59,15 +59,24 @@ with no sections at all is refused. Saving through the editor or
 `d2 page save` writes the canonical separator form back, so the
 heading form is a way in, not a second format to maintain.
 
-Older JSON page files are migrated, not read in place. A `.json` file
-at the top of the dashboards root that decodes as a page document is
-rewritten as the canonical instruction file under its `id`, or the
-file's base name where it carries none, secured, and the JSON original
-removed. A file that does not decode, or whose id is not a valid page
-id, is left where it stands, and a symlinked file is not followed.
-That migration runs on `d2 init` and before the page, action and serve
+Older JSON page files are migrated, not read in place, and the
+migration is wider and more destructive than that sounds. Any
+`.json` file at the top of the dashboards root whose top level is a
+JSON object is taken as a page, page fields or not: a `weather.json`
+holding only `{"temperature":25}` becomes an Untitled page, the
+unknown field carried nowhere, and the original is deleted. The
+page is rewritten as the canonical instruction file under its `id`,
+or the file's base name where it carries none, secured, and the JSON
+original removed. An existing page of the same id is overwritten in
+place, its content lost, with no prompt and no backup. A file that
+does not decode as an object, or whose id is not a valid page id, is
+left where it stands, and a symlinked file is not followed. That
+migration runs on `d2 init` and before the page, action and serve
 commands, so an old runtime converges on one format without a
-conversion step of your own.
+conversion step of your own - and so, before running any of those
+on a dashboards root you have not checked, move or back up unrelated
+JSON objects there and resolve any name collision with a page you
+mean to keep.
 
 `d2 page save <id>` also accepts a JSON page document on standard
 input directly: input opening with a brace, after any whitespace, is
@@ -152,7 +161,7 @@ The smallest useful config is one collector printing a line every minute:
 | `rotation` / `rotations` | Log transcript retention, applied by the housekeeper. `lines` keeps a trailing line count; `minute(s)`, `hour(s)`, `day(s)`, `week(s)` and `month(s)` keep entries newer than the window. Both cut on entry boundaries. |
 | `allow_fast_poll` / `allow_fast_dashboard_poll` | Lifts the 30 second safety floor on collectors whose `command` re-enters `d2` through a shell path. `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` does the same globally. |
 | `env` / `environment` | Objects of environment values for the run. The two merge, `environment` winning a clash, and apply to the command or code only. |
-| `timeout` / `timeout_ms` | The run timeout in seconds, or in milliseconds, which is preferred when both stand. Unset, 30 seconds; a timed-out run records exit code 124. |
+| `timeout` / `timeout_ms` | The run timeout in seconds, or in milliseconds. A non-zero `timeout_ms` is preferred when both stand; `timeout_ms: 0` does not override a non-zero `timeout`, it falls through to it, and with neither usable the timeout is 30 seconds. On POSIX the limit is a whole-second alarm rounded up, so `timeout_ms: 1500` allows two seconds; a Windows shell command is held to the millisecond deadline itself. A timed-out run records exit code 124. |
 | `output_format` | A free label copied into the job and status records and read back by nothing. It changes no parsing or display. |
 | `indicator` | Display metadata, below. No indicator hash at all means the collector is displayed nowhere: not in the menu, not on the dashboard, not in the prompt. |
 
@@ -165,8 +174,8 @@ The indicator hash:
 | `icon` | The icon, or a Template Toolkit template such as `[% a %]`: a collector printing `{"a":123}` on stdout renders the live icon `123`, and the rendered icon is kept between runs. |
 | `alias` | The configured alias the page status strip prefers, before the icon and then a real label. |
 | `page_status_icon` | An explicit page-header status icon. Non-empty, it wins over the run-state circle in every state. |
-| `prompt_visible` | `false` keeps the indicator out of the prompt and the page status list. Unset, visible. |
-| `priority` | Sort number, lower first, `999` when unset; ties fall to collector order, then name. |
+| `prompt_visible` | `false` keeps the indicator out of the prompt and the page status list. A new indicator with the key unset is visible, but removing the key later keeps a stored `false`, so the indicator stays hidden in both views until the key is set `true`. |
+| `priority` | Sort number, lower first, `999` for a new indicator with the key unset; removing the key later keeps the stored priority, so set `999` explicitly to reset it. Ties fall to collector order, then name. |
 | `macmenu` | `true` opts the collector into the macOS menu bar item. macOS only; on every other platform it changes nothing. See [Platform Differences](Platform-Differences). |
 
 Status follows the exit code automatically: 0 stores `ok`, any non-zero code

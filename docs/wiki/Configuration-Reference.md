@@ -36,7 +36,7 @@ over shallower ones. See [Namespacing](Namespacing).
 | `package.json`, `requirements.txt`, `cpanfile.local`, `Makefile`, `dockerfile` | A skill root | Node, Python, skill-local Perl, make and Docker dependency steps, in that install order | [Skills](Skills) |
 | `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` | The invocation directory | The local Compose base stack, when present | [Docker](Docker) |
 | `.disabled` | A skill root | Marker file. Its presence disables the skill | [Skills](Skills) |
-| `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so it wins where it sets a key. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing or empty, it changes nothing | [Runtime](Runtime) |
+| `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so it wins where it sets a key. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing, or containing `{}`, it changes nothing. A zero-byte file is not an empty configuration: it is invalid JSON, and configuration loading fails on it, as it does on any other invalid JSON here | [Runtime](Runtime) |
 
 Two environment variables move these locations:
 `DEVELOPER_DASHBOARD_CONFIGS` overrides the config directory and
@@ -159,7 +159,7 @@ resolve.
 | `collectors[].env` | `config.json` | Object of environment values for the run, the older spelling. Merged with `environment`, which wins a clash. The values apply to the command or code only, never to the runner itself | [Collectors](Collectors) |
 | `collectors[].environment` | `config.json` | The same environment object under its full name, the entry's own declaration, so it wins a clash with `env` | [Collectors](Collectors) |
 | `collectors[].timeout` | `config.json` | Run timeout in seconds. Unset, a run times out after 30 seconds; a timed-out run records exit code 124 and a timed-out flag | [Collectors](Collectors) |
-| `collectors[].timeout_ms` | `config.json` | The timeout in milliseconds, preferred over `timeout` when both stand. The watchdog stale window is built from the interval, this timeout (30 seconds when neither key is usable) and the stall grace | [Collectors](Collectors) |
+| `collectors[].timeout_ms` | `config.json` | The timeout in milliseconds. A non-zero value is preferred over `timeout` when both stand; `0` falls through to a non-zero `timeout` instead of overriding it. On POSIX the limit is a whole-second alarm rounded up, so `1500` allows two seconds. The watchdog stale window is built from the interval, this timeout (30 seconds when neither key is usable) and the stall grace | [Collectors](Collectors) |
 | `collectors[].output_format` | `config.json` | A free label copied into the collector job and status records. Nothing reads it back: it changes no parsing, display or scheduling, so set it only as your own note | [Collectors](Collectors) |
 
 Omitted `interval` reads as 30 seconds where an interval is needed,
@@ -189,8 +189,8 @@ a complete entry header.
 | `indicator.macmenu` | A collector entry | The per-collector macOS menu bar opt-in. On macOS it is a move, not a copy: the collector leaves the `d2 ps1` line and the page status strip. On every other platform it changes nothing | [Collectors](Collectors) |
 | `indicator.alias` | A collector entry | The configured alias the page status strip prefers, before the icon and then a real label | [Collectors](Collectors) |
 | `indicator.page_status_icon` | A collector entry | An explicit page-header status icon. A non-empty value always wins over the run-state circle, in every state, so it hides the difference between running, ok and error | [Collectors](Collectors) |
-| `indicator.prompt_visible` | A collector entry | False keeps the indicator out of the prompt and the page status list while its record still stands. Unset, a collector indicator is visible | [Prompt](Prompt) |
-| `indicator.priority` | A collector entry | Sort number for indicator lists, lower first, `999` when unset. Ties fall to collector order, then name. | [Prompt](Prompt) |
+| `indicator.prompt_visible` | A collector entry | False keeps the indicator out of the prompt and the page status list while its record still stands. A new indicator with the key unset is visible, but removing the key later does not restore one already saved hidden: the stored false stands until the key is set `true` | [Prompt](Prompt) |
+| `indicator.priority` | A collector entry | Sort number for indicator lists, lower first, `999` for a new indicator with the key unset. Removing the key later keeps the stored priority rather than restoring `999`; set `999` explicitly to reset it. Ties fall to collector order, then name. | [Prompt](Prompt) |
 
 Collector indicators follow the exit code automatically: `0` stores `ok`,
 any non-zero code stores `error`, and a collector that has produced no real
@@ -207,7 +207,7 @@ malformed entry fails by name rather than being skipped.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `indicators[].name` | `config.json` | The stored indicator name, a non-empty string, unique across the array. A duplicate is refused | [Collectors](Collectors) |
+| `indicators[].name` | `config.json` | The stored indicator name, a non-empty string. Duplicates in configuration are not refused: the loader merges entries by `name` before any menu reads them, recursively, with the later entry's fields winning, so two `x` entries setting `windows` to `1` and then `0` leave one entry with Windows off. The duplicate error in the system-menu projection is reached only by duplicate entries handed to that API directly, never through `config.json` | [Collectors](Collectors) |
 | `indicators[].indicator` | `config.json` | The platform selector object. It must stand, and must be an object | [Collectors](Collectors) |
 | `indicators[].indicator.macos` | `config.json` | Boolean selector, JSON true or false or `1` or `0`. Validated, but the macOS menu itself reads `indicator.macmenu` on the collector instead | [Collectors](Collectors) |
 | `indicators[].indicator.windows` | `config.json` | The same boolean selector for Windows. No Windows system menu ships, so true selects the entry in the projection and shows nothing on screen today | [Collectors](Collectors) |
@@ -220,20 +220,25 @@ name, and any other selector key, selects nothing.
 ## providers entries and page actions
 
 `providers` declares generated pages beside the two built-ins,
-`system-status` and `project-context`. A saved page of the same id
-is found first. Entries merge by `id`, so a deeper layer can
-override one field of an inherited provider.
+`system-status` and `project-context`. Those two ids are reserved
+in configuration: the resolver puts the built-ins first and takes
+the first match, so a configured provider reusing either id is
+never reached, whatever its `kind` and even carrying a whole
+`page` object. A saved page is found before providers, so a saved
+page of that id is the way to replace a built-in page. Entries
+merge by `id`, so a deeper layer can override one field of an
+inherited provider.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
 | `providers[].id` | `config.json` | The page id, listed by `d2 page list` and resolved after saved pages. An entry with no id is never matched | [Pages](Pages) |
-| `providers[].kind` | `config.json` | Only `builtin` is special, and only with one of the two built-in ids, which then generate the built-in page. Any other value, or none, takes the ordinary path below | [Pages](Pages) |
+| `providers[].kind` | `config.json` | Only `builtin` is special, and only on the two built-in entries the resolver supplies itself. A configured entry takes the ordinary path below, and one reusing a built-in id is never reached at all | [Pages](Pages) |
 | `providers[].title` | `config.json` | The page title, the id when unset | [Pages](Pages) |
 | `providers[].description` | `config.json` | The page description, `Generated provider page.` when unset | [Pages](Pages) |
 | `providers[].body` | `config.json` | The page body text, empty when unset. It is not a saved-page document: no directives and no code blocks are read from it | [Pages](Pages) |
 | `providers[].state` | `config.json` | Object of page state, empty when unset, returned by the `page.state` built-in action | [Pages](Pages) |
 | `providers[].actions` | `config.json` | Array of action objects, below | [Pages](Pages) |
-| `providers[].page` | `config.json` | A whole page object instead of the fields above. When it stands as an object it wins outright and `title`, `description`, `body`, `state` and `actions` beside it are not read | [Pages](Pages) |
+| `providers[].page` | `config.json` | A whole page object instead of the fields above, for any id other than the reserved `system-status` and `project-context`. When it stands as an object it wins outright and `title`, `description`, `body`, `state` and `actions` beside it are not read | [Pages](Pages) |
 
 The `page` object carries `id`, `title` (`Untitled` when unset),
 `description`, `source_version` (`1` when unset), `mode` (`edit`

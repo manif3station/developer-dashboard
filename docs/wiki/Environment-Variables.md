@@ -69,7 +69,7 @@ Invalid or non-positive values fall through to the next source.
 | `DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT` | Set by the skill dispatcher | The skill local root the dispatcher resolved for this run |
 | `DDDC` | Set by the Compose resolver | The runtime `config/docker` directory for the current runtime, so Compose YAML can use `${DDDC}` paths inside itself. See [Docker](Docker) |
 | `<skill-name>_DDDC` | Set by the Compose resolver | One per participating skill, the leaf name with non-identifier characters normalised to underscores, pointing at the owning `config/docker/` root. Nested services also export the cumulative alias, such as `foo_bar_zzz_DDDC`, while the leaf alias stays available |
-| `DEVELOPER_DASHBOARD_ENTRYPOINT` | Set by the `d2` entrypoint to its own absolute path; read by the workspace and which commands | The `d2` program that is running, so a hook, command or generated shell line can call the same installation back instead of whatever `d2` the path finds. Setting it yourself points those readers at another entrypoint |
+| `DEVELOPER_DASHBOARD_ENTRYPOINT` | Set by the `d2` entrypoint to its own absolute path; read by the workspace and which commands | The `d2` program that is running, so a hook, command or generated shell line can call the same installation back instead of whatever `d2` the path finds. Setting it yourself before running `d2` does not redirect them: `d2` overwrites the variable with its own path before dispatching the command, so `d2 which --edit` and the workspace commands always re-enter the `d2` that was run |
 | `DEVELOPER_DASHBOARD_ENV_AUDIT` | Set by the env loader; read by the audit module | The provenance inventory of the layered env files as JSON, names and origins, mirrored into the environment so an exec'd child can inspect the same record. Read it through the audit module rather than by hand, and never set it yourself: a value that is not a JSON object is refused |
 
 Skill hooks and commands also receive `PERL5LIB`, prefixed with the shared
@@ -93,7 +93,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `QUERY_STRING` | Set by the page runtime | The request query string, empty when it spilled to its file |
 | `REQUEST_METHOD` | Set by the page runtime | `GET` for a saved Ajax run |
 | `DEVELOPER_DASHBOARD_RUNTIME_ROOT` | Set by the page runtime | The state root of the runtime serving the handler, so handler code can find that runtime's state without resolving it again |
-| `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` | Set by the page runtime; read by the path registry | The runtime layer chain, home to deepest, one directory per line. A child that inherits it uses exactly the parent runtime's layers instead of resolving layers from its own working directory, which is why a handler sees the serving runtime and not its own folder. Setting it yourself pins the layer chain the same way |
+| `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` | Set by the page runtime; read by the path registry | Runtime layer directories, one per line. These are only the first layers, not a pin: the path registry puts them first and then still appends the home layers and the ancestor layers it discovers from the child's own working directory, duplicates removed. A handler therefore starts from the serving runtime's layers, but a child standing under home or a project root can still pick up that directory's own runtime layers after them, and setting the variable yourself does not keep a child in one runtime alone |
 
 ## Workspace and prompt
 
@@ -123,7 +123,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `DD_INSTALL_PERLBREW_APP_DIST_URL` | `install.sh` | The App::perlbrew archive the bootstrap installs, for a mirror or an offline copy. Default the pinned CPAN archive |
 | `DD_INSTALL_PERLBREW_PERL` | `install.sh` | The perlbrew Perl to build when no usable Perl stands, `perl-5.44.0` by default. The product floor still applies |
 | `DD_INSTALL_AUTO_SHELL` | `install.sh` | `0`, `false` or `no` stops the installer handing an interactive terminal over to an activated shell at the end. Default `auto`; a non-interactive run never hands over, and neither does a run with post-install commands |
-| `DD_INSTALL_SHELL_COMMANDS` | Both installers | Commands run once after installation inside the activated shell, with the profile or activation file sourced first. A failure fails the install. On Unix this also replaces the interactive shell handover |
+| `DD_INSTALL_SHELL_COMMANDS` | Both installers | Commands run once after installation inside the activated shell, with the profile or activation file sourced first. Only the exit status the shell returns is checked, so the sequence must end non-zero to fail the install: on Unix `false; true` succeeds, because the earlier failure is not the final status. On Unix this also replaces the interactive shell handover |
 | `DD_INSTALL_SHELL_BIN` | `install.sh` | The shell program that runs the post-install commands and the handover, instead of `SHELL` or the account's preferred shell |
 | `DD_INSTALL_PREFERRED_SHELL` | Both installers | On Unix, the preferred shell path the bootstrap is written for, before `SHELL` and the account record. The Windows installer reads it with a `powershell` default and makes no further use of it today |
 | `DD_INSTALL_ROOT` | `install.ps1` | The install root, the `perl5` directory under the home directory when unset |
@@ -133,7 +133,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
-| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes a missing macOS system menu helper, or a missing module it needs, a configuration failure instead of a build without the helper. |
+| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes an unbuildable Linux system menu helper - missing helper dependencies, such as pkg-config or the GTK and appindicator development files - a configuration failure instead of a build without the helper, and likewise fails configuration on an unsupported platform. The macOS and Windows branches do not check it. |
 
 ## Standard and third-party variables read
 
