@@ -6,7 +6,7 @@ mode and option reference; [Prompt](Prompt) covers the shell bootstrap,
 `cdr`, completion and the branch marker in full.
 
 ```sh
-d2 ps1 [--jobs N] [--cwd PATH] [--mode compact|extended] [--color]
+d2 ps1 [--jobs N] [--cwd PATH] [--mode MODE] [--color]
 ```
 
 The shape is fixed: a `(YYYY-MM-DD HH:MM:SS)` timestamp prefix, dashboard
@@ -24,6 +24,9 @@ symlinked refs are not followed, and a detached HEAD shows the matching
 | --- | --- |
 | `compact` (the default) | Status glyph, then the icon where one stands, and only the label's first character where none does. The full label never stands on the compact line. |
 | `extended` | Status glyph, icon, and a real label in full. |
+| `tmux-status` | Not a prompt at all: the indicator strip alone, in compact form, with a clock timestamp last. With `--width N` the parts that do not fit the first line overflow to a second; without a width, or where everything fits, one line. No working directory, jobs suffix or branch marker. |
+| `tmux-status-top` | The first of those two lines only. |
+| `tmux-status-bottom` | The overflow line only, empty where nothing overflowed. |
 
 In every mode the indicator name is an identity key, never display text: an
 omitted label, and a label equal to the indicator name, count as no label at
@@ -62,6 +65,26 @@ indicators appear on the first row of the two-line bottom status block and
 the second row keeps tmux's session and window list; ordinary tmux sessions
 keep the normal inline prompt, your tmux config file is not edited, and the
 managed sessions refresh the block every 15 seconds.
+
+The three tmux modes are what a dashboard workspace session puts in its
+status block, and they are ordinary modes you can run yourself - to see
+exactly what the strip will say, or to feed a status line of your own.
+An unrecognised mode name is not an error: it renders the ordinary prompt
+with compact indicator fragments, since only `extended` widens them and
+only the three tmux names leave the prompt shape.
+
+## The core project and Git indicators
+
+Beside collector indicators there are two built-in ones, `project` and
+`git`, refreshed by `d2 indicator refresh-core [cwd]` and read back by
+`d2 indicator list` and `/system/status`. Neither is prompt-visible, so
+neither ever stands on the `d2 ps1` line. `project` carries the resolved
+project root as its label and status `ok`, or `(no-project)` and `none`.
+`git` is `clean` or `dirty` (label `Git` or `Git*`) inside a work tree,
+`error` where the git probe itself fails, and `none` outside one. There is
+no built-in Docker indicator: a Docker status is a collector you configure,
+and the retired core record is removed where an older install left it,
+without touching a collector-owned indicator named `docker`.
 
 ## The engine, and what a failure means
 

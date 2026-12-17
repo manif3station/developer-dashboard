@@ -49,6 +49,10 @@ Helper-session auth still works on the same routes.
 | GET | `/js/<...>`, `/css/<...>`, `/others/<...>` | Public assets: the effective runtime public tree first, then the saved bookmark root; skill trees at `/js/<skill>/...` and friends, with fallback to the nested saved-bookmark asset path. |
 | GET | `/favicon.ico` | Served outside the authorisation gate on every trust tier, from the bundled icon; `dashboard/public/others/favicon.ico` in any runtime layer overrides it. |
 | POST | `/login` | The helper login submission. An authorised request to `/login` is redirected to the dashboard home route instead. |
+| GET | `/logout` | The Logout link the chrome shows a helper session. It asks storage to delete that one session and, for a helper account, the account record named by it - no other session is revoked, see [Access](Access) - expires the cookie, and redirects (302) to `/` for the loopback-admin tier or `/login` for a challenged tier. The deletion results are not checked: the cookie is expired and the same redirect returned even where storage refused a removal, so the redirect does not confirm that both records are gone. The cross-site checks run first: a GET is refused where `Sec-Fetch-Site` says `cross-site` or `same-site`, unless the `Origin` or `Referer` names this dashboard or a trusted local alias. There is no separate `Origin` check on a GET carrying no fetch metadata. The `SameSite=Strict` session cookie blocks cross-site cookie attachment in browsers that support it, but a same-site request from a browser that omits `Sec-Fetch-Site` stands outside that protection, so this is not an unqualified guarantee that no foreign-origin request can log a helper out. |
+| GET | `/marked.min.js` | A compatibility shim, not the marked library: it defines `window.marked` only where none stands, with a `parse` that returns its input unchanged. A page that needs real Markdown rendering must load a real library itself. |
+| GET | `/tiff.min.js` | A compatibility shim, not a TIFF decoder: it defines `window.Tiff` only where none stands, as a function that does nothing. |
+| GET | `/loading.webp` | A placeholder that answers 200 with content type `image/webp` and an empty body. It is not a spinner image; a page that wants one ships its own asset. |
 
 Anything unmatched returns the normal plain-text 404, after the custom
 paths below have been tried.
@@ -95,6 +99,7 @@ naming what it wants:
 | `ws:collectors` | Every collector's status: a snapshot in the `/system/status` shape, then a push when a row changes. |
 | `ws:cmd@d2.ws.status` | The stream server's own status, a snapshot then a fresh one every 2 seconds. |
 | `send <identity> <payload>` | Input bytes to a running command you hold. Command subscriptions only. |
+| `ws:attach:<name>:<dotted.command>` | Join the run already standing under that name and command, claiming no arguments. It never starts or replaces a run; an attach carrying arguments, or finding no standing run, is refused by name. This is the spelling the page bridge resumes a named command with. |
 | `unsubscribe <identity>` | Leave one stream; accepted in silence. |
 
 Gating, frames, refusals and the idle rule are in [WebSocket](WebSocket).

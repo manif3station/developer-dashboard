@@ -191,6 +191,20 @@ unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
 
+=head1 Page addresses and canonical source
+
+C<d2 page urls E<lt>idE<gt>> prints the three addresses of a saved page
+as one JSON object - C<edit>, C<render> and C<source> - so a script can
+link to a page, or open its editor, without building the addresses
+itself and getting the shapes wrong. The page must be a saved one: the
+id is loaded, not guessed at. C<d2 page source E<lt>id-or-tokenE<gt>>
+prints the page's canonical instruction text, the document in its own
+format rather than the HTML it renders to or the JSON C<d2 page show>
+prints. A name is tried first, built-in provider pages included, and
+what is not a name is read as a transient page token of the kind
+C<d2 page encode> makes - so the same command reads back a page
+somebody sent you as a token, without saving it first.
+
 =head1 Configuring Page Actions
 
 Actions are configuration, not page directives. A saved-page
