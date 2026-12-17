@@ -1,138 +1,182 @@
-<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
+<!-- verified-at: 4fa789cf4dea08daf6d8e41728c5dfb502e1b958 -->
 # HTTP and API Routes
 
-The web service binds `127.0.0.1:7890` by default; a wider bind happens only
-when a host is explicitly configured. Trust is decided from the request
-origin and Host header, not the listen address - see [Access](Access) for
-the local admin, helper and machine API tiers, and the cross-site checks
-that run before all of them. This page is the route map; the guides linked
-from each row carry the behaviour in full.
+The web service binds `127.0.0.1:7890` by default; a wider bind can be
+configured or given on the command line. Trust is decided from the remote
+address and Host header, with `DEVELOPER_DASHBOARD_SSL_PROXIED` removing
+the loopback-admin shortcut and configured SSL subject alternative names
+counting as local aliases; an empty Host from a loopback peer is admin.
+Origin and Referer are cross-site (CSRF) inputs only, not the trust tier.
+See [Access](Access). This page is the route map, limits included.
 
 ## Methods, in full
 
-The shipped stack serves 66 HTTP method and path patterns, listed one by
-one in `docs/coverage/routes-features.md` in the repository, plus four
-other surfaces (skill `lib/Dashboard.pm` routes, the SSL plain-HTTP
-redirect, the unauthenticated any-path 401, and the catch-all 404). Do not
-read a GET row below as GET-only unless it says so: a POST that misses a
-GET-only Dancer route falls into the catch-all and the largely
-method-agnostic dispatcher serves it. `POST /apps`, `POST /system/status`,
-the bundled assets, `POST /js|css|others/<asset>` (saved and skill),
-`POST /app/<id>/source`, `POST /app/<id>` and all three
-`/skill/<name>/...` shapes are live, cross-site checks first. The genuine
-exceptions: `POST /logout` and `POST /favicon.ico` reach only a custom
-route or the 404 in the served product; `GET /app/<id>/action/<a>` is
-swallowed as the page id `<id>/action/<a>` (blank editor or 404), and
-`GET /action` is 404. No 405 exists anywhere; PUT and DELETE have no
-registered routes, and whether Dancer2 synthesises HEAD for a GET route is
-not claimed here.
+The auditable count is 25 route-table entries, not a sum of overlapping
+method and resolution shapes: three pre-dispatch routes (`POST /login`,
+`GET /logout`, `GET /favicon.ico`) plus the 22 branches of the dispatcher
+in source order, the last two being the custom-route fallback and the plain
+404. `docs/coverage/routes-features.md` lists them one by one with the
+counting rule and every resolution. Around them stand skill
+`lib/Dashboard.pm` routes, the SSL plain-HTTP redirect, cross-site 403,
+login 401, machine API 403, framework 404 and 405, and handler 500s. There
+is no unauthenticated any-path 401: the favicon answers 200, logout 302,
+login accepts a POST, and cross-site, API and SSL refusals can answer first.
 
-`POST /app/<id>` is neither Play nor a save: it renders the stored page,
-merges body parameters into runtime state, and ignores an `instruction`
-field, so posting an edited instruction there silently returns the old
-page. On the generic routes body parameters are parsed only for
-POST. The one exception is a skill Ajax route -
-`/ajax/<skill>/<file>`, or a custom route resolving to one - whose
-handler parses the request body whatever the method, so a GET body
-of `colour=blue` reaches that handler as a parameter where the
-generic `/ajax/<file>` route would drop it. Either way the body is
-always read as urlencoded `key=value` pairs, with no Content-Type
-check at all:
-`colour=blue` sent as `text/plain` still becomes a parameter, and a
-JSON body is never decoded as JSON - its text is split on `&` and `=`
-like any other body, so it can land as a stray parameter name rather
-than being cleanly ignored. Named parameters are `instruction`, `mode`, `token`, `atoken`,
+GET and POST reach the dispatcher, POST through the catch-all where no
+POST route is registered, so do not read a GET row as GET-only unless it
+says so. HEAD is narrower than either. The pinned Dancer2 registers a HEAD
+twin only for a route declared with `get`, and its Head middleware strips
+the body; it does not convert every HEAD to GET. HEAD therefore runs the
+handler for `/logout`, `/apps`, `/favicon.ico`, `/system/status`, the three
+shims, `/(js|css|others)/<tail>`, `/app/<id>/source`, `/app/<id>/edit` and
+`/app/<id>` (an action-shaped tail included, as a page), and gets the
+framework 404 for `/`, `/login`, every `/ajax` shape, `/skill/...`,
+`/action` and custom paths. Current defect, not a contract: `HEAD /logout`
+deletes the session and helper account exactly as GET does, and a HEAD page
+render runs its CODE; do not use HEAD as a safe probe here.
+
+PUT, DELETE, PATCH, OPTIONS and QUERY have no built-in routes and get the
+framework 404, unless a skill `lib/Dashboard.pm` registers that method; a
+method name outside the framework's supported set gets 405. The plain-text
+404 is the GET and POST catch-all only. The SSL redirect answers any method
+before any of this (below). A handler that dies is a 500.
+
+Genuine exceptions: `POST /logout` and `POST /favicon.ico` are authorised
+first (401 unauthenticated, 403 foreign), then reach only a custom route or
+the plain 404. `GET /action`, and bare `/app`, `/js`, `/css`, `/others` and
+`/skill`, match no dispatcher pattern, so a custom route can claim them.
+`GET /app/<id>/action/<a>` is the nested page id `<id>/action/<a>`: a nested
+saved or skill page renders, a nested missing page is 404, never the blank
+editor, which is single-segment missing only.
+
+Direct `handle()` callers (tests, embedding) see a different table: it
+dispatches PUT, DELETE and PATCH through almost everything, treats
+`/logout` and `/favicon.ico` as method-agnostic, and cross-site-checks the
+favicon, where the served GET favicon has no such check. Cross-site checks
+do not run before everything in the served stack: the SSL redirect, framework
+404 and 405, and GET favicon precede or bypass them.
+
+## Parameters
+
+`POST /app/<id>` is neither Play nor a save for a stored page: it renders
+it and ignores an `instruction` field. The other shapes stand: a missing
+single segment is the blank editor, a nested missing page 404, a raw entry
+a 302 or internal forward, and provider and skill pages render. An external
+redirect appends the raw query string where one stands, otherwise the merged
+query and body parameters; a skill raw-URL bookmark also 302s.
+
+Body parameters are parsed only for POST on the generic routes. A skill Ajax
+handler that exists parses the body on GET or POST (HEAD never reaches it),
+and a custom route to one keeps that; a direct missing skill file falls to
+the saved path first, so its GET body is dropped. Duplicate keys are
+last-wins. The body is always read as urlencoded `key=value` pairs with no
+Content-Type check: a JSON body is never decoded as JSON, only split on `&`
+and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
-`redirect_to`, beside arbitrary parameters passed to pages, CODE, Ajax and
-actions. `instruction` in the query string on `GET /` renders but does not
-save (saving is body-only); `mode=source` stands on `/` and on
-`POST /app/<id>/edit`, and any unrecognised mode falls through to edit.
+`redirect_to`. Arbitrary parameters are not passed through whole:
+`token`, `atoken`, `id`, `mode` and `instruction` are stripped from page
+state, and a saved `/app` render passes an empty runtime-context parameter
+hash, though merged page state still stands.
+
+On `/`, `instruction` in the query does not simply render: the default mode
+is edit, an unnamed transient document is 403 while transient URLs are
+disabled, and no-editor is 403. `mode=source` stands only with an instruction
+or token; a POST edit with no instruction ignores mode; query mode beats body
+mode; an unrecognised mode falls to edit, except a read-only token request,
+which is 403. A saved index makes `/` a 302 to `/app/index`; with no index
+and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 
 ## Pages and the editor
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| GET, POST | `/` | The free-form bookmark editor with no bookmark path. Posting a document with `BOOKMARK: some-id` saves it so `/app/some-id` resolves at once. Transient `?token=` execution is disabled by default (403) unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is enabled. See [Pages](Pages), [Namespacing](Namespacing). |
-| GET, POST | `/apps` | Redirects (302) to `/app/index`. |
-| GET, POST | `/app/<id>` | Renders a saved bookmark document, a saved ajax/url bookmark file, or an installed skill index page when the smart route resolves to a skill (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included). A saved bookmark whose raw content is an HTTP(S) URL returns a 302 to that URL with the current query string appended; a local route is forwarded inside the dashboard. |
-| GET | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark on `/app/<skill>/edit` and nested forms. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
-| POST | `/app/<id>/edit` | Saves a saved page from the browser editor. A skill page does not save: the instruction is decorated and re-rendered with no write, so edits there are lost. Play sets `mode=render` and submits this same form, whose action is `/app/<id>/edit` - Play therefore saves a saved page before rendering and is not a no-save preview. Leaving the form entirely (`focusout`) also submits it in edit mode, saving a named saved page without Save being pressed. View Source links here, to `/edit`, not to `/source`; `/source` is reached by typing it. |
-| GET, POST | `/app/<id>/source` | The raw bookmark text. `/app/<skill>/source` returns the raw skill bookmark. Denied in read-only mode. |
-| POST | `/app/<id>/action/<action>` | Runs a named action on a saved page. Saved-file action routes keep working under the default transient-token deny policy. |
-| POST | `/action` | Transient action route (`?atoken=`). Disabled by default, 403 unless transient URLs are enabled. |
-| GET, POST | `/skill/<repo-name>/bookmarks` and `/skill/<repo-name>/bookmarks/<id>` | The older skill compatibility routes: list top-level skill bookmarks, and render one directly (nested files included when the path is known). Render surfaces, not edit surfaces. The bookmarks list returns JSON `{skill, bookmarks}`, and 404 where the skill has dashboards but no entries. Any other tail in `/skill/<name>/<route>` is a page id; the regex needs a tail, so `/skill/<name>` alone is 404 or a custom route. See [Skills](Skills). |
+| GET, POST | `/` | The free-form bookmark editor, a 302 to a saved index, or the instruction and token shapes above. Posting a document with `BOOKMARK: some-id` saves it. Transient `?token=` execution is disabled by default (403) unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is enabled. See [Pages](Pages), [Namespacing](Namespacing). |
+| GET, POST, HEAD | `/apps` | Redirects (302) to `/app/index`. |
+| GET, POST, HEAD | `/app/<id>` | A saved document, a provider page, a raw ajax or URL entry, or a skill index or page (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included); missing single segment blank editor, nested missing 404, missing under no-editor 404. |
+| GET, HEAD | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
+| POST | `/app/<id>/edit` | Saves a saved page. The instruction may stand in the query as well as the body. A skill page does not save: in the default edit mode it returns editor HTML, decorated, with no write, so edits there are lost. Play sets `mode=render` and submits this form, so the POST itself saves a saved page before rendering; leaving the form (`focusout`) also submits it in edit mode. Play and Save stand outside the form, so which submit a browser orders first when Play is clicked from inside a block is not claimed here. View Source links to `/edit`, not `/source`. Current defect, not a contract: an instruction whose `BOOKMARK` id differs from the address saves that other id. |
+| GET, POST, HEAD | `/app/<id>/source` | The raw bookmark text, saved or skill. Denied in read-only mode. |
+| POST | `/app/<id>/action/<action>` | Runs a named action on a saved or provider page. A skill or missing page dies as a 500, a missing action is 404, a runner refusal 403, and no configured runner 501. |
+| POST | `/action` | Transient action route. `atoken` is query-only and an encoded command action is always refused. A non-empty token is 403 while transient URLs are disabled; current defect: no `atoken` and an empty token skips that deny and dies as a 500. |
+| GET, POST | `/skill/<name>/<tail>` | The older skill compatibility routes. The name is one segment, so nested skills are not addressable here. `/skill/<name>/` renders the index; `bookmarks` lists JSON `{skill, bookmarks}`, 404 for an unknown skill, no dashboards, or no entries; `bookmarks/<id>` and any other tail render a page, a raw-URL bookmark 302ing. Bare `/skill/<name>` matches no pattern and can be claimed by a custom route. See [Skills](Skills). |
+
+Provider pages are the two built-ins, `system-status` and
+`project-context`, plus configured providers. They render and their actions
+run, but `/edit` opens a blank missing-page editor only where no same-id
+skill page stands, `/source` 404s, and read-only edit and source are 403,
+because the editable lookup checks saved then skill only; saving that blank
+editor shadows the provider.
 
 ## Ajax handlers and the machine API
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| GET, POST | `/ajax` | The compatibility Ajax route driven by query and body parameters. Transient `?token=` forms are disabled by default. |
-| GET, POST | `/ajax/<file>` | A saved Ajax handler, for example `/ajax/name.json?type=text` from `Ajax( file => 'name.json', ... )` in a saved page. Handlers run as a real process, Perl by default unless the file starts with a shebang, streaming stdout and stderr as they happen. Default content type is `text/plain` without an explicit `type`. Note a plain GET here executes the saved handler, which is why the cross-site checks cover GET - see [Access](Access). |
-| GET, POST | `/ajax/<skill>/<file>` | A skill-local handler under the longest matching skill prefix, nested sub-skills included; falls back to the normal saved Ajax path when the skill file does not exist. |
-| GET, POST | `/ajax/singleton/stop?singleton=NAME` | Stops a singleton Ajax worker (`singleton => 'NAME'` in the `Ajax` helper). Closing a browser tab sends this as a `pagehide` cleanup request; `d2 stop` and `d2 restart` also stop singleton workers. |
+| GET, POST | `/ajax` | The compatibility Ajax route driven by parameters. Transient `?token=` forms are disabled by default. |
+| GET, POST | `/ajax/<tail>` | One dispatcher branch: the longest matching skill prefix where that skill file exists, otherwise the saved handler. Extension beats shebang: `.pl` is Perl, `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` their own runners, `.py` Python; only other names check a shebang, and no shebang means Perl. Output streams, the status is always 200 once streaming starts, standard input is closed, and the child always sees `REQUEST_METHOD=GET`. A `singleton` request kills the standing worker of that name before running. Default type `text/plain`, subject to the configured skill type below. A plain GET executes the handler, which is why the cross-site checks cover GET. |
+| GET, POST | `/ajax/singleton/stop?singleton=NAME` | Stops a singleton worker. The name is query-only, an unknown or empty name is still 204, and control characters die as a 500. Workers are found by Perl process title, so a non-Perl worker is not reliably stopped. Current as-built limit, flagged for ruling and not a promise: any authenticated tier can stop any name. |
 
-Machine callers: a registered exact `/ajax/...` path (see `d2 api` in
-[Access](Access), and `config/api.json` in [Namespacing](Namespacing)) can
-be called without a helper login by sending `X-DD-API-Key: NAME` and
-`X-DD-API-Secret: RAW-SECRET`. The raw secret is hashed with SHA-256 and
-compared with the stored digest. Missing or wrong credentials for a
-registered route return 403 with the JSON body `{"status":"forbidden"}`.
-Helper-session auth still works on the same routes.
+Machine callers: a registered exact `/ajax`, `/ajax/...` or
+`/ajax/singleton/stop` path can be called without a helper login by sending
+`X-DD-API-Key: NAME` and `X-DD-API-Secret: RAW-SECRET`; a custom alias is
+never registrable, because only `/ajax` paths are checked. The API check runs
+only where the tier is not admin and no valid session stands, so loopback
+admin and a helper session never see its 403; an empty-body cross-site 403
+can answer first. Missing or wrong credentials on a registered route, for a
+non-admin caller with no session, return 403 with a JSON forbidden body,
+pretty-printed, not a byte-exact string to match on. See [Access](Access).
+
+On `/ajax`, `?file=` names the handler where no token stands (neither is 400
+"missing token"), and a token beats a file. `?page=` is runtime page context
+only. `type` is case-sensitive: `html`, `text`, `json`, `js`, `xml`, `yml`,
+`yaml` and `xslt` map to content types, any string containing a slash is used
+verbatim as the mime type, and anything else is `text/plain`. Errors: an
+invalid `/app` id is 400 inside dispatch, after cross-site and auth, judged
+on the whole tail; a missing Ajax handler 404; an invalid Ajax file 400; a
+bad Ajax token 403 while transient URLs are disabled and 400 with the decoder
+error where they are enabled; a bad root or action token dies as a 500.
 
 ## Status, assets and login
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| GET, POST | `/system/status` | JSON status payload behind the page top chrome, shaped `{array: [{prog, alias, status}], hash, status}`, the same shape the `ws:collectors` stream snapshots. The page indicators now run on that stream rather than polling this endpoint. See [WebSocket](WebSocket). |
-| GET, POST | `/js/jquery.js`, `/js/jquery-4.0.0.min.js` | The bundled jQuery 4.0.0; the versioned name is a compatibility alias for the same payload. |
-| GET, POST | `/js/websocket.js` | The page bridge library pages load instead of hand-rolling sockets. See [WebSocket](WebSocket). |
-| GET, POST | `/js/<...>`, `/css/<...>`, `/others/<...>` | Public assets: the effective runtime public tree first, then the saved bookmark root; skill trees at `/js/<skill>/...` and friends, with fallback to the nested saved-bookmark asset path. |
-| GET | `/favicon.ico` | Served outside the authorisation gate on every trust tier, from the bundled icon; `dashboard/public/others/favicon.ico` in any runtime layer overrides it. |
-| GET | `/login` | Unauthenticated, the 401 login form (fields `username`, `password`, `redirect_to`); authorised, a 302 to `/`. |
-| POST | `/login` | The helper login submission, `redirect_to` included, cross-site checks first. The authorised home redirect is GET only: POST validates the submitted credentials whatever session already stands, so bad or empty credentials answer 401 (the login form, or an empty 401 where helper access is disabled) and a successful login sets the session cookie and 302s to the sanitised `redirect_to`, `/` where it is absent or unsafe. |
-| GET | `/logout` | The Logout link the chrome shows a helper session. It asks storage to delete that one session and, for a helper account, the account record named by it - no other session is revoked, see [Access](Access) - expires the cookie, and redirects (302) to `/` for the loopback-admin tier or `/login` for a challenged tier. The deletion results are not checked: the cookie is expired and the same redirect returned even where storage refused a removal, so the redirect does not confirm that both records are gone. The cross-site checks run first: a GET is refused where `Sec-Fetch-Site` says `cross-site` or `same-site`, unless the `Origin` or `Referer` names this dashboard or a trusted local alias. There is no separate `Origin` check on a GET carrying no fetch metadata. The `SameSite=Strict` session cookie blocks cross-site cookie attachment in browsers that support it, but a same-site request from a browser that omits `Sec-Fetch-Site` stands outside that protection, so this is not an unqualified guarantee that no foreign-origin request can log a helper out. |
-| GET, POST | `/marked.min.js` | A compatibility shim, not the marked library: it defines `window.marked` only where none stands, with a `parse` that returns its input unchanged. A page that needs real Markdown rendering must load a real library itself. |
-| GET, POST | `/tiff.min.js` | A compatibility shim, not a TIFF decoder: it defines `window.Tiff` only where none stands, as a function that does nothing. |
-| GET, POST | `/loading.webp` | A placeholder that answers 200 with content type `image/webp` and an empty body. It is not a spinner image; a page that wants one ships its own asset. |
+| GET, POST, HEAD | `/system/status` | JSON `{array: [{prog, alias, status}], hash, status}`, the shape `ws:collectors` snapshots. See [WebSocket](WebSocket). |
+| GET, POST, HEAD | `/js/jquery.js`, `/js/jquery-4.0.0.min.js`, `/js/websocket.js` | The bundled jQuery 4.0.0 (the versioned name an alias) and the page bridge. The exact bundled path wins over a runtime file of the same name. |
+| GET, POST, HEAD | `/js/<tail>`, `/css/<tail>`, `/others/<tail>` | One branch. An existing skill asset under the longest skill prefix beats the runtime tree; otherwise runtime public roots, then dashboards public roots, then the home root. Any `..` in the name, `a..b` included, is 400. A double-encoded exact jQuery or websocket name can still reach the bundled branch after unescaping, so those branches are not dead. |
+| GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
+| GET | `/login` | Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
+| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. |
+| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias; Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
+| GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
+| GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |
+| GET, POST, HEAD | `/loading.webp` | 200, `image/webp`, empty body. Not a spinner image. |
 
-Anything unmatched returns the normal plain-text 404, after the custom
-paths below have been tried. The bundled jQuery and `websocket.js` win over
-a runtime file of the exact same name; the favicon is the overridable
-exception. Static serving applies a content-type map and path containment.
-
-Traps and errors worth naming. The provider pages `/app/system-status` and
-`/app/project-context` render and their actions run, but `/edit` opens a
-blank missing-page editor and `/source` 404s, because the editable lookup
-checks saved then skill only; saving that blank editor shadows the
-built-in. A raw-entry bookmark can target a scheme-relative
-`//host/path`; a non-HTTP(S) scheme is 400. An external HTTP(S) or
-scheme-relative target redirects even with no path - `http://example.com`
-is a 302 - control characters in that target or the appended query
-being its 400; the empty-path 400 belongs to the internal forward
-alone. A local-token exception forwards inside instead of
-redirecting, empty-path rule included, only where every condition
-stands on the target itself: the target is HTTP, or scheme-relative
-(read as HTTP for this test, so HTTPS never qualifies); its host -
-the target host, not the request source - is 127.0.0.1; its port
-matches `_PORT` in the server environment; and its query carries a
-`token=` parameter. With `_PORT` unset or empty there is no
-exception at all, and even a 127.0.0.1 target on the serving port
-redirects like any other external target. An
-invalid page id is 400 before dispatch; a missing Ajax handler is 404, a
-missing token 400, and a bad token 400 with the decoder error as the body.
-
-On `/ajax`, `?file=` names the handler where no token stands (no token
-and no file is 400 "missing token"), and a token beats a file.
-`?page=` selects nothing: it is runtime page context only, the page id
-the handler runs under, and `?page=` on its own is still that 400.
-`type` accepts `html`, `text`, `json`, `js`, `xml`, `yml`, `yaml`, `xslt`
-and a raw mime type.
+A raw-entry bookmark can target a scheme-relative `//host/path`; a
+non-HTTP(S) scheme is 400. An external target redirects even with no path,
+control characters in the target or appended query being its 400; the
+empty-path 400 belongs to the internal forward alone. A local-token exception
+forwards inside only where every condition stands on the target itself: HTTP
+or scheme-relative (HTTPS never qualifies), target host 127.0.0.1, port
+matching `_PORT` in the server environment, and a `token=` in its query.
+With `_PORT` unset or empty there is no exception.
 
 ## Custom paths: config/routes.json
 
-The runtime config tree and installed skills can ship `config/routes.json`:
-a JSON object whose keys are public custom paths and whose values are either
-one smart local route string or an object with `to` plus an optional `type`.
+Custom paths are reached only when no dispatcher pattern matches at all.
+That is stricter than fallback after a miss: a missing `/ajax/x`, `/js/x`,
+`/skill/x/y` or `/app/x/y`, an exact route, and `POST /action` return their
+handler result, 404 included, and never fall through. Reachable shapes are
+otherwise unmatched paths, plus `GET /action`, `POST /logout`,
+`POST /favicon.ico` and the bare prefixes. A declared custom path under a
+matching pattern is silently dead; `/` is unreachable as a custom path.
+
+Two schemas stand, and one file must not mix them. Flat: public paths as
+keys, one smart route string or `{to, type}` as the value. Typed:
+`{version: 1, app|ajax|js|css|others: {target: {path, aliases, type}}}`,
+with aliases. An invalid file, a mixed file, an unknown key, a duplicate
+target in a flat file, or a duplicate path or alias within one skill and
+kind dies rather than being skipped. Precedence is runtime before skills
+(deepest runtime layer first), then skill name order, then kind order app,
+ajax, js, css, others; across skills the first match wins.
 
 ```json
 {
@@ -142,86 +186,93 @@ one smart local route string or an object with `to` plus an optional `type`.
 }
 ```
 
-Custom paths are fallback-only: the smart longest-prefix `/app`, `/ajax`,
-`/js`, `/css` and `/others` routes are checked first, a declared custom path
-only after the normal route misses, and a total miss is the normal 404.
-That `type` takes effect only on a skill-owned route. A skill-owned Ajax
-route declared this way defaults to `json` when no explicit `type` stands;
-`type` may be `html`, `text`, or a raw mime type, and a request that carries
-its own `type` parameter does not get the configured one. That
-request-level override is Ajax only: a static asset never reads a request
-`type`. This flat schema refuses `type` for app, js and css targets, so
-beside Ajax only an `/others/` target may declare one, and a served skill
-`others` asset uses that configured type even where the request carries
-`?type=...` - an asset configured `text/html` stays `text/html` under
-`?type=text` - or the kind and extension type where none stands. That configured type
-belongs to a served skill asset only: where the skill asset is missing
-and a runtime asset of the same name answers instead, the configured
-type is dropped and the response type is inferred from the runtime
-asset's kind and extension - a `report.txt` configured `json` in the
-skill answers `text/plain` from the fallback. A runtime-level route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
-without the configured type at all: the `type` in a runtime `routes.json`,
-explicit or the `json` filled in for an Ajax entry, is dropped. So a runtime
-Ajax alias to a normal saved handler answers `text/plain; charset=utf-8`
-when the request carries no `type`, and only a `type` on the request can
-change that - put `?type=json` on the request, not only in the file, where
-JSON is wanted. The smart path still resolves as
-itself, so a target that lands on a skill-local handler is served as that
-skill route, under the skill's own metadata and never the runtime type. A
-runtime static alias is no exception to the static rule either: its dropped
-configured type cannot be replaced from the request, so the smart path's own
-skill metadata, where it lands on a skill asset, or its kind and extension
-decides. Full detail in [Namespacing](Namespacing).
+Type rules. A flat skill Ajax entry defaults to `json`; a typed one has no
+such default. Flat refuses `type` for app, js and css; typed refuses it for
+app only, and a typed js or css type is applied to a served skill asset.
+Skill Ajax type is any scalar, mapped as the request `type` above is, not
+html, text or raw only. A configured skill type also applies to the direct
+smart path, not only the custom alias, so a flat entry makes direct
+`/ajax/<skill>/<file>` json by default. A request `type` beats the configured
+one for Ajax only; a static asset never reads it. Where a skill Ajax file is
+missing under a custom route, the saved fallback keeps the configured type;
+where a skill static asset is missing, the runtime fallback drops it and the
+kind and extension decide, js and css included. A runtime route is
+re-dispatched to its smart path without its configured type, so a runtime
+Ajax alias to a saved handler answers `text/plain` unless the request sets
+`type`, and a runtime static alias is decided by the smart path's own skill
+metadata or its extension.
 
-Skills may also register routes, settings and request hooks of their own
-through `lib/Dashboard.pm` on the shared Dancer2 app - see [Skills](Skills)
-and [Formats](Formats).
+That re-dispatch escapes the declared kind, and this is as-built behaviour
+to know, not a design to build on: a runtime app target ending `/edit` or
+`/source`, a POST app target shaped `x/action/y`, an ajax target
+`singleton/stop`, and a js target `jquery.js` dispatch as those routes. A
+skill custom app route whose target is `bookmarks` returns the JSON bookmark
+list. Full detail in [Namespacing](Namespacing).
+
+Skills may also register routes, settings and hooks through
+`lib/Dashboard.pm`, any supported method included. Built-in routes keep
+precedence, skill routes stand before the GET and POST catch-all, and a skill
+HEAD route is reachable only where no built-in HEAD pattern matches, there
+being no HEAD catch-all. The authorisation hook matches a skill route
+regardless of precedence, so a skill `GET /favicon.ico` or `POST /login` can
+force a 401 or 403 onto the built-in. See [Skills](Skills).
+
+## SSL
+
+With SSL on, the plain-HTTP frontend answers 307 to HTTPS for any method and
+path, before routing, auth or cross-site checks. The redirect authority is
+allowlisted, falling back to the bound listener, and the request head is
+capped at 16KB. Under PSGI with SSL configured on the server object, a
+request not read as HTTPS is redirected the same way, and
+`X-Forwarded-Proto: https` is trusted for that test, so only a proxy you
+control should be able to set it.
 
 ## Live streams are not HTTP routes
 
-The WebSocket stream server is its own listener, separate from the web
-pages: port `web.websocket_port` in `config.json`, 7531 by default, bound
-to the web host setting. That companion port is the stream endpoint, and
-the only one: the web port, 7890 by default, serves pages and HTTP routes
-and accepts no WebSocket handshake, so a stream client pointed at the web
-port cannot connect. After the handshake a page sends one text frame
-naming what it wants:
+The WebSocket server is its own listener: `web.websocket_port`, 7531 by
+default, bound to the web host. The web port accepts no handshake. One
+connection can hold many subscriptions; text, binary and fragmented messages
+route identically.
 
 | Subscription | Stream |
 | --- | --- |
-| `ws:collector:<name>` | That collector's log, recent lines then new lines as written. No arguments. |
-| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. |
-| `ws:cmd@<dotted.command>?<args>` | The short form; identity is command plus arguments, different arguments run side by side. |
-| `ws:collectors` | Every collector's status: a snapshot in the `/system/status` shape, then a push when a row changes. |
-| `ws:cmd@d2.ws.status` | The stream server's own status, a snapshot then a fresh one every 2 seconds. |
-| `send <identity> <payload>` | Input bytes to a running command you hold. Command subscriptions only. |
-| `ws:attach:<name>:<dotted.command>` | Join the run already standing under that name and command, claiming no arguments. It never starts or replaces a run; an attach carrying arguments, or finding no standing run, is refused by name. This is the spelling the page bridge resumes a named command with. |
-| `unsubscribe <identity>` | Leave one stream; accepted in silence. |
+| `ws:collector:<name>` | That collector's log. The first subscriber only gets up to 50 recent lines; a joiner gets none, only new lines. |
+| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. Arguments are optional, and a trailing `?` with empty arguments is a distinct identity from no `?`. |
+| `ws:cmd@<dotted.command>?<args>` | The short form; different arguments run side by side, except `d2.ws.status`, which collapses. |
+| `ws:collectors` | A snapshot in the `/system/status` shape, checked once a second: a changed row is pushed, a changed collector set pushes a full snapshot. |
+| `ws:cmd@d2.ws.status` | The stream server's own status: a snapshot at once, then every 2 seconds, the first tick able to land almost immediately after the initial snapshot. Every cmd spelling, named or with arguments, collapses to this one producer; an attach to it is refused, no standing run. |
+| `send <identity> <payload>` | One line to a running command you hold: the payload may be empty, a newline is always appended, the queue is 64 KiB, and an ended command or full queue is refused by name. |
+| `ws:attach:<name>:<dotted.command>` | Join the standing run, claiming no arguments; it never starts or replaces one. An empty name parses but can never match a colon run, so it is always refused, no standing run. |
+| `unsubscribe <identity>` | Leave one stream, silent where held; an identity this connection does not hold is refused by name. |
 
-Gating, frames, refusals and the idle rule are in [WebSocket](WebSocket),
-including the wire layer: binary frames routed as text, ping answered with
-pong, pong ignored, fragmentation, reserved opcodes closing the
-connection, and the frame cap. The handshake accepts any path on the
-WebSocket port; the cookie gate applies per subscription, not per
-handshake.
-Load `/js/websocket.js` rather than hand-rolling a socket.
+The handshake accepts any path, answers 101, 400 for a missing key or
+upgrade, and 403 for an untrusted Host or foreign Origin or Referer. The
+cookie is captured at the handshake and checked per subscription, not
+re-checked for send or unsubscribe. Current as-built limit, flagged for
+ruling: collector kinds are session-gated only on an exact `0.0.0.0` bind, so
+a specific non-loopback bind leaves them ungated, while command kinds are
+gated on every bind and a loopback peer needs no session. Frames, refusals
+and the idle rule are in [WebSocket](WebSocket). Load `/js/websocket.js`
+rather than hand-rolling a socket; its `send` boolean says only that the
+socket was open locally, and is true even where the server then refuses.
 
 ## Running it under PSGI
 
-`app.psgi` in the repository wires the web-facing services for a PSGI
-host. It is not `d2 serve`: it builds no collector runner, doctor,
-housekeeper or runtime manager, and starts no collector loops or
-WebSocket companion.
+`app.psgi` is not `d2 serve`, and its table is not the same. It builds no
+collector runner, doctor, housekeeper, runtime manager, collector loops or
+WebSocket companion. It also builds the web app without the config service
+and the server without paths, SSL, workers or subject alternative names:
+the machine API is dead, no-editor, no-indicators and SAN aliases are
+ignored, status does not sync collectors, skill `lib/Dashboard.pm` routes
+are never loaded, there is no SSL redirect, and the workspace roots are the
+hardcoded `projects`, `src` and `work` under the home directory. Treat it as
+a bootstrap and debugging entrypoint, not the served product.
 
 ```sh
 plackup -s Starman --host 127.0.0.1 --port 7890 app.psgi
-plackup -s Starman --host 127.0.0.1 --port 7891 app.psgi
 ```
 
-The listening host and port are the PSGI host tool's, given above.
 `app.psgi` reads `DEVELOPER_DASHBOARD_WEB_HOST` and
-`DEVELOPER_DASHBOARD_WEB_PORT` into the server object, but `psgi_app`
-binds nothing, so those variables do not choose the listener. Route
-behaviour belongs
-to the web app either way, so the table above is the same. See also
+`DEVELOPER_DASHBOARD_WEB_PORT` into the server object, but `psgi_app` binds
+nothing, so those variables do not choose the listener. See also
 [Embedding](Embedding) and [API Reference](API-Reference).

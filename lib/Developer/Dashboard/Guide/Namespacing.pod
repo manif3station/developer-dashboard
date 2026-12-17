@@ -163,20 +163,40 @@ The smart longest-prefix routes remain the
 parent resolvers:
 C</app/example-skill/...>, C</ajax/example-skill/...>,
 C</js/example-skill/...>, C</css/example-skill/...>, and
-C</others/example-skill/...> are always checked first, and any declared custom
-path is checked only after the normal smart route misses.
+C</others/example-skill/...> are always checked first.
 
-Runtime-level custom
-paths from the active C<config/routes.json> layer chain follow the same
-fallback rule against the built-in C</app>, C</ajax>, C</js>, C</css>, and
-C</others> route handlers. If neither the smart route nor the custom path
-resolves, the request falls through to the normal C<404> response.
+A custom path is reached only where no dispatcher pattern matches at
+all, which is stricter than fallback after a miss: a missing smart-route
+target, an exact route and C<POST /action> return their handler result,
+404 included, and never fall through, so a declared custom path under a
+matching pattern is silently dead and C</> is unreachable as one. Two
+schemas stand and one file must not mix them: the flat public-path schema
+above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
+schema with aliases. An invalid or mixed file, an unknown key, or a
+duplicate target, path or alias within one skill and kind dies rather
+than being skipped. Precedence is runtime before skills, then skill name,
+then kind order app, ajax, js, css, others; across skills the first match
+wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
+such default; flat refuses C<type> for app, js and css, typed for app only,
+and a typed js or css type is applied to a served skill asset. A configured
+skill type also applies to the direct smart path, not only the alias. A
+missing skill Ajax file under a custom route keeps the configured type on
+the saved fallback, where a missing static asset drops it. A runtime route
+is re-dispatched and that escapes the declared kind, as-built behaviour to
+know and not a design to build on: an app target ending C</edit> or
+C</source>, a POST C<x/action/y>, an ajax C<singleton/stop> and a js
+C<jquery.js> dispatch as those routes, and a skill app target of
+C<bookmarks> returns the JSON bookmark list.
 
-That C<type> takes effect only on a skill-owned route. A skill-owned
-Ajax route declared this way defaults to C<json> when no explicit
-C<type> is present, and the optional C<type> value can also be C<html>,
-C<text>, or an arbitrary raw mime type such as
-C<application/vnd.example+json>; a request that carries its own
+Runtime-level custom paths from the active C<config/routes.json> layer
+chain follow the same rule. Where no pattern matches and no custom path
+stands, the answer is the normal plain C<404>.
+
+That C<type> takes effect only on a skill-owned route. A flat
+skill-owned Ajax route defaults to C<json> when no explicit C<type> is
+present, a typed one does not, and the value is any scalar: C<html>,
+C<text>, C<json>, C<js>, C<xml>, C<yml>, C<yaml>, C<xslt>, or an arbitrary
+raw mime type such as C<application/vnd.example+json>; a request that carries its own
 C<type> parameter does not get the configured one. That request-level
 override is Ajax only: a static asset never reads a request C<type>. This
 flat schema refuses C<type> for app, js and css targets, so beside Ajax only
@@ -204,8 +224,12 @@ replaced from the request, so the smart path's own skill metadata, where it
 lands on a skill asset, or its kind and extension decides. Those saved Ajax
 handlers
 run the stored file
-as a real process, defaulting to Perl unless the file starts with a shebang,
-and stream both C<stdout> and C<stderr> back to the browser as they happen.
+as a real process, and stream both C<stdout> and C<stderr> back to the
+browser as they happen. Extension beats shebang: C<.pl> is Perl, C<.ps1>,
+C<.cmd>, C<.bat>, C<.sh> and C<.bash> their own runners, C<.py> Python;
+only other names check a shebang, and no shebang means Perl. The status is
+always 200 once streaming starts, standard input is closed, and the child
+always sees C<REQUEST_METHOD=GET>.
 
 That keeps bookmark Ajax workflows usable even while transient token URLs stay
 disabled by default, and it means bookmark Ajax code can rely on normal

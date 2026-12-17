@@ -1,229 +1,228 @@
 # Coverage units: routes and features
 
-Verified at master 413db3b919bfe2d4adf488d94d43397033caefbd (issue 555
-AC2, hostile enumeration adjudicated against code). This is the published
-unit list. There is no single summed feature denominator: summing routes,
-shells, manifests and buckets into one number (the old 234) is withdrawn.
-Each class below carries its own denominator. CLI, config keys, env vars,
-Perl API and errors are other AC2 classes and are not double-claimed here.
+Verified at master 4fa789cf4dea08daf6d8e41728c5dfb502e1b958, the tree
+this branch stands on and the tree re-read source first for issue 588
+section 3. The earlier 413db3b9 stamp beside a recompose on a later master
+is withdrawn: a stamp names the tree actually checked, and carrying a
+denominator forward is not re-verification. There is no single summed
+feature denominator. CLI, config keys, env vars, Perl API and errors are
+other classes and are not double-claimed here.
 
 ## Counting rules
 
-- HTTP unit: one method plus path pattern reachable in the shipped stack
-  (explicit Dancer routes, then the catch-all, then App dispatch). Saved
-  and skill resolution of one regex count separately where behaviour, roots
-  and failure differ. Arbitrary ids, files and skills are one pattern.
-  HEAD, PUT and DELETE are not counted: no registration exists, no 405
-  exists, and Dancer2 HEAD synthesis for GET was not verified live and is
-  not claimed.
-- WebSocket unit: inbound grammar form, built-in producer, outbound frame
-  shape, bridge method; frame opcodes listed as their own class.
-- Page or view: a distinct browser surface or state a user can land on.
+- HTTP entry: one route-table entry as written in source. Three
+  pre-dispatch routes in the Dancer layer, then each branch of
+  `dispatch_request` in source order, the custom-route fallback and the
+  plain 404 included. That reproduces by reading the two tables: 3 plus 22
+  is 25. Methods are stated per entry, never multiplied into the count, and
+  resolutions inside a branch (saved, skill, provider, raw, missing) are
+  named in its row, never counted as extra patterns. The old 66 is
+  withdrawn: its patterns overlapped (the exact jQuery and websocket names
+  inside the static tail, skill shapes inside saved tails), saved and skill
+  were split in some rows and merged in others, and it was neither disjoint
+  patterns nor resolution units. Only its arithmetic added up.
+- HEAD is stated per entry from a live probe of the pinned framework, not
+  assumed. Dancer2 2.3.0 registers a HEAD twin only for a route declared
+  with `get`; `any [qw(get post)]` gets none, and the Head middleware strips
+  the body rather than converting HEAD to GET. Probed 17 Dec 2026 on a mirror
+  of the exact route table: HEAD runs logout, apps, favicon, status, shims,
+  static, source, edit and app; HEAD root, login, every ajax shape, skill,
+  action and custom path is the framework 404. PUT is the framework 404, an
+  unsupported method name 405.
+- Where a class is not closed by the code, this list says so and names the
+  members, rather than printing a denominator the code does not close.
 - A unit is covered only where the named page states it, limits included.
-  Dead, unsupported and helper-only code is excluded by name below, never
-  silently dropped and never counted as covered.
+  Dead, unsupported and helper-only code is excluded by name below. A current
+  defect is labelled a defect, never documented as a contract.
 
-## HTTP: 66 method and pattern units
+## HTTP: 25 route-table entries
 
-| # | Method | Pattern | Documented | Note |
-| --- | --- | --- | --- | --- |
-| 1 | GET | `/` | HTTP-API |  |
-| 2 | POST | `/` | HTTP-API |  |
-| 3 | GET | `/apps` | HTTP-API |  |
-| 4 | POST | `/apps` | HTTP-API |  |
-| 5 | GET | `/ajax` | HTTP-API |  |
-| 6 | POST | `/ajax` | HTTP-API |  |
-| 7 | GET | `/ajax/singleton/stop` | HTTP-API |  |
-| 8 | POST | `/ajax/singleton/stop` | HTTP-API |  |
-| 9 | GET | `/ajax/<saved-file>` | HTTP-API |  |
-| 10 | POST | `/ajax/<saved-file>` | HTTP-API |  |
-| 11 | GET | `/ajax/<skill>/<file>` | HTTP-API |  |
-| 12 | POST | `/ajax/<skill>/<file>` | HTTP-API |  |
-| 13 | GET | `/system/status` | HTTP-API | {array:[{prog,alias,status}],hash,status} |
-| 14 | POST | `/system/status` | HTTP-API | {array:[{prog,alias,status}],hash,status} |
-| 15 | GET | `/js/jquery.js` | HTTP-API |  |
-| 16 | POST | `/js/jquery.js` | HTTP-API |  |
-| 17 | GET | `/js/jquery-4.0.0.min.js` | HTTP-API |  |
-| 18 | POST | `/js/jquery-4.0.0.min.js` | HTTP-API |  |
-| 19 | GET | `/js/websocket.js` | HTTP-API |  |
-| 20 | POST | `/js/websocket.js` | HTTP-API |  |
-| 21 | GET | `/marked.min.js` | HTTP-API |  |
-| 22 | POST | `/marked.min.js` | HTTP-API |  |
-| 23 | GET | `/tiff.min.js` | HTTP-API |  |
-| 24 | POST | `/tiff.min.js` | HTTP-API |  |
-| 25 | GET | `/loading.webp` | HTTP-API |  |
-| 26 | POST | `/loading.webp` | HTTP-API |  |
-| 27 | GET | `/js/<asset>` | HTTP-API |  |
-| 28 | POST | `/js/<asset>` | HTTP-API |  |
-| 29 | GET | `/css/<asset>` | HTTP-API |  |
-| 30 | POST | `/css/<asset>` | HTTP-API |  |
-| 31 | GET | `/others/<asset>` | HTTP-API |  |
-| 32 | POST | `/others/<asset>` | HTTP-API |  |
-| 33 | GET | `/js/<skill>/<asset>` | HTTP-API |  |
-| 34 | POST | `/js/<skill>/<asset>` | HTTP-API |  |
-| 35 | GET | `/css/<skill>/<asset>` | HTTP-API |  |
-| 36 | POST | `/css/<skill>/<asset>` | HTTP-API |  |
-| 37 | GET | `/others/<skill>/<asset>` | HTTP-API |  |
-| 38 | POST | `/others/<skill>/<asset>` | HTTP-API |  |
-| 39 | GET | `/app/<id>/source` | HTTP-API |  |
-| 40 | POST | `/app/<id>/source` | HTTP-API |  |
-| 41 | GET | `/app/<id>` | HTTP-API | POST renders stored page, ignores instruction, not a save |
-| 42 | POST | `/app/<id>` | HTTP-API | POST renders stored page, ignores instruction, not a save |
-| 43 | GET | `/skill/<name>/bookmarks` | HTTP-API |  |
-| 44 | POST | `/skill/<name>/bookmarks` | HTTP-API |  |
-| 45 | GET | `/skill/<name>/bookmarks/<id>` | HTTP-API |  |
-| 46 | POST | `/skill/<name>/bookmarks/<id>` | HTTP-API |  |
-| 47 | GET | `/skill/<name>/<route>` | HTTP-API | any tail is a page id; no tail is 404/custom |
-| 48 | POST | `/skill/<name>/<route>` | HTTP-API | any tail is a page id; no tail is 404/custom |
-| 49 | POST | `/login` | HTTP-API | GET 401 form or 302; POST submission |
-| 50 | GET | `/login` | HTTP-API | GET 401 form or 302; POST submission |
-| 51 | GET | `/logout` | HTTP-API | POST is custom-route or 404 in served product |
-| 52 | GET | `/favicon.ico` | HTTP-API | POST is custom-route or 404 in served product |
-| 53 | GET | `/app/<id>/edit` | HTTP-API | skill edit writes nothing; Play and focusout save a saved page |
-| 54 | POST | `/app/<id>/edit` | HTTP-API | skill edit writes nothing; Play and focusout save a saved page |
-| 55 | POST | `/app/<id>/action/<action>` | HTTP-API |  |
-| 56 | POST | `/action` | HTTP-API |  |
-| 57 | GET | `custom routes.json -> app` | HTTP-API |  |
-| 58 | POST | `custom routes.json -> app` | HTTP-API |  |
-| 59 | GET | `custom routes.json -> ajax` | HTTP-API | skill type defaults json; runtime type dropped, text/plain unless the request sets type |
-| 60 | POST | `custom routes.json -> ajax` | HTTP-API | skill type defaults json; runtime type dropped, text/plain unless the request sets type |
-| 61 | GET | `custom routes.json -> js` | HTTP-API |  |
-| 62 | POST | `custom routes.json -> js` | HTTP-API |  |
-| 63 | GET | `custom routes.json -> css` | HTTP-API |  |
-| 64 | POST | `custom routes.json -> css` | HTTP-API |  |
-| 65 | GET | `custom routes.json -> others` | HTTP-API | request type ignored; configured skill type only for a served skill asset, else extension; a missing skill asset falling back to a runtime asset drops the configured type and infers it from the extension; runtime type dropped |
-| 66 | POST | `custom routes.json -> others` | HTTP-API | request type ignored; configured skill type only for a served skill asset, else extension; a missing skill asset falling back to a runtime asset drops the configured type and infers it from the extension; runtime type dropped |
+| # | Methods served | Entry, in precedence order | Resolutions and limits, all in HTTP-API |
+| --- | --- | --- | --- |
+| 1 | POST | `/login` | Pre-dispatch; cross-site check in the handler; validates whatever session stands; empty 401 where helpers are disabled |
+| 2 | GET, HEAD | `/logout` | Pre-dispatch; HEAD deletes session and helper account too, a current defect; deletions unchecked; Origin wins over Referer |
+| 3 | GET, HEAD | `/favicon.ico` | Pre-dispatch, outside auth and cross-site; runtime, dashboards and home overrides; unreadable falls back to bundled |
+| 4 | GET, POST | `/` | Saved index 302; instruction (default edit, unnamed transient 403, no-editor 403); query-only token; mode rules; blank editor; no-editor 403 |
+| 5 | GET, POST | `/login` in dispatch | Authorised 302 to `/`; unauthenticated never reaches it (401 form, empty 401, or foreign 403) |
+| 6 | GET, POST, HEAD | `/apps` | 302 to `/app/index` |
+| 7 | GET, POST | `/ajax` | Token beats file; neither 400; page is context only; registrable for the machine API |
+| 8 | GET, POST | `/ajax/singleton/stop` | Query-only name; unknown 204; controls 500; Perl-title kill, non-Perl not reliable; any authenticated tier, any name, flagged |
+| 9 | GET, POST | `/ajax/<tail>` | Longest skill prefix where the file exists, else saved; GET body kept for an existing skill handler, dropped on the saved fall; extension beats shebang; 200 once streaming, stdin closed, child REQUEST_METHOD always GET; singleton request kills the standing worker; configured skill type on the direct path too |
+| 10 | GET, POST, HEAD | `/system/status` | {array:[{prog,alias,status}],hash,status} |
+| 11 | GET, POST, HEAD | `/js/jquery.js`, `/js/jquery-4.0.0.min.js` | One branch, two spellings; exact bundled path wins; double-encoded name can still arrive here after unescaping |
+| 12 | GET, POST, HEAD | `/js/websocket.js` | As above, not a dead branch |
+| 13 | GET, POST, HEAD | `/marked.min.js` | Shim; parse of a falsy input is an empty string |
+| 14 | GET, POST, HEAD | `/tiff.min.js` | Do-nothing shim |
+| 15 | GET, POST, HEAD | `/loading.webp` | Empty body |
+| 16 | GET, POST, HEAD | `/(js\|css\|others)/<tail>` | Existing skill asset beats runtime; runtime, dashboards, home roots; any `..`, `a..b` included, 400; typed js and css types applied; missing skill asset drops the configured type |
+| 17 | GET, POST, HEAD | `/app/<id>/source` | Saved or skill; provider 404; read-only 403 |
+| 18 | POST | `/app/<id>/edit` | Saved saves, query instruction included; skill writes nothing and default edit returns editor HTML; no instruction ignores mode; different BOOKMARK id saves that other id, a current defect |
+| 19 | GET, HEAD | `/app/<id>/edit` | Saved, skill, or blank missing editor; provider blank only where no same-id skill; read-only 403 |
+| 20 | POST | `/app/<id>/action/<action>` | Saved and provider; skill or missing 500; missing action 404; runner refusal 403; unconfigured 501 |
+| 21 | GET, POST, HEAD | `/app/<id>` | Saved document (empty runtime-context params, stripped state keys), configured or built-in provider, raw 302 or internal forward (raw query else query plus body), skill index, skill page, skill raw-URL 302, single-segment missing blank editor, nested missing 404, no-editor missing 404; POST is not a save; GET action-shaped tail is a nested page |
+| 22 | GET, POST | `/skill/<name>/<tail>` | One-segment name, nested skills not addressable; trailing slash index; bookmarks JSON, 404 unknown, no dashboards or no entries; bookmarks id; any other tail a page; raw-URL 302 |
+| 23 | POST | `/action` | Query-only atoken; encoded command always refused; non-empty token 403 while transient URLs are disabled; no atoken and empty token dies 500, a current defect |
+| 24 | GET, POST | custom `routes.json` | Only where no pattern matches at all, handler 404s never fall through; GET /action, POST logout and favicon, bare prefixes reachable; `/` unreachable; flat and typed schemas, aliases, no mixing, duplicate and invalid files die; runtime before skills, skill name, kind order; type rules per schema; runtime re-dispatch escapes kind; skill app bookmarks returns JSON |
+| 25 | GET, POST | plain 404 | The catch-all only; other methods get the framework 404 or 405 |
 
-Other HTTP surfaces (4, not in the 66): skill `lib/Dashboard.pm` arbitrary
-Dancer routes and hooks inserted before the catch-all; SSL plain-HTTP
-redirect on any path; unauthenticated any-path 401 login form or empty 401;
-catch-all plain 404.
+Around the 25, named and not summed in: skill `lib/Dashboard.pm` routes in
+any supported method (PUT, DELETE, PATCH, OPTIONS, QUERY included; built-ins
+first, before the GET and POST catch-all, HEAD reachable only where no
+built-in HEAD pattern matches, and its authorisation hook able to force 401
+or 403 onto a built-in favicon or login); the SSL plain-HTTP 307 on any
+method and path, allowlisted authority, 16KB head cap, and PSGI trust of
+`X-Forwarded-Proto: https`; cross-site 403; login 401; machine API 403
+(non-admin, no session, registered exact ajax path only); framework 404 and
+405; handler 500. There is no unauthenticated any-path 401.
 
-Parameters (12 named plus arbitrary): `instruction`, `mode`, `token`,
-`atoken`, `id`, `file`, `page`, `type`, `singleton`, `username`,
-`password`, `redirect_to`; arbitrary parameters pass to pages, CODE, Ajax
-and actions, plus routes.json `type` (effective on skill-owned routes
-only; a runtime route is re-dispatched without it; a request `type`
-overrides Ajax only and is never read for a js, css or others asset). Body parameters are POST only on the generic routes; a skill Ajax route parses the body whatever
-the method, GET included. Both read it as urlencoded pairs whatever
-the Content-Type says, with no check
-on it; a JSON body is never decoded as JSON, only split on `&`
-and `=` like any other. Ajax `type`: html, text, json, js,
-xml, yml, yaml, xslt, raw mime. All in HTTP-API.
+Direct `handle()` is a different table: PUT, DELETE and PATCH through almost
+everything, method-agnostic logout and favicon, and a cross-site-checked
+favicon. `app.psgi` is a third: no config service, so the machine API is
+dead and no-editor, no-indicators and SAN aliases are ignored, status does
+not sync collectors, no skill Dashboard.pm, no SSL redirect, hardcoded
+workspace roots, and no runner, doctor, housekeeper, loops or companion.
 
-Method traps, all in HTTP-API: POST live on formerly GET-documented routes;
-`POST /app/<id>` not Play or a save; no 405; `GET /app/<id>/action/<a>`
-swallowed as a page id; `GET /action` 404; provider edit/source trap and
-shadowing; raw-entry scheme-relative, 400 cases and local-token exception;
-invalid id 400, missing ajax 404, missing or bad token 400; bundled jQuery
-and websocket.js beat a same-named runtime file, favicon overridable;
-direct `handle()` callers (tests, embedding) see method-agnostic `/logout`
-and `/favicon.ico` where the served product does not - two route tables,
-named here rather than merged.
+Parameters (12 named): `instruction`, `mode`, `token`, `atoken`, `id`,
+`file`, `page`, `type`, `singleton`, `username`, `password`, `redirect_to`.
+Arbitrary parameters are not whole: token, atoken, id, mode and instruction
+are stripped from page state and a saved render passes empty runtime-context
+params. Duplicate keys last-wins. Bodies are urlencoded pairs whatever the
+Content-Type, JSON never decoded. Ajax `type` is case-sensitive: html, text,
+json, js, xml, yml, yaml, xslt, any slash string verbatim, else text/plain.
+An invalid app id is 400 inside dispatch after cross-site and auth, on the
+whole tail; invalid ajax file 400; bad ajax token 403 disabled, 400 enabled;
+bad root or action token 500. Trust is remote address, Host, the SSL-proxied
+flag and SAN aliases, empty Host from loopback admin; Origin is cross-site
+only. All in HTTP-API.
 
 ## WebSocket
 
-Inbound (8): `ws:collectors`, `ws:collector:<name>`,
-`ws:attach:<name>:<command>`, `ws:cmd@<command>?<args>`,
-`ws:cmd:<name>:<command>?<args>`, `send <identity> <payload>`,
-`unsubscribe <identity>`, built-in `ws:cmd@d2.ws.status`.
+Inbound grammar (5 forms, plus 2 verbs): `ws:collectors`,
+`ws:collector:<name>`, `ws:attach:<name>:<command>`,
+`ws:cmd@<command>?<args>`, `ws:cmd:<name>:<command>?<args>`; `send` and
+`unsubscribe`. `d2.ws.status` is a built-in producer behind the cmd forms,
+not a sixth grammar form, and the old count of 8 double-counted it.
+Arguments are optional; a trailing `?` is distinct from none; every cmd
+spelling of the status command collapses, an attach to it is refused; an
+empty attach name parses and can never match a colon run.
 
-Outbound (6): `kind=output`; `kind=closing`; `kind=refusal` with
-`refusal_kind=subscription`; `kind=refusal` with `refusal_kind=send`;
-`ws:liveness` envelope with no kind and `{seq}`; bare non-JSON
-`Protocol error: ...` text.
+Outbound application shapes (6): `kind=output`; `kind=closing`;
+`kind=refusal` subscription; `kind=refusal` send; the kind-less
+`ws:liveness` envelope with `{seq}`; bare `Protocol error: ...` text.
+Around them, not in the 6: handshake 101, 400 and 403, pong, and the close
+answer.
 
-Frame layer (8): text; binary routed exactly as text; fragmentation and
-continuation; ping answered with pong; pong ignored; close answered
-best-effort with an empty close frame, its status and reason not
-echoed - one flush attempt, then the socket drops, so a blocked or
-partial write can leave that answer unsent;
-reserved opcodes close the connection; frame cap.
+Frame layer, enumerated and not claimed as a closed count: text; binary
+routed exactly as text; fragmentation and continuation, a lone continuation
+accepted and a new data frame discarding a partial message; ping answered
+with pong; pong ignored; close answered best-effort with an empty close
+frame, status and reason not echoed, one flush attempt; reserved opcodes,
+any RSV bit, an unmasked client frame and a non-zero 64-bit high word close
+the connection; a 4,194,304 byte cap on both the declared frame payload and
+the reassembled message, the connection dropped with no close frame.
+
+Behaviour: many subscriptions per connection; the first collector subscriber
+only gets up to 50 recent lines; collectors checked once a second, changed
+row pushed, changed set a full snapshot; status at once then every 2 seconds,
+the first tick able to land almost immediately; unsubscribe silent where
+held and refused by name where not; send takes an empty payload, always
+appends a newline, queues 64 KiB, and refuses an ended command or a full
+queue. The cookie is handshake-captured and checked per subscription, never
+re-checked for send or unsubscribe; collector kinds are gated only on an
+exact `0.0.0.0` bind, a specific non-loopback bind leaving them ungated,
+flagged for ruling; command kinds gated on every bind; a loopback peer needs
+no session; handshake 403 for Host or Origin, 400 for a missing key or
+upgrade.
 
 Bridge D2WS (9): `connect`, `subscribe`, `unsubscribe`, `resubscribe`,
-`send` (boolean), `runCommand` (outcome kinds invalid, cancelled,
-connection, refused, error, timeout; AbortSignal honoured), `onstate`,
-`unsubscribeAll`, `close`.
-
-Edges documented in the WebSocket guide: status identity collapse with
-arguments discarded, empty attach name, colons in a collector name,
-`ws:collectors<anything>` refused, any-path handshake, cookie gate per
-subscription, loopback exemption, wide-bind collector gating.
+`send`, `runCommand`, `onstate`, `unsubscribeAll`, `close`. `send` answers a
+boolean for the local socket only, true even where the server refuses.
+`runCommand` success resolves the output string with no kind, and a nonzero
+exit is not distinguished; invalid, cancelled, connection, refused, error
+and timeout are rejection kinds only, timeout only where `timeoutMs` was
+supplied; AbortSignal honoured.
 
 ## Pages, views, dialogs, keyboard
 
-Views and states (18): blank root editor with chrome; named Editor
-Workspace without root chrome; missing-page editor; rendered saved page;
-rendered skill page; system-status; project-context; configured provider
-page; nav fragments above pages; login form; login form with
-invalid-credentials message; source text; runtime-error page; no-editor
-403; no-indicators chrome; phone stacked editor at 900px; top chrome;
-404/400/401 plain bodies.
+No exhaustive view denominator is claimed: the old 18 was a chosen list and
+did not say so. Named surfaces: blank root editor with chrome; named Editor
+Workspace; missing-page editor; skill editor; transient token edit and
+render; rendered saved, skill, system-status, project-context and configured
+provider pages; nav fragments; login form, with and without the
+invalid-credentials message; source text; runtime-error page; no-editor 403
+and no-editor rendered chrome; no-indicators chrome; helper Logout chrome;
+phone stacked editor at 900px; top chrome; and the refusal bodies, plain
+404, 400, 401, cross-site 403, transient 403, API 403, action 403 and 501,
+and handler 500.
 
-Dialogs (0): no dialog, modal, confirm, alert or prompt exists. That
-negative is stated in the Pages guide.
+Dialogs: none in the browser - no dialog, modal, confirm, alert or prompt.
+Outside the browser there are two, and the unqualified old claim was false:
+the macOS collector detail window and the terminal open-file chooser.
 
-Editor interactions (9): plain Tab seeding (shift, ctrl, alt and meta
-excluded); `:---` separator expansion; rail add; addable sections in place;
-Play (saves a saved page first); Save page; syntax overlay; resize resync;
-focusout auto-submit (saves a named saved page unasked, and a blank
-root editor page under its typed `BOOKMARK` id, replacing an existing
-page of that id). No other keyboard
-shortcut exists, Ctrl-S included.
+Editor interactions, named and not a closed count: plain Tab seeding (shift,
+ctrl, alt and meta excluded); `:---` separator expansion; rail add, HEAD
+only; Play; Save page; syntax overlay; scroll sync; auto-resize and resize
+resync; focusout auto-submit; Share, View Source and Logout. The addable
+section placeholders are plain prose with no handler, not an interaction.
+Play and Save stand outside the form and focusout submits in edit mode, so
+the browser ordering of Play clicked from inside a block needs browser proof
+and is not asserted; the POST itself saves before rendering. No other
+keyboard shortcut exists, Ctrl-S included.
 
-Section model: TITLE, ICON, BOOKMARK, STASH, NOTE, HEAD, HTML,
-CODE0 to CODE1000; DESCRIPTION is the heading-form alias for NOTE.
-CODE helpers (9): Ajax, stash, hide, void, stop, params, zip, unzip, acmdx.
-Browser helpers (7): fetch_value, stream_value, stream_data,
-set_chain_value, ready, window.configs, ready_status (the shared status
-object `ready` callers may use; `__dashboardAjaxSingletons` is internal and
-excluded).
+Section model: TITLE, ICON, BOOKMARK, STASH, NOTE, HEAD, HTML, and CODE
+followed by any digits - the parser accepts CODE9999, and the CODE0 to
+CODE1000 list is a legacy key list nothing else uses. DESCRIPTION is the
+heading-form alias for NOTE. CODE helpers (9): Ajax, stash, hide, void, stop,
+params, zip, unzip, acmdx. Browser globals (12): fetch_value, stream_value,
+stream_data, set_chain_value, ready, window.configs, ready_status,
+dashboard_ajax_singleton_cleanup, dashboard_target_nodes,
+dashboard_render_value, dashboard_write_target, dashboard_stream_settings.
+`ready_status` is a bare empty object nothing reads or writes, not a shared
+status contract; `__dashboardAjaxSingletons` is internal.
 
 ## Prompt, shells, menu
 
 Prompt modes (5): compact, extended, tmux-status, tmux-status-top,
 tmux-status-bottom; an unrecognised mode renders the compact prompt.
-Shells (4 implementations, 6 or more names): bash; zsh; sh; powershell,
-pwsh, ps (`.exe` forms included). Functions cdr, dd_cdr, which_dir;
-completion for d2 and those functions in bash and zsh, none in sh.
+Shells (4 implementations, exactly 8 accepted names): bash, zsh, sh,
+powershell, pwsh, ps, powershell.exe, pwsh.exe. `ps.exe`, `bash.exe`,
+`zsh.exe` and `sh.exe` die as unsupported. Functions cdr, dd_cdr, which_dir;
+completion for d2 and those functions in bash, zsh and PowerShell
+(Register-ArgumentCompleter), none in sh.
 
 Menu (macOS only supported): one D2 item; per-collector entries; buckets
 (4) good, done, collecting, not_started; faces (5 in code, the all-zero
-face unreachable because no entries means no item - excluded as a live
-state below); interactions (3), all on a collector entry inside the
-menu: click runs it once where a persisted job stands for it (a
-never-run manual collector does nothing when clicked), hint as its
-tooltip, Option-click detail window running nothing, plus detail Close
-and live membership. The D2 menu bar item itself carries no hint or
-detail and clicking it only lists the collectors. At the helper level
-the same line holds: hint and detail show only on a leaf inside a menu,
-while a top-level leaf gets no tooltip, its hint shows nowhere and
-Option is never checked on its button, so Option-clicking it runs the
-click only where a click stands and opens no detail window. The 550
-text fixes and false hint picture removal merged in PR 570 at master
-143c6e3a; this list was recomposed on that master, the menu wording
-taken from the merged text entire, and stands recomposed again on
-master 4fa789cf4 (see Overlaps below).
+face unreachable); interactions (4): click runs a collector once where a
+persisted job stands for it, hint as its tooltip, Option-click detail window
+running nothing, and the detail window's Close, which is not on an entry.
+Live membership stands too. At the helper level a tooltip falls back to the
+detail's first line, hint and detail show only on a leaf inside a menu, and a
+top-level leaf gets no tooltip and no detail window. The D2 item itself
+carries no hint or detail and clicking it only lists the collectors.
 
 ## Collectors, indicators, providers, actions
 
 Collectors: sources (2) command, code; schedules (3) interval, cron,
-manual, an explicit bogus schedule taking the cron due check only, not
-the full cron path: polling stays governed by the effective interval
-(cron `* * * * *` with interval 120 polls every 120 seconds, where
-`schedule: cron` polls every second), startup validation of the cron
-expression is skipped, and a missing or malformed expression is simply
-never due; concurrency
-(2) singleton, multiple; built-in housekeeper; disable; watchdog;
-templated icon; macmenu; capture write order by sequence in one counter
-domain (472: status, sidecar and marker consistency, mtime fallback only,
-torn counter fails and is preserved, never reset). The 472 module, state
-files and fields belong to the modules and config AC2 classes; the feature
-behaviour is in the Collectors guide.
+manual, an explicit bogus schedule taking the cron due check only, polling
+still governed by the effective interval, startup validation skipped and a
+missing or malformed expression simply never due; concurrency (2) singleton,
+multiple; built-in housekeeper; disable; watchdog; templated icon; macmenu;
+capture write order by sequence, one counter domain per state root, mtime
+deciding across domains and as fallback inside one. The counter reader fails
+only on an unreadable, non-number, empty or maximum counter, preserved and
+never reset; it does not detect a torn number, so 123 torn to 12 is accepted
+and numbers are reissued - the atomic rename is what prevents that tear, not
+the reader. Status is rewritten by the release callback, so a previous
+result is not entire in every failure. The feature behaviour is in the
+Collectors guide, with those limits.
 
-Indicators: collector, core project, core git, user-set. Status words (14
-plus none): yes, running, secure, ok, clean, wrong, stopped, paused,
-insecure, reloading, missing, error, dirty, down; legacy words settable.
+Indicators: collector, core project, core git, user-set. Fourteen words have
+an exact icon mapping - yes, running, secure, ok, clean, wrong, stopped,
+paused, insecure, reloading, missing, error, dirty, down - plus none, but
+the set is not closed: the store validates nothing, any word is carried,
+an unknown word gets its own icon, and matching is case-insensitive. Yes,
+secure, wrong, insecure, reloading and down are produced by nothing in the
+product; they are settable only.
 
 Providers: two built-in, configured page-hash and configured body forms; a
 configured entry reusing a built-in id is unreachable.
@@ -238,9 +237,10 @@ Dependency manifests (13): aptfile, apkfile, dnfile, wingetfile, brewfile,
 package.json, requirements.txt, cpanfile, cpanfile.local, Makefile,
 dockerfile, ddfile, ddfile.local; plus fetch and prepare tasks. Sources
 bare, owner/repo, git URL, local; nested skills; layered override;
-enable, disable, uninstall, usage; dotted dispatch; `__init__`;
-lib/Dashboard.pm routes; lib/Folder.pm aliases; config, api, routes,
-docker; nav, pages, ajax, static.
+enable, disable, uninstall, usage; dotted dispatch; skill cli commands and
+`cli/<command>.d` hooks; skill `.env` and `.env.pl`; skill collectors;
+`__init__`; lib/Dashboard.pm routes; lib/Folder.pm aliases; config, api,
+routes, docker; nav, pages, ajax, static.
 
 Docker: compose wrapper; dry-run; addon, mode, service, project; isolated
 folders; disabled.yml; develop.yml and development.compose.yml;
@@ -253,44 +253,35 @@ Diagnostics: doctor families (5) root permissions, helper drift, shell
 bootstrap placement, SSL certificate (unknown, failure, warning), doctor
 hooks; housekeeper dry-run; logs; collector list, status, log, output,
 inspect, job; indicator list; config show; skills list and usage;
-`/system/status`; ws status; menu heartbeat file; version; env audit;
-which. `d2 source --files` is not credited as a diagnostic here: the CLI
-AC2 surface found its advertised form dead, and it must be closed there,
-not papered over in this list.
+`/system/status`; ws status; menu heartbeat file; version; which. The env
+audit is a Perl API only, with no CLI command, and is not credited as a
+command-line diagnostic. `d2 source --files` is not credited either: the CLI
+class found its advertised form dead.
 
 Ask: backends (5) claude, codex, copilot, gemini, nova; --docs;
 attachments; transcripts.
 
 ## Excluded by name
 
-Dead or unreachable: `<name>.selected.pos` (needs an array parameter the
-parser never produces; docs now say so); editor Preview button handler (no
-element is emitted); shadowed static jquery and websocket branches for the
-exact names; all-zero menu face; legacy Ajax direct entry points (backend
-methods, not routes). Helper-only: macOS helper click_stay, custom-view and
-submenu shapes the summary projection never emits. Unsupported: Linux and
-Windows system-menu helpers and the windows and ubuntu selectors.
-Internal: `__dashboardAjaxSingletons`.
+Dead or unreachable: `<name>.selected.pos`; editor Preview button handler;
+addable section placeholders, plain prose with no handler; `ready_status` as
+a contract; all-zero menu face; legacy Ajax direct entry points (backend
+methods, not routes); a custom path under a matching dispatcher pattern, and
+`/` as a custom path. Not dead, correcting the old list: the static jQuery
+and websocket branches, reachable after unescaping a double-encoded name;
+only the literal exact path is shadowed. Helper-only: macOS helper
+click_stay, custom-view and submenu shapes. Unsupported: Linux and Windows
+system-menu helpers and the windows and ubuntu selectors. Internal:
+`__dashboardAjaxSingletons`.
 
 ## Overlaps and restamp rule
 
-PR 570 carried the 550 menu text and picture removal and merged first,
-at master 143c6e3a; the All-Functionality menu row here is that merged
-row entire, not a blend of the two wordings. The merges between the
-413db3b9 enumeration and that master - CLI examples and exit notes, the
-error catalogue, and the menu docs - changed documentation and help
-text, no route or feature behaviour, so the denominators stand.
-This list then recomposed onto master 4fa789cf4. The merges since
-143c6e3a - the diagram redraw (PR 568), the showcase pages, the
-module and underscore references (PR 561 among them), the lifecycle
-and pictures pass (PR 565) and the maintainer and operator reference
-(PR 578) - changed documentation, pictures, the wiki sync script and
-its test, no route or feature behaviour, so the denominators here
-stand again; the pictures list carries its own moved figure. The one
-textual conflict was the Runtime guide, where the merged task board
-and this branch's doctor-fix and housekeeper pictures had landed in
-the same spot: all three stand, doctor-fix beside doctor. This branch
-does not redraw diagrams. Re-enumerate at the final master
-after pending code branches land; verified-at lines on HTTP-API and
-All-Functionality are restamped to 413db3b9 in this pass, other authored
-pages keep their own stamps until re-verified.
+This list and HTTP-API were re-verified at 4fa789cf for issue 588 section 3
+and are stamped to that tree. All-Functionality carries rows from several
+classes, so its stamp is not moved by this section alone; it moves when every
+class on it has been re-verified. Pictures are their own list and their own
+section. Configuration-Reference carries a routes.json row this branch
+touched earlier: the typed schema, aliases and type rules above still have to
+be carried into that page by the config section or at integration, and this
+section does not fight that file. Re-enumerate at the final master after
+pending code branches land; a stamp moves only after a re-read at that tree.

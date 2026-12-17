@@ -373,14 +373,16 @@ Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
 
-The status words an indicator can carry are C<yes>, C<running>,
+Fourteen status words have an exact icon mapping: C<yes>, C<running>,
 C<secure>, C<ok> and C<clean> in the healthy family, and
 C<wrong>, C<stopped>, C<paused>, C<insecure>, C<reloading>,
 C<missing>, C<error>, C<dirty> and C<down> in the other, plus
-C<none>. The legacy words - C<yes>, C<secure>, C<wrong>,
-C<insecure>, C<reloading>, C<down> - are settable with
-C<d2 indicator set>, not only produced by collectors; paused
-sits in the error icon family with a pause glyph. A collector
+C<none>. That set is not closed: the store validates nothing, any word is
+carried, an unknown word gets its own icon, and matching is
+case-insensitive. C<yes>, C<secure>, C<wrong>, C<insecure>, C<reloading>
+and C<down> are produced by nothing in the product; they are settable with
+C<d2 indicator set> only. Paused sits in the error icon family with a pause
+glyph. A collector
 schedule that is none of interval, cron or manual takes the cron
 due check only, not the full cron path, explicit schedule winning
 even where bogus. Polling stays governed by the effective interval:
@@ -392,15 +394,18 @@ expression does not stop the loop starting; it is simply never due.
 Which capture is newest is decided by sequence, not by clock.
 Collector and indicator writes take numbers from one standing
 counter in the state root, the records carry their sequence and
-counter domain, and menu capture ownership is ordered by that
-sequence inside one domain, with a three-way consistency check
-across status, sidecar and marker and modification time only as
-fallback. A counter that stands is never reset, and a torn or
-non-number counter is preserved as it stands rather than being
-repaired into a wrong order. What it stops differs by writer, so
-do not read one as the other: a collector capture fails before
-any output is replaced, the previous result standing entire and
-no completion recorded, while an indicator write still lands,
+counter domain, one domain per state root, and menu capture ownership is
+ordered by that sequence inside one domain, with a three-way consistency
+check across status, sidecar and marker; modification time decides across
+domains and is the fallback inside one. A counter that stands is never
+reset. The reader fails only on an unreadable, non-number, empty or maximum
+counter, preserved as it stands; it does not detect a torn number, so 123
+torn to 12 would be accepted and numbers reissued. The atomic rename is
+what prevents that tear, not the reader. What a failure stops differs by
+writer, so do not read one as the other: a collector capture fails before
+any output is replaced and no completion is recorded, though status is
+rewritten by the release callback so the previous result is not entire in
+every failure, while an indicator write still lands,
 carrying its previous sequence where one stands and taking no
 new number where none does - a terminal indicator state is not
 lost to a counter that is unavailable at that moment.

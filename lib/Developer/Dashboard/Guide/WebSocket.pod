@@ -51,8 +51,10 @@ no WebSocket handshake, so there is no stream, and no stream
 login question, on the web port at all. A connection from anywhere else must present
 the session wherever the gate applies, and a collector or
 status subscription on a loopback bind never reaches the
-gate at all. The security shape is the web's shape, not a
-new one.
+gate at all. Current as-built limit, flagged for ruling: that last part is
+true of any bind that is not exactly 0.0.0.0, a specific non-loopback
+address included, so collector streams there are ungated. Do not read the
+gate as covering every wide bind.
 
 =head1 Lifecycle
 
@@ -137,9 +139,9 @@ the identity refused, its payload naming the cause.
 
   ws:collector:<name>
 
-For example, C<ws:collector:demo.clock> delivers the recent
-lines of that collector's log, then new lines as they are
-written - a tail with follow. If the collector stops, its stream
+For example, C<ws:collector:demo.clock> delivers that collector's log as
+a tail with follow: the first subscriber only gets up to 50 recent lines,
+a joiner gets new lines only, as they are written. If the collector stops, its stream
 ends with a named end frame; if it starts again, a live
 subscription follows and delivery resumes on the same
 subscription. A collector subscription takes no arguments.
@@ -308,8 +310,9 @@ subscription it carries the command gate: the helper-login
 session is required on every bind, with the loopback exception
 described under Configuring It - a loopback peer needs no
 session for this subscription either. On subscribing it sends a
-snapshot, and then a fresh snapshot every 2 seconds, with no
-client traffic needed. A snapshot is a server summary plus one
+snapshot, and then a fresh snapshot every 2 seconds, the first tick able
+to land almost immediately after the initial one, with no client traffic
+needed. A snapshot is a server summary plus one
 row per live identity:
 
 =over 4
@@ -359,9 +362,9 @@ identity drop at once, and when the last listener for an
 identity has left, by the verb or by disconnecting, the
 producer is handed to the idle rule as usual. An identity the
 connection does not hold is refused by name, and the connection
-stays open. Subscribing again on the same connection re-primes
-the stream: a collector subscription re-sends its recent lines,
-including lines written while unsubscribed.
+stays open. Subscribing again joins the standing producer where one
+stands, and only the first subscriber of a collector producer gets its
+up to 50 recent lines: a joiner, a rejoiner included, gets new lines only.
 
 =head1 The Page Bridge: websocket.js
 
@@ -558,26 +561,44 @@ from a subscription refusal; the connection stays open and
 remains fully usable for supported frames afterwards.
 
 The wire layer, for a hand-rolled client: a binary frame is
-routed to the subscription router exactly as a text frame is;
-fragmentation and continuation frames are assembled; a ping is
-answered with a pong and a pong is ignored; a close is answered
-best-effort with an empty close frame, its status and reason not
-echoed - one flush attempt, then the socket drops, so a blocked or
-partial write can leave that answer unsent;
-a reserved opcode closes the connection; and a frame cap
-bounds one frame. The handshake accepts any path on the
-WebSocket port, and the cookie gate applies per subscription,
-not per handshake, with the loopback-peer exemption and the
-wide-bind gating of collector kinds. Grammar edges: a collector
-name may contain colons, taken whole; an attach name may be
-empty, split on the first colon; C<ws:collectors> with anything
-appended is refused by name; and every spelling of
-C<d2.ws.status> - named, or with arguments - canonicalises to
-the one status producer, arguments discarded, so a named
-status subscription is not a private run. The bridge's
-C<runCommand> outcomes are invalid, cancelled, connection,
-refused, error and timeout, an C<AbortSignal> is honoured, and
-C<send> answers a boolean.
+routed to the subscription router exactly as a text frame is, and one
+connection can hold many subscriptions; fragmentation and continuation
+frames are assembled, a lone continuation is accepted, and a new data
+frame discards a partial message; a ping is answered with a pong and a
+pong is ignored; a close is answered best-effort with an empty close
+frame, its status and reason not echoed - one flush attempt, then the
+socket drops, so a blocked or partial write can leave that answer unsent;
+a reserved opcode, any RSV bit, an unmasked client frame and a non-zero
+64-bit length high word close the connection; and a 4,194,304 byte cap
+bounds both the declared frame payload and the reassembled message, the
+connection dropped with no close frame. The handshake accepts any path on
+the WebSocket port and answers 101, 400 for a missing key or upgrade, and
+403 for an untrusted Host or a foreign Origin or Referer. The cookie is
+captured at the handshake and checked per subscription, never re-checked
+for send or unsubscribe. Current as-built limit, flagged for ruling and not
+a promise: collector kinds are session-gated only on an exact C<0.0.0.0>
+bind, so a specific non-loopback bind leaves them ungated, while command
+kinds are gated on every bind and a loopback peer needs no session.
+
+Grammar and stream edges: a collector name may contain colons, taken whole;
+an attach name may be empty, but it can then never match a colon run and is
+always refused with no standing run; C<ws:collectors> with anything
+appended is refused by name; arguments are optional and a trailing C<?> is
+a distinct identity from none; and every cmd spelling of C<d2.ws.status> -
+named, or with arguments - canonicalises to the one status producer,
+arguments discarded, while an attach to it is refused, no standing run.
+The first collector subscriber only gets up to 50 recent lines, a joiner
+none. The collectors stream is checked once a second, a changed row pushed
+and a changed set pushing a full snapshot. Status answers at once and then
+every 2 seconds, the first tick able to land almost immediately. An
+unsubscribe is silent where held and refused by name where not. A send
+takes an empty payload, always appends a newline, queues 64 KiB, and
+refuses an ended command or a full queue; the bridge's C<send> boolean says
+only that the socket was open locally, true even where the server refuses.
+C<runCommand> success resolves the output string with no kind and a nonzero
+exit is not distinguished; invalid, cancelled, connection, refused, error
+and timeout are rejection kinds only, timeout only where C<timeoutMs> was
+supplied, and an C<AbortSignal> is honoured.
 
 =head1 Connection Liveness
 

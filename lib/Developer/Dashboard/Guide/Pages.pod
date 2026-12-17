@@ -215,20 +215,26 @@ between blocks inside the form does not. Play sets the mode to
 render and submits the same form, whose action is the page's
 C</edit> address, so Play saves a saved page before rendering
 it and is not a no-save preview. A skill page is the exception
-in the other direction: posting its editor decorates and
-re-renders the instruction and writes nothing, so edits to a
-skill page in the browser are lost. View Source links to
+in the other direction: posting its editor writes nothing and, in the
+default edit mode, returns the decorated editor HTML, so edits to a
+skill page in the browser are lost. Play and Save stand outside the form
+and leaving the form submits it in edit mode, so which submit a browser
+orders first when Play is clicked from inside a block is not claimed here;
+the POST itself saves a saved page before rendering. Current defect, not a
+contract: an instruction whose C<BOOKMARK> id differs from the address
+saves that other id. View Source links to
 C</edit>, not to C</source>; the raw C</source> address is
-reached by typing it. The built-in provider pages render and
-their actions run, but their C</edit> opens a blank
-missing-page editor and their C</source> is 404, because the
-editable lookup checks saved then skill only; saving that
-blank editor shadows the built-in.
+reached by typing it. The provider pages, the two built-ins and any configured provider, render
+and their actions run, but C</edit> opens a blank missing-page editor only
+where no same-id skill page stands and C</source> is 404, read-only edit and
+source being 403, because the editable lookup checks saved then skill only;
+saving that blank editor shadows the provider.
 
 There is no keyboard shortcut beyond plain Tab seeding and the
 ':---' separator expansion - no Ctrl-S - and the browser
-surface has no dialog, modal, confirm, alert or prompt
-anywhere.
+surface has no dialog, modal, confirm, alert or prompt.
+Outside the browser there are two: the macOS collector detail window and
+the terminal open-file chooser.
 
 =begin html
 
