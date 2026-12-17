@@ -753,7 +753,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 serve [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--foreground] [--no-editor|--no-endit] [--no-indicators|--no-indicator]
   d2 serve logs [-t] [-f] [--tail N|--tail=N] [-n N]
   d2 serve workers <N> [--host HOST] [--port PORT]
-  d2 log [-t] [-f] [web|all|collector [name]] [--tail N|--tail=N] [-n N]
+  d2 log [-t] [-f] [web|all] [--tail N|--tail=N] [-n N]
   d2 stop [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
   d2 restart [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
   d2 shell [bash|zsh|sh|ps|powershell|pwsh]

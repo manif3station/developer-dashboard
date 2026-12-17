@@ -132,8 +132,8 @@ my %COMMANDS = (
     init => { usage => 'd2 init', description => 'Initialize the user runtime and stage managed helper assets.' },
     jq => { usage => 'd2 jq [file] [query]', description => 'Query JSON input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     log => {
-        usage => 'd2 log [-t] [-f] [web|all|collector [name]] [--tail <lines>|--tail=<lines>] [-n <lines>]',
-        description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, collector reads every collector log or the one named, and logs is an alias for this command.',
+        usage => 'd2 log [-t] [-f] [web|all] [--tail <lines>|--tail=<lines>] [-n <lines>]',
+        description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, and logs is an alias for this command. Collector logs on their own are d2 collector log [name].',
         actions => {
             web       => [ 'd2 log web [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Read, timestamp, follow, or tail the web service log.' ],
         },
