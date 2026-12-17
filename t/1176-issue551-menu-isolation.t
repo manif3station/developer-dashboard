@@ -886,7 +886,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 30
+    skip 'runner lifecycle cells stage POSIX processes', 37
       if $^O eq 'MSWin32';
 
     # Spawned, the service's own child, and $? the caller's.
@@ -1089,41 +1089,97 @@ SKIP: {
             'dies after restart cleanup: the restarted worker '
               . 'stopped, no record' );
     }
-    # The watcher itself killed mid-service. The minimum
-    # honest shape, pinned: the dashboard keeps serving, the
-    # loss is loud, the stop is bounded, and no worker or
-    # record is orphaned behind a dead watcher. Whether the
-    # menu must also be restored by a new watcher is Ryan's
-    # ruling to give; nothing here claims it either way.
+    # The watcher itself killed mid-service. Ryan ruled
+    # 17 Dec 2026: the menu is restored under a new watcher,
+    # never loud loss alone. Two deaths, each restored: a
+    # different watcher pid stands inside a bound with a
+    # worker under it, the orphaned worker is not left
+    # double, the loss is loud, the dashboard serves
+    # throughout, restoration does not spin, and the stop
+    # leaves nothing. The callback only polls the entry
+    # artefacts, so whatever restores the watcher does so
+    # without the serving code pumping anything.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
-        my ( $watcher, $returned_at, $result );
+        my ( @rounds, $returned_at, $result, $settled );
         my ( undef, $stderr ) = capture {
             $result = eval {
                 _runner($command)->run_with( sub {
                     _wait_entries( $entries, 1, 20 );
-                    ($watcher) = _entry_parents($entries);
-                    # Never signal ourselves: an in-process
-                    # watch reads as the service here, and that
-                    # shape must red the premise, not die by it.
-                    kill 'KILL', $watcher
-                      if $watcher && $watcher != $$;
-                    sleep 2;
+                    for my $death ( 1, 2 ) {
+                        my @workers  = _entries($entries);
+                        my @parents  = _entry_parents($entries);
+                        my $watcher  = $parents[-1];
+                        my $round    = { watcher => $watcher,
+                                         worker  => $workers[-1] };
+                        push @rounds, $round;
+                        # Never signal ourselves: an in-process
+                        # watch reads as the service here, and
+                        # that shape must red the premise, not
+                        # die by it or wait bounds out.
+                        last if !$watcher || $watcher == $$;
+                        kill 'KILL', $watcher;
+                        $round->{restored} =
+                          _wait_entries( $entries, $death + 1, 30 );
+                        my @now_workers = _entries($entries);
+                        my @now_parents = _entry_parents($entries);
+                        $round->{new_worker}  = $now_workers[-1];
+                        $round->{new_watcher} = $now_parents[-1];
+                        $round->{standing} =
+                          $round->{restored}
+                          && Developer::Dashboard::GoRoutine::process_running(
+                              $round->{new_worker} )
+                          && Developer::Dashboard::GoRoutine::process_running(
+                              $round->{new_watcher} ) ? 1 : 0;
+                        $round->{old_gone} =
+                          _gone_inside( 10, $round->{worker} );
+                        last if !$round->{restored};
+                    }
+                    sleep 3 if @rounds == 2 && $rounds[-1]{restored};
+                    $settled = scalar _entries($entries);
                     $returned_at = Time::HiRes::time();
                     return 'served';
                 } );
             };
         };
         my $stop_seconds = Time::HiRes::time() - ( $returned_at || 0 );
-        ok( $watcher && $watcher != $$,
+        my $first = $rounds[0] || {};
+        ok( $first->{watcher} && $first->{watcher} != $$,
             'watcher death premise: a spawned watcher stood to kill' )
-          or diag 'watcher: ' . ( $watcher || 'none' ) . " service $$";
+          or diag 'watcher: ' . ( $first->{watcher} || 'none' )
+          . " service $$";
+        for my $i ( 0, 1 ) {
+            my $round = $rounds[$i] || {};
+            my $label = $i ? 'second' : 'first';
+            ok( $round->{restored},
+                "watcher death: the $label killed watcher is "
+                  . 'restored inside 30 seconds, a worker enters '
+                  . 'again' )
+              or diag "round: watcher @{[ $round->{watcher} || 'none' ]}";
+            ok( $round->{new_watcher}
+                  && $round->{new_watcher} != $round->{watcher}
+                  && $round->{new_watcher} != $$
+                  && $round->{standing},
+                "watcher death: the $label restoration is a new "
+                  . 'watcher pid, not the service, with its worker '
+                  . 'standing under it' )
+              or diag 'new watcher: '
+              . ( $round->{new_watcher} || 'none' )
+              . ' new worker: ' . ( $round->{new_worker} || 'none' );
+            ok( $round->{old_gone},
+                "watcher death: the $label orphaned worker is "
+                  . 'ended, never left double beside the restored '
+                  . 'one' );
+        }
+        is( $settled, 3,
+            'watcher death: two deaths, three workers exactly, '
+              . 'restoration never spins' );
         is( $result, 'served',
             'watcher death: the dashboard serves and its result '
-              . 'stands over a killed watcher' );
+              . 'stands over two killed watchers' );
         like( $stderr, qr/watch/i,
             'watcher death: the loss is named loudly on stderr, '
               . 'never silent' )
@@ -1132,11 +1188,12 @@ SKIP: {
             'watcher death: the stop is bounded, never waiting '
               . 'a dead watcher out' )
           or diag "stop seconds: $stop_seconds";
-        my @left = ( _entries($entries), $watcher ? $watcher : () );
-        my $clean = _all_gone(@left) && _record_clear($lock);
+        my @left = ( _entries($entries), _entry_parents($entries) );
+        my $clean = _all_gone( grep { $_ != $$ } @left )
+          && _record_clear($lock);
         ok( $clean,
-            'watcher death cleanup: no orphan worker, no record '
-              . 'claiming one' );
+            'watcher death cleanup: no orphan worker or watcher, '
+              . 'no record claiming one' );
         kill 'KILL', grep { $_ && $_ != $$ } @left;
     }
 
@@ -1272,8 +1329,8 @@ The watcher cells pin the spawned shape Michael ruled on
 17 Dec 2026: the product Perl on the Mac is threadless, so
 the watch is a process spawned through GoRoutine spawn, no
 fork and no go(). The worker records its parent, first and
-restarted under one watcher; a killed watcher is loud,
-bounded and leaves no orphan; and a service killed outright
+restarted under one watcher; a killed watcher is restored
+under a new watcher, twice, loud, without spin or orphan; and a service killed outright
 leaves neither watcher nor worker. Nothing skips on
 useithreads, so the threadless Mac leg proves it for real.
 
