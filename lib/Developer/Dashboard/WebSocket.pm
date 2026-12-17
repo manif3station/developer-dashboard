@@ -1531,9 +1531,9 @@ sub _queue_envelope {
 # Input: client record, subscription string form, refusal text.
 # Output: nothing.
 sub _queue_subscription_refusal {
-    my ( $client, $identity, $message ) = @_;
+    my ( $client, $identity, $message, %extra ) = @_;
     _queue_envelope( $client, $identity, $message,
-        kind => 'refusal', refusal_kind => 'subscription' );
+        kind => 'refusal', refusal_kind => 'subscription', %extra );
     return;
 }
 
@@ -1729,8 +1729,13 @@ sub _revoke_ended_sessions {
         # bare notice: the bridge drops non-envelopes by design, so
         # only a routable refusal rejects a pending command call and
         # marks the subscription no longer live.
+        # session_ended is the field that tells this refusal from
+        # a declaration refusal, never the text: a declaration
+        # refusal is non-terminal for a call following the run,
+        # a session ending is terminal for every call on it.
         _queue_subscription_refusal( $client, $_,
-            'Subscription refused: the helper login session has ended' )
+            'Subscription refused: the helper login session has ended',
+            session_ended => 1 )
           for @detached;
         _flush_client( $state, $client );
     }

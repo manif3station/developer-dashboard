@@ -1772,6 +1772,16 @@
             if (frame.kind === 'refusal'
               || (frame.kind === undefined
                 && /^(Subscription|Send) refused:/.test(frame.raw))) {
+              // A session-ended refusal, told by its field and
+              // never by text, is terminal for the following
+              // call too: the server detached the run it
+              // follows, so nothing will ever promote it.
+              // An ordinary declaration refusal stays
+              // non-terminal, as below.
+              if (frame.json && frame.json.session_ended) {
+                handler(frame);
+                return;
+              }
               dropWatch(watch);
               noteDeclarationRefused(newIdentity);
               return;
