@@ -115,8 +115,12 @@ it loads nothing and returns an empty array reference - which is true,
 so a plain truth check on it detects nothing - and an installed skill
 with no env files returns the same empty reference. Dereference it to
 see whether any file loaded, and where installation itself must be
-checked, ask `SkillManager` (`get_skill_path`, or `list`) rather than
-reading anything into this return. See [EnvFiles](EnvFiles) for the
+checked, look for the nested directory itself - `foo/skills/bar`
+under one of the skills roots `PathRegistry`'s `skills_roots`
+returns, which is exactly where the include looks - rather than
+reading anything into this return. `SkillManager`'s `get_skill_path`
+and `list` inventory top-level skills only, so they can confirm
+`foo` but never `foo.bar`. See [EnvFiles](EnvFiles) for the
 file-native directive and the layer order.
 
 To inspect where a value came from after layered loading,

@@ -141,7 +141,10 @@ Windows: remove the whole marked block from the current user's PowerShell
 profile (`$PROFILE.CurrentUserCurrentHost`, or the file
 `DD_INSTALL_PROFILE_PATH` named at install time), from
 `# >>> Developer Dashboard bootstrap >>>` to
-`# <<< Developer Dashboard bootstrap <<<` inclusive. That block is the
+`# <<< Developer Dashboard bootstrap <<<` inclusive. Before removing
+it, note the first path in its `$ddPerlRuntimePaths` list: that is the
+directory of the `perl.exe` the installer itself ran, which step 3
+needs by full path. That block is the
 only profile edit; it also put the install root's `bin`, the Strawberry
 Perl directories and any portable Node directory on `PATH` for each
 session, so no persistent `PATH` entry was written for the dashboard
@@ -177,16 +180,23 @@ root beside everything else:
 ```
 
 Windows, where the installer saved `cpanm` as an extensionless script
-in the root's `bin` and always ran it through Perl, so it was never a
-command Windows could find by name:
+in the root's `bin` and always ran it through the Perl it had selected
+itself, so it was never a command Windows could find by name. Run it
+through that same `perl.exe`, by full path - the directory noted from
+the profile block in step 2, Strawberry Perl's `perl\bin` on an
+ordinary install, and the Perl you installed with yourself where
+there was no such block - never a bare `perl`: after step 2 another Perl can
+be first on `PATH`, and where its architecture differs `cpanm` misses
+the installed packlist, reports the distribution absent and leaves it
+installed.
 
 ```powershell
-perl "$HOME\perl5\bin\cpanm" --local-lib-contained "$HOME\perl5" --uninstall -f Developer::Dashboard
+$installerPerl = 'C:\Strawberry\perl\bin\perl.exe'  # the perl.exe noted in step 2
+& $installerPerl "$HOME\perl5\bin\cpanm" --local-lib-contained "$HOME\perl5" --uninstall -f Developer::Dashboard
 ```
 
 Substitute the root `DD_INSTALL_ROOT` named at install time where one
-was, and where `perl` is no longer on `PATH` after step 2, give
-Strawberry Perl's `perl.exe` by its full path instead. An install into
+was. An install into
 another Perl's tree is uninstalled with that Perl's `cpanm` and no
 `--local-lib-contained`, or with that tree named the same way.
 
