@@ -246,6 +246,7 @@ sub _teardown_command_group {
 # Output: list of member pids, the caller never included.
 sub _session_pids {
     my ($sid) = @_;
+    local $?;    # the ps backticks must not leak a status
     require Developer::Dashboard::GoRoutine;
     my @pids;
     if ( -d '/proc' ) {
