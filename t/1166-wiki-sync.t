@@ -102,7 +102,7 @@ plan skip_all => 'git cannot read HEAD'
       && system( 'git', '-C', $fake, '-c', 'user.email=t@example.invalid',
         '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x' ) == 0;
   SKIP: {
-        skip 'git cannot stage a fake checkout', 56 if !$git_ok;
+        skip 'git cannot stage a fake checkout', 59 if !$git_ok;
         my $out = tempdir( CLEANUP => 1 );
 
         my ( $status, $output ) = _run( '--src', $fake, '--out', $out );
@@ -236,6 +236,19 @@ plan skip_all => 'git cannot read HEAD'
         is( _slurp( File::Spec->catfile( $precious, 'Precious.md' ) ),
             "mine\n", 'a refused directory loses nothing' );
 
+        # An origin can carry a token in its userinfo, and a die
+        # message lands in terminals and logs: the wiki guard
+        # refuses this clone without echoing the token back.
+        my $wiki_secret = 'SECRET-WIKI-TOKEN-517';
+        my ( $ws, $wo ) = $guard_run->(
+            $clone->( "https://user:$wiki_secret\@gitlab.example/"
+                  . 'manif3station/developer-dashboard.wiki.git' ) );
+        isnt( $ws, 0, 'a wiki guard origin carrying a token is refused' );
+        like( $wo, qr/carries Markdown \(Stale-Page\.md\)/,
+            'and the die still names why' );
+        unlike( $wo, qr/\Q$wiki_secret\E/,
+            'and never echoes the token in the origin userinfo' );
+
       SKIP: {
             my $link = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'link' );
             skip 'symlinks are not available here', 2
@@ -367,7 +380,7 @@ plan skip_all => 'git cannot read HEAD'
           && $git->( $new, 'push', '-q', 'origin', 'master' );
     }
   SKIP: {
-        skip 'git cannot stage a behind checkout', 10 if !$ok;
+        skip 'git cannot stage a behind checkout', 20 if !$ok;
 
         # A fetch refspec that does not cover master leaves the
         # tracking ref stale under a plain fetch, and HEAD equals
@@ -407,6 +420,43 @@ plan skip_all => 'git cannot read HEAD'
             like( $o, qr/not the canonical repository/,
                 "and the $delimiter origin is refused, never fetched" );
         }
+        # A rejected origin can carry a token, in userinfo or a
+        # query, and --canonical-origin can too. The die names
+        # scheme, host and path, which is enough to act on, and
+        # redacts the rest rather than logging the credential.
+        my $secret       = 'SECRET-ORIGIN-TOKEN-517';
+        my $query_secret = 'SECRET-QUERY-TOKEN-517';
+        $git->( $old, 'remote', 'set-url', 'origin',
+                "https://user:$secret\@gitlab.example/owner/repo.git"
+              . "?access_token=$query_secret" )
+          or die 'cannot stage the token origin';
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        isnt( $s, 0, 'a publishing run from a token origin dies' );
+        unlike( $o, qr/\Q$secret\E/,
+            'and the die never echoes the userinfo token' );
+        unlike( $o, qr/\Q$query_secret\E/,
+            'nor a token riding in the query' );
+        like( $o, qr{https://\*\*\*\@gitlab\.example/owner/repo\.git},
+            'and names the redacted scheme, host and path' );
+        my $mirror_secret = 'SECRET-MIRROR-TOKEN-517';
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ),
+            '--canonical-origin',
+            "https://$mirror_secret\@mirror.example/owner/repo.git" );
+        isnt( $s, 0, 'an origin that is not the named mirror dies' );
+        unlike( $o, qr/\Q$mirror_secret\E/,
+            'and the die never echoes the mirror token either' );
+        like( $o, qr{https://\*\*\*\@mirror\.example/owner/repo\.git},
+            'and names the redacted mirror' );
+        my $ssh_secret = 'SECRET-SSH-USER-517';
+        $git->( $old, 'remote', 'set-url', 'origin',
+            "$ssh_secret\@github.com:someone-else/developer-dashboard.git" )
+          or die 'cannot stage the ssh user origin';
+        ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        isnt( $s, 0, 'a publishing run from an ssh fork origin dies' );
+        unlike( $o, qr/\Q$ssh_secret\E/,
+            'and the die never echoes the ssh user' );
+        like( $o, qr{\*\*\*\@github\.com:someone-else/developer-dashboard\.git},
+            'and names the redacted host and path' );
         $git->( $old, 'remote', 'set-url', 'origin', $bare )
           or die 'cannot restore the staged origin';
         ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ),

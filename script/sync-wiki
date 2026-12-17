@@ -140,6 +140,28 @@ sub github_origin {
           )manif3station/\Q$repository\E(?:\.git)?/?\z}x;
 }
 
+# An origin named in a die message, with its credential taken
+# out. A clone URL can carry a token as the user, beside the
+# user, or in a query, and a die message lands in terminals
+# and logs, so userinfo is redacted whole and a query or
+# fragment is dropped. Scheme, host and path stand, which is
+# what acting on the message needs. A local path carries no
+# userinfo and stands as spelled; the ssh user@host:path form
+# is redacted like any other userinfo. The wiki guard prints
+# no origin at all, and git strips userinfo from its own
+# fetch errors, so the canonical die is the one place a
+# remote URL is printed here.
+sub redact_origin {
+    my ($url) = @_;
+    if ( $url =~ m{\A[A-Za-z][A-Za-z0-9+.-]*://} ) {
+        $url =~ s/[?#].*\z//s;
+        $url =~ s{\A([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]+\@}{$1***\@};
+        return $url;
+    }
+    $url =~ s{\A[^/\@:\s]+\@(?=[^/\s:]+:)}{***\@};
+    return $url;
+}
+
 sub check_output {
     my $real_out = resolve_path($out);
     my $real_src = resolve_path($src);
@@ -273,9 +295,9 @@ if ( !$allow_unpublished ) {
       ? $origin_url eq $canonical_origin
       : github_origin( $origin_url, 'developer-dashboard' );
     die "origin in $src is "
-      . ( $no_origin || $origin_url eq '' ? 'missing' : $origin_url )
+      . ( $no_origin || $origin_url eq '' ? 'missing' : redact_origin($origin_url) )
       . ", not the canonical repository "
-      . ( $canonical_origin // $repo )
+      . redact_origin( $canonical_origin // $repo )
       . ": its master cannot certify publication. Clone the "
       . "canonical repository, name a mirror with "
       . "--canonical-origin, or pass --allow-unpublished for "
