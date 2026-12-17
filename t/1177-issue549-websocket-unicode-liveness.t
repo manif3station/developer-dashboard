@@ -285,7 +285,10 @@ SKIP: {
     my $port2 = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port2 } );
     my $server2 = Developer::Dashboard::WebSocket->new(
-        paths => $paths, idle_seconds => 2, liveness_seconds => 10 );
+        paths => $paths, idle_seconds => 2, liveness_seconds => 30 );
+    # Thirty, not ten: sixty-four sequential handshakes on a
+    # slow leg outran a 10 second bound, so liveness reclaimed
+    # the earliest clients before the cap ever filled.
     my $started2 = eval { $server2->start; 1 };
     SKIP: {
         skip 'slot server did not start', 2 if !$started2;
@@ -298,7 +301,7 @@ SKIP: {
         ok( $over && Local::WebSocketProbe::ws_socket_closed( $over, 4 ),
             'premise: past the client cap the next client is dropped' );
         close $over if $over;
-        Time::HiRes::sleep(13);
+        Time::HiRes::sleep(34);
         my ($fresh) = Local::WebSocketProbe::ws_handshake($port2);
         Local::WebSocketProbe::ws_send_text( $fresh, 'ws:collector:no-such-one' ) if $fresh;
         my @envs = $fresh ? _payloads( Local::WebSocketProbe::ws_collect_text( $fresh, 4 ) ) : ();
