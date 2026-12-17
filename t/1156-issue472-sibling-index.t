@@ -3369,10 +3369,9 @@ HAMMER
         no warnings 'redefine';
         local *Developer::Dashboard::SystemMenu::_index_build = sub {
             if ( !$r5_deleted ) {
-                unlink File::Spec->catfile(
+                $r5_deleted = unlink File::Spec->catfile(
                     ( $paths->indicators_roots )[0],
                     'r5a.status', 'status.json' );
-                $r5_deleted = 1;
             }
             return $orig_build_r5->(@_);
         };
@@ -3475,8 +3474,13 @@ HAMMER
         indicators => [ $store->list_indicators ],
         platform   => 'macos',
     )->[0];
-    unlink File::Spec->catfile(
+    my $r7_deleted = unlink File::Spec->catfile(
         ( $paths->indicators_roots )[0], 'r7a.status', 'status.json' );
+    ok( $r7_deleted
+          && ( grep { $_->{name} eq 'r7b.status' }
+              $store->list_indicators ),
+        'bridge missing, premise held: A record deleted '
+          . 'and B record stands' );
     my $r7_wire =
       Developer::Dashboard::SystemMenu->wire_items( [$r7_summary] );
     my %r7_entry = map { $_->{name} => $_ } @{ $r7_wire->[0]{menu} };
@@ -3489,6 +3493,103 @@ HAMMER
     is( $r7_direct, 'No captured result yet.',
         'bridge missing: the direct call withholds the '
           . 'sibling capture the same way' );
+}
+
+# --- Cross-process sync and counter domain ------------
+
+{
+    my $job_r8a = {
+        name    => 'r8',
+        command => 'echo R8_A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'r8a.status', macmenu => 1, icon => 'R', label => 'R8' },
+    };
+    my $job_r8b = {
+        %{$job_r8a},
+        command   => 'echo R8_B_RUN',
+        indicator =>
+          { name => 'r8b.status', macmenu => 1, icon => 'R', label => 'R8' },
+    };
+    $store->sync_collectors( [ $job_r8a, $job_r8b ] );
+    $collectors->write_job( 'r8', $job_r8a );
+    $runner->run_once($job_r8a);
+    my $store2 = Developer::Dashboard::IndicatorStore->new(
+        files => $files, paths => $paths );
+    my $runner2 = Developer::Dashboard::CollectorRunner->new(
+        collectors => $collectors,
+        files      => $files,
+        indicators => $store2,
+        paths      => $paths,
+    );
+    my $job_r8b_new = {
+        %{$job_r8b},
+        indicator => { %{ $job_r8b->{indicator} }, label => 'R8 New' },
+    };
+    my $orig_set_r8 = \&Developer::Dashboard::IndicatorStore::set_indicator;
+    my $r8_landed = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::set_indicator = sub {
+            my ( $self, $name, %data ) = @_;
+            if ( $self == $store && $name eq 'r8b.status' && !$r8_landed ) {
+                $r8_landed = 1;
+                $collectors->write_job( 'r8', $job_r8b );
+                $runner2->run_once($job_r8b);
+                my ($a_rec) = grep { $_->{name} eq 'r8a.status' }
+                  $store2->list_indicators;
+                $orig_set_r8->( $store2, 'r8a.status', %{$a_rec} );
+            }
+            return $orig_set_r8->(@_);
+        };
+        $store->sync_collectors( [$job_r8b_new] );
+    }
+    $collectors->write_job( 'r8', $job_r8a );
+    my $summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [$job_r8a] },
+        indicators => [ $store2->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $wire = Developer::Dashboard::SystemMenu->wire_items( [$summary] );
+    my %entry = map { $_->{name} => $_ } @{ $wire->[0]{menu} };
+    ok( $r8_landed
+          && $collectors->read_output('r8')->{combined} eq "R8_B_RUN\n",
+        'cross-process sync, premise held: a separate '
+          . 'store wrote B identity after the sync plan' );
+    is( $entry{'r8a.status'}{detail}, 'No captured result yet.',
+        'cross-process sync: the locked write reads the '
+          . 'live identity, not the plan-time cache' );
+
+    my $sub = File::Spec->catdir( $home, 'r9-sub' );
+    make_path($sub);
+    chdir $sub or die "Unable to chdir $sub: $!";
+    my $r9_old_domain = $paths->state_root_key;
+    my $orig_atomic = \&Developer::Dashboard::PathRegistry::atomic_write_secure;
+    my $r9_layer = File::Spec->catdir( $sub, '.developer-dashboard' );
+    my $r9_armed = 1;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::atomic_write_secure = sub {
+            my $result = $orig_atomic->(@_);
+            if ( $r9_armed && $_[2] =~ /write-sequence\z/ ) {
+                $r9_armed = 0;
+                make_path($r9_layer);
+            }
+            return $result;
+        };
+        $collectors->write_result( 'r9',
+            exit_code => 0, stdout => "R9\n", stderr => '' );
+    }
+    my $r9_status = $collectors->read_status('r9');
+    my $r9_new_domain = $paths->state_root_key;
+    remove_tree($r9_layer);
+    chdir $home or die "Unable to chdir $home: $!";
+    ok( !$r9_armed && $r9_new_domain ne $r9_old_domain,
+        'counter domain, premise held: a nearer layer '
+          . 'appeared after the counter issued its number' );
+    is( $r9_status->{capture_domain}, $r9_old_domain,
+        'counter domain: the capture carries the domain '
+          . 'of the counter that issued its sequence' );
 }
 
 done_testing();
