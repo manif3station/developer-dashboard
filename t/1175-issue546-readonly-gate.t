@@ -594,6 +594,29 @@ SKIP: {
     ok( $manager->_running_web_satisfies_request(
             \%running, '127.0.0.1', 7890, 1, 0 ),
         'control: the same config scope still reuses the listener' );
+    # A relative DEVELOPER_DASHBOARD_CONFIGS spells the
+    # same string from every working directory while
+    # resolving to a different directory in each. Recorded
+    # as that string, a listener launched from one
+    # directory would satisfy a request from another,
+    # whose explicit choice it never reads.
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = 'relative-configs';
+    my $dir_a = File::Spec->catdir( $home, 'cwd-a' );
+    my $dir_b = File::Spec->catdir( $home, 'cwd-b' );
+    make_path($dir_a); make_path($dir_b);
+    chdir $dir_a or die "chdir $dir_a: $!";
+    my $recorded = $paths->config_root;
+    chdir $dir_b or die "chdir $dir_b: $!";
+    my $current = $paths->config_root;
+    ok( -d File::Spec->catdir( $dir_a, 'relative-configs' )
+          && -d File::Spec->catdir( $dir_b, 'relative-configs' ),
+        'relative premise: each working directory holds its own config directory' );
+    $running{config_root} = $recorded;
+    ok( !$manager->_running_web_satisfies_request(
+            \%running, '127.0.0.1', 7890, 1, 0 ),
+        'a relative config root from another directory is not reused' )
+      or diag "recorded=$recorded current=$current";
+    chdir $home or die "chdir $home: $!";
 }
 
 done_testing();
