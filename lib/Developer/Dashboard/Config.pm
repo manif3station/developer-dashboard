@@ -1233,11 +1233,13 @@ sub save_global_web_settings {
             my $op_lock = $self->_global_save_lock($file);
             my $op = {};
             if ( -f $file ) {
-                open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
-                local $/;
-                $op = eval { json_decode(<$fh>) } || {};
-                close $fh;
-                $op = {} if ref($op) ne 'HASH';
+                # A garbled or non-object operator config is
+                # never treated as empty and replaced: the
+                # save dies naming the file, byte-identical.
+                $op = eval { $self->_load_json_hash_file($file) };
+                die "Unreadable operator config $file: $@" if !$op;
+                die "Unreadable operator config $file: web is not an object\n"
+                  if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
             }
             $op->{web} = {} if ref( $op->{web} ) ne 'HASH';
             $op->{web}{no_editor}          = $args{no_editor} ? 1 : 0;
