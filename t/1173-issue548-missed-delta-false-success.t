@@ -40,6 +40,22 @@ use Developer::Dashboard::Web::App;
 # fields at all is deliberately not pinned here: the server half
 # below proves the real server always sends them, and the legacy
 # fieldless reading is Ryan's to rule if it is ever wanted.
+# Unreadable precedence, reconciled with that contract: when the
+# output file is lost and the command also fails, the standing
+# output-could-not-be-read text wins, the envelope still carries
+# both fields (the known exit_code, null signal), and
+# runCommand still rejects 'error', never 'failed'. The wrapper
+# merges stderr into stdout (WebSocket.pm command wrapper), so a
+# failing command's stderr lines are stream output and are
+# preserved like any other line.
+#
+# Judging legs, a skip is not a pass: the wire cells judge on
+# every leg with threads; signal death judges POSIX legs only
+# (exactly 3 skips on Windows, where exit cells red until a
+# native exit-code read exists); the JS cells judge wherever
+# node stands, bounded by the driver's own watchdog rather than
+# a GNU timeout binary (exactly 7 skips without node, named in
+# the skip line). A leg that skips a cell has not judged it.
 #
 # Missed delta: one shared collectors producer, and a new
 # subscription overwrites its last_rows baseline with the
@@ -53,9 +69,15 @@ use Developer::Dashboard::Web::App;
 # snapshot must carry the new row. An attempt whose premises do
 # not stand (a tick intervened, the window ran out) is discarded
 # and retried with the status flipped again, bounded; the
-# premises asserted are the attempt that stood. Convergence is
-# behaviour only: a delta, a full snapshot, or per-subscription
-# state all pass.
+# premises asserted are the attempt that stood: alpha was not
+# already at the target row in tab A's own last frame, A was
+# clean of the moved row before B subscribed and still clean
+# when B's snapshot landed, and flip, subscription and snapshot
+# all stood inside the one integer tick second. The same
+# staging judges a set change with a third tab. Convergence is
+# a delta, a full snapshot, or per-subscription state; a fix
+# that broadcasts to A at subscription time would need this
+# premise revisited, since A would not be clean at the snapshot.
 #
 # Empty payload: a builder throw already warns and sends nothing
 # (t/1057). The wipe shape is a builder returning an empty
@@ -67,7 +89,13 @@ use Developer::Dashboard::Web::App;
 # pinned), so the builder is wrapped before the server starts
 # with a flag file: flagged, it returns the empty shape the
 # product itself returns with no indicator store; unflagged, the
-# real builder answers. Everything else is the real server.
+# real builder answers. Everything else is the real server. The
+# wrapper counts its flagged calls, so no-wipe is judged only
+# over ticks proven to have run. The guard must not block real
+# deletion: one collector deleted through config, and then all
+# collectors deleted, must both converge - all-deleted is red
+# at the base, where an empty job list returns the standing
+# indicators instead of deleting them.
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -97,11 +125,15 @@ Developer::Dashboard::Collector->new( paths => $paths )->write_job($_) for @jobs
 # The empty-payload flag, installed before the serving routine
 # starts so its interpreter carries the wrapper.
 my $empty_flag = File::Spec->catfile( $home, 'issue548-empty-payload' );
+my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 {
     no warnings 'redefine';
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
-        return { array => [], hash => {}, status => {} } if -e $empty_flag;
+        if ( -e $empty_flag ) {
+            if ( open my $cfh, '>>', $empty_calls ) { print $cfh "x\n"; close $cfh; }
+            return { array => [], hash => {}, status => {} };
+        }
         return $real_builder->(@_);
     };
 }
@@ -122,6 +154,9 @@ my %body = (
     exit0   => q{print "line exit0\n"; exit 0;},
     exit1   => q{print "line exit1\n"; exit 1;},
     exit255 => q{print "line exit255\n"; exit 255;},
+    stderr7 => q{print "out stderr7\n"; print STDERR "err stderr7\n"; exit 7;},
+    unreadable7 => q{print "U548-1\n"; print "U548-2\n"; }
+      . q{select(undef, undef, undef, 5); exit 7;},
     signal  => q{print "line signal\n"; $SIG{TERM} = 'DEFAULT'; }
       . q{kill 'TERM', $$; select(undef, undef, undef, 5); exit 99;},
 );
@@ -192,8 +227,58 @@ sub flip_alpha {
     return;
 }
 
+sub alpha_status_in {
+    my $status;
+    for my $env ( envelopes(@_) ) {
+        my $p = $env->{payload};
+        next if ref $p ne 'HASH';
+        $status = $p->{hash}{alpha}{status}
+          if $p->{hash} && $p->{hash}{alpha};
+        $status = $p->{status} if ( $p->{prog} // '' ) eq 'alpha';
+    }
+    return $status;
+}
+sub carries_name {
+    my ( $name, @raw ) = @_;
+    for my $env ( envelopes(@raw) ) {
+        my $p = $env->{payload};
+        next if ref $p ne 'HASH';
+        return 1 if $p->{hash} && $p->{hash}{$name};
+        return 1 if ( $p->{prog} // '' ) eq $name;
+    }
+    return 0;
+}
+sub carries_set {
+    my ( $names, @raw ) = @_;
+    my $want = join ',', sort @{$names};
+    for my $env ( envelopes(@raw) ) {
+        my $p = $env->{payload};
+        next if ref $p ne 'HASH' || ref $p->{hash} ne 'HASH';
+        return 1 if join( ',', sort keys %{ $p->{hash} } ) eq $want;
+    }
+    return 0;
+}
+my %job_by = map { $_->{name} => $_ } @jobs;
+sub save_collectors {
+    my (@names) = @_;
+    for my $name (@names) {
+        $job_by{$name} ||= {
+            name => $name, command => q{perl -e "print 1"}, cwd => 'home',
+            interval => 60, indicator => { name => $name, icon => 'R', priority => 1 },
+        };
+    }
+    $config->save_global(
+        { %{ $config->load_global }, collectors => [ @job_by{@names} ] } );
+    return;
+}
+sub align_tick {
+    my $now = Time::HiRes::time();
+    Time::HiRes::sleep( int($now) + 1.15 - $now );
+    return;
+}
+
 SKIP: {
-    skip 'server did not start', 20 if !$started;
+    skip 'server did not start', 33 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -205,43 +290,49 @@ SKIP: {
     ok( scalar @snap, 'tab A receives the initial snapshot, alpha and beta standing' );
 
     # A. The missed delta race, staged until its premises stand.
-    my ( $staged, $target, $b_snapshot_new, $a_clean );
-    my @targets = qw(ok error ok error ok error);
+    my ( $staged, $target, $b_snapshot_new, $a_clean, $not_target,
+        $clean_at_snapshot, $same_second );
+    my $a_alpha = alpha_status_in(@snap);
     for my $attempt ( 1 .. 6 ) {
-        $target = $targets[ $attempt - 1 ];
         my ($b) = Local::WebSocketProbe::ws_handshake($port);
-        # Align just past the next integer boundary: the tick for
-        # this second has run (50ms slices), the next is most of a
-        # second away.
-        my $now = Time::HiRes::time();
-        Time::HiRes::sleep( int($now) + 1.15 - $now );
-        recv_frames( $a, 0.05 );    # drain anything standing
+        align_tick();
+        my @drained = recv_frames( $a, 0.05 );
+        $a_alpha = alpha_status_in(@drained) // $a_alpha;
+        $target = ( $a_alpha // '' ) eq $ICON{ok} ? 'error' : 'ok';
+        $not_target = defined $a_alpha && $a_alpha ne $ICON{$target};
+        my $flip_at = Time::HiRes::time();
         flip_alpha($target);
-        my $sel = IO::Select->new($a);
-        my $a_readable = $sel->can_read(0.08) ? 1 : 0;
-        my @pre = $a_readable ? recv_frames( $a, 0.1 ) : ();
+        my @pre = recv_frames( $a, 0.08 );
         $a_clean = !carries_alpha( $ICON{$target}, @pre );
         my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
-        if ( !$a_clean || $frac > 0.75 ) {
-            close $b;
-            recv_frames( $a, 1.2 );    # let the tick settle A
-            next;
+        if ( !$not_target || !$a_clean || $frac > 0.70
+            || int( Time::HiRes::time() ) != int($flip_at) )
+        {
+            close $b; recv_frames( $a, 1.2 ); next;
         }
+        my $subscribed_at = Time::HiRes::time();
         Local::WebSocketProbe::ws_send_text( $b, 'ws:collectors' );
         my @b_frames = wait_frames( $b, 3,
             sub { carries_alpha( $ICON{$target}, @_ ) } );
+        my $snapshot_at = Time::HiRes::time();
         $b_snapshot_new = carries_alpha( $ICON{$target}, @b_frames );
-        if ( !$b_snapshot_new ) {
-            close $b;
-            recv_frames( $a, 1.2 );
-            next;
+        my @a_after = recv_frames( $a, 0.03 );
+        $clean_at_snapshot = !carries_alpha( $ICON{$target}, @a_after );
+        $same_second = int($flip_at) == int($subscribed_at)
+          && int($flip_at) == int($snapshot_at)
+          && int($flip_at) == int( Time::HiRes::time() );
+        if ( !$b_snapshot_new || !$clean_at_snapshot || !$same_second ) {
+            close $b; recv_frames( $a, 1.2 ); next;
         }
         $staged = $b;
         last;
     }
     ok( $staged, 'premise: the race staged inside one tick second' );
+    ok( $not_target, 'premise: alpha was not already at the target row in tab A' );
     ok( $b_snapshot_new, 'premise: tab B snapshot carries the moved row' );
     ok( $a_clean, 'premise: tab A held no frame for the moved row before B subscribed' );
+    ok( $clean_at_snapshot && $same_second,
+        'premise: tab A still clean when B snapshot landed, flip and snapshot in one tick second' );
     my @converged = $staged
       ? wait_frames( $a, 6, sub { carries_alpha( $ICON{$target}, @_ ) } )
       : ();
@@ -258,7 +349,14 @@ SKIP: {
     my $flagged = Developer::Dashboard::Web::App::_page_status_payload( {}, \my $u, 0 );
     ok( $flagged && ref $flagged->{hash} eq 'HASH' && !keys %{ $flagged->{hash} },
         'premise: the flagged builder returns the empty payload shape' );
+    my $calls_before = -e $empty_calls ? scalar( () = do {
+        open my $fh, '<', $empty_calls; local $/; my $t = <$fh>; $t // '' } =~ /x/g ) : 0;
     my @empty_window = recv_frames( $a, 2.6 );
+    my $calls_after = scalar( () = do {
+        open my $fh, '<', $empty_calls; local $/; my $t = <$fh>; $t // '' } =~ /x/g );
+    ok( $calls_after - $calls_before >= 2,
+        'premise: collectors ticks ran while the builder was flagged empty' )
+      or diag "flagged builder calls in window: " . ( $calls_after - $calls_before );
     my @wipes = grep {
         ref $_->{payload} eq 'HASH' && $_->{payload}{hash}
           && !$_->{payload}{hash}{alpha}
@@ -272,6 +370,65 @@ SKIP: {
         sub { carries_alpha( $ICON{$recovery}, @_ ) } );
     ok( carries_alpha( $ICON{$recovery}, @recovered ),
         'after the empty window, the next real move converges' );
+
+    # B2. A set change with a third tab inside the tick window,
+    # then legitimate deletion: the empty guard must not block
+    # a collector deleted, or all collectors deleted.
+    my @standing = qw(alpha beta);
+    my ( $set_staged, $added, $c_snapshot, $set_clean );
+    for my $name (qw(gamma delta epsilon zeta)) {
+        $added = $name;
+        my ($c) = Local::WebSocketProbe::ws_handshake($port);
+        align_tick();
+        recv_frames( $a, 0.05 );
+        my $changed_at = Time::HiRes::time();
+        save_collectors( @standing, $name );
+        my @pre = recv_frames( $a, 0.08 );
+        my $clean_before = !carries_name( $name, @pre );
+        if ( !$clean_before
+            || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.70
+            || int( Time::HiRes::time() ) != int($changed_at) )
+        {
+            push @standing, $name; close $c; recv_frames( $a, 1.2 ); next;
+        }
+        my $subscribed_at = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_text( $c, 'ws:collectors' );
+        my @c_frames = wait_frames( $c, 3,
+            sub { carries_set( [ @standing, $name ], @_ ) } );
+        my $snapshot_at = Time::HiRes::time();
+        $c_snapshot = carries_set( [ @standing, $name ], @c_frames );
+        my @a_after = recv_frames( $a, 0.03 );
+        $set_clean = !carries_name( $name, @a_after )
+          && int($changed_at) == int($subscribed_at)
+          && int($changed_at) == int($snapshot_at)
+          && int($changed_at) == int( Time::HiRes::time() );
+        push @standing, $name;
+        if ( !$c_snapshot || !$set_clean ) {
+            close $c; recv_frames( $a, 1.2 ); next;
+        }
+        $set_staged = $c;
+        last;
+    }
+    ok( $set_staged && $c_snapshot,
+        'premise: third tab snapshot carries the new set inside the tick second' );
+    ok( $set_clean,
+        'premise: tab A clean of the added collector when that snapshot landed' );
+    my @set_converged = $set_staged
+      ? wait_frames( $a, 6, sub { carries_set( \@standing, @_ ) } ) : ();
+    ok( carries_set( \@standing, @set_converged ),
+        'tab A converges to the new collector set without reload' );
+    close $set_staged if $set_staged;
+
+    my @shrunk = grep { $_ ne 'beta' } @standing;
+    save_collectors(@shrunk);
+    my @deleted = wait_frames( $a, 8, sub { carries_set( \@shrunk, @_ ) } );
+    ok( carries_set( \@shrunk, @deleted ),
+        'guard: one collector deleted through config, tab A converges to the shrunk set' );
+    save_collectors();
+    my @all_gone = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
+    ok( carries_set( [], @all_gone ),
+        'all collectors deleted through config, tab A converges to truly empty' )
+      or diag 'frames A saw: ' . join( ' | ', @all_gone );
     close $a;
 
     # C. Exit shapes on the real wire.
@@ -316,7 +473,7 @@ SKIP: {
           or diag "closing frame: $raw";
     }
     SKIP: {
-        skip 'signal death is POSIX-only', 3 if $^O eq 'MSWin32';
+        skip 'signal death is POSIX-only, NOT judged on Windows', 3 if $^O eq 'MSWin32';
         my %sig;
         @sig{ split ' ', $Config::Config{sig_name} } = split ' ', $Config::Config{sig_num};
         my $term = $sig{TERM};
@@ -334,15 +491,64 @@ SKIP: {
             "signal: closing carries numeric signal $term and null exit_code" )
           or diag "closing frame: $raw";
     }
+    # Stderr is merged into the stream by the wrapper, so a
+    # failing command keeps both lines with its failure closing.
+    {
+        my ( $env, $closing, $raw ) = run_case('stderr7');
+        my @lines = map { $_->{payload} }
+          grep { ( $_->{kind} // '' ) eq 'output' } @{$env};
+        ok( ( grep { $_ eq 'out stderr7' } @lines )
+              && ( grep { $_ eq 'err stderr7' } @lines ),
+            'stderr7: stdout and stderr lines both preserved' );
+        ok( $closing
+              && $closing->{payload} eq "Command 'ws548.stderr7' failed with exit code 7 - stream ended"
+              && ( $closing->{exit_code} // -1 ) == 7
+              && exists $closing->{signal} && !defined $closing->{signal},
+            'stderr7: failure closing names exit code 7 in text and fields' )
+          or diag "closing frame: $raw";
+    }
+    # Unreadable precedence, live: the t/1097 staging, the output
+    # file unlinked after reading began, on a command that then
+    # exits 7. Error text wins; known fields still ride.
+    {
+        my $id = 'ws:cmd@ws548.unreadable7';
+        my %before = map { $_ => 1 }
+          glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
+        my ($c) = Local::WebSocketProbe::ws_handshake($port);
+        Local::WebSocketProbe::ws_send_text( $c, $id );
+        my @raw = wait_frames( $c, 8, sub {
+            grep { ( $_->{payload} // '' ) eq 'U548-2' } envelopes(@_) } );
+        my ($file) = grep {
+            !$before{$_} && -f $_ && do {
+                open my $fh, '<', $_; local $/; my $t = <$fh>;
+                defined $t && $t =~ /U548-1/ }
+        } glob( File::Spec->catfile( File::Spec->tmpdir, '*.wslog' ) );
+        ok( $file, 'premise: unreadable7 output file found by its own lines' );
+        unlink $file if $file;
+        my $deadline = Time::HiRes::time() + 20;
+        while ( Time::HiRes::time() < $deadline ) {
+            push @raw, recv_frames( $c, 0.5 );
+            last if grep { ( $_->{kind} // '' ) eq 'closing' } envelopes(@raw);
+        }
+        close $c;
+        my ($closing) = grep { ( $_->{kind} // '' ) eq 'closing' }
+          grep { $_->{identity} eq $id } envelopes(@raw);
+        is( $closing && $closing->{payload},
+            "Command 'ws548.unreadable7' finished - output could not be read, stream ended",
+            'unreadable7: output-could-not-be-read text takes precedence over failure' );
+        ok( $closing && ( $closing->{exit_code} // -1 ) == 7
+              && exists $closing->{signal} && !defined $closing->{signal},
+            'unreadable7: closing still carries known exit_code 7 and null signal' )
+          or diag 'closing: ' . ( $closing ? $JSON->encode($closing) : 'none' );
+    }
 }
 
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this machine', 6 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 6 if !command_in_path('timeout');
+    skip 'node is not available on this leg: JS cells NOT judged here', 7 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-    my ( $out, $err ) = capture { system( 'timeout', '60', 'node', $driver, $libfile ) };
+    my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
     my %obs;
     for my $line ( split /\n/, $out // '' ) {
         next if $line !~ /^OBS (\S+) (\{.*\})$/;
@@ -376,6 +582,10 @@ SKIP: {
     $r = $c->{rejected} || {};
     ok( ( $r->{kind} // '' ) eq 'error',
         'JS: output-could-not-be-read stays error even at exit_code 0' );
+    $c = $obs{unreadable1} || {};
+    $r = $c->{rejected} || {};
+    ok( ( $r->{kind} // '' ) eq 'error',
+        'JS: unreadable text with exit_code 1 still rejects error, precedence held' );
     $c = $obs{timeout} || {};
     $r = $c->{rejected} || {};
     ok( ( $r->{kind} // '' ) eq 'timeout' && ( $r->{output} // '' ) eq $output,
@@ -427,8 +637,8 @@ Run with prove from the repository root. The file builds its own
 fixture home and real server, stages the race live against the
 one-second tick, flags the builder empty for a bounded window,
 runs real commands per outcome, and drives the browser library
-through t/lib/Local/ws-run-command-exit-driver.js when node and
-timeout stand on the machine.
+through t/lib/Local/ws-run-command-exit-driver.js when node
+stands on the machine, bounded by the driver's watchdog.
 
 =head1 WHAT USES IT
 
@@ -445,8 +655,10 @@ failed with the line on the error's output.
 
 =head1 EXPECTED STATE
 
-At the 548 base the convergence, no-wipe, failure text, field
-and JS failed assertions fail; premises, output preservation,
-exit 0, error and timeout guards stand green.
+At the 548 base the convergence (row, set and all-deleted),
+no-wipe, failure text, field and JS failed assertions fail;
+premises, one-deleted, output and stderr preservation, exit 0
+text, unreadable precedence text, error and timeout guards
+stand green.
 
 =cut

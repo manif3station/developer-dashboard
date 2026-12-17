@@ -63,11 +63,13 @@ async function runCase(name, closing, options) {
   obs(name, Object.assign({ identity, sent: sock.sent.slice() }, rec));
   lib.close();
 }
+setTimeout(() => { obs('driverError', { message: 'driver watchdog: 30 seconds' }); process.exit(2); }, 30000);
 (async () => {
   await runCase('exit0', { exit_code: 0, signal: null });
   await runCase('exit3', { exit_code: 3, signal: null });
   await runCase('signalled', { exit_code: null, signal: 9 });
   await runCase('unreadable0', { exit_code: 0, signal: null, payload: ERR });
+  await runCase('unreadable1', { exit_code: 1, signal: null, payload: ERR });
   await runCase('timeout', null, { timeoutMs: 120 });
   obs('done', { ok: true });
   process.exit(0);
