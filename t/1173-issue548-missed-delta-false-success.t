@@ -96,6 +96,25 @@ use Developer::Dashboard::Web::App;
 # collectors deleted, must both converge - all-deleted is red
 # at the base, where an empty job list returns the standing
 # indicators instead of deleting them.
+#
+# Subscribe during empty, the hostile read's owed cell at
+# 04fe8d6a: the empty guard stood in the tick alone, so a tab
+# subscribing inside the empty window was queued the empty
+# snapshot unguarded, the baseline rightly unmoved, and when
+# the builder recovered with the same rows the tick diffed
+# identical rows and broadcast nothing for ever - that tab
+# stranded empty, a later row move delivering only that row.
+# The cell stages it with rows unchanged end to end: the real
+# set proven standing, flagged ticks proven to have run before
+# the new tab subscribes, the subscription made while the flag
+# stands, then the flag lifted with no row moving. The new tab
+# must converge to the full real set on its standing
+# subscription, without reload or resubscribe, and the tab
+# already open must never be wiped. Convergence is judged on
+# the new tab's cumulative picture - a cached real snapshot at
+# subscription, a held snapshot owed on recovery, a full
+# broadcast, or per-subscription rows all pass; the premises
+# therefore never require the new tab to have been sent empty.
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -258,6 +277,27 @@ sub carries_set {
     }
     return 0;
 }
+# A tab's cumulative picture from every frame it saw: a snapshot
+# replaces the picture whole, a pushed row updates its own
+# collector. Convergence is judged on this, so any honest
+# delivery shape - snapshot, broadcast or rows - can satisfy it.
+sub picture_rows {
+    my %rows;
+    for my $env ( envelopes(@_) ) {
+        my $p = $env->{payload};
+        next if ref $p ne 'HASH';
+        if ( ref $p->{hash} eq 'HASH' ) { %rows = %{ $p->{hash} }; }
+        elsif ( defined $p->{prog} )    { $rows{ $p->{prog} } = $p; }
+    }
+    return \%rows;
+}
+sub empty_call_count {
+    return 0 if !-e $empty_calls;
+    open my $fh, '<', $empty_calls or return 0;
+    local $/;
+    my $text = <$fh>;
+    return scalar( () = ( $text // '' ) =~ /x/g );
+}
 my %job_by = map { $_->{name} => $_ } @jobs;
 sub save_collectors {
     my (@names) = @_;
@@ -278,7 +318,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 33 if !$started;
+    skip 'server did not start', 38 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -370,6 +410,64 @@ SKIP: {
         sub { carries_alpha( $ICON{$recovery}, @_ ) } );
     ok( carries_alpha( $ICON{$recovery}, @recovered ),
         'after the empty window, the next real move converges' );
+
+    # B1. Subscribe during empty, rows unchanged end to end.
+    # Tab A holds the real set; the builder is flagged empty
+    # across proven ticks; a new tab subscribes inside that
+    # window; the flag lifts with no row moving. The new tab
+    # must still converge to the full real set - at 04fe8d6a it
+    # was queued the empty snapshot and the recovered tick,
+    # diffing identical rows, sent it nothing for ever.
+    recv_frames( $a, 0.3 );
+    my ($control) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $control, 'ws:collectors' );
+    my @control_frames = wait_frames( $control, 6,
+        sub { carries_set( [qw(alpha beta)], @_ ) } );
+    close $control;
+    ok( carries_set( [qw(alpha beta)], @control_frames )
+          && ( alpha_status_in(@control_frames) // '' ) eq $ICON{$recovery}
+          && carries_alpha( $ICON{$recovery}, @recovered ),
+        'premise: the real alpha and beta set stands, tab A holding it' );
+    my ($late) = Local::WebSocketProbe::ws_handshake($port);
+    recv_frames( $a, 0.2 );
+    write_file( $empty_flag, "empty\n" );
+    my $late_calls_before = empty_call_count();
+    my @a_late_window = recv_frames( $a, 2.6 );
+    my $late_calls_ticks = empty_call_count();
+    ok( $late_calls_ticks - $late_calls_before >= 2,
+        'premise: collectors ticks ran flagged empty before the new tab subscribed' )
+      or diag 'flagged builder calls in window: '
+      . ( $late_calls_ticks - $late_calls_before );
+    my $flag_at_subscribe = -e $empty_flag;
+    Local::WebSocketProbe::ws_send_text( $late, 'ws:collectors' );
+    my @late_window = recv_frames( $late, 1.4 );
+    push @a_late_window, recv_frames( $a, 0.2 );
+    ok( $flag_at_subscribe && -e $empty_flag
+          && empty_call_count() > $late_calls_ticks,
+        'premise: the new tab subscribed while the builder stood flagged empty' );
+    unlink $empty_flag;
+    my $late_converged = sub {
+        my $rows = picture_rows( @late_window, @_ );
+        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
+          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
+          && defined $rows->{beta}{status};
+    };
+    my @late_after = $late_converged->()
+      ? ()
+      : wait_frames( $late, 6, $late_converged );
+    ok( $late_converged->(@late_after),
+        'a tab subscribing during the empty window converges to the full real set, rows unchanged' )
+      or diag 'frames the late tab saw: '
+      . join( ' | ', @late_window, @late_after );
+    push @a_late_window, recv_frames( $a, 0.3 );
+    my @late_wipes = grep {
+        ref $_->{payload} eq 'HASH' && $_->{payload}{hash}
+          && !$_->{payload}{hash}{alpha}
+    } envelopes(@a_late_window);
+    is( scalar @late_wipes, 0,
+        'tab A is never wiped across the subscribe-during-empty window' )
+      or diag 'wipe frames: ' . join( ' | ', @a_late_window );
+    close $late;
 
     # B2. A set change with a third tab inside the tick window,
     # then legitimate deletion: the empty guard must not block
@@ -609,7 +707,9 @@ row that moves inside a tick second must reach tabs already open
 even when a new tab subscribes before the tick diffs. A status
 builder returning an empty payload must not broadcast a wipe
 over tabs holding real rows, and the next real move after the
-window must converge. A command closing envelope always carries
+window must converge. A tab subscribing inside the empty window
+must converge to the full real set on its standing subscription
+even when the builder recovers with the rows unchanged. A command closing envelope always carries
 numeric-or-null exit_code and signal fields, the closing text
 names a non-zero code or a signal, exit 0 stands word for word,
 and D2WS.runCommand resolves only exit_code 0, rejecting kind
@@ -659,6 +759,9 @@ At the 548 base the convergence (row, set and all-deleted),
 no-wipe, failure text, field and JS failed assertions fail;
 premises, one-deleted, output and stderr preservation, exit 0
 text, unreadable precedence text, error and timeout guards
-stand green.
+stand green. At implementation head 04fe8d6a the
+subscribe-during-empty convergence assertion fails alone: the
+empty guard stood in the tick, so the new tab was queued the
+empty snapshot and the recovered tick sent it nothing.
 
 =cut
