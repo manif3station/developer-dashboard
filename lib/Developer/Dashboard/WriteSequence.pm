@@ -256,15 +256,15 @@ records by sequence within one domain.
 
 Taking a number for a record write, inside the write's lock:
 
-  $data{write_seq}    = next_write_number( $self->{paths} );
-  $data{write_domain} = $self->{paths}->state_root_key;
+  ( $data{write_seq}, $data{write_domain} ) =
+    next_write_number( $self->{paths}, $destination_root );
   $paths->atomic_write_secure( $tmp, $file, json_encode( \%data ) );
 
 Taking a number for a capture and publishing it with the
 marker's value as one generation, in the status write:
 
-  my $capture_seq = next_write_number( $self->{paths} );
-  my $domain      = $self->{paths}->state_root_key;
+  my ( $capture_seq, $domain ) =
+    next_write_number( $self->{paths}, $destination_root );
   # ... and in write_result's status update, beside last_run:
   #   capture_seq    => $capture_seq,
   #   capture_domain => $domain,
