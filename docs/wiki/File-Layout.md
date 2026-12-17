@@ -166,7 +166,7 @@ Ajax and result temporary files.
 | `<state>/collectors/<name>/loop.json` | The loop's own persisted state, including its pid, start time and tick counts | [Collectors](Collectors) |
 | `<state>/collectors/<name>/stdout`, `stderr`, `combined`, `last_run` | The latest captured run | [Collectors](Collectors) |
 | `<state>/collectors/<name>/last_run.seq` | The capture sidecar: one line, `<domain>:<number>`, binding the bare `last_run` timestamp marker to the write-sequence number that capture was issued | [Collectors](Collectors) |
-| `<state>/write-sequence` | The standing write-sequence counter for this state root, one bare number. Never reset and never edited by hand: a counter that cannot be read, or does not hold a number, fails the write and is preserved | [Collectors](Collectors) |
+| `<state>/write-sequence` | The standing write-sequence counter for this state root, one bare number. Never reset and never edited by hand: a counter that cannot be read, or does not hold a number, issues no number and is preserved - a collector capture then fails with that error, while an indicator record write still lands, carrying its previous sequence and domain where one stood and no new number where none did | [Collectors](Collectors) |
 | `<state>/write-sequence.lock` | The stable lock file carrying the exclusive flock while a number is issued; itself never replaced. A per-writer `write-sequence.<pid>.<time>.<n>.pending` temporary stands only for the moment of the atomic rename over the counter | [Collectors](Collectors) |
 | `<state>/indicators/<name>/status.json` | One indicator record, the shared state prompt, menu and browser chrome read | [Prompt](Prompt) |
 | `<state>/sessions/<name>.json` | Helper sessions, file-backed, bound to the originating remote address, expiring automatically | [Access](Access) |
@@ -179,22 +179,40 @@ inherited collector at missing when a parent holds a real result.
 
 One counter per state root orders the writes. Indicator record writes and
 collector capture writes draw from the same `write-sequence`, starting at
-1, to a maximum of 18446744073709551615, so two roots never share numbers
-and a number means something only inside its counter domain, the state
-root it was issued in. The fields that carry it: an indicator record holds
+1, to a maximum of 18446744073709551615. In ordinary running a number
+is issued once inside its counter domain, and only there, the state root it was issued in: two new roots each
+issue 1 first, and the domain carried beside the number is what tells
+those matching numbers apart, so a number means something only inside its
+own domain. The fields that carry it: an indicator record holds
 `write_seq` and `write_domain` for its own write, a collector status holds
 `capture_seq` and `capture_domain` beside its `last_run` marker, and the
 terminal indicator write for a finished run holds `terminal_capture_seq`,
 `terminal_capture_domain` and `terminal_capture_marker`, the exact
-generation that run committed. Capture ownership in the system menu is
-ordered by sequence number inside one domain, on three-way consistency
-between status, sidecar and marker, with file modification time only as
-the fallback where no numbered generation stands - because causally
-ordered writes can share a quantised filesystem stamp, while their
-sequence numbers always differ. The counter update is crash-safe: under
-the lock the next value is written complete to a per-writer temporary and
-atomically renamed over the counter, so no number is ever reissued and an
-update that cannot complete leaves the previous value intact. Its three
+generation that run committed.
+
+Capture ownership in the system menu is ordered by sequence number inside
+one domain. Three-way consistency between status, sidecar and marker is
+required only where all three stand: a carrier that does not stand does
+not vote. A numbered status whose marker value matches the `last_run`
+marker is accepted where no readable sidecar stands, and a sidecar number
+is accepted where the status carries no number. Where a numbered status
+and a sidecar both stand they must agree on number and domain, beside the
+marker, and a disagreement - or a numbered status whose marker does not
+match - reads as unjudgeable rather than unnumbered. File modification
+time is the fallback in two places, not one: where both writes are
+numbered but their domains differ, the numbers saying nothing across
+domains, and where neither write is numbered. A numbered write stands
+after an unnumbered capture, and an unnumbered write before a numbered
+one. The numbering exists because causally ordered writes can share a
+quantised filesystem stamp.
+
+The counter update is an atomic replacement, not a promise of power-loss
+durability: under the lock the next value is written complete to a
+per-writer temporary and atomically renamed over the counter, so a reader
+sees the old value or the new one whole, never an empty or torn counter,
+and an update that cannot complete leaves the previous value intact.
+Neither the temporary nor its directory is synced to stable storage, so a
+power loss can still roll the counter back to an earlier value. Its three
 errors stand in the Errors guide.
 
 ## Shipped and installed files

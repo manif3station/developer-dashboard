@@ -828,7 +828,7 @@ Check the name exists in the layer you are standing in, that the target is the k
 
 =head2 Configuration, environment and state files
 
-The file named in the message is the one to fix: valid JSON, the right types, owner-only where required, and no symbolic link where the message refuses one. C<d2 config show> shows the effective configuration and C<d2 doctor> audits the runtime. The standing write-sequence counter is the exception to fixing by hand: it is never reset, a counter that cannot be read or does not hold a bare number is left exactly as it stood, and no number is issued, because numbers already carried by records and captures must never be issued again.
+The file named in the message is the one to fix: valid JSON, the right types, owner-only where required, and no symbolic link where the message refuses one. C<d2 config show> shows the effective configuration and C<d2 doctor> audits the runtime. The standing write-sequence counter is the exception to fixing by hand: it is never reset, a counter that cannot be read or does not hold a bare number is left exactly as it stood, and no number is issued, because numbers already carried by records and captures must never be issued again in ordinary running. The two writers take that differently: a collector capture fails with the counter error below, while an indicator record write still lands, carrying its previous sequence and domain where one stood and no new number where none did, so the error reaches you from the capture side.
 
   - <value> contains an invalid environment key
   - <value> must contain a JSON array of environment keys
@@ -945,10 +945,16 @@ directory or an executable, 0600 for a plain file) and C<fixed>. A helper
 or shell-bootstrap finding carries its C<problem> text below, and a
 certificate finding its C<detail> and a severity: C<unknown> where the
 certificate could not be parsed, C<failure> where it has expired, and
-C<warning> where it expires inside the warning window. Where doctor is
-asked to fix, C<fixed> says whether the repair stood; a finding that
-returns after a fix is a permission or ownership problem outside the
-product.
+C<warning> where it expires inside the warning window. Only the findings
+that support repair - permission, helper and shell-bootstrap - carry C<fixed>: where
+doctor is asked to fix, it says whether the repair stood, and one of those
+findings returning after a fix means the repair did not hold, so check
+the permissions and ownership outside the product. Certificate findings
+are report-only: they carry no C<fixed> field and C<d2 doctor --fix>
+leaves the certificate unchanged, so an expired, expiring or unparsable
+certificate is reported again on the next audit until the certificate
+itself is renewed or replaced - that is a certificate problem, not a
+permissions one.
 
   - certificate at <value> could not be parsed - cannot determine expiry
   - certificate at <value> expired <value> day(s) ago
