@@ -74,7 +74,7 @@ skill or sub-skill. See [Skills](Skills).
 
 ## CODE block
 
-A numbered Perl section of a page, `CODE0:` to `CODE1000:`. Earlier CODE
+A numbered Perl section of a page, `CODE` followed by any digits, with no cap at 1000 in either parser. Earlier CODE
 blocks run before Template Toolkit rendering, so they can feed the stash
 the page body reads; returned hashes and arrays are also dumped into the
 runtime output area. See [Pages](Pages).
@@ -175,7 +175,7 @@ See [Docker](Docker).
 ## Directive
 
 The header on a page block's first line - `TITLE:`, `ICON:`, `HEAD:`,
-`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE0:` to `CODE1000:` - which
+`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE` followed by any digits, with no cap at 1000 in either parser - which
 labels the block in the editor. See [Pages](Pages).
 
 ## Disabled marker
