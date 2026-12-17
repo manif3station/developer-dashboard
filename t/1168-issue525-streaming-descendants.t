@@ -237,6 +237,22 @@ sub _gone {
     kill 'KILL', $r->{descendant} if $r->{descendant};
 }
 
+{
+    # An executable shim with no shebang ran through open3's shell
+    # fallback; the spawn road must keep that caller shape, not
+    # die Exec format error (CodeRabbit, PR 531, verified live).
+    my $shim = _write( File::Spec->catfile( $home, 'git' ), "echo shim-ran\nexit 7\n" );
+    chmod 0755, $shim;
+    require Developer::Dashboard::SkillManager;
+    my $run = eval {
+        Developer::Dashboard::SkillManager->new->_run_streaming_command(
+            command => [$shim], timeout_ms => 10000 );
+    };
+    ok( $run && $run->{exit} == 7 && $run->{stdout} =~ /shim-ran/,
+        'shebang-less executable shim still runs, true exit' )
+      or diag $@ // 'no result';
+}
+
 done_testing();
 
 __END__
