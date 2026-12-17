@@ -10,8 +10,8 @@ maintainer tooling are recorded here and never published there.
 
 ## Method
 
-Independent enumeration from code (June, second person), checked
-against the catalogue. The command, alias, action and option tables
+Independent enumeration from code by a second person, checked against
+the catalogue. The command, alias, action and option tables
 below are generated from `Developer::Dashboard::InternalCLI`
 (helper_names, helper_aliases) and `Developer::Dashboard::CLI::Help`
 (%ACTION_ORDER, %OPTIONS) by parsing those tables, then hand
@@ -532,8 +532,8 @@ DD_INSTALL_DEBIAN_VERSION_ID, DD_INSTALL_UBUNTU_VERSION_ID,
 DD_INSTALL_JENKINS, DD_INSTALL_JENKINS_JAVA,
 DD_INSTALL_JENKINS_LIST_DIR and DD_INSTALL_JENKINS_AGENT_ROOT. Reason:
 CI machinery, not user or technical product documentation; the
-supported install routes are in the wiki Setup page. Ryan has since
-ruled that an operator-facing reference does exist: the wiki
+supported install routes are in the wiki Setup page. The team lead
+has since ruled that an operator-facing reference does exist: the wiki
 Operator-Reference page (PR 578) carries the installer CI routes,
 the proof legs, the coverage gate and the repository scripts, so
 these units are excluded from the public CLI denominator only, not
