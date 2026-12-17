@@ -222,7 +222,7 @@ __END__
 
 =head1 NAME
 
-t/1175-issue547-steward-owner-watch.t - the harness temp steward sees a Windows owner die while its handle is held
+t/1179-issue547-steward-owner-watch.t - the harness temp steward sees a Windows owner die while its handle is held
 
 =head1 PURPOSE
 
@@ -257,7 +257,7 @@ skip by name at an exact count and the controls stand.
 =head1 HOW TO USE
 
     prove -Ilib -Iblib/lib -Iblib/arch \
-      t/1175-issue547-steward-owner-watch.t
+      t/1179-issue547-steward-owner-watch.t
 
 Every poll is bounded and a steward still standing at its
 deadline is killed by name, so a red is a cell, never a hung
