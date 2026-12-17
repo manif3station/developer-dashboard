@@ -85,6 +85,27 @@ sub _spawn_backend {
     return $pid;
 }
 
+# Hugo, the identity seam these pins name: start ticks are
+# recorded for the backend at spawn and at watchdog start, in
+# %SSL_BACKEND_IDENTITY, read by _ssl_backend_start_ticks. A
+# standing process whose ticks differ from the record is a
+# recycled stranger on every road - signal, stop helper and
+# watchdog alike - and is never signalled; matching ticks are
+# torn down; a leaderless group is still owed. A recycled pid
+# cannot be staged from the kernel, so the pins seed the
+# record: wrong ticks beside a standing leader is exactly
+# what recycling leaves behind.
+sub _seed_identity {
+    my ( $dir, $pid, $wrong ) = @_;
+    my $ticks = eval { Developer::Dashboard::Web::Server::_ssl_backend_start_ticks($pid) };
+    _spew( "$dir/ticks", ( defined $ticks && length $ticks ? $ticks : 'missing' ) . "\n" );
+    return if !defined $ticks || !length $ticks;
+    no warnings 'once';
+    $Developer::Dashboard::Web::Server::SSL_BACKEND_IDENTITY{$pid} =
+      $wrong ? "not-$ticks" : $ticks;
+    return;
+}
+
 # Helper modes: this file re-invoked as a stopper or a
 # frontend, so the teardown under judgement runs in its own
 # process and the suite only ever waits with a deadline.
@@ -163,6 +184,21 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         Developer::Dashboard::Web::Server::_stop_ssl_backend( $pid, { $pid => 1 } );
         _spew( "$dir/result",
             sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
+    elsif ( $mode eq 'stop-ticks-stranger' || $mode eq 'stop-ticks-match' ) {
+        my $pid = _spawn_backend( $dir, 1, 1 );
+        _seed_identity( $dir, $pid, $mode eq 'stop-ticks-stranger' );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result", "returned\n" );
+    }
+    elsif ( $mode eq 'frontend-ticks' ) {
+        $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
+        my $pid = _spawn_backend( $dir, 1, 1 );
+        _seed_identity( $dir, $pid, 1 );
+        Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
+        _spew( "$dir/frontend-done", "$$\n" );
     }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
@@ -395,6 +431,43 @@ sub _run_helper {
     ok( _wait_file( "$dir/result", 25 ), 'reaped orphan: the teardown returns' );
     ok( _wait_dead( $worker, 5 ), 'reaped orphan: the leaderless group is brought down' );
     _cleanup( $backend, $worker, $stopper );
+}
+
+# Identity ticks: wrong ticks beside a standing leader, the
+# stop helper road; matching ticks torn down; wrong ticks in
+# the watchdog road.
+for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( $arm, $dir );
+    ok( _wait_file( "$dir/stopper-pid", 20 ), "$arm premise: the leader stands" );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && _alive($backend) && $worker && _alive($worker),
+        "$arm premise: leader and worker live" );
+    unlike( _slurp("$dir/ticks"), qr/missing/,
+        "$arm premise: start ticks are read for a standing backend" );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), "$arm: the teardown returns" );
+    if ( $arm =~ /stranger/ ) {
+        ok( _alive($backend) && _alive($worker),
+            'ticks: a leader whose ticks differ from the record is never signalled' );
+    }
+    else {
+        ok( _wait_dead( $backend, 5 ) && _wait_dead( $worker, 5 ),
+            'ticks: matching ticks are torn down with the group' );
+    }
+    _cleanup( $backend, $worker, $stopper );
+}
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $frontend = _run_helper( 'frontend-ticks', $dir );
+    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog ticks premise: the frontend left' );
+    my ( $backend, $worker ) = _pids($dir);
+    unlike( _slurp("$dir/ticks"), qr/missing/,
+        'watchdog ticks premise: start ticks were read' );
+    Time::HiRes::sleep(9);
+    ok( $backend && _alive($backend) && $worker && _alive($worker),
+        'ticks: the watchdog never signals a leader whose ticks differ from its record' );
+    _cleanup( $backend, $worker, $frontend );
 }
 
 # A dead and reaped pid is a no-op, never a signal at
