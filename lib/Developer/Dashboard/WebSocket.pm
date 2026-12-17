@@ -146,7 +146,6 @@ sub start {
         my $cfg = {
             paths        => $self->{paths},
             host         => $host,
-            wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
@@ -1048,6 +1047,7 @@ sub _serve_loop {
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
         _guard( 'flush pending', sub { _flush_pending($state) } );
+        _guard( 'session revocation', sub { _revoke_ended_sessions( $cfg, $state, $sessions ) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
@@ -1200,6 +1200,14 @@ sub _answer_handshake {
     }
     $client->{cookie}  = $headers{cookie};
     $client->{referer} = $headers{referer};
+    # Issue 545: a forwarded-for claim removes the loopback
+    # exemption, whatever its value. Header names were lower-cased
+    # above, so every casing is the same header here. The value is
+    # never trusted as an identity: the session stays bound to the
+    # real peer. The standard Forwarded header is the same claim.
+    $client->{forwarded_for} =
+      ( defined $headers{'x-forwarded-for'} || defined $headers{forwarded} )
+      ? 1 : 0;
     my $key = $headers{'sec-websocket-key'};
     my $upgrade = lc( $headers{upgrade} // '' );
     if ( !defined $key || $key eq '' || $upgrade !~ /websocket/ ) {
@@ -1646,17 +1654,86 @@ sub _drop_client {
 # its output redirected to a file the producer tails the same way.
 # ---------------------------------------------------------------------
 
+# _client_requires_session($client)
+# Issue 545: the gate follows the peer, not the bind string. A
+# loopback peer with no forwarded-for claim is exempt; every
+# other connection - a non-loopback peer on any bind, and a
+# forwarded-for connection even from loopback - needs a valid
+# helper-login session bound to its real peer.
+# Input: client record.
+# Output: boolean.
+sub _client_requires_session {
+    my ($client) = @_;
+    return ( !$client->{peer_is_loopback} || $client->{forwarded_for} ) ? 1 : 0;
+}
+
+# _client_session_valid($sessions, $client)
+# Reads the client's session from the store as it stands now, so
+# logout and expiry are seen, bound to the real peer.
+# Input: SessionStore and client record.
+# Output: session hash reference, or undef.
+sub _client_session_valid {
+    my ( $sessions, $client ) = @_;
+    return $sessions->from_cookie(
+        $client->{cookie},
+        remote_addr => $client->{peer},
+    );
+}
+
+# _revoke_ended_sessions($cfg, $state, $sessions)
+# Issue 545: a session that ends ends the socket's power. Connections the
+# gate admitted on a session are re-read against the store a few
+# times a second, before producers tick, so no stream delivers
+# and no send channel stands after logout or expiry. A revoked
+# connection is detached from every producer it holds and told
+# by name, which leaves its producers to the usual idle rules and
+# every other subscriber untouched. The socket itself stays in
+# the anonymous state an unauthenticated peer is in, so a later
+# send or subscription meets the named refusal at the gate
+# rather than silence on a socket closed while nobody read it. Connections never admitted are left
+# alone, so an anonymous peer still meets the named refusal at
+# the gate rather than a silent close.
+# Input: configuration, serving state and SessionStore.
+# Output: nothing.
+sub _revoke_ended_sessions {
+    my ( $cfg, $state, $sessions ) = @_;
+    my $now = Time::HiRes::time();
+    return if $now - ( $state->{last_session_check} // 0 ) < 0.25;
+    $state->{last_session_check} = $now;
+    for my $client ( values %{ $state->{clients} } ) {
+        next if !$client->{session_admitted};
+        next if _client_session_valid( $sessions, $client );
+        my $fd = $client->{fd};
+        for my $identity ( keys %{ $client->{subs} } ) {
+            my $producer = $state->{producers}{$identity};
+            if ( !$producer || !$producer->{subscribers}{$fd} ) {
+                my $dying = _dying_holding( $state, $identity, $client );
+                $producer = $dying if $dying;
+            }
+            next if !$producer;
+            delete $producer->{subscribers}{$fd};
+            $producer->{last_empty_at} = time()
+              if !keys %{ $producer->{subscribers} };
+        }
+        $client->{subs}             = {};
+        $client->{session_admitted} = 0;
+        _queue_text( $client,
+            'Session ended: subscriptions refused until the helper login is presented again' );
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
 # _route_subscription($cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher)
 # Answers one subscription message: a named refusal frame for a
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
-# gate: it is entered for a command subscription on every bind and
-# for every subscription under a 0.0.0.0 bind, and inside it a
-# loopback peer is exempt for every kind (the exemption follows
-# the peer, decided once at accept time), while a non-loopback
-# peer must present the helper-login session; a non-command
-# subscription on a loopback bind never enters the gate at all.
+# gate (issue 545): every kind on every bind is judged by the
+# peer. A loopback peer with no forwarded-for claim is exempt;
+# a non-loopback peer, and a forwarded-for connection even from
+# loopback, must present a valid helper-login session bound to
+# the real peer, and a session that ends ends the socket's power.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
@@ -1672,7 +1749,20 @@ sub _route_subscription {
     # connection the gate refused holds nothing to send to).
     # _handle_send holds the whole contract.
     if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
-        _handle_send( $cfg, $state, $client, $1 );
+        my $rest = $1;
+        # Issue 545: the send channel is re-judged at the send, not
+        # only on the revocation tick, so input can never reach a
+        # command in the window between a session ending and the
+        # tick that detaches the socket.
+        if ( _client_requires_session($client)
+            && !_client_session_valid( $sessions, $client ) )
+        {
+            my ($token) = split /\s+/, $rest, 2;
+            _send_refusal( $state, $client, $token // 'send',
+                'Send refused: the helper login session has ended' );
+            return;
+        }
+        _handle_send( $cfg, $state, $client, $rest );
         return;
     }
     # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
@@ -1769,28 +1859,23 @@ sub _route_subscription {
     }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
-        # The loopback exemption (item 92, completed by item 109):
-        # a subscription of any kind from a loopback peer needs no
-        # helper-login session, on either bind - the exemption
-        # follows the peer, not the kind, the decision taken once
-        # at accept time and carried on the client record. Every
-        # other gated case (a non-loopback peer of any kind under
-        # a wide bind, and a non-loopback command peer on either
-        # bind) goes through the session check exactly as before.
-        my $exempt = $client->{peer_is_loopback};
-        if ( !$exempt ) {
-            my $session = $sessions->from_cookie(
-                $client->{cookie},
-                remote_addr => $client->{peer},
-            );
-            if ( !$session ) {
-                _queue_subscription_refusal( $client, $raw,
-                    'Subscription refused: the helper login is required before this subscription is accepted' );
-                _flush_client( $state, $client );
-                return;
-            }
+    # Issue 545: every subscription kind, on every bind, is judged
+    # by the peer. A loopback peer with no forwarded-for claim keeps
+    # its standing exemption; a non-loopback peer, and a
+    # forwarded-for connection even from loopback, must present a
+    # valid helper-login session bound to the real peer. The bind
+    # spelling decides nothing, so a specific LAN or Tailscale
+    # address gates exactly as 0.0.0.0 does. Admission on a session
+    # is remembered, so the revocation tick knows this socket's
+    # power ends with that session.
+    if ( _client_requires_session($client) ) {
+        if ( !_client_session_valid( $sessions, $client ) ) {
+            _queue_subscription_refusal( $client, $raw,
+                'Subscription refused: the helper login is required before this subscription is accepted' );
+            _flush_client( $state, $client );
+            return;
         }
+        $client->{session_admitted} = 1;
     }
     my $identity = $parsed->{identity};
     if ( $parsed->{kind} eq 'attach' ) {
@@ -3646,14 +3731,16 @@ The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
-presented as the dashboard_session cookie) is required before a
-command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription from a non-loopback peer under a
-0.0.0.0 bind; a subscription of any kind from a loopback peer is
-accepted with no session on either bind (the exemption follows the
-peer, decided once at accept time through Auth's IP loopback
-semantics), and a non-command subscription on a loopback bind runs
-without it.
+presented as the dashboard_session cookie) is required before any
+subscription from a non-loopback peer is accepted, on every bind,
+a specific LAN or Tailscale address included, and before any
+subscription on a connection carrying a forwarded-for claim, even
+from loopback; the claim is never trusted as an identity and the
+session stays bound to the real peer. A loopback peer with no such
+claim is accepted with no session (the exemption follows the peer,
+decided at accept time through Auth's IP loopback semantics). A
+session that ends, by logout or expiry, ends the power of the socket it
+admitted: its streams stop and its send channel closes.
 
 Subscriptions arrive as one text frame after the handshake.
 Refusals are named, never silent: a malformed subscription, an
@@ -3758,13 +3845,12 @@ The listener binds the web host setting and defaults to loopback,
 like the web itself. Command subscriptions run real commands with
 the caller's privileges, so they are gated on the web's own
 session check on every bind, with one exception: a connection
-whose peer is loopback needs no session for any subscription -
-the exemption follows the peer, not the bind. A
-connection from anywhere else keeps the session requirement, and
-sending input to a command inherits that gate, because a connection can
-send only to a subscription it holds; collector
-subscriptions and the all-collectors status subscription are
-gated on that check for a non-loopback peer under a non-loopback
-bind. The security shape is the web's shape, not a new one.
+whose peer is loopback and which carries no forwarded-for claim
+needs no session for any subscription - the exemption follows the
+peer, not the bind. Every other connection, on every bind, keeps
+the session requirement for every kind, collector and status
+streams included; sending input is re-judged at the send, and a
+session that ends detaches the socket it admitted. The security shape
+is the web's shape, not a new one.
 
 =cut
