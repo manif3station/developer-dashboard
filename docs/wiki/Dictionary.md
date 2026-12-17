@@ -41,8 +41,12 @@ use "API key", not "access key". See [Access](Access) and
 The saved page document itself, in the original separator-line format
 with directive headers such as `TITLE:`, `STASH:`, `HEAD:`, `HTML:` and
 `CODE1:`. `BOOKMARK: some-id` names the id `/app/some-id` resolves. A
-saved bookmark whose raw content is an HTTP(S) URL redirects to that URL.
-See [Pages](Pages).
+saved bookmark whose raw content is not a document is read as a target:
+an HTTP(S) URL or a scheme-relative `//host/path` redirects, a local
+token URL is resolved in place where its check passes, and an internal
+path is dispatched inside the server as a GET with the request
+parameters merged over the target's own. See [Pages](Pages) and
+[Formats](Formats).
 
 ## Bootstrap (shell)
 
