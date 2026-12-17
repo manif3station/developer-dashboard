@@ -9,6 +9,8 @@ use IO::Socket::INET ();
 use MIME::Base64 qw(encode_base64);
 use Test::More;
 use Config ();
+use Capture::Tiny qw(capture);
+use JSON::PP ();
 use Time::HiRes ();
 
 plan skip_all => 'this perl is built without interpreter threads'
@@ -126,6 +128,26 @@ make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
       . "while (my \$line = <STDIN>) { chomp \$line; print \"echo: \$line\\n\"; }\n";
     close $fh;
     chmod 0755, $script;
+    # The follower fixtures: a command that marks its birth,
+    # says ready unless its tag is silent, and holds until
+    # released, so a silent replacement, a promoted one and a
+    # refused declaration can each be staged by construction.
+    # refusehold is its own copy because the declaration cell
+    # removes the executable.
+    my $markers = File::Spec->catdir( $home, 'follower-markers' );
+    make_path($markers);
+    for my $name (qw(hold refusehold)) {
+        my $path = File::Spec->catfile( $skill_dir, 'cli', $name );
+        open my $hfh, '>', $path or die "cannot write fixture $name: $!";
+        print {$hfh} "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n"
+          . "my \$tag = \$ARGV[0] // '';\n\$tag =~ s/[^A-Za-z0-9_-]//g;\n"
+          . "open my \$m, '>', '$markers/started-' . \$tag or die \$!; print {\$m} \$\$; close \$m;\n"
+          . "print \"ready \$tag\\n\" if \$tag !~ /^silent/;\n"
+          . "for (1 .. 900) { last if -e '$markers/release-' . \$tag; select undef, undef, undef, 0.1; }\n"
+          . "print \"done \$tag\\n\";\n";
+        close $hfh;
+        chmod 0755, $path;
+    }
 }
 
 my $store  = Developer::Dashboard::Collector->new( paths => $paths );
@@ -430,6 +452,95 @@ sub judge_stream_revocation {
             },
         );
     }
+
+    # CodeRabbit Major on PR 558: a pending runCommand that
+    # follows a silent replacement. The server moves the held
+    # subscription to the replacement run, no output promotes
+    # the first call, and logout refuses only the replacement
+    # identity - whose watch drops itself without failing the
+    # follower, leaving a no-timeout call pending on an open
+    # socket. Judged end to end, real server and real bridge,
+    # so the pins hold behaviour and name no protocol field a
+    # fix might add to tell a session-ended refusal from a
+    # declaration refusal.
+    SKIP: {
+        my $node;
+        for my $dir ( File::Spec->path ) {
+            my $candidate = File::Spec->catfile( $dir, 'node' );
+            if ( -x $candidate ) { $node = $candidate; last }
+        }
+        skip 'node is not available: the replacement follower cells are not judged here', 11
+          if !$node;
+        my %scenarios;
+        for my $name (qw(silent promoted declaration timeout)) {
+            my $session = $sessions->create(
+                username => 'ws-helper', remote_addr => '127.0.0.1' );
+            $scenarios{$name} = {
+                cookie      => cookie_for($session),
+                sessionFile => File::Spec->catfile( $paths->sessions_root,
+                    $session->{session_id} . '.json' ),
+            };
+        }
+        my $cfg_file = File::Spec->catfile( $home, 'follower-driver.json' );
+        {
+            open my $cfh, '>', $cfg_file or die "cannot write driver config: $!";
+            print {$cfh} JSON::PP->new->canonical->encode( {
+                url     => "ws://127.0.0.1:$port",
+                lib     => File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' ),
+                markers => File::Spec->catdir( $home, 'follower-markers' ),
+                refuseFixture => File::Spec->catfile(
+                    $paths->skill_root('wsfixture'), 'cli', 'refusehold' ),
+                scenarios => \%scenarios,
+            } );
+            close $cfh;
+        }
+        my $driver = File::Spec->catfile( $Bin, 'lib', 'Local',
+            'ws-session-follower-driver.js' );
+        my ( $out, $err, $exit ) = capture { system( $node, $driver, $cfg_file ) };
+        my %obs;
+        for my $line ( split /\n/, $out // '' ) {
+            next if $line !~ /^OBS (\{.*\})$/;
+            my $decoded = eval { JSON::PP->new->decode($1) };
+            $obs{ $decoded->{check} } = $decoded
+              if $decoded && ref $decoded eq 'HASH' && $decoded->{check};
+        }
+        is( $exit, 0, 'premise: the follower driver exits clean' )
+          or diag "driver stderr: $err";
+        ok( $obs{done}, 'premise: the follower driver reached its final observation' );
+        my $silent = $obs{silent_follower} || {};
+        ok( $silent->{firstStood} && $silent->{secondStood}
+              && $silent->{silent} && $silent->{ended},
+            'premise: the silent replacement stood, said nothing, and the session ended' )
+          or diag explain $silent;
+        ok( $silent->{bRejected},
+            'premise: the replacement call itself rejects when the session ends' )
+          or diag explain $silent;
+        ok( $silent->{aRejected}
+              && ( $silent->{aRejected}{kind} // '' ) ne 'timeout',
+            'issue 545: a pending call following a silent replacement rejects when the session ends, never pending for ever' )
+          or diag explain $silent;
+        my $promoted = $obs{promoted_follower} || {};
+        ok( $promoted->{promoted} && $promoted->{ended},
+            'premise: the loud replacement emitted output before the session ended' )
+          or diag explain $promoted;
+        ok( $promoted->{aRejected} && $promoted->{bRejected},
+            'control: a promoted follower and its replacement both reject at logout' )
+          or diag explain $promoted;
+        my $decl = $obs{declaration_refusal} || {};
+        ok( $decl->{bRejected},
+            'control: an ordinary replacement declaration can be refused' )
+          or diag explain $decl;
+        ok( $decl->{aPendingAfterRefusal},
+            'control: a declaration refusal is non-terminal for the call that stood' )
+          or diag explain $decl;
+        like( $decl->{aResolved} // '', qr/done firstref/,
+            'control: the first call completes on its own run after the refused declaration' )
+          or diag explain $decl;
+        my $timeout = $obs{timeout_call} || {};
+        is( ( $timeout->{aRejected} || {} )->{kind}, 'timeout',
+            'control: a call carrying its own timeout still settles on it' )
+          or diag explain $timeout;
+    }
     eval { $server->stop };
 }
 
@@ -641,7 +752,68 @@ for my $case (qw(logout expiry)) {
 
 eval { $server->stop };
 }
-eval { $runner->stop_loop('ws.demo') } if $loop_pid;
+# Teardown, bounded and loud (Windows proof: every cell green,
+# then a hang after done_testing while a survivor held prove's
+# pipe). The loop and every child this file can name - the
+# loop's recorded workers and the follower commands, whose
+# markers carry their pids - are polled gone inside a bound.
+# A survivor is named by pid and what it is, killed test-side
+# so prove can end, and the assertion stands red: never a
+# silent hang, and never a product fix hidden in a test. The
+# echo producers carry no marker; their server is stopped
+# above, and a survivor among them is the one shape this
+# teardown cannot name - Windows judges that road.
+{
+    require Developer::Dashboard::GoRoutine;
+    my $state = eval { $runner->loop_state('ws.demo') } || {};
+    my %named;
+    $named{$loop_pid} = 'the ws.demo collector loop' if $loop_pid;
+    for my $pid ( @{ ref $state->{active_worker_pids} eq 'ARRAY'
+            ? $state->{active_worker_pids} : [] } )
+    {
+        $named{$pid} = 'a ws.demo loop worker' if $pid =~ /^\d+$/;
+    }
+    my $markers = File::Spec->catdir( $home, 'follower-markers' );
+    if ( opendir my $dh, $markers ) {
+        for my $entry ( readdir $dh ) {
+            next if $entry !~ /^started-(.+)$/;
+            my $tag = $1;
+            open my $fh, '<', File::Spec->catfile( $markers, $entry ) or next;
+            my $pid = <$fh>;
+            close $fh;
+            $named{$pid} = "the follower command $tag"
+              if defined $pid && $pid =~ /^\d+$/;
+        }
+        closedir $dh;
+    }
+    my $stop_error;
+    if ($loop_pid) {
+        eval { $runner->stop_loop('ws.demo'); 1 } or $stop_error = $@;
+    }
+    my $standing = sub {
+        my ($pid) = @_;
+        return 0 if eval { Developer::Dashboard::GoRoutine::process_exited($pid) };
+        return eval { Developer::Dashboard::GoRoutine::process_running($pid) } ? 1 : 0;
+    };
+    my $deadline = time() + 15;
+    my @survivors;
+    while (1) {
+        @survivors = grep { $standing->($_) } sort { $a <=> $b } keys %named;
+        last if !@survivors || time() >= $deadline;
+        Time::HiRes::sleep(0.25);
+    }
+    my @loop_survivors = grep { $loop_pid && $_ == $loop_pid } @survivors;
+    my @child_survivors = grep { !$loop_pid || $_ != $loop_pid } @survivors;
+    for my $pid (@survivors) {
+        diag "teardown survivor: pid $pid is $named{$pid}"
+          . ( $stop_error ? " (stop_loop said: $stop_error)" : '' );
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
+    }
+    ok( !@loop_survivors,
+        'teardown: the collector loop pid stands gone inside the bound' );
+    ok( !@child_survivors,
+        'teardown: no named loop worker or follower command holds the pipe' );
+}
 
 done_testing();
 
@@ -663,7 +835,10 @@ have today, that a forwarded-for header requires a session in
 any casing, and that logout or expiry under a standing socket
 stops its input reaching the command it holds and stops its
 standing log tail delivering, a still-valid socket on the same
-producer receiving throughout.
+producer receiving throughout, and that a pending command
+call following a silent replacement rejects when the session
+ends rather than pending for ever, a declaration refusal
+staying non-terminal.
 
 =head1 WHY IT EXISTS
 
