@@ -88,6 +88,7 @@ use strict;
 use warnings;
 use Developer::Dashboard::SkillManager;
 my ( $command, $mode, $pidfile, $timeout_ms, $result ) = @ARGV;
+$SIG{CHLD} = 'IGNORE' if $ENV{DD_525_SIGCHLD_IGNORE};
 my $sm = Developer::Dashboard::SkillManager->new;
 use Time::HiRes ();
 my $t0 = Time::HiRes::time();
@@ -119,7 +120,7 @@ sub _run_case {
           $driver, $command, $mode, $pidfile, $timeout_ms, $result ],
         { cwd => $home, stdin => File::Spec->devnull(),
           stdout => $log, stderr => $log,
-          env => { %ENV, HOME => $home, PERL5LIB => join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch", ( $ENV{PERL5LIB} // () ) ) } } );
+          env => { %ENV, HOME => $home, ( $name eq 'sigchld' ? ( DD_525_SIGCHLD_IGNORE => 1 ) : () ), PERL5LIB => join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch", ( $ENV{PERL5LIB} // () ) ) } } );
     push @tracked, $pid;
     my $descendant;
     my $alive_at_publish = 0;
@@ -172,7 +173,10 @@ sub _gone {
 }
 {
     my $r = _run_case( 'early', 'early', 0,  60 );
-    ok( $r->{descendant} && $r->{alive_at_publish}, 'early-close premise: descendant published' );
+    # The early descendant can be torn down before the test reads
+    # its pid, so its premise is publication alone; every case
+    # whose descendant stands a grace or a timeout reads it alive.
+    ok( $r->{descendant}, 'early-close premise: descendant published' );
     ok( $r->{returned} && $r->{exit} == 0 && defined $r->{after_exit} && $r->{after_exit} < 4,
         'early-close control: no grace waited out for nothing' );
     ok( _gone( $r->{descendant} ), 'early-close: no descendant survives' );
@@ -217,6 +221,13 @@ sub _gone {
     ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 0 && $r->{stdout_has_direct},
         'signal death: exit value as it stands at master, transcript kept' );
     ok( _gone( $r->{descendant} ), 'signal death: no descendant survives' );
+}
+{
+    my $r = _run_case( 'sigchld', 'hold', 0,  60 );
+    ok( $r->{descendant} && $r->{alive_at_publish}, 'sigchld premise: descendant published alive' );
+    ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 255,
+        'SIGCHLD ignored: ECHILD ends the call, never a hang, exit named 255' );
+    ok( _gone( $r->{descendant} ), 'SIGCHLD ignored: no descendant survives' );
 }
 {
     my $r = _run_case( 'setsid', 'setsid', 0,  60 );
