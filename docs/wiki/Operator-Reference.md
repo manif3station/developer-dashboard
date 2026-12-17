@@ -50,8 +50,16 @@ usage and exit status 2 before anything is changed.
 The route supports macOS, Debian 13 and later, and Ubuntu 22.04 and
 later, and refuses a Debian or Ubuntu whose version it cannot tell.
 It does not install the dashboard and does not edit shell rc files.
-Everything it owns is relative to `HOME`, and its own header states a
-second run on a finished node changes nothing.
+Everything it owns is relative to `HOME`. Its own header states a
+second run on a finished node changes nothing, but as built a repeat
+run is not a no-op: on macOS it reapplies the network time and power
+settings, checks the time server answers again, and runs the Homebrew
+install again; on Debian or Ubuntu it runs `apt-get update` and
+`apt-get install` again. What is detected and left alone is the built
+Perl, the pinned cpanm, distributions already installed, and the
+compiled distributions' own tests where their stamp stands, and the
+final check runs every time. Plan a repeat run as a real run with
+package-manager and settings effects, not as a free check.
 
 In order, it detects the platform; on macOS sets the network time
 server, turns network time on, disables sleep, standby, hibernation
@@ -138,9 +146,14 @@ No leg roster is defined in the tree. The nearest thing is
 `Local::CiPlatformSelector` under `t/lib/`: given a file of Git tag
 names pointing at a commit, it prints five assignments in a fixed
 order, `mac`, `ubuntu_amd64`, `ubuntu_arm64`, `win_amd64` and
-`win_arm64`, each `true` or `false`. Exact tag matches select stages,
-unrelated tags including version tags are ignored, and no matching
-tag selects all five. Its own documentation describes a GitHub
+`win_arm64`, each `true` or `false`. Those underscore names are the
+output keys only. The input tags it accepts are hyphenated: `mac`,
+`ubuntu-amd64`, `ubuntu-arm64`, `win-amd64` and `win-arm64`. Exact
+tag matches select stages, unrelated tags including version tags are
+ignored, and no matching tag selects all five - so an underscore
+spelling such as `ubuntu_amd64` written as a tag matches nothing,
+and on its own selects all five, where `ubuntu-amd64` selects that
+one stage. Its own documentation describes a GitHub
 Actions selector job and a five-stage coverage chain, but no workflow
 in this tree calls it, so it proves the names and the selection rule,
 not that any stage runs anywhere today.
@@ -166,12 +179,18 @@ supported menu.
     prove -lr t
 
 from the repository root runs the full Perl suite. Two staging facts
-matter before blaming the code. The design conformance harness needs
-Node and jsdom staged outside the checkout, with
-`DD_JSDOM_NODE_MODULES` naming that `node_modules` directory by
-absolute path; without it the harness fails as a named staging
-failure rather than skipping, and a `node_modules` tree inside the
-checkout leaks into the release manifest. See
+matter before blaming the code. The contributor procedure for the
+design conformance harness is Node and jsdom staged outside the
+checkout, with `DD_JSDOM_NODE_MODULES` naming that `node_modules`
+directory by absolute path. As built there is a fallback: where that
+variable is unset, the harness also accepts `node_modules/jsdom` at
+the repository root, and only where neither staging stands (or Node
+itself is missing) does the gate fail as a named staging failure
+rather than skipping. A root
+`node_modules` tree does not leak into the release either: `dist.ini`
+and `MANIFEST.SKIP` both exclude it. External staging stays the
+procedure to follow; the fallback is what the code tolerates, not
+the setup to copy. See
 [Contributing](Contributing). And the two Auth files the maintainer
 guide names probe a child process first where a second libcrypto can
 abort the load: only the affected classification skips, any other
