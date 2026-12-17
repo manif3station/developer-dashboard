@@ -66,7 +66,8 @@ my $COOKIE;
     my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
     my $session = $sessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
     $COOKIE = 'dashboard_session=' . $session->{session_id};
-    my $skill_dir = $paths->skill_root('wsfixture549');
+    for my $skill_name ( 'wsfixture549', encode_utf8("caf\x{00E9}skill549") ) {
+    my $skill_dir = $paths->skill_root($skill_name);
     make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
     for my $pair (
         [ 'SKILL.md', "# wsf\n" ],
@@ -79,6 +80,7 @@ my $COOKIE;
         close $fh;
     }
     chmod 0755, File::Spec->catfile( $skill_dir, 'cli', 'echo' );
+    }
 }
 my $port = Local::WebSocketProbe::free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
@@ -103,7 +105,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 19 if !$started;
+    skip 'server did not start', 20 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -259,6 +261,15 @@ SKIP: {
         'a Unicode command argument reaches argv as UTF-8 bytes' )
       or diag 'args: ' . join( ' | ', map { encode_utf8($_) } @args );
     close $argcmd;
+    my ($uskill) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $uskill,
+        encode_utf8("ws:cmd\@caf\x{00E9}skill549.echo") );
+    my @uruns = map { $_->{payload} // '' }
+      _payloads( Local::WebSocketProbe::ws_collect_text( $uskill, 5 ) );
+    ok( ( grep { !ref $_ && $_ =~ /\Aargs:/ } @uruns ),
+        'a Unicode skill name resolves against the byte roots and runs' )
+      or diag 'uskill: ' . join( ' | ', map { ref $_ ? 'obj' : encode_utf8($_) } @uruns );
+    close $uskill;
 }
 
 $server->stop if $server && $started;
