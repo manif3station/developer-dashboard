@@ -85,9 +85,9 @@ C<[% stash.foo %]> stays in source views instead of being baked into the
 rendered scalar value after a render pass.
 
 Earlier C<CODE*> blocks now run before Template Toolkit rendering during
-C<prepare_page>, so a block such as C<CODE1: { a => 1 }> can feed
+C<prepare_page>, so a block such as C<< CODE1: { a => 1 } >> can feed
 C<[% stash.a %]> in the page body. Returned hash and array values are also
-dumped into the runtime output area, so C<CODE1: { a => 1 }> both populates
+dumped into the runtime output area, so C<< CODE1: { a => 1 } >> both populates
 stash and shows the bookmark-style dumped value below the rendered page body.
 
 The C<hide> helper no longer discards already-printed STDOUT, so

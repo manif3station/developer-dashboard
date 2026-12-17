@@ -581,8 +581,8 @@ C<yq>, C<tomq>, C<propq>, C<iniq>, C<csvq>, and C<xmlq>.
 C<xmlq> follows the same decoded-data model as the other query commands. XML
 elements decode into nested hashes and arrays, repeated sibling tags become
 arrays, attributes live under C<_attributes>, and mixed text lives under
-C<_text>. That means C<printf '<root><value>demo</value></root>' | dashboard
-xmlq root.value> prints C<demo>, while C<d2 xmlq feed.xml '$d'> prints
+C<_text>. That means C<< printf '<root><value>demo</value></root>' | d2
+xmlq root.value >> prints C<demo>, while C<d2 xmlq feed.xml '$d'> prints
 the full decoded XML tree as canonical JSON.
 
 =begin html

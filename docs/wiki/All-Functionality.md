@@ -1,0 +1,217 @@
+<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+# All Functionality
+
+The documented features from the feature reference, the manual and the
+guides, grouped by area. This is an index, not a promise that nothing
+else exists: each row is short on purpose, and the linked page is the
+full account, with the commands, options and limits.
+
+## Install and first run
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Streamed Unix installer | Bootstraps a blank Alpine, Debian, Ubuntu, Fedora or macOS machine: system prerequisites, user-local Perl, the dashboard, shell integration, `d2 init` | [Installation](Installation) |
+| Streamed Windows installer | Installs Git, Strawberry Perl and Node.js when needed, then the dashboard, its runtime and the PowerShell profile block | [Installation](Installation) |
+| Checkout and tarball install | Unix: `./install.sh` from a checkout or tarball installs that checkout by default. Windows: `install.ps1` clones current GitHub `master` by default even from a checkout; name a particular checkout in `DD_INSTALL_CPAN_TARGET` to install it | [Installation](Installation) |
+| CPAN install | `cpanm --no-wget --notest Developer::Dashboard` | [Installation](Installation) |
+| Perl floor handling | Distribution floor 5.40.0; Unix bootstrap accepts 5.40.5 and up, with an isolated perlbrew fallback on Linux only and a named error on macOS | [Installation](Installation) |
+| `d2 init` | Creates the runtime and reports where it lives; re-running keeps config and user pages and refreshes managed helpers | [First-Run](First-Run) |
+| Built-in provider pages | `system-status` and `project-context`, generated when resolved. No starter pages are seeded as files, and there is no shipped seeded-pages directory | [Pages](Pages) |
+| Docker Hub image | Runnable `linux/amd64` and `linux/arm64` image, entrypoint `d2`, versioned and `latest` tags | [Docker](Docker) |
+| `d2 upgrade [--dry-run]` | Explicit self-upgrade through the canonical installer; `--dry-run` prints what would run | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
+| `d2 version` | Prints the version; help through `d2 version --help` | [Namespacing](Namespacing) |
+
+## Pages and the browser
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Browser interface | Pages, status, editing and helper access on port 7890, loopback by default | [Features](Features) |
+| Saved pages | `page new`, `save`, `list`, `show`, `render`, `source`, `urls`; render uses the same runtime path as the browser | [Pages](Pages) |
+| Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE0 to CODE1000 | [Pages](Pages) |
+| Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
+| Block editing | One visible block per section, Tab seeds the next, `:---` expands, syntax-highlighted overlay stays aligned | [Pages](Pages) |
+| Template Toolkit rendering | `[% title %]`, `[% stash.foo %]`, `env.current_page`; raw placeholders survive edit and source views | [Pages](Pages) |
+| CODE blocks | Run before rendering, feed the stash, dump returned hashes and arrays, share one clean sandpit per run | [Pages](Pages) |
+| `hide` helper | Suppresses a Perl return value without discarding printed STDOUT | [Pages](Pages) |
+| HEAD section | Trusted raw HTML inside the document head, added from the rail, never seeded by Tab | [Pages](Pages) |
+| Template includes | Skill-aware `INCLUDE`, beside the dashboard or by explicit runtime skill path | [Pages](Pages) |
+| Shared nav fragments | `nav/*.tt` from every layer and skill, sorted, above every non-nav page; deeper layer replaces the same id | [Features](Features) |
+| Index as home | A saved `index` makes `/` redirect to `/app/index`; without one, `/` opens the free-form editor | [Features](Features) |
+| Unknown route editor | `/app/foobar` opens the editor with a prefilled blank bookmark, not a 404 | [Features](Features) |
+| URL bookmarks | A bookmark that is an HTTP(S) URL redirects with the query string; a local route is forwarded inside the dashboard | [Pages](Pages) |
+| Actions | Configured page actions with working directory, environment and timeout; `d2 action run` | [Pages](Pages) |
+| Transient pages | `page encode` and `decode` for CLI workflows; browser execution off by default | [Namespacing](Namespacing) |
+| Saved Ajax handlers | The `Ajax` helper stores code and emits a stable `/ajax/...` endpoint; real process, streamed output, autoflush | [Namespacing](Namespacing) |
+| Ajax singletons | `singleton => 'NAME'`; a refresh replaces the older worker, tab close cleans up, stop and restart end them | [Namespacing](Namespacing) |
+| Page data helpers | `fetch_value()`, `stream_value()`, `stream_data()` bind Ajax endpoints into DOM targets, text, JSON or HTML | [Namespacing](Namespacing) |
+| Token forms | A request with `{{token}}` placeholders shows a form carrying the values across the workflow | [Namespacing](Namespacing) |
+| Custom routes | `config/routes.json` publishes canonical paths for pages, Ajax, JavaScript, CSS and other assets | [Namespacing](Namespacing) |
+| Smart routes | Longest-prefix `/app`, `/ajax`, `/js`, `/css`, `/others` for runtime, skill and nested-skill content | [Namespacing](Namespacing) |
+| Static assets | Runtime public tree first, then the bookmark root; bundled `/js/jquery.js` and favicon, both overridable | [Namespacing](Namespacing) |
+| Top chrome | Share and source links, status strip, username, host or IP link, live date-time | [Access](Access) |
+| Read-only mode | `serve --no-editor` hides Share, Play and View Source, blocks editor, source and save routes, persists | [Features](Features) |
+| No-indicators mode | `serve --no-indicators` clears the top-right chrome only, persists | [Features](Features) |
+| Visible render errors | A Template Toolkit syntax error shows a `runtime-error` block, not raw source | [Runtime](Runtime) |
+
+## Access and security
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
+| Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
+| Outsider default | `401` with an empty body and no login form until a helper user exists | [Access](Access) |
+| Helper sessions | File-backed, bound to the remote address, expiring; logout removes session and account | [Access](Access) |
+| Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
+| Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method, at one choke point before trust tiers | [Access](Access) |
+| HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated | [Features](Features) |
+| API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
+| Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
+| Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
+| Doctor | Audits runtime permissions and helper drift; `--fix` repairs managed content and bashrc bootstrap lines | [Manual](Manual) |
+| Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
+
+## Collectors, indicators, prompt and menu
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Collector jobs | Shell `command` or Perl `code`, `cwd` by path, accessor, alias or skill alias, results file-backed | [Collectors](Collectors) |
+| Interval scheduling | Ticks anchored to a fixed schedule on a monotonic clock; missed ticks skipped, not replayed | [Collectors](Collectors) |
+| Cron scheduling | Five-field local time, lists, ranges, steps, month and weekday names, crontab day semantics | [Collectors](Collectors) |
+| Schedule in words | The list shows `each 5 minutes` or a window where the cron is simple, the raw expression otherwise | [Collectors](Collectors) |
+| Concurrency modes | Singleton by default, or multiple up to a limit; a 30 second floor for collectors that re-enter `d2` | [Collectors](Collectors) |
+| Disable flag | A disabled collector is not started, named starts reject it, its loop and indicator are removed | [Collectors](Collectors) |
+| Collector commands | `list`, `status`, `log`, `run`, `start`, `stop`, `restart`, by name or fleet | [Collectors](Collectors) |
+| Collector `job`, `output`, `inspect`, `write-result` | Job definition, latest output, combined diagnostics, and storing a result read from standard input | [CLI-Reference](CLI-Reference) |
+| Logs and rotation | Transcripts per collector, explicit no-log message, rotation by lines or retention window on entry boundaries | [Collectors](Collectors) |
+| Housekeeper | Always-present collector clearing stale state roots and temp files and rotating logs; overridable | [Collectors](Collectors) |
+| Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` after too many crashes | [Runtime](Runtime) |
+| Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
+| Templated icons | A Template Toolkit icon renders from the collector's JSON stdout; invalid JSON is an explicit error, the indicator stays red | [Features](Features) |
+| Indicator commands | `indicator list`, `set` and `refresh-core`, as `d2 help indicator` describes them | [CLI-Reference](CLI-Reference) |
+| `d2 ps1` | Timestamp, status, workspace info, directory, jobs, branch marker from git metadata, in the native C engine | [Prompt](Prompt) |
+| Shell bootstraps | Bash, zsh, POSIX sh and PowerShell, same functions, job counts per shell | [Prompt](Prompt) |
+| Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
+| tmux status block | Workspace sessions put indicators on the first of two bottom rows, session-local options only, 15 second refresh | [Features](Features) |
+| macOS menu bar item | One D2 item, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
+| Menu interaction | Click runs the collector once, hover shows the hint, the hint opens the full detail window, membership live | [Collectors](Collectors) |
+
+## Command line and navigation
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Thin switchboard | `d2` runs the gate and hooks, stages helpers, resolves deepest to home, execs | [CLI-Reference](CLI-Reference) |
+| Main gate | Layer `hooks/` before any command is resolved; `[[STOP]]` refuses the invocation | [CLI-Reference](CLI-Reference) |
+| Per-command hooks | Sorted, layered, `RESULT` and `LAST_RESULT`, `RESULT_FILE` when large, `[[STOP]]` ends the chain only | [Namespacing](Namespacing) |
+| Help catalogue | `--help`, `-h`, trailing `help`, `d2 help <command> [action]`; `d2 help` with no target prints the overview. Help forms are the documented ones; a command not named here may still have its own help | [Namespacing](Namespacing) |
+| Typo suggestions | An unknown command names the closest public or dotted skill command | [Namespacing](Namespacing) |
+| Output contract | Human table by default, `-o json` for the raw payload, direct values for shell plumbing | [Manual](Manual) |
+| Path aliases | `paths`, `path list`, `resolve`, `add`, `del`, `rm`, `.` forms, `$HOME/...` storage, idempotent | [Manual](Manual) |
+| Lazy-create aliases | `-c`/`--create` with an optional octal mode, created with parents on first resolve | [Manual](Manual) |
+| Skill path aliases | `lib/Folder.pm` methods and `__list__`, merged read-only into paths and completion | [Manual](Manual) |
+| File aliases | `files`, `file list`, `resolve`, `add`, `del`, parallel to paths | [Manual](Manual) |
+| `path locate`, `file locate`, `path project-root` | As `d2 help path` and `d2 help file` describe them, with project-root named in the layer portability account | [CLI-Reference](CLI-Reference) |
+| `cdr` and `which_dir` | Alias jump, then AND-matched regex narrowing; one match moves, several list | [Manual](Manual) |
+| `d2 which` | The resolved command file and every hook in execution order; `--edit` opens it | [Manual](Manual) |
+| Open file | `d2 of` and `open-file`: paths, `file:line`, aliases, Perl modules, Java classes, regex and content search, numbered chooser | [Namespacing](Namespacing) |
+| Java source lookup | Live sources, then local archives and caches, then a fetched Maven source jar, cached | [Namespacing](Namespacing) |
+| Data queries | `jq`, `yq`, `tomq`, `propq`, `iniq`, `csvq`, `xmlq`: dotted path or a Perl expression over `$d` | [Namespacing](Namespacing) |
+| User CLI extensions | Executable `cli/` commands in Perl, Python, JavaScript, Go, Java, shell and PowerShell forms | [Namespacing](Namespacing) |
+| Workspace | `d2 workspace <ref> [-c] [-d]`, an interactive tmux workspace, optionally inside a Compose service | [CLI-Reference](CLI-Reference) |
+| `d2 config init` and `show` | Init creates `{}` without seeding collectors; `show` prints the merged runtime configuration | [Collectors](Collectors) |
+| `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
+| `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |
+| `d2 update` | Your own update command, project first, after sorted hooks | [Runtime](Runtime) |
+
+## Configuration and layers
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| DD-OOP-LAYERS | Every `.developer-dashboard/` and `.d2/` from home to the current directory; deepest writes, the chain inherits | [Namespacing](Namespacing) |
+| Child deltas | A child layer keeps only its own new delta and inherits the rest at read time | [Manual](Manual) |
+| Layered env files | One interleaved parent-to-child pass over plain and runtime `.env` and `.env.pl`; deeper wins | [EnvFiles](EnvFiles) |
+| Env expansion | `~`, `$NAME`, `${NAME:-default}`, a static Perl function form; malformed input fails explicitly | [EnvFiles](EnvFiles) |
+| Skill env chains | Home, then skill roots and `cli/` files, then nearer project layers; parent values kept under aliases | [EnvFiles](EnvFiles) |
+| Shell precedence | An exported caller value is never replaced by a file | [EnvFiles](EnvFiles) |
+| Env audit | Where a dashboard-loaded key came from, one key or the full inventory | [EnvFiles](EnvFiles) |
+| Env includes | `# include <skill.path>` in `.env`, `env->include(...)` in `.env.pl`, namespaced variables | [Embedding](Embedding) |
+| Customisation variables | Bookmark and config roots, checker filter, transient URL flag | [EnvFiles](EnvFiles) |
+| Hashed state roots | State, collectors, indicators and sessions under the shared temp tree, recreated when removed | [Manual](Manual) |
+| Config and nav caching | Merged config and nav inventories reused only while their signatures stand; edits stay visible | [Features](Features) |
+
+## Runtime lifecycle
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| `d2 serve` | Web service in the background with collector loops; readiness proven on its own listener | [Runtime](Runtime) |
+| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`, `serve workers N` saved as the default | [Runtime](Runtime) |
+| `d2 stop` and `restart` | Web and collectors together, or `web` or one collector alone; task board, table or JSON summary | [Runtime](Runtime) |
+| Clean endings | Spawned Ajax workers and stream producers end with the serve, verified before signalling, with named limits | [Runtime](Runtime) |
+| Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
+| Duplicate detection | Environment marker or process title, not pid files alone; sibling pid namespaces rejected | [Runtime](Runtime) |
+| Cross-platform runtime | macOS, Linux and Windows; numeric POSIX signals, PowerShell and Strawberry Perl baseline on Windows | [Manual](Manual) |
+
+## Live streams
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web, nothing extra to install | [WebSocket](WebSocket) |
+| Collector log stream | `ws:collector:<name>`, recent lines then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
+| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
+| Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals | [WebSocket](WebSocket) |
+| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it | [WebSocket](WebSocket) |
+| Server status | `ws:cmd@d2.ws.status`, a snapshot every 2 seconds, one row per live identity | [WebSocket](WebSocket) |
+| Unsubscribe | Leaves one identity in silence; resubscribing re-primes the stream | [WebSocket](WebSocket) |
+| Page bridge | `D2WS` connect, subscribe, send, onstate, `runCommand`, automatic reconnect | [WebSocket](WebSocket) |
+| Frames and routing | JSON envelopes, `kind` decides what a frame is, handlers hear only their own identity | [WebSocket](WebSocket) |
+| Liveness | A frame at least every 15 seconds on a quiet connection; stale after 45 | [WebSocket](WebSocket) |
+| Sharing and the idle rule | One producer per identity; no listener for 30 seconds terminates it and frees the identity | [WebSocket](WebSocket) |
+| Stream access gate | The web's helper session, with the loopback-peer exemption | [WebSocket](WebSocket) |
+
+## Skills
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Install sources | Bare name, `owner/repo`, full Git URL, local checkout, several at once, `-b` branch, `--notest` | [Skills](Skills) |
+| Reinstall and update | The same command refreshes; bare install updates everything in the root ddfile | [Skills](Skills) |
+| `--ddfile` installs | A directory's `ddfile` to the home skills root, `ddfile.local` to its nested tree | [Skills](Skills) |
+| Isolated skill roots | Own `cli/`, `dashboards/`, `config/`, state and logs, never merged into the runtime folders | [Skills](Skills) |
+| Dependency manifests | System packages, Node, Python, Perl shared and local, Makefile, dockerfile, dependent skills, in order | [Skills](Skills) |
+| Install progress | Task board, live detail window, before and after version table, `-o json` | [Skills](Skills) |
+| List and usage | Table or JSON inventory; one skill's commands, hooks, pages, Docker, config key and collectors | [Skills](Skills) |
+| Enable and disable | Out of lookup without uninstalling, still listed and inspectable | [Skills](Skills) |
+| Uninstall | Removes only the skill's directory and its ddfile source lines | [Skills](Skills) |
+| Dotted dispatch | `d2 <skill>.<command>`, nested levels, `cli/__init__` defaults, explicit commands first | [Skills](Skills) |
+| Layered skills | A deeper checkout overrides file by file; what it omits falls back to the base | [Skills](Skills) |
+| Skill fleet | Skill and child-skill collectors in the managed fleet under qualified names | [Skills](Skills) |
+| Skill browser content | Pages, nav, Ajax, static assets and custom routes under the smart routes | [Skills](Skills) |
+| Skill config and API | `config.json` under `_<repo-name>`, `api.json` in the machine-auth allowlist, `config/docker/` in discovery | [Skills](Skills) |
+| Skill libraries | The providing layer's `lib/` first in `@INC` for commands and page CODE blocks | [Skills](Skills) |
+| Skill authoring | The layout to start from, plus the `Developer::Dashboard::SKILLS` reference | [Skills](Skills) |
+| AI tool integrations | Named in the manual as workspace-aware conversations through supported AI command line tools; no guide describes them further | [Manual](Manual) |
+
+## Docker Compose
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Compose wrapper | `d2 docker compose`, wrapper flags consumed first, the rest passed through, streaming output | [Docker](Docker) |
+| Dry run | The resolved stack previewed without invoking Docker | [Docker](Docker) |
+| Addons, modes, services, projects | `--addon`, `--mode`, `--service`, `--project` | [Docker](Docker) |
+| Isolated service folders | Discovered from the resolved base config's services across home, project and skill roots | [Docker](Docker) |
+| Enable and disable | `disabled.yml` markers toggled and listed, `--enabled` and `--disabled` filters | [Docker](Docker) |
+| Development overlays | `development.compose.yml` behind a `develop.yml` marker, toggled by command | [Docker](Docker) |
+| Materialised stack | Layered files merged to a temporary Compose file, project directory preserved, UTF-8 normalised | [Docker](Docker) |
+| Compose env | `DDDC` and per-skill roots exported; participating skills' `.env` loaded, `.env.pl` not executed | [Docker](Docker) |
+| Local base stack | A compose file in the invocation directory is the base and the working directory | [Docker](Docker) |
+
+## Embedding in Perl
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| `d2()` handle | A memoised runtime handle scoped to the current directory; `d2->paths` in-process | [Embedding](Embedding) |
+| Lazy chains and `run()` | Dotted dispatch at arbitrary depth, inert until called, JSON decoded, failures raised | [Embedding](Embedding) |
+| Folder and File helpers | The same aliases `d2 paths` and `d2 files` expose, whole payloads and direct reads and writes | [Manual](Manual) |
+| GoRoutine workers | `go` and `wait_all` on native workers in cloned interpreters, routine handles, timeouts, cooperative cancellation | [Embedding](Embedding) |
+| Shared Perl data | `share` for object graphs, aliases, cycles and blessing preserved, native locking | [Embedding](Embedding) |
+| Channels | `channel`, exported with the GoRoutine functions; the guide names it without describing it | [Embedding](Embedding) |
+| Child processes | `spawn` without a shell, plus running, exited, wait and terminate | [Embedding](Embedding) |
+| Module reference | The `Developer::Dashboard::` modules indexed with their abstracts | [API-Reference](API-Reference) |

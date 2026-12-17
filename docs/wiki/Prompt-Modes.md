@@ -1,0 +1,85 @@
+<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+# Prompt and ps1 Modes
+
+`d2 ps1` prints the prompt the shell integration draws. This page is the
+mode and option reference; [Prompt](Prompt) covers the shell bootstrap,
+`cdr`, completion and the branch marker in full.
+
+```sh
+d2 ps1 [--jobs N] [--cwd PATH] [--mode compact|extended] [--color]
+```
+
+The shape is fixed: a `(YYYY-MM-DD HH:MM:SS)` timestamp prefix, dashboard
+status and workspace info, a bracketed working directory, an optional jobs
+suffix such as `(2 jobs)`, a trailing branch marker when git metadata is
+available, and the prompt character on the next line. The branch is read
+directly from on-disk git metadata, never by shelling out to `git branch`,
+so repeated renders stay lightweight; packed and loose refs are recognised,
+symlinked refs are not followed, and a detached HEAD shows the matching
+`origin` ref or the short commit id.
+
+## Modes
+
+| Mode | Indicator fragments |
+| --- | --- |
+| `compact` (the default) | Status glyph, then the icon where one stands, and only the label's first character where none does. The full label never stands on the compact line. |
+| `extended` | Status glyph, icon, and a real label in full. |
+
+In every mode the indicator name is an identity key, never display text: an
+omitted label, and a label equal to the indicator name, count as no label at
+all. A successful check carries the ok glyph, a failing or not-yet-run check
+the alarm, and a paused collector - a timer-controlled collector outside its
+window - the pause glyph; the alarm belongs to error states only, on every
+surface. A collector with no indicator hash shows nowhere. On macOS a
+`macmenu` collector leaves the prompt line for the menu bar; on every other
+platform it stays exactly as if it had not opted in. See
+[Collectors](Collectors) and [Platform Differences](Platform-Differences).
+
+## Options
+
+The engine accepts `--jobs`, `--cwd`, `--mode`, `--color` and `--no-color`,
+`--max-age`, `--width`, and `--no-indicators` with its negations, each as
+`--name value` or `--name=value`.
+
+| Option | Effect |
+| --- | --- |
+| `--jobs N` | The shell's job count, shown as a suffix when non-zero. The generated adapters supply it per shell: Bash uses its jobs escape, Zsh refreshes `PS1` through a `precmd` hook, POSIX `sh` uses a prompt command without bash escapes, PowerShell uses a `prompt` function. |
+| `--cwd PATH` | Render for that working directory instead of the current one. The ordinary lookup uses the operating system's own `getcwd`; a distinct logical `$PWD` is preserved only after both paths are confirmed to identify the same directory. |
+| `--mode` | `compact` or `extended`, above. |
+| `--color` / `--no-color` | Colour the indicator fragments by status: green for ok, red for missing, error and down states, yellow when stale, cyan otherwise. |
+| `--max-age N` | The staleness threshold, in seconds, for indicator state. |
+| `--width N` | Terminal width in cells, used by the tmux status strip to split over one or two lines. |
+| `--no-indicators` | Suppress the inline indicator fragments. The generated bootstrap uses this inside a dashboard tmux session, where indicators move to the status block instead. |
+
+Workspace context: if `WORKSPACE_REF`, or the older `TICKET_REF`, was seeded
+into the current tmux session, `d2 ps1` reads it from tmux when the shell
+environment does not already export it, and skips that probe entirely outside
+tmux. In a `d2 workspace` session with `DEVELOPER_DASHBOARD_TMUX_STATUS=1`,
+indicators appear on the first row of the two-line bottom status block and
+the second row keeps tmux's session and window list; ordinary tmux sessions
+keep the normal inline prompt, your tmux config file is not edited, and the
+managed sessions refresh the block every 15 seconds.
+
+## The engine, and what a failure means
+
+`d2 ps1` runs in the compiled native C engine, with no Perl fallback: an
+install whose compiled extension cannot be loaded is broken, not degraded,
+and the command fails rather than rendering another way. That is deliberate
+- the prompt runs on every shell draw, so the whole flow, option parsing,
+layered state reads, collector sync and the render itself, lives in the
+compiled engine. If `d2 ps1` dies on load, fix the install; see
+[Upgrading and Diagnostics](Upgrading-and-Diagnostics).
+
+All generated shell adapters call this same renderer, so the prompt is
+consistent in Bash, Zsh, sh and PowerShell:
+
+```sh
+d2 shell bash
+d2 shell zsh
+d2 shell sh
+d2 shell ps
+```
+
+On Windows `d2 shell` auto-selects PowerShell, and the generated PowerShell
+bootstrap forces UTF-8 console encoding so the multi-line prompt and its
+glyphs survive normal Windows terminals.

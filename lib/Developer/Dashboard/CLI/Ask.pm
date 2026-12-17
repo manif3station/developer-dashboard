@@ -1720,24 +1720,21 @@ clobbering user files there
 
 =item *
 
-dashboard-managed helper and starter-page refreshes are MD5-aware inside
-Perl, so C<d2 init> skips rewriting a dashboard-managed helper or shipped
-starter page when the existing file already matches the shipped content
-digest
+dashboard-managed helper refreshes are MD5-aware inside
+Perl, so C<d2 init> skips rewriting a dashboard-managed helper when the
+existing file already matches the shipped content digest
 
 =item *
 
-starter-page refreshes are safe across upgrades too: C<d2 init> records the
-md5 of the last dashboard-managed shipped starter-page copy under the
-active runtime config tree, refreshes only pages that still match that
-recorded or bridged historical managed digest, and preserves diverged
-user-edited saved pages instead of flattening them back to the shipped
-bookmark
+C<d2 init> seeds no saved pages: C<system-status> and C<project-context>
+are built-in provider pages C<Developer::Dashboard::PageResolver> generates
+when they are asked for, not shipped bookmark files, so init has no starter
+copy to record or refresh and never flattens a user-edited saved page back
+to one
 
 =item *
 
-C<d2 init> seeds the current dashboard-managed starter pages as normal
-editable saved bookmarks, but rerunning it preserves an existing
+rerunning C<d2 init> preserves an existing
 C<~/.developer-dashboard/config/config.json> instead of overwriting user
 config; if the file is missing, init creates it as C<{}> without inventing
 an example collector
@@ -1745,8 +1742,8 @@ an example collector
 =item *
 
 the public C<dashboard> entrypoint stays thin for all built-in commands:
-the shipped starter bookmark source plus helper script source live under
-C<share/seeded-pages/> and C<share/private-cli/>, dedicated helper bodies
+no C<share/seeded-pages/> tree ships, and the helper script source lives
+under C<share/private-cli/>, dedicated helper bodies
 cover C<jq>/C<yq>/C<of>/C<open-file>/C<ticket>/C<path>/C<paths>/C<ps1>,
 and the remaining built-ins stage thin wrappers into the shared private
 C<_dashboard-core> runtime so those bodies do not bloat the command script;

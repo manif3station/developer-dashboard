@@ -1,0 +1,871 @@
+#!/usr/bin/env perl
+# sync-wiki - regenerate the GitHub Wiki pages from the repository sources.
+#
+# The repository is the source of truth. Wiki pages are never edited by
+# hand: fix the POD or the authored template in docs/wiki/, then re-run
+# this script and push the wiki clone. The inventory of what is covered
+# and what is deliberately excluded is docs/wiki/INVENTORY.md.
+#
+# Usage:
+#   script/sync-wiki [--src DIR] [--out DIR]
+#                    [--allow-dirty] [--allow-unpublished]
+#
+# --src defaults to the repository root this script lives in; --out
+# defaults to wiki-pages in the current directory. A publishing run is
+# clean and published by default: a dirty source tree dies, and a HEAD
+# that is not an ancestor of origin/master dies, because the footers and
+# the raw master image links would name a commit readers cannot see.
+# The two --allow flags exist for branch work and tests only.
+#
+# Everything is generated and checked in memory first - POD errata,
+# leftover POD spans, wiki links, anchors and raw master files - and
+# only then is the output directory cleaned of stale pages and written,
+# so a failed run leaves the previous pages standing. Deterministic:
+# the same source commit always produces the same pages.
+#
+# Requires Pod::Markdown (a develop recommendation in cpanfile). This
+# script lives in script/, which the distribution excludes.
+
+use strict;
+use warnings;
+use utf8;
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+use File::Find ();
+use File::Path qw(make_path);
+use FindBin ();
+use Getopt::Long ();
+
+BEGIN {
+    if ( !eval { require Pod::Markdown; 1 } ) {
+        die "sync-wiki needs Pod::Markdown, which is not installed.\n"
+          . "Install the develop dependencies (cpanm --installdeps "
+          . "--with-develop .) or Pod::Markdown itself, then re-run.\n";
+    }
+}
+
+binmode STDOUT, ':encoding(UTF-8)';
+
+my $src = abs_path( dirname($FindBin::Bin) );
+my $out = 'wiki-pages';
+my ( $allow_dirty, $allow_unpublished );
+Getopt::Long::GetOptions(
+    'src=s'             => \$src,
+    'out=s'             => \$out,
+    'allow-dirty'       => \$allow_dirty,
+    'allow-unpublished' => \$allow_unpublished,
+) or die "usage: sync-wiki [--src DIR] [--out DIR] "
+  . "[--allow-dirty] [--allow-unpublished]\n";
+$src = abs_path($src) or die "source directory not found\n";
+die "$src is not a Developer Dashboard checkout\n"
+  unless -f "$src/lib/Developer/Dashboard.pm";
+
+my $repo = 'https://github.com/manif3station/developer-dashboard';
+my $raw  = 'https://raw.githubusercontent.com/manif3station/developer-dashboard/master';
+
+sub git {
+    my (@args) = @_;
+    open my $fh, '-|', 'git', '-C', $src, @args
+      or die "cannot run git: $!\n";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return ( $? >> 8, defined $text ? $text : '' );
+}
+
+my ( $head_status, $commit ) = git( 'rev-parse', 'HEAD' );
+chomp $commit;
+die "cannot read source commit in $src\n"
+  if $head_status || $commit !~ /\A[0-9a-f]{40}\z/;
+
+if ( !$allow_dirty ) {
+    my ( $status, $porcelain ) = git( 'status', '--porcelain' );
+    die "cannot read git status in $src\n" if $status;
+    die "source tree $src is dirty, so the pages would not match commit "
+      . "$commit:\n$porcelain"
+      . "Commit or stash first, or pass --allow-dirty for branch work.\n"
+      if $porcelain =~ /\S/;
+}
+if ( !$allow_unpublished ) {
+    my ($has_master) = git( 'rev-parse', '--verify', '--quiet', 'origin/master' );
+    die "no origin/master in $src, so publication cannot be checked; "
+      . "fetch first, or pass --allow-unpublished for branch work.\n"
+      if $has_master;
+    my ($ancestor) =
+      git( 'merge-base', '--is-ancestor', 'HEAD', 'origin/master' );
+    die "HEAD $commit is not an ancestor of origin/master: the footers "
+      . "and raw master links would name an unpublished commit. Push and "
+      . "merge first, or pass --allow-unpublished for branch work.\n"
+      if $ancestor;
+}
+
+sub slurp {
+    my ($path) = @_;
+    open my $fh, '<:encoding(UTF-8)', $path or die "$path: $!";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+# Pages accumulate here and are written only after every check passes.
+my %pages;
+
+sub add_page {
+    my ( $name, $body, $footer ) = @_;
+    die "two sources both produce the wiki page $name\n" if $pages{$name};
+    $body =~ s/\s+\z//;
+    $body .= "\n\n---\n\n$footer\n" if defined $footer;
+    $pages{$name} = $body . "\n";
+    return;
+}
+
+sub source_links {
+    return join ', ', map { "[$_]($repo/blob/master/$_)" } @_;
+}
+
+sub generated_page {
+    my ( $name, $body, @sources ) = @_;
+    add_page(
+        $name, rewrite_repo_paths($body),
+        'Generated from ' . source_links(@sources)
+          . " at commit `$commit`. The repository is the source of truth: "
+          . 'edit the repository source, not this page.'
+    );
+    return;
+}
+
+# --- Guides: discovered, never silently omitted ------------------------
+# A guide POD with no entry below dies by name, so a new guide is placed
+# in the map deliberately instead of vanishing from the wiki. A table
+# entry whose POD has gone dies too.
+my %guide_excluded = (
+    # 17 Dec 2026 ruling: the wiki is user and technical documentation
+    # only. The maintainer guide is internal release and CI process, and
+    # its Jenkins claims are unverified, so it stays out. Links to it in
+    # other POD keep their MetaCPAN target.
+    Maintainer => 'internal maintainer and CI process, unverified claims',
+);
+
+# name, section, title, one-line map note. Order here is map order.
+my @guide_meta = (
+    [ 'Pages',       'Daily use',     'Working With Pages',            'creating and working with saved pages' ],
+    [ 'Collectors',  'Daily use',     'Working With Collectors',       'scheduled checks, prompt and menu' ],
+    [ 'Prompt',      'Daily use',     'Prompt Integration',            '' ],
+    [ 'Features',    'Daily use',     'Feature Reference',             '' ],
+    [ 'EnvFiles',    'Configuration', 'Environment Files',             'layered environment files and variables' ],
+    [ 'Namespacing', 'Configuration', 'Namespacing and Command Help',  '' ],
+    [ 'Access',      'Configuration', 'Browser Access Model',          'access model and API keys' ],
+    [ 'Runtime',     'Configuration', 'Runtime Lifecycle',             'runtime lifecycle and state updates' ],
+    [ 'Skills',      'Integrations',  'Skills System',                 '' ],
+    [ 'Docker',      'Integrations',  'Docker Compose',                '' ],
+    [ 'WebSocket',   'Integrations',  'Live Streams over WebSocket',   '' ],
+    [ 'Embedding',   'Integrations',  'Embedding in Perl Code',        '' ],
+    [ 'FAQ',         'Help',          'Frequently Asked Questions',    'the common questions' ],
+);
+
+my $guide_dir = "$src/lib/Developer/Dashboard/Guide";
+opendir my $guide_dh, $guide_dir or die "$guide_dir: $!";
+my @discovered = sort map { s/\.pod\z//r }
+  grep { /\.pod\z/ } readdir $guide_dh;
+closedir $guide_dh;
+my %guide_known = map { $_->[0] => 1 } @guide_meta;
+for my $name (@discovered) {
+    next if $guide_known{$name} || $guide_excluded{$name};
+    die "guide lib/Developer/Dashboard/Guide/$name.pod has no section "
+      . "and title in script/sync-wiki and is not on the exclusion list; "
+      . "place it or exclude it with a reason, never omit it silently.\n";
+}
+my %discovered = map { $_ => 1 } @discovered;
+for my $name ( sort keys %guide_known, sort keys %guide_excluded ) {
+    die "script/sync-wiki names guide $name, but "
+      . "lib/Developer/Dashboard/Guide/$name.pod does not exist.\n"
+      unless $discovered{$name};
+}
+my @guides = map { $_->[0] } @guide_meta;
+
+# Rewrite links in converted Markdown: included guide and manual links
+# become wiki pages, everything else (the excluded maintainer guide,
+# other modules) keeps its MetaCPAN link.
+sub rewrite_links {
+    my ($md) = @_;
+    for my $g (@guides) {
+        $md =~ s{https://metacpan\.org/pod/Developer(?:%3A%3A|::)Dashboard(?:%3A%3A|::)Guide(?:%3A%3A|::)$g\b}{$g}g;
+    }
+    $md =~ s{https://metacpan\.org/pod/Developer(?:%3A%3A|::)Dashboard(?=[)\s"])}{Manual}g;
+    # HTML image blocks from =begin html: drop the wrapper indentation so
+    # GitHub renders the image rather than a code block.
+    $md =~ s{^    (<p><img )}{$1}gm;
+    $md =~ s{^</?div>\n}{}gm;
+    return $md;
+}
+
+# A relative link to a file that exists in the source tree (the
+# excluded maintainer guide, say) becomes a repository link. Wiki page
+# names are not files, so they stand untouched, and a relative link to
+# nothing still dies in the link check.
+sub rewrite_repo_paths {
+    my ($md) = @_;
+    $md =~ s{\]\(([^)\s#]+)(#[^)]*)?\)}{
+        $1 !~ m{\A(?:https?|mailto):} && -f "$src/$1"
+          ? "]($repo/blob/master/$1" . ( $2 // '' ) . ")"
+          : $&
+    }ge;
+    return $md;
+}
+
+# Text with fenced blocks, indented code and inline code removed, for
+# checks that must judge prose and links, not examples.
+sub prose_only {
+    my ($md) = @_;
+    $md =~ s/^```[^\n]*\n.*?^```[^\n]*$//gms;
+    $md =~ s/^(?: {4}|\t)[^\n]*$//gm;
+    $md =~ s/`[^`\n]*`//g;
+    return $md;
+}
+
+sub pod_to_md {
+    my ( $pod, $where ) = @_;
+    my $parser = Pod::Markdown->new;
+    my $md     = '';
+    $parser->output_string( \$md );
+    $parser->parse_string_document($pod);
+    if ( $parser->any_errata_seen ) {
+        my $errata = $parser->errata_seen;
+        my @lines  = map {
+            my $line = $_;
+            map { "  line $line: $_" } @{ $errata->{$line} }
+        } sort { $a <=> $b } keys %{$errata};
+        die "POD errors in $where:\n" . join( "\n", @lines ) . "\n";
+    }
+    $md = rewrite_links($md);
+    # A span the converter could not settle (nested or malformed POD
+    # that Pod::Simple tolerated) must not ship as soup. Code examples
+    # are stripped first, so a quoted C<...> in code stays legal.
+    if ( prose_only($md) =~ /(\b[BCEFILSXZ]<{1,3}[^\n>]{0,80})/ ) {
+        die "leftover POD span in the Markdown from $where: $1\n"
+          . "Fix the source POD; the wiki never patches it over.\n";
+    }
+    die "POD ERRORS section in the Markdown from $where\n"
+      if $md =~ /^# POD ERRORS$/m;
+    return $md;
+}
+
+sub file_pod_to_md {
+    my ($rel) = @_;
+    return pod_to_md( slurp("$src/$rel"), $rel );
+}
+
+for my $g (@guides) {
+    my $rel = "lib/Developer/Dashboard/Guide/$g.pod";
+    generated_page( $g, file_pod_to_md($rel), $rel );
+}
+
+# --- Manual, and its Installation and First Run extracts ---------------
+my $manual_rel = 'lib/Developer/Dashboard.pm';
+my $manual_pod = slurp("$src/$manual_rel");
+generated_page( 'Manual', pod_to_md( $manual_pod, $manual_rel ), $manual_rel );
+
+sub extract {
+    my ( $from, $to ) = @_;
+    $manual_pod =~ /(\Q$from\E.*?)(?=\Q$to\E)/s
+      or die "section $from not found in $manual_rel\n";
+    my $md = pod_to_md( "=pod\n\n=encoding UTF-8\n\n$1\n=cut\n",
+        "$manual_rel ($from)" );
+    $md =~ s{\]\(#installation\)}{](Installation)}g;
+    $md =~ s{\]\(#first-run\)}{](First-Run)}g;
+    return $md;
+}
+generated_page( 'Installation',
+    extract( '=head2 Installation', '=head2 First Run' ), $manual_rel );
+generated_page( 'First-Run',
+    extract( '=head2 First Run', '=head1 SECURITY' ), $manual_rel );
+
+# --- CLI reference ------------------------------------------------------
+my $cli_ref = file_pod_to_md('bin/d2');
+$cli_ref .= "\n\nEvery command, action, argument and option in the help "
+  . "catalogue, generated from the catalogue itself: "
+  . "[CLI Commands](CLI-Commands).\n";
+generated_page( 'CLI-Reference', $cli_ref, 'bin/d2' );
+
+# --- CLI commands (generated from the help catalogue) -------------------
+# Source of truth: Developer::Dashboard::CLI::Help, the same catalogue
+# that answers "d2 <command> --help" and supplies shell completion.
+# Command names come from Help::command_names(), actions from
+# Help::actions_for(), and every usage line, description and option
+# list is the catalogue text verbatim, read back through
+# Help::help_text(). Nothing here invents an argument.
+#
+# Public commands only. Internal helpers, dispatch entry points and
+# test seams are not listed, and neither are forms the dispatch does
+# not accept: "d2 skills update" (a manual synopsis line with no skills
+# action behind it) and "d2 source --files" (a helper asset the
+# switchboard does not register) are omitted rather than exhibited,
+# because a reader copies what a reference lists. If either becomes a
+# real dispatched command it enters the catalogue and appears here on
+# its own.
+#
+# The only authored text is the area grouping, the guide links, and a
+# short supplement table for forms the dispatch code accepts but the
+# catalogue does not spell out. Each supplement names a literal string
+# that must still exist in a named source file; if the string goes,
+# generation dies and a person updates the table. A catalogue command
+# missing from the area table is not dropped: it lands under "Other
+# built-in commands".
+
+sub cli_commands_markdown {
+    my ($src) = @_;
+    die "cli_commands_markdown: no source directory\n" if !$src;
+    local @INC = ( "$src/lib", @INC );
+    require Developer::Dashboard::CLI::Help;
+
+    my $read = sub {
+        my ($rel) = @_;
+        open my $fh, '<:encoding(UTF-8)', "$src/$rel" or die "$rel: $!";
+        local $/;
+        return <$fh>;
+    };
+
+    # Forms accepted by dispatch but not spelled out in the catalogue.
+    # key => [ markdown, source file, literal string that must remain ]
+    my %supplement = (
+        'collector list' => [
+            'The dispatched code also accepts an output option: '
+              . '`d2 collector list [-o json|table|csv]`.',
+            'share/private-cli/_dashboard-core',
+            'Usage: d2 collector list [-o json|table|csv]',
+        ],
+        'collector log' => [
+            '`logs` is accepted as a spelling of this action: '
+              . '`d2 collector logs [name] ...`.',
+            'share/private-cli/_dashboard-core',
+            q{$action eq 'log' || $action eq 'logs'},
+        ],
+        'of' => [
+            'Content search forms: `d2 of grep <grep-options> <pattern> '
+              . '<path...>` and `d2 of rg <rg-options> <pattern> <path...>`; '
+              . 'a leading `--print` prints the matching files instead of '
+              . 'opening them. Arguments after `grep` or `rg` belong to '
+              . 'that search tool, including its own `--help`.',
+            'lib/Developer/Dashboard/CLI/OpenFile.pm',
+            q{$argv[0] eq 'rg'},
+        ],
+        'open-file' => [
+            'The same implementation as `d2 of`, so the `grep` and `rg` '
+              . 'content search forms described there work here too.',
+            'share/private-cli/open-file',
+            'run_open_file_command',
+        ],
+        'skills install' => [
+            'A second form installs from the project skill files: '
+              . '`d2 skills install --ddfile [--notest] [-o json|table]`.',
+            'lib/Developer/Dashboard/CLI/Skills.pm',
+            'd2 skills install --ddfile',
+        ],
+        'ps1' => [
+            'The helper synopsis gives the values for the common options: '
+              . '`d2 ps1 [--jobs N] [--cwd DIR] [--mode compact|extended] '
+              . '[--color] [--max-age N]`.',
+            'share/private-cli/ps1',
+            '[--mode compact|extended]',
+        ],
+        'which' => [
+            'The command also resolves nested skill commands: '
+              . '`d2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>`.',
+            'lib/Developer/Dashboard/CLI/Which.pm',
+            '<skill>.<sub-skill>.<cmd>',
+        ],
+    );
+    for my $name ( sort keys %supplement ) {
+        my ( undef, $rel, $needle ) = @{ $supplement{$name} };
+        die "CLI supplement for '$name' no longer matches $rel; "
+          . "update cli_commands_markdown\n"
+          if index( $read->($rel), $needle ) < 0;
+    }
+
+    # Area grouping and guide links. Order here is page order.
+    my @areas = (
+        [   'Help, version and completion',
+            'See [Namespacing and Command Help](Namespacing) for how help '
+              . 'and completion are built, and the [CLI Reference]'
+              . '(CLI-Reference) for the switchboard itself. `complete` is '
+              . 'called by the shell integration rather than typed by hand.',
+            [qw(version which complete)],
+        ],
+        [   'Setup and runtime',
+            'See [First Run](First-Run), [Runtime Lifecycle](Runtime), '
+              . '[Environment Files](EnvFiles) and [FAQ](FAQ).',
+            [qw(init config doctor housekeeper upgrade cpan serve stop
+                restart log shell)],
+        ],
+        [   'Pages and actions',
+            'See [Working With Pages](Pages) and '
+              . '[Live Streams over WebSocket](WebSocket).',
+            [qw(page action encode decode)],
+        ],
+        [   'Collectors, indicators and the prompt',
+            'See [Working With Collectors](Collectors) and '
+              . '[Prompt Integration](Prompt).',
+            [qw(collector indicator ps1)],
+        ],
+        [   'Paths, files and workspaces',
+            'See [Namespacing and Command Help](Namespacing) for the '
+              . 'layered lookup these aliases follow.',
+            [qw(path paths file files of open-file workspace)],
+        ],
+        [   'Data queries',
+            'Each query command takes an optional input file and an '
+              . 'optional query path, in either order; with no file it '
+              . 'reads standard input. See [Namespacing and Command Help]'
+              . '(Namespacing).',
+            [qw(jq yq tomq propq iniq csvq xmlq)],
+        ],
+        [   'Access and the API registry',
+            'See [Browser Access Model](Access) and [Security](Security). '
+              . 'Key and password values are arguments you supply; this '
+              . 'page lists the option names only.',
+            [qw(api auth)],
+        ],
+        [   'Docker',
+            'See [Docker Compose](Docker). Arguments after the Dashboard '
+              . 'selectors in `docker compose` belong to Docker Compose '
+              . 'itself, including its own `--help`.',
+            [qw(docker)],
+        ],
+        [   'Skills and assistants',
+            'See [Skills System](Skills) and [Embedding in Perl Code]'
+              . '(Embedding).',
+            [qw(skills ask)],
+        ],
+    );
+
+    my @commands = Developer::Dashboard::CLI::Help::command_names();
+    my %public   = map { $_ => 1 } @commands;
+    my %grouped  = map { $_ => 1 } map { @{ $_->[2] } } @areas;
+    my @other    = sort grep { !$grouped{$_} } @commands;
+    push @areas,
+      [ 'Other built-in commands',
+        'Built-in commands not yet placed in an area above.', \@other ]
+      if @other;
+
+    # One catalogue entry, parsed from the help text a user would see.
+    my $entry = sub {
+        my ( $level, $full, @help_args ) = @_;
+        my $text = Developer::Dashboard::CLI::Help::help_text(@help_args);
+        my ($usage) = $text =~ /\AUsage: (.+)\n/ or die "no usage for $full\n";
+        my ($description) =
+          $text =~ /\AUsage: [^\n]+\n\n(.+?)(?=\n\n(?:Options|Actions|Help):|\z)/s;
+        $description =~ s/\s+/ /g;
+        my @options;
+        if ( $text =~ /\nOptions:\n((?:  .+\n)+)/ ) {
+            @options = map { s/\A  //r } split /\n/, $1;
+            @options = grep { length } @options;
+        }
+        my @out = ( ( '#' x $level ) . " `d2 $full`", '',
+            "`$usage` - $description", '' );
+        if ( grep { /\s{2,}\S/ } @options ) {
+            push @out, 'Options:', '';
+            for my $option (@options) {
+                my ( $spelling, $meaning ) = split /\s{2,}/, $option, 2;
+                push @out,
+                  defined $meaning ? "- `$spelling` - $meaning" : "- `$spelling`";
+            }
+            push @out, '';
+        }
+        elsif (@options) {
+            push @out,
+              'Options: ' . join( ', ', map { "`$_`" } @options ) . '.', '';
+        }
+        if ( my $extra = $supplement{$full} ) {
+            push @out, $extra->[0], '';
+        }
+        elsif ( $usage eq "d2 $full" && !@options ) {
+            push @out, 'No arguments documented in the source.', '';
+        }
+        return @out;
+    };
+
+    my $action_count = 0;
+    my @body;
+    for my $area (@areas) {
+        my ( $title, $intro, $names ) = @{$area};
+        my @present = grep { $public{$_} } @{$names};
+        next if !@present;
+        push @body, "## $title", '', $intro, '';
+        for my $command (@present) {
+            push @body, $entry->( 3, $command, $command );
+            for my $action (
+                Developer::Dashboard::CLI::Help::actions_for($command) )
+            {
+                $action_count++;
+                push @body,
+                  $entry->( 4, "$command $action", $command, $action );
+                for my $nested (
+                    Developer::Dashboard::CLI::Help::actions_for(
+                        "$command $action") )
+                {
+                    $action_count++;
+                    push @body, $entry->(
+                        4, "$command $action $nested",
+                        "$command $action", $nested
+                    );
+                }
+            }
+        }
+    }
+
+    # Switchboard forms, each checked against bin/d2 before printing.
+    my $switchboard = $read->('bin/d2');
+    my @forms       = (
+        [   q{$cmd eq 'help'},
+            '`d2 help`, `d2 --help` and `d2 -h` - print a concise index '
+              . 'of public built-in commands. `d2 help <command> '
+              . '[action...]` prints the catalogue entry for one command '
+              . 'or action. Root commands and actions also accept '
+              . '`--help`, `-h`, or a trailing `help`.'
+        ],
+        [   '_custom_command_path',
+            '`d2 <custom-subcommand> [args...]` - a command from your own '
+              . 'layered CLI directories, resolved from the deepest child '
+              . 'layer back to home. See [Namespacing and Command Help]'
+              . '(Namespacing).'
+        ],
+        [   '_skill_dotted_command_parts',
+            '`d2 <skill>.<command> [args...]` - one command of an '
+              . 'installed skill. See [Skills System](Skills).'
+        ],
+        [   '_skill_bare_init_command_name',
+            '`d2 <skill> [args...]` - an installed skill that carries its '
+              . 'own `cli/__init__` self-script, when no built-in, custom '
+              . 'or other top-level command of that name matches first.'
+        ],
+    );
+    my @form_lines;
+    for my $form (@forms) {
+        die "CLI switchboard form '$form->[0]' no longer in bin/d2; "
+          . "update cli_commands_markdown\n"
+          if index( $switchboard, $form->[0] ) < 0;
+        push @form_lines, "- $form->[1]";
+    }
+
+    my $aliases = Developer::Dashboard::CLI::Help::aliases();
+    my @alias_lines = map {
+        "- `d2 $_` - compatibility alias for `d2 $aliases->{$_}`."
+    } sort keys %{$aliases};
+
+    my @page = (
+        '# CLI Commands', '',
+        'Every built-in `d2` command and action in the help catalogue, '
+          . 'plus the switchboard forms below, generated from the same '
+          . 'help catalogue that answers `d2 <command> --help`, so this '
+          . 'page and the command line cannot drift apart. Usage lines, '
+          . 'descriptions and option lists are the catalogue text. '
+          . 'The switchboard, hooks and layered lookup behind these '
+          . 'commands are in the [CLI Reference](CLI-Reference) and '
+          . '[Namespacing and Command Help](Namespacing); the '
+          . '[Manual](Manual) is the front door, and [Features](Features) '
+          . 'and [FAQ](FAQ) cover the wider product.', '',
+        sprintf(
+            'At this source commit: %d public built-in commands in the help '
+              . 'catalogue, plus `d2 help` itself, %d actions and '
+              . '%d compatibility aliases.',
+            scalar @commands, $action_count, scalar keys %{$aliases}
+        ), '',
+        '## Command line forms', '',
+        @form_lines, '',
+        @body,
+        '## Compatibility aliases', '',
+        'Older names the switchboard still resolves to the current '
+          . 'helper. Arguments are those of the current command.', '',
+        @alias_lines, '',
+    );
+    my $md = join "\n", @page;
+    $md =~ s/\n{3,}/\n\n/g;
+    return $md;
+}
+
+add_page(
+    'CLI-Commands', cli_commands_markdown($src),
+    'Generated from '
+      . source_links('lib/Developer/Dashboard/CLI/Help.pm')
+      . ', the help catalogue that answers `d2 <command> --help`, with '
+      . 'the switchboard forms checked against '
+      . source_links('bin/d2')
+      . ", at commit `$commit`. The repository is the source of truth: "
+      . 'edit the catalogue, not this page.'
+);
+
+# --- Authored technical pages -------------------------------------------
+# Templates in docs/wiki/, discovered rather than listed, INVENTORY.md
+# excepted (it is the coverage record, not a page). Each template opens
+# with one front matter line, <!-- verified-at: HASH -->, naming the
+# commit a person last verified it against. The line is stripped, the
+# hash is carried into the footer exactly as written and never
+# restamped with the current commit: an authored page does not become
+# fresh because the script ran again. A template with no front matter
+# dies by name.
+my @authored_meta = (
+    [ 'Setup',                      'Start',     'Setup',                      'setup in order, from install to Docker' ],
+    [ 'All-Functionality',          'Start',     'All Functionality',          'every feature in one map' ],
+    [ 'Dictionary',                 'Start',     'Dictionary',                 'every domain term, defined' ],
+    [ 'Architecture',               'Technical', 'Architecture',               'layers, modules and how they call each other' ],
+    [ 'Perl-Modules',               'Technical', 'Perl Modules',               'using Developer::Dashboard modules from Perl' ],
+    [ 'Upgrading-and-Diagnostics',  'Help',      'Upgrading and Diagnostics',  'upgrade, doctor and reading failures' ],
+    [ 'Configuration-Reference',    'Reference', 'Configuration Reference',    'every config key and file' ],
+    [ 'Environment-Variables',      'Reference', 'Environment Variables',      '' ],
+    [ 'File-Layout',                'Reference', 'File Layout',                'home, runtime, pages and skills trees' ],
+    [ 'Formats',                    'Reference', 'Formats',                    'page, collector and skill formats' ],
+    [ 'HTTP-API',                   'Reference', 'HTTP and API',               'routes and the machine API' ],
+    [ 'Prompt-Modes',               'Reference', 'Prompt Modes',               'ps1 compact, extended and options' ],
+    [ 'Platform-Differences',       'Reference', 'Platform Differences',       'macOS, Linux and Windows' ],
+);
+
+my $wiki_dir = "$src/docs/wiki";
+opendir my $wiki_dh, $wiki_dir or die "$wiki_dir: $!";
+my @templates = sort map { s/\.md\z//r }
+  grep { /\.md\z/ && $_ ne 'INVENTORY.md' } readdir $wiki_dh;
+closedir $wiki_dh;
+die "no authored templates in docs/wiki/\n" unless @templates;
+for my $name (@templates) {
+    my $body = slurp("$wiki_dir/$name.md");
+    $body =~ s/\A<!-- verified-at: ([0-9a-f]{7,40}) -->[ \t]*\n//
+      or die "docs/wiki/$name.md does not open with "
+      . "<!-- verified-at: HASH -->; name the commit it was verified "
+      . "against, because the footer will not invent one.\n";
+    my $verified = $1;
+    $body =~ s/\A\s+//;
+    add_page(
+        $name, rewrite_repo_paths($body),
+        'Authored in ' . source_links("docs/wiki/$name.md")
+          . ", verified at `$verified`. The repository is the source of "
+          . 'truth: edit the template and update its verified-at line, '
+          . 'not this page.'
+    );
+}
+# A template with no placement above still appears, under Reference,
+# rather than being written as an orphan no map links to.
+my %placed = map { $_->[0] => 1 } @authored_meta;
+for my $name ( grep { !$placed{$_} } @templates ) {
+    ( my $title = $name ) =~ s/-/ /g;
+    push @authored_meta, [ $name, 'Reference', $title, '' ];
+}
+
+# --- Security: SECURITY.md, the one source ------------------------------
+# SECURITY.pod is the release-visible copy of the same policy; printing
+# both gave readers two policies to reconcile. The wiki carries
+# SECURITY.md only.
+generated_page( 'Security', slurp("$src/SECURITY.md"), 'SECURITY.md' );
+
+# --- Contributing -------------------------------------------------------
+generated_page( 'Contributing', file_pod_to_md('CONTRIBUTING.pod'),
+    'CONTRIBUTING.pod' );
+
+# --- API reference index ------------------------------------------------
+# Module POD is API reference and lives with the code. This index names
+# every module under lib/, its own NAME abstract, and links the
+# repository source and MetaCPAN, rather than copying pages that would
+# drift.
+my @modules;
+File::Find::find(
+    sub {
+        return unless /\.pm\z/;
+        my $path = $File::Find::name;
+        ( my $rel = $path ) =~ s{\A\Q$src\E/}{};
+        push @modules, $rel;
+    },
+    "$src/lib"
+);
+die "no modules found under $src/lib\n" unless @modules;
+my @api = (
+    '# API Reference', '',
+    'Module documentation lives in the POD inside each module, beside the',
+    'code it describes, and on MetaCPAN. This index links every module;',
+    'the guides are the user documentation.', '',
+    '| Module | Abstract | Source |', '| --- | --- | --- |',
+);
+for my $rel ( sort @modules ) {
+    my $text = slurp("$src/$rel");
+    my ( $name, $abstract ) = ( '', '' );
+    if ( $text =~ /^=head1 NAME[ \t]*\n\n([^\n]+)/m ) {
+        my $line = $1;
+        ( $name, $abstract ) = $line =~ /\A(.+?)\s+-\s+(.*)\z/
+          ? ( $1, $2 ) : ( $line, '' );
+    }
+    if ( !$name ) {
+        ( $name = $rel ) =~ s{\Alib/}{};
+        $name =~ s{/}{::}g;
+        $name =~ s{\.pm\z}{};
+    }
+    $abstract =~ s/\|/\\|/g;
+    my $link =
+        $rel eq 'lib/Developer/Dashboard.pm' ? "[$name](Manual)"
+      : $name =~ /\ADeveloper::/ ? "[$name](https://metacpan.org/pod/$name)"
+      :                             $name;
+    push @api, "| $link | $abstract | [$rel]($repo/blob/master/$rel) |";
+}
+add_page(
+    'API-Reference', join( "\n", @api ),
+    "Generated from the module POD under [lib/]($repo/tree/master/lib) "
+      . "at commit `$commit`. The repository is the source of truth: "
+      . 'edit the module POD, not this page.'
+);
+
+# --- The map: Home and _Sidebar from one structure ----------------------
+# Fixed pages, guides and authored templates meet in one section list,
+# so Home and the sidebar cannot disagree, and a placed guide or
+# template is linked from both by construction.
+my @sections = (
+    'Start', 'Daily use', 'Configuration', 'Integrations',
+    'Technical', 'Help', 'Reference', 'Project',
+);
+my %section_entries = (
+    'Start' => [
+        [ 'Installation',  'Installation',  'streamed, checkout and CPAN routes, prerequisites' ],
+        [ 'First-Run',     'First Run',     'init, serve, and the first commands' ],
+        [ 'Manual',        'Manual',        'the main page, the front door for the whole set' ],
+        [ 'CLI-Reference', 'CLI Reference', 'the `d2` command itself' ],
+        [ 'CLI-Commands',  'CLI Commands',  'every command, action, argument and option in the help catalogue' ],
+    ],
+    'Reference' => [
+        [ 'API-Reference', 'API Reference', 'every module, linked to its POD' ],
+        [ 'CLI-Commands',  'CLI Commands',  '' ],
+    ],
+    'Project' => [
+        [ 'Security',     'Security',     'reporting a vulnerability, supported releases' ],
+        [ 'Contributing', 'Contributing', '' ],
+    ],
+);
+for my $meta ( @guide_meta, @authored_meta ) {
+    my ( $name, $section, $title, $note ) = @{$meta};
+    next if !$pages{$name};    # a template since removed
+    push @{ $section_entries{$section} }, [ $name, $title, $note ];
+}
+
+sub map_lines {
+    my ($with_notes) = @_;
+    my @lines;
+    for my $section (@sections) {
+        my @entries = @{ $section_entries{$section} || [] };
+        next unless @entries;
+        push @lines, ( $with_notes ? "### $section" : $section ), '';
+        for my $entry (@entries) {
+            my ( $name, $title, $note ) = @{$entry};
+            push @lines, "- [$title]($name)"
+              . ( $with_notes && $note ? " - $note" : '' );
+        }
+        push @lines, '';
+    }
+    return @lines;
+}
+
+my $header = slurp("$src/docs/readme-header.md");
+$header =~ s{src="docs/}{src="$raw/docs/}g;
+$header =~ s{\]\(LICENSE\)}{]($repo/blob/master/LICENSE)}g;
+$header =~ s{href="LICENSE"}{href="$repo/blob/master/LICENSE"}g;
+$header =~ s{\]\(#installation\)}{](Installation)}g;
+$header =~ s{\]\(#first-run\)}{](First-Run)}g;
+$header = rewrite_repo_paths( rewrite_links($header) );
+$header =~ s/\s+\z//;
+
+my $help_note = <<'NOTE';
+There is no standalone troubleshooting document in the repository. What
+exists: the frequently asked questions above, `d2 doctor` for auditing
+and repairing the runtime, described in [Runtime Lifecycle](Runtime)
+and [First Run](First-Run), and each guide's own error presentations.
+NOTE
+
+add_page(
+    'Home',
+    $header . "\n\n## All documentation\n\n"
+      . join( "\n", map_lines(1) ) . "\n" . $help_note,
+    'Generated from ' . source_links('docs/readme-header.md')
+      . ' plus the documentation map built by '
+      . source_links('script/sync-wiki')
+      . " at commit `$commit`. The repository is the source of truth: "
+      . 'edit the repository source, not this page.'
+);
+
+# The sidebar carries no footer: GitHub shows it beside every page, and
+# a commit stamp there would claim a freshness for pages it only links.
+add_page( '_Sidebar',
+    "**[Developer Dashboard](Home)**\n\n" . join( "\n", map_lines(0) ),
+    undef );
+
+# --- Checks: links, anchors, raw master files ---------------------------
+# GitHub heading slugs, approximated: lower case, punctuation dropped
+# apart from hyphen and underscore, spaces to hyphens, repeated
+# headings numbered from the second.
+sub heading_slugs {
+    my ($md) = @_;
+    my ( %seen, %slugs );
+    # Code in a heading is part of its slug, so only blocks go here.
+    $md =~ s/^```[^\n]*\n.*?^```[^\n]*$//gms;
+    $md =~ s/^(?: {4}|\t)[^\n]*$//gm;
+    for my $line ( split /\n/, $md ) {
+        next unless $line =~ /\A#{1,6}[ \t]+(.+?)[ \t]*#*\z/;
+        my $text = $1;
+        $text =~ s/\[([^\]]*)\]\([^)]*\)/$1/g;
+        $text =~ s/<[^>]+>//g;
+        $text =~ s/[*~`]//g;
+        $text = lc $text;
+        $text =~ s/[^\p{L}\p{N} _-]//g;
+        $text =~ s/ /-/g;
+        my $count = $seen{$text}++;
+        $slugs{ $count ? "$text-$count" : $text } = 1;
+    }
+    return \%slugs;
+}
+
+my %slugs = map { $_ => heading_slugs( $pages{$_} ) } keys %pages;
+my @broken;
+for my $name ( sort keys %pages ) {
+    my $prose = prose_only( $pages{$name} );
+    my @targets = (
+        $prose =~ /\]\(([^)\s]+)(?:[ \t]+"[^"]*")?\)/g,
+        $prose =~ /(?:href|src)="([^"]+)"/g,
+    );
+    for my $target (@targets) {
+        $target =~ s/&amp;/&/g;
+        if ( $target =~ m{\Ahttps://raw\.githubusercontent\.com/manif3station/developer-dashboard/(?:refs/heads/)?master/(.+)\z}
+            || $target =~ m{\A\Q$repo\E/(?:blob|tree)/master/(.+)\z} )
+        {
+            my $path = $1;
+            $path =~ s/[#?].*\z//;
+            $path =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+            push @broken, "$name: $target (no $path in the source tree)"
+              unless -e "$src/$path";
+            next;
+        }
+        next if $target =~ m{\A(?:https?|mailto):};
+        my ( $page, $anchor ) = split /#/, $target, 2;
+        $page =~ s/\.md\z//;
+        $page = $name if $page eq '';
+        if ( !$pages{$page} ) {
+            push @broken, "$name: $target (no wiki page $page)";
+            next;
+        }
+        if ( defined $anchor && $anchor ne '' && !$slugs{$page}{$anchor} ) {
+            push @broken, "$name: $target (no heading #$anchor on $page)";
+        }
+    }
+}
+die "broken links in the generated wiki:\n  "
+  . join( "\n  ", @broken ) . "\n"
+  if @broken;
+
+# --- Write: clean stale pages first -------------------------------------
+# Only top-level .md files go, so a wiki clone keeps its .git and
+# anything else a person put there. Cleaning happens after every check
+# has passed, never before.
+make_path($out);
+opendir my $out_dh, $out or die "$out: $!";
+for my $file ( grep { /\.md\z/ } readdir $out_dh ) {
+    unlink "$out/$file" or die "cannot remove stale $out/$file: $!";
+}
+closedir $out_dh;
+for my $name ( sort keys %pages ) {
+    open my $fh, '>:encoding(UTF-8)', "$out/$name.md"
+      or die "$out/$name.md: $!";
+    print {$fh} $pages{$name};
+    close $fh or die "$out/$name.md: $!";
+    print "$name.md\n";
+}
+print "source commit $commit\n";
