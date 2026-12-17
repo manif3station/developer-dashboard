@@ -133,6 +133,11 @@ SKIP: {
                             },
                             { prog => 'alpha', status => 'OK1', alias => 'A' },
                             { prog => 'beta', status => '&#x2705;', alias => 'B' },
+                            { prog => 'gamma', status => '&#128187;', alias => 'A&B' },
+                            { prog => 'delta', status => '&#X2705;', alias => 'D' },
+                            { prog => 'eps', status => '&#x2705', alias => 'E' },
+                            { prog => 'zeta', status => 'OK', alias => '&#x2705;' },
+                            { prog => 'eta', status => '&#x23F8;&#xFE0F;', alias => 'H' },
                         ],
                     },
                 },
@@ -156,7 +161,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 9 if !$facts;
+        skip 'the driver produced no facts', 15 if !$facts;
         my $html = $facts->{top_html} // '';
         ok( $html ne '', 'premise: the top status area painted' );
         ok( $html !~ /<img\b/, 'status data makes no img element' );
@@ -171,6 +176,12 @@ SKIP: {
             'an ordinary collector still paints under its own id' );
         like( $html, qr/&#x2705;/,
             'a product status entity still renders as its icon, never double-escaped' );
+        like( $html, qr/&#128187;/, 'a decimal status entity renders' );
+        like( $html, qr/&#x23F8;&#xFE0F;/, 'the paused two-entity icon renders whole' );
+        like( $html, qr/&amp;#X2705;/, 'capital X is not the product shape and is escaped' );
+        like( $html, qr/&amp;#x2705(?!;)/, 'a semicolon-less entity is escaped' );
+        like( $html, qr/id="status-zeta">OK&amp;#x2705;/, 'an entity in the alias is data, escaped' );
+        like( $html, qr/A&amp;B/, 'the alias ampersand itself is escaped, bound to its field' );
         ok( @{ $facts->{errors} } == 0, 'behaviour: no console errors' )
           or diag join( "\n", @{ $facts->{errors} } );
     }
@@ -187,6 +198,13 @@ SKIP: {
                     code      => 'return 0;',
                     cwd       => 'home',
                     indicator => { icon => '<img src=x onerror=pwn()>&' },
+                },
+                {   name      => 'sleeper',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    schedule  => 'cron',
+                    cron      => '0 0 1 1 *',
+                    indicator => { icon => 'S&T' },
                 },
             ],
         }
@@ -205,6 +223,10 @@ SKIP: {
         'server first paint: indicator data makes no img element' );
     ok( ( $span // '' ) !~ /<[a-z][^>]*\bonerror\s*=/i,
         'server first paint: no event handler attribute' );
+    like( $span // '', qr/&#x1F6A8;/,
+        'server first paint: the product entity icon renders, not double-escaped' );
+    like( $span // '', qr/S&amp;T/,
+        'server first paint: an ordinary alias ampersand is escaped' );
     like( $span // '', qr/&lt;img/,
         'server first paint: the hostile icon stands as escaped text' );
 }
