@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 46 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 47 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4410,6 +4410,9 @@ K521DEAF
     ok( defined $k_start
           && $k_start !~ /if\s*\(\s*helper_is_running_unlocked\(\)\s*\)\s*\{\s*ok\s*=\s*1\s*;\s*\}/s,
         'issue 521: a remembered pid with closed fds never reads as a started menu' );
+    my $k_menu = _slurp( File::Spec->catfile( $d_repo, 'lib', 'Developer', 'Dashboard', 'System', 'Menu.pm' ) );
+    ok( $k_menu !~ /_stop\(\)\s+if\s+_running\(\)/,
+        'issue 521: the public stop reaches pending collection, never gated on running' );
 }
 
 done_testing;
