@@ -225,7 +225,10 @@ sub _judge_pair {
         my $name = $block->{name};
         _judge_pair( "block $name head state", $md_block{$name}{head},
             $block->{head_state_text}, 0 );
-        my $field = $block->{field};
+        # A malformed field (present but not a hash) fails
+        # this entry's own cells instead of killing the
+        # file under strict refs (PR 503's recheck).
+        my $field = ref $block->{field} eq 'HASH' ? $block->{field} : {};
         my $json_field = $field->{text} // $field->{placeholder} // $field->{value};
         _judge_pair( "block $name field text", $md_block{$name}{field},
             $json_field, 0 );
