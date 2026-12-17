@@ -387,10 +387,10 @@ same id. See [Features](Features).
 
 ## NOTE
 
-One of the page sections, between BOOKMARK and STASH in emission order,
-shown in the editor rail only and seeded by Tab after BOOKMARK. The rail
-carries its one-line purpose; the guides do not reproduce that line, so
-no fuller definition is given here. See [Pages](Pages).
+One of the page sections, between BOOKMARK and STASH in emission order:
+the page description, and visible. A non-empty NOTE is escaped and
+rendered as a paragraph above the body, so it is not a private comment
+and not editor-rail only. See [Pages](Pages) and [Formats](Formats).
 
 ## Page
 
