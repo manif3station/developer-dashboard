@@ -1963,6 +1963,73 @@ alias, only the parent directory for a file alias - on first resolution).
 An alias saved without C<create> stores and reads back exactly as it did
 before this feature existed.
 
+=head2 save_global_defaults, ensure_global_file, indicator_collectors, split_skill_alias_name, remove_skill_path_alias, remove_skill_file_alias, global_file_aliases, remove_global_file_alias, save_path_alias, save_file_alias, remove_path_alias, remove_file_alias
+
+C<save_global_defaults(\%defaults)> merges the defaults under what the
+writable global file already holds and writes the result back, returning
+the file path. The file wins every clash, hashes merge key by key, and
+C<collectors>, C<providers> and C<indicators> merge by identity rather
+than replacing, so a default collector joins a configured list instead
+of standing in for it. Only the writable file is read, never the layered
+view, and the file is rewritten even where nothing was missing. No
+argument is an empty default set.
+
+C<ensure_global_file()> returns the writable F<config.json> path,
+seeding C<{}> only where no file stands there at all. An existing file
+is returned untouched, empty or malformed included: it is not read, so
+this never repairs one.
+
+C<indicator_collectors(%args)> is the display projection of
+C<collectors()>: the same optional C<merged_config> and
+C<skill_config_entries> snapshot pair, supplied together or not at all,
+and an array reference of minimal C<{name, indicator}> hashes in
+collector order. A job with no name, no indicator hash, or a disabling
+C<disable> value is left out, indicator booleans are normalised, and no
+execution field is normalised or carried, so a prompt or menu read never
+pays for command, mode or multiplicity work. The checker filter in the
+environment narrows it exactly as it narrows C<collectors()>.
+
+C<split_skill_alias_name($name)> splits a dotted alias name into an
+array reference of skill segments and the trailing alias, so
+C<foo.bar.something> gives C<(['foo','bar'], 'something')>. An undotted
+name, an undefined name, and any name with an empty segment - a leading,
+trailing or doubled dot - give an empty list. It reads no registry: a
+dotted name is skill-shaped here whether or not that skill is installed.
+
+C<save_path_alias($name, $path, %opts)> and
+C<save_file_alias($name, $path, %opts)> are the one routing decision the
+path and file commands go through. A name C<split_skill_alias_name()>
+accepts goes to the skill-depth writer, everything else to the global
+writer, which means a dotted name with an empty segment is stored
+globally under that literal name. Both take the lazy-create options
+their own comments omit, C<create> and C<mode>, and pass them through
+unchanged; with C<create> the stored value is the metadata hash
+described above, without it a bare path string. Each returns the stored
+name and the expanded path, plus C<create> and any C<mode> where
+lazy-create stood. A missing name or target dies in the writer.
+
+C<remove_path_alias($name)> and C<remove_file_alias($name)> route the
+same way and return the name with a C<removed> flag.
+C<remove_skill_path_alias(\@segments, $alias)> and
+C<remove_skill_file_alias(\@segments, $alias)> are the skill-depth half:
+they delete from whichever location the save would have written to, the
+nearest git-free parent ancestor or the global fallback section, never
+the target skill's own file, so a shipped default of the same qualified
+name stands again once the override goes. No location, no file, or no
+such alias is C<removed> 0 rather than an error, though a reachable file
+is rewritten either way; missing segments or a missing alias die.
+C<remove_global_file_alias($name)> is the global file half, idempotent
+the same way and always rewriting the writable file. Its flag is the
+truth of the value deleted, so an alias stored as an empty string is
+removed and still reports 0.
+
+C<global_file_aliases()> returns the top-level C<file_aliases> of the
+layered global config, home to deepest, with every path expanded and a
+lazy-create hash kept as a hash. It is not the whole inventory: skill
+aliases, qualified or nested, and the repo-local file are not in it, for
+which C<file_aliases()> is the reader. No block, or one that is not a
+hash, is an empty hash.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

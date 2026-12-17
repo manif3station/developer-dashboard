@@ -76,7 +76,6 @@ keeps private settings, because the file has no imposed rich schema.
 | `web.ssl_subject_alt_names` | `config.json` | Extra names or IPs in the generated self-signed certificate, beyond `localhost`, `127.0.0.1`, `::1` and a concrete bind host. A loopback request with one of these hostnames is also local admin | [Features](Features) |
 | `web.ssl_validity_days` | `config.json` | How long a generated self-signed certificate is valid, defaulting to 365 when unset or unusable, and deliberately not capped | [Security](Security) |
 | `web.ssl_warn_days` | `config.json` | The window, default 30 days, inside which `d2 doctor` warns that the active certificate is near expiry; past expiry it reports a failure instead | [Security](Security) |
-
 | `web.no_indicators` | `config.json` | True hides the top-right browser indicators and context area while normal page rendering still works. Persisted by `d2 serve --no-indicators` (or `--no-indicator`) and cleared by `--indicators`; false when unset. It does not change the terminal prompt | [Access](Access) |
 
 ## watchdog
@@ -157,7 +156,6 @@ resolve.
 | `collectors[].rotation` | `config.json` | Log transcript retention, applied by the housekeeper; see the rotation keys below | [Collectors](Collectors) |
 | `collectors[].rotations` | `config.json` | The same retention object under its plural name; the two merge, `rotations` winning a clash | [Collectors](Collectors) |
 | `collectors[].indicator` | `config.json` | The indicator hash. A collector with no indicator hash at all is displayed nowhere: not in the menu, not on the dashboard, not in the prompt | [Collectors](Collectors) |
-
 | `collectors[].env` | `config.json` | Object of environment values for the run, the older spelling. Merged with `environment`, which wins a clash. The values apply to the command or code only, never to the runner itself | [Collectors](Collectors) |
 | `collectors[].environment` | `config.json` | The same environment object under its full name, the entry's own declaration, so it wins a clash with `env` | [Collectors](Collectors) |
 | `collectors[].timeout` | `config.json` | Run timeout in seconds. Unset, a run times out after 30 seconds; a timed-out run records exit code 124 and a timed-out flag | [Collectors](Collectors) |
@@ -190,7 +188,6 @@ a complete entry header.
 | `indicator.icon` | A collector entry | The icon shown beside the status glyph. Template Toolkit text such as `[% a %]` is rendered from JSON the collector prints, and the rendered icon is kept between runs | [Collectors](Collectors) |
 | `indicator.macmenu` | A collector entry | The per-collector macOS menu bar opt-in. On macOS it is a move, not a copy: the collector leaves the `d2 ps1` line and the page status strip. On every other platform it changes nothing | [Collectors](Collectors) |
 | `indicator.alias` | A collector entry | The configured alias the page status strip prefers, before the icon and then a real label | [Collectors](Collectors) |
-
 | `indicator.page_status_icon` | A collector entry | An explicit page-header status icon. A non-empty value always wins over the run-state circle, in every state, so it hides the difference between running, ok and error | [Collectors](Collectors) |
 | `indicator.prompt_visible` | A collector entry | False keeps the indicator out of the prompt and the page status list while its record still stands. Unset, a collector indicator is visible | [Prompt](Prompt) |
 | `indicator.priority` | A collector entry | Sort number for indicator lists, lower first, `999` when unset. Ties fall to collector order, then name. | [Prompt](Prompt) |

@@ -69,7 +69,6 @@ Invalid or non-positive values fall through to the next source.
 | `DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT` | Set by the skill dispatcher | The skill local root the dispatcher resolved for this run |
 | `DDDC` | Set by the Compose resolver | The runtime `config/docker` directory for the current runtime, so Compose YAML can use `${DDDC}` paths inside itself. See [Docker](Docker) |
 | `<skill-name>_DDDC` | Set by the Compose resolver | One per participating skill, the leaf name with non-identifier characters normalised to underscores, pointing at the owning `config/docker/` root. Nested services also export the cumulative alias, such as `foo_bar_zzz_DDDC`, while the leaf alias stays available |
-
 | `DEVELOPER_DASHBOARD_ENTRYPOINT` | Set by the `d2` entrypoint to its own absolute path; read by the workspace and which commands | The `d2` program that is running, so a hook, command or generated shell line can call the same installation back instead of whatever `d2` the path finds. Setting it yourself points those readers at another entrypoint |
 | `DEVELOPER_DASHBOARD_ENV_AUDIT` | Set by the env loader; read by the audit module | The provenance inventory of the layered env files as JSON, names and origins, mirrored into the environment so an exec'd child can inspect the same record. Read it through the audit module rather than by hand, and never set it yourself: a value that is not a JSON object is refused |
 
@@ -119,7 +118,6 @@ optional singleton name and request parameters, plus the skill env overlay.
 | Variable | Read where | Meaning |
 | --- | --- | --- |
 | `DD_INSTALL_CPAN_TARGET` | Both installers | The archive, checkout or other target to install instead of the default. On Windows this is how a particular checkout is installed: without it `install.ps1` clones current GitHub `master`, even when run from a checkout |
-
 | `DD_INSTALL_BOOTSTRAP_REPOSITORY_URL` | `install.sh` | The repository cloned, depth 1 from `master`, when the installer is run outside a checkout and no install target is named. Default the project repository on GitHub |
 | `DD_INSTALL_BOOTSTRAP_CHECKOUT_DIR` | `install.sh` | Where that clone lands, instead of a fresh temporary directory. The directory is removed first, so name only a directory the installer may replace |
 | `DD_INSTALL_PERLBREW_APP_DIST_URL` | `install.sh` | The App::perlbrew archive the bootstrap installs, for a mirror or an offline copy. Default the pinned CPAN archive |
