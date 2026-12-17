@@ -153,14 +153,17 @@ finished step into a timeout, and does not survive the step: an install
 step is not a way to start a lasting daemon. A timeout is reported only
 over a command still running, and ends the whole group the same way.
 
-Three named limits. A process that leaves the group, whether by putting
+Two named limits. A process that leaves the group, whether by putting
 itself in a new session or simply in another process group, is not
 caught, though the install still returns inside the bound. A descendant
 the installer may not signal, for example one that changed user, is left
 standing and named in a warning rather than read as a clean teardown.
-And a streaming command killed by a signal before its timeout currently
-reads as exit code 0, because only the exit code is taken from its wait
-status, so a step ended that way can be accepted as successful. The
+A streaming command killed by a signal before its timeout is a failure,
+never exit code 0: it reads as 128 plus the signal - C<TERM> 143,
+C<KILL> 137, C<SEGV> 139 - with the core-dump bit excluded, so a caller
+judging success by exit zero does not take a killed clone or installer,
+or its partial tree, as successful. Ordinary exits read as their own
+code unchanged. The
 plain commands around the install - copying a local source with
 C<rsync>, reading Git metadata, pulling on update - do not go through
 the streaming runner and get no group teardown. On Windows the streaming
