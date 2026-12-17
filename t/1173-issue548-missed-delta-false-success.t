@@ -827,7 +827,7 @@ SKIP: {
 
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this leg: JS cells NOT judged here', 13 if !command_in_path('node');
+    skip 'node is not available on this leg: JS cells NOT judged here', 15 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
@@ -906,6 +906,20 @@ SKIP: {
           && ( $r->{kind} // '' ) eq 'error'
           && ( $r->{output} // '' ) eq $output,
         'JS: exit_code 0 under the unknown line rejects error, never success' )
+      or diag $JSON->encode($c);
+    $c = $obs{malformedExit3} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: a malformed signal beside exit_code 3 rejects error, never failed' )
+      or diag $JSON->encode($c);
+    $c = $obs{unknownExit3} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: exit_code 3 under the unknown line rejects error, never failed' )
       or diag $JSON->encode($c);
     $c = $obs{timeout} || {};
     $r = $c->{rejected} || {};
