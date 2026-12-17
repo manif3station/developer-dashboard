@@ -13,7 +13,7 @@ use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
 use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
-use Developer::Dashboard::WriteSequence qw(next_write_number);
+use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
@@ -123,13 +123,10 @@ sub set_indicator {
     # lands carrying its standing number, so a terminal write
     # over a completed run still reaches its terminal state
     # when the counter is unavailable at that moment.
-    my @root_parts = File::Spec->splitdir($dir);
-    pop @root_parts;
-    pop @root_parts;
     my ( $allocated, $allocated_domain );
     eval {
         ( $allocated, $allocated_domain ) = next_write_number(
-            $self->{paths}, File::Spec->catdir(@root_parts) );
+            $self->{paths}, destination_state_root($dir) );
         1;
     };
     if ( defined $allocated ) {

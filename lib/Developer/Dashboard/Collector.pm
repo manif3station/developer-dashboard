@@ -17,7 +17,7 @@ use Developer::Dashboard::IsoTimestamp ();
 use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
-use Developer::Dashboard::WriteSequence qw(next_write_number);
+use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 
 # readfile($alias)
 # Plain-function convenience wrapper around new_from_all_folders()->read_output($alias),
@@ -108,10 +108,7 @@ sub write_result {
     # One root per write: counter, status and log all use
     # the destination resolved here, whatever layer appears
     # afterwards.
-    my @root_parts = File::Spec->splitdir( $paths->{dir} );
-    pop @root_parts;
-    pop @root_parts;
-    my $destination_root = File::Spec->catdir(@root_parts);
+    my $destination_root = destination_state_root( $paths->{dir} );
     my $status_callback  = delete $result{status_callback};
     my $identity_ref    = delete $result{committed_identity};
     die 'Collector status callback must be a code reference'

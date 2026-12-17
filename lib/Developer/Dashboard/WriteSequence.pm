@@ -10,9 +10,33 @@ use Fcntl qw(:flock);
 use File::Spec;
 use Time::HiRes qw(time);
 
-our @EXPORT_OK = qw(next_write_number);
+our @EXPORT_OK = qw(next_write_number destination_state_root);
 
 my $_counter_tmp_seq = 0;
+
+# destination_state_root($dir)
+# The state root holding a collector or indicator
+# destination directory: the directory two components up
+# (<root>/collectors/<name> or <root>/indicators/<name>).
+# Components are removed from the string itself, so the
+# prefix stands exactly as resolved - a UNC share, a
+# drive, an extended-length prefix, a POSIX root or a
+# relative path - where splitdir and catdir would drop or
+# collapse it. Shared by both writers, one root per write.
+# Input: destination directory string.
+# Output: its state root string.
+sub destination_state_root {
+    my ($dir) = @_;
+    $dir =~ s{[\\/]+\z}{};
+    for ( 1 .. 2 ) {
+        $dir =~ s{[\\/][^\\/]+\z}{}
+          or $dir =~ s{[^\\/]+\z}{};
+    }
+    return '\\' if $dir eq '' && $_[0] =~ /\A\\/;
+    return '/' if $dir eq '' && $_[0] =~ m{\A/};
+    return $dir . '\\' if $dir =~ /\A[A-Za-z]:\z/;
+    return $dir eq '' ? '.' : $dir;
+}
 
 # next_write_number($paths)
 # Takes the next number from the monotonic write sequence kept
@@ -47,8 +71,7 @@ sub next_write_number {
     # The domain comes from the pinned root itself - its
     # final component is the state root key - never a
     # second runtime resolution a nearer layer could move.
-    my ($domain) =
-      grep { $_ ne '' } reverse File::Spec->splitdir($root);
+    my ($domain) = $root =~ m{([^\\/]+)[\\/]*\z};
     my $file = File::Spec->catfile( $root, 'write-sequence' );
     my $lock = File::Spec->catfile( $root, 'write-sequence.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
@@ -161,6 +184,16 @@ complete to a per-writer temporary file and atomically
 renamed over the counter file, so an interrupted update
 leaves the previous value intact and the counter is never
 observed empty or torn once it has held a value.
+
+=head2 destination_state_root($dir)
+
+Returns the state root holding a collector or indicator
+destination directory, two components up. Components are
+removed from the string itself, so the prefix stands
+exactly as resolved: a UNC share, a drive, an
+extended-length prefix, a POSIX root or a relative path.
+Both writers share it, so a write's counter is always its
+destination root's counter.
 
 =head1 PURPOSE
 
