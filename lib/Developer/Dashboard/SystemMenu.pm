@@ -753,10 +753,12 @@ sub _entry_payloads {
                             # and no evidence is taken for it.
                             $capture_is_own = 0
                               if $capture_state eq 'unjudgeable';
-                            my $evidence = sub {
+                            my $evidence;
+                            $evidence = sub {
                                 my ($list) = @_;
                                 my @writes;
                                 my $position = 0;
+                                my $membership_moved = 0;
                                 for my $candidate (
                                     _sibling_records(
                                         $collector, $filing, $list
@@ -774,6 +776,37 @@ sub _entry_payloads {
                                           $record->{collector_name}
                                           || $record->{collector_name}
                                           ne $filing;
+                                        # Membership that moved
+                                        # after the build: the
+                                        # candidate's live record
+                                        # carries a different
+                                        # write than the snapshot
+                                        # holds, so writes the
+                                        # list cannot see may
+                                        # precede it - the
+                                        # judgement restarts on
+                                        # the live membership and
+                                        # resolves as the live
+                                        # call resolves.
+                                        my $held_seq =
+                                          $candidate->{write_seq};
+                                        $held_seq = undef
+                                          if defined $held_seq
+                                          && $held_seq !~ /\A\d+\z/;
+                                        my $live_seq =
+                                          $record->{write_seq};
+                                        $live_seq = undef
+                                          if defined $live_seq
+                                          && $live_seq !~ /\A\d+\z/;
+                                        $membership_moved = 1
+                                          if ( defined $held_seq xor
+                                            defined $live_seq )
+                                          || ( defined $held_seq
+                                            && defined $live_seq
+                                            && $held_seq != $live_seq )
+                                          || !_same_domain(
+                                            $candidate->{write_domain},
+                                            $record->{write_domain} );
                                     }
                                     my $seq = $record->{write_seq};
                                     $seq = undef
@@ -797,6 +830,8 @@ sub _entry_payloads {
                                         mtime  => $mtime,
                                         pos    => $position++ };
                                 }
+                                return $evidence->(undef)
+                                  if $membership_moved && defined $list;
                                 return ( 0, () ) if !@writes;
                                 my @after =
                                   grep {
@@ -974,7 +1009,21 @@ sub _entry_payloads {
                         my $fresh =
                           eval { $collector->read_output($filing) }
                           // {};
-                        if ( ref($fresh) eq 'HASH'
+                        if ( defined $judged_state
+                            && !( ref($fresh) eq 'HASH'
+                                && defined $fresh->{last_run}
+                                && $fresh->{last_run} ne '' ) )
+                        {
+                            # A generation was judged, so
+                            # a failed settle-time re-read
+                            # withholds, as a mismatched
+                            # one does: the earlier read's
+                            # bytes, taken before the
+                            # check, do not stand in for
+                            # the re-read that failed.
+                            $capture_is_own = 0;
+                        }
+                        elsif ( ref($fresh) eq 'HASH'
                             && defined $fresh->{last_run}
                             && $fresh->{last_run} ne '' )
                         {

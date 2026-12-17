@@ -236,22 +236,36 @@ sub run_once {
         $exit_code = 255;
     }
 
-    $self->{collectors}->mark_run_finished(
-        $name,
-        exit_code => $exit_code,
-        stdout    => $stdout,
-        stderr    => $stderr,
-        started_at => $started_at,
-        output_format => $job->{output_format},
-        timed_out  => $timed_out,
-    );
+    # The completion path can itself fail - the capture's
+    # write-sequence allocation, say - after the job has
+    # finished executing. The failed path still writes the
+    # final indicator state before the error rethrows, so
+    # the indicator never stands at running over a finished
+    # run; the catch-up writes the indicator only, and the
+    # run's release, already counted inside the failed
+    # completion, is never decremented a second time here.
+    my $finished = eval {
+        $self->{collectors}->mark_run_finished(
+            $name,
+            exit_code => $exit_code,
+            stdout    => $stdout,
+            stderr    => $stderr,
+            started_at => $started_at,
+            output_format => $job->{output_format},
+            timed_out  => $timed_out,
+        );
+        1;
+    };
+    my $finish_error = $@;
     if ($indicator_payload) {
-        $indicator_payload->{status} = $exit_code ? 'error' : 'ok';
+        $indicator_payload->{status} =
+          ( $finished && !$exit_code ) ? 'ok' : 'error';
         $self->{indicators}->set_indicator(
             $indicator_payload->{name},
             %{$indicator_payload},
         );
     }
+    die $finish_error if !$finished;
 
     return {
         name      => $name,
