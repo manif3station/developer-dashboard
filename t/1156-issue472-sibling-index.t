@@ -2155,7 +2155,11 @@ HAMMER
       File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
     unlink $lock;
     File::Path::make_path($lock);
-    my $m1_raised = eval { $runner->run_once($job_m1); 1 } ? 0 : 1;
+    my $m1_error = do {
+        my $completed = eval { $runner->run_once($job_m1); 1 };
+        $completed ? '' : "$@";
+    };
+    my $m1_raised = $m1_error ne '' ? 1 : 0;
     my $m1_status = $collectors->read_status('m1');
     my ($m1_ind2) =
       grep { $_->{name} eq 'm1.status' } $store->list_indicators;
@@ -2165,6 +2169,12 @@ HAMMER
           . 'counter blocked, the run\'s completion '
           . 'raises out of run_once, with a second '
           . 'run standing beside it' );
+    like( $m1_error, qr/write-sequence\.lock/,
+        'exception path, premise held: the error that '
+          . 'reaches the caller is the failed open of '
+          . 'the counter lock itself, not any raise '
+          . 'from the run or its bookkeeping (recheck '
+          . 'comment 4956778457)' );
     is( $m1_ind2->{status}, 'error',
         'exception path: the final indicator state '
           . 'is written on the failed path - the '
@@ -2353,6 +2363,314 @@ HAMMER
           . 'generation was judged, so the earlier '
           . 'read\'s bytes do not stand in for the '
           . 're-read that failed' );
+}
+
+# --- The completion error survives a failing catch-up --
+#
+# Recheck Minor on PR 483 (comment 4956778436), staged
+# as holding. The failed-completion path writes the
+# final indicator state before rethrowing, but that
+# write is itself unguarded: when the indicator write
+# also fails, its error reaches the caller in place of
+# the completion error, and the worker logs the wrong
+# failure. The completion exception is the primary
+# error and must be the one preserved.
+
+{
+    my $job_m4 = {
+        name    => 'm4',
+        command => 'echo M4_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm4.status', macmenu => 1, icon => 'M', label => 'M4' },
+    };
+    $store->sync_collectors( [$job_m4] );
+    $collectors->write_job( 'm4', $job_m4 );
+    my $lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    unlink $lock;
+    File::Path::make_path($lock);
+    my $m4_control_error = do {
+        my $completed = eval { $runner->run_once($job_m4); 1 };
+        $completed ? '' : "$@";
+    };
+    like( $m4_control_error, qr/write-sequence\.lock/,
+        'masking, control: with the catch-up healthy, '
+          . 'the completion error - the failed open of '
+          . 'the counter lock - reaches the caller' );
+    my $m4_failed = 0;
+    my $m4_threw  = 0;
+    my $orig_mrf  = \&Developer::Dashboard::Collector::mark_run_finished;
+    my $orig_si   = \&Developer::Dashboard::IndicatorStore::set_indicator;
+    my $m4_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::mark_run_finished = sub {
+            my ( $self, @args ) = @_;
+            my $result = eval { $orig_mrf->( $self, @args ) };
+            $m4_failed = 1 if !$result;
+            die $@ if !$result;
+            return $result;
+        };
+        local *Developer::Dashboard::IndicatorStore::set_indicator = sub {
+            my ( $self, @args ) = @_;
+            if ($m4_failed) {
+                $m4_threw = 1;
+                die "staged indicator lock failure\n";
+            }
+            return $orig_si->( $self, @args );
+        };
+        $m4_error = do {
+            my $completed = eval { $runner->run_once($job_m4); 1 };
+            $completed ? '' : "$@";
+        };
+    }
+    File::Path::remove_tree($lock);
+    ok( $m4_threw,
+        'masking, premise held: the catch-up indicator '
+          . 'write was made to throw on the failed path' );
+    like( $m4_error, qr/write-sequence\.lock/,
+        'masking: the completion error reaches the '
+          . 'caller even when the catch-up indicator '
+          . 'write also fails - the indicator error '
+          . 'does not mask it' );
+}
+
+# --- The tie judges against the judged capture's stamp -
+#
+# Recheck Minor on PR 483 (comment 4956778441), staged
+# as holding. The capture's stamp is read before the
+# generation check runs, so a capture landing between
+# the filed read and the check is judged as a
+# generation against its predecessor's stamp: a
+# cross-domain record stamped between the two captures
+# qualifies against the old stamp where the new stamp
+# excludes it, and takes the new capture for the wrong
+# entry. The settle-time re-read cannot catch it - the
+# generation it validates is the new capture's own,
+# consistent throughout; only the stamp the evidence
+# compared against was the predecessor's. The entry's
+# record and the candidate stand in a layer's counter
+# domain, stamped base+20 and base+40; the captures
+# stand locally, stamped base+10 and, landing inside
+# the check, base+30.
+
+{
+    my ( $s1_staged_detail, $s1_control_detail, $s1_cap_stamp,
+        $s1_rec_stamps );
+    {
+        my $layer_root = File::Spec->catdir( $home, 's1-layer' );
+        make_path( File::Spec->catdir( $layer_root, '.developer-dashboard' ) );
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $layer_root;
+        my $xpaths = Developer::Dashboard::PathRegistry->new;
+        my $xfiles =
+          Developer::Dashboard::FileRegistry->new( paths => $xpaths );
+        my $xstore = Developer::Dashboard::IndicatorStore->new(
+            files => $xfiles, paths => $xpaths );
+        my $xcollectors = Developer::Dashboard::Collector->new(
+            files => $xfiles, paths => $xpaths );
+        my $xrunner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $xcollectors,
+            files      => $xfiles,
+            indicators => $xstore,
+            paths      => $xpaths,
+        );
+        my ( undef, $layer_ind ) = $xpaths->indicators_roots;
+        my ($local_col) = $xpaths->collectors_roots;
+        my $layer_key = $xpaths->_state_root_key($layer_root);
+        my $job_s1_config = {
+            name    => 's1',
+            command => 'echo S1_CONFIG',
+            cwd     => $home,
+            indicator => {
+                name    => 's1a.status',
+                macmenu => 1,
+                icon    => 'S',
+                label   => 'S1',
+            },
+        };
+        my $job_s1_run1 = {
+            name    => 's1',
+            command => 'echo S1_OLD_RUN',
+            cwd     => $home,
+            indicator => {
+                name    => 's1c.status',
+                macmenu => 1,
+                icon    => 'S',
+                label   => 'S1',
+            },
+        };
+        my $job_s1_run2 = {
+            name    => 's1',
+            command => 'echo S1_NEW_RUN',
+            cwd     => $home,
+            indicator => {
+                name    => 's1c.status',
+                macmenu => 1,
+                icon    => 'S',
+                label   => 'S1',
+            },
+        };
+        $xstore->sync_collectors( [$job_s1_run1] );
+        $xcollectors->write_job( 's1', $job_s1_config );
+        my $write = sub {
+            my ( $file, $text ) = @_;
+            open my $fh, '>:raw', $file or die $!;
+            print {$fh} $text;
+            close $fh or die $!;
+        };
+        my $s1_base = int( time() ) - 1000;
+        my $stage_rec = sub {
+            my ( $name, $seq, $stamp ) = @_;
+            my $dir = File::Spec->catdir( $layer_ind, $name );
+            make_path($dir);
+            my $file = File::Spec->catfile( $dir, 'status.json' );
+            $write->(
+                $file,
+                JSON::XS->new->canonical->encode(
+                    {   name                 => $name,
+                        collector_name       => 's1',
+                        managed_by_collector => 1,
+                        status               => 'ok',
+                        label                => 'S1',
+                        write_seq            => $seq,
+                        write_domain         => $layer_key,
+                    }
+                )
+            );
+            utime $stamp, $stamp, $file;
+        };
+        $stage_rec->( 's1a.status', 5, $s1_base + 20 );
+        $stage_rec->( 's1b.status', 6, $s1_base + 40 );
+        $xrunner->run_once($job_s1_run1);
+        my $s1_marker =
+          File::Spec->catfile( $local_col, 's1', 'last_run' );
+        utime $s1_base + 10, $s1_base + 10, $s1_marker;
+        $s1_cap_stamp =
+          Developer::Dashboard::SystemMenu::_capture_file_mtime(
+            $xcollectors, 's1' );
+        $s1_rec_stamps = [
+            map {
+                Developer::Dashboard::SystemMenu::_record_file_mtime(
+                    $xcollectors, $_ )
+            } ( 's1a.status', 's1b.status' )
+        ];
+        my $s1_summary = sub {
+            $xcollectors->write_job( 's1', $job_s1_config );
+            return Developer::Dashboard::SystemMenu->items_for_platform(
+                config     => { collectors => [$job_s1_config] },
+                indicators => [ $xstore->list_indicators ],
+                platform   => 'macos',
+            )->[0];
+        };
+        my $orig_cg1 = \&Developer::Dashboard::SystemMenu::_capture_generation;
+        my $s1_landed = 0;
+        my $s1_wire;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::_capture_generation =
+              sub {
+                if ( !$s1_landed ) {
+                    $s1_landed = 1;
+                    $xrunner->run_once($job_s1_run2);
+                    utime $s1_base + 30, $s1_base + 30, $s1_marker;
+                }
+                return $orig_cg1->(@_);
+              };
+            $s1_wire = Developer::Dashboard::SystemMenu->wire_items(
+                [ $s1_summary->() ] );
+        }
+        my %s1_entry = map { $_->{name} => $_ } @{ $s1_wire->[0]{menu} };
+        $s1_staged_detail = $s1_entry{'s1a.status'}{detail};
+        my $s1_wire2 = Developer::Dashboard::SystemMenu->wire_items(
+            [ $s1_summary->() ] );
+        my %s1_entry2 = map { $_->{name} => $_ } @{ $s1_wire2->[0]{menu} };
+        $s1_control_detail = $s1_entry2{'s1a.status'}{detail};
+    }
+    is( $s1_cap_stamp, $s1_rec_stamps->[0] - 10,
+        'stale stamp, premise held: the first capture\'s '
+          . 'stamp, read back through the tie\'s own '
+          . 'reader, stands ten seconds before the '
+          . 'entry record\'s stamp' );
+    is( $s1_rec_stamps->[1] - $s1_rec_stamps->[0], 20,
+        'stale stamp, premise held: the candidate '
+          . 'record\'s stamp stands twenty seconds after '
+          . 'the entry record\'s - the second capture, '
+          . 'stamped between them, excludes the entry '
+          . 'record and admits the candidate' );
+    is( $s1_staged_detail, 'No captured result yet.',
+        'stale stamp: the entry withholds - the '
+          . 'capture that landed inside the check is '
+          . 'judged against its own stamp, not its '
+          . 'predecessor\'s' );
+    is( $s1_control_detail, 'No captured result yet.',
+        'stale stamp, control: with the second capture '
+          . 'standing from the start, the entry '
+          . 'withholds identically' );
+}
+
+# --- The tie's evidence closure is released -----------
+#
+# Recheck Minor on PR 483 (comment 4956778452), staged
+# as holding. The membership restart made the evidence
+# closure self-referential - it is assigned to a
+# variable it captures - so each rebuild that reaches
+# the tie leaves one closure and its captured lexicals
+# unreclaimed until global destruction, and a
+# long-lived menu poller grows without bound (about
+# 5.8 KB per tie-reaching rebuild, measured over 3,000
+# rebuilds in the investigation). The pin rides a
+# sentinel: a collector used for one tie-reaching
+# payload call and then dropped by the test must be
+# destroyed once the call returns - the leaked closure
+# is the only thing that could still hold it.
+
+{
+    package T1156SentinelCollector;
+    our @ISA = ('Developer::Dashboard::Collector');
+    our $DESTROYED = 0;
+    sub DESTROY { $DESTROYED++ }
+}
+
+{
+    my $job_z1a = {
+        name    => 'z1',
+        command => 'echo Z1A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'z1a.status', macmenu => 1, icon => 'Z', label => 'Z1' },
+    };
+    my $job_z1b = {
+        name    => 'z1',
+        command => 'echo Z1B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'z1b.status', macmenu => 1, icon => 'Z', label => 'Z1' },
+    };
+    $store->sync_collectors( [ $job_z1a, $job_z1b ] );
+    $collectors->write_job( 'z1', $job_z1a );
+    $runner->run_once($job_z1a);
+    $collectors->write_job( 'z1', $job_z1b );
+    $runner->run_once($job_z1b);
+    $collectors->write_job( 'z1', $job_z1a );
+    my $sentinel = Developer::Dashboard::Collector->new(
+        files => $files,
+        paths => $paths,
+    );
+    bless $sentinel, 'T1156SentinelCollector';
+    my ( undef, $z1_detail ) =
+      Developer::Dashboard::SystemMenu::_entry_payloads(
+        { name => 'z1a.status' }, $sentinel );
+    is( $z1_detail, 'No captured result yet.',
+        'closure release, premise held: the sentinel\'s '
+          . 'payload call reached the tie and withheld '
+          . 'the sibling\'s capture' );
+    undef $sentinel;
+    ok( $T1156SentinelCollector::DESTROYED >= 1,
+        'closure release: the collector a tie-reaching '
+          . 'call used is destroyed when the test drops '
+          . 'it - no closure the call created still '
+          . 'holds it' );
 }
 
 done_testing();
