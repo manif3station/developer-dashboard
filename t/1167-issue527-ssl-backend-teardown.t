@@ -76,7 +76,8 @@ my $backend_program = q{
         if ( !$worker ) { sleep 1 while 1; }
     }
     open my $fh, '>', $pids_file or die $!;
-    print {$fh} "backend=$$ worker=$worker\n";
+    print {$fh} "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
+      . " worker_pgid=" . ( $worker ? getpgrp($worker) : 0 ) . "\n";
     close $fh;
     sleep 1 while 1;
 };
@@ -99,7 +100,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
     if ( $mode eq 'stop-group' || $mode eq 'stop-shared' ) {
         my $grouped = $mode eq 'stop-group';
         my $pid = _spawn_backend( $dir, $grouped, $grouped );
-        _spew( "$dir/stopper-pid", "$$\n" );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
         my $t0 = Time::HiRes::time();
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
         _spew( "$dir/result",
@@ -190,6 +191,9 @@ sub _run_helper {
             print {$fh} "term handled\n";
             close $fh;
             sleep 1;
+            open my $done, '>', $ARGV[2] or die $!;
+            print {$done} "finished\n";
+            close $done;
             exit 0;
         };
         open my $ready, '>', $ARGV[1] or die $!;
@@ -198,12 +202,14 @@ sub _run_helper {
         sleep 1 while 1;
     };
     my $pid = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', $program, "$dir/term", "$dir/ready" ], {} );
+        [ $^X, '-e', $program, "$dir/term", "$dir/ready", "$dir/finished" ], {} );
     ok( _wait_file( "$dir/ready", 15 ), 'graceful premise: the handler stands' );
     Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
     ok( !_alive($pid), 'graceful: the backend is down' );
     is( _slurp("$dir/term"), "term handled\n",
         'graceful: TERM was handled by the backend itself' );
+    is( _slurp("$dir/finished"), "finished\n",
+        'graceful: the backend finished its own shutdown, no KILL under it' );
 }
 
 # The grouped resistant backend and its worker: bounded,
@@ -215,6 +221,15 @@ sub _run_helper {
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker),
         'group premise: both pids are live and recorded' );
+    _wait_file( "$dir/stopper-pid", 10 );
+    my $record = _slurp("$dir/backend-pids") . _slurp("$dir/stopper-pid");
+    my ($backend_pgid) = $record =~ /backend_pgid=(\d+)/;
+    my ($worker_pgid)  = $record =~ /worker_pgid=(\d+)/;
+    my ($stopper_pgid) = $record =~ /stopper_pgid=(\d+)/;
+    is( $backend_pgid, $backend, 'group premise: the backend leads its own group' );
+    is( $worker_pgid,  $backend, 'group premise: the worker stands in that group' );
+    ok( $stopper_pgid && $stopper_pgid != $backend,
+        'group premise: the stopper stands outside it' );
     my $returned = _wait_file( "$dir/result", 25 );
     ok( $returned, 'group: _stop_ssl_backend returns, it does not hang' )
       or diag('no result inside 25 s; the teardown is still standing');
@@ -233,6 +248,12 @@ sub _run_helper {
     my $stopper = _run_helper( 'stop-shared', $dir );
     ok( _wait_file( "$dir/backend-pids", 20 ), 'shared premise: the backend stands' );
     my ($backend) = _pids($dir);
+    _wait_file( "$dir/stopper-pid", 10 );
+    my $record = _slurp("$dir/backend-pids") . _slurp("$dir/stopper-pid");
+    my ($backend_pgid) = $record =~ /backend_pgid=(\d+)/;
+    my ($stopper_pgid) = $record =~ /stopper_pgid=(\d+)/;
+    ok( $backend_pgid && $stopper_pgid && $backend_pgid == $stopper_pgid,
+        'shared premise: the backend truly shares the caller group' );
     my $returned = _wait_file( "$dir/result", 25 );
     ok( $returned,
         'shared: the caller stands and reports the teardown, its group was never signalled' )
