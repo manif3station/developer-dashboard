@@ -97,9 +97,9 @@ while ( $page =~ /id="([\w-]+)"/g ) { $ids{$1} = 1 }
 my @ids = sort keys %ids;
 
 SKIP: {
-    skip 'the library or the header script was not served', 9
+    skip 'the library or the header script was not served', 16
       if $library !~ /D2WS/ || !defined $header_script;
-    skip 'node is not available on this machine', 9 if !command_in_path('node');
+    skip 'node is not available on this machine', 16 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
     my $write = sub {
