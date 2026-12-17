@@ -144,9 +144,9 @@ optional singleton name and request parameters, plus the skill env overlay.
 | Variable | Read where | Meaning |
 | --- | --- | --- |
 | `HOME` | Everywhere | The home directory, tried first. The runtime anchors `~/.developer-dashboard` under it, which can differ from PowerShell's own home on hosts that export `HOME` |
-| `USERPROFILE` | The path registry and installers | The Windows home, tried after `HOME` |
-| `HOMEDRIVE` | The path registry | With `HOMEPATH`, the last home spelling tried, so HTTPS also starts on a Windows session that exports no `HOME` |
-| `HOMEPATH` | The path registry | The path half of that pair |
+| `USERPROFILE` | The path registry, the ticket command workspace env walk, and installers | The Windows home, tried after `HOME` |
+| `HOMEDRIVE` | The path registry, and the ticket command's workspace env walk | With `HOMEPATH`, the last home spelling tried. The pair is reached only where `HOME` and `USERPROFILE` are both missing or empty, and it counts only where both halves stand non-empty; the two are then joined as one directory. This is the general home resolution, not a rule for one feature: the registry home layer is built from the result, and the HTTPS certificate directory is one consumer of that layer, and with no home spelling at all the registry refuses with a missing home directory. The ticket command repeats the same order to find where its upward `.env` walk stops |
+| `HOMEPATH` | The path registry, and the ticket command's workspace env walk | The path half of that pair; on its own, or empty, it resolves nothing |
 | `USER` | The path registry and web app | The interactive Unix username, for state namespacing and the displayed local username |
 | `LOGNAME` | The path registry | The next username tried |
 | `USERNAME` | The path registry and platform | The Windows username a non-interactive session still carries |
@@ -180,7 +180,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `NO_COLOR` | The Unix installer | Any value turns installer colour off |
 | `ENV` | The Unix installer | Pointed at the activation file for a POSIX shell run |
 | `HARNESS_PERL_SWITCHES` | The collector runner, command runner and runtime manager | Perl switches a test harness would pass to every child Perl. Read beside `PERL5OPT` - a start under either is allowed to be slower. Command children always have it and `PERL5OPT` deleted from their environment, so no harness switch reaches a command being run. The collector loop itself is narrower: it scrubs both variables only where either one names Devel::Cover, so with `HARNESS_PERL_SWITCHES=-w` and no coverage anywhere, both variables stay standing in the loop process itself, even though the commands it runs never see them |
-| `HARNESS_ACTIVE` | Process supervision | Set by a Perl test harness, never by this program. Where a caller asks to preserve the harness and this stands, inherited file descriptors are left open instead of being closed, so in-process test output keeps its pipe. No ordinary run sets it. In the product that one caller is its only reader, but it is not inert elsewhere in the repository: a direct run of the maintainer coverage gate also reads it and skips its host lock where it stands, on the footing that a gate under a harness is a test fixture, not a verification run. Setting it yourself before a gate run therefore drops that lock |
+| `HARNESS_ACTIVE` | Process supervision | An internal test-harness marker, set by a Perl test harness and never by this program; it is not a user setting. In the product its one reader is process supervision: where a caller asks to preserve the harness and this stands, inherited file descriptors are left open instead of being closed, so in-process test output keeps its pipe. Maintainer test tooling recognises the marker too, but that is not a user interface and no use of it is documented here. Do not set it yourself |
 
 ## Third-party variables the program sets
 
