@@ -22,6 +22,16 @@ use Time::HiRes ();
 #
 # The registry stands in this file's own temp root, never the
 # machine registry.
+#
+# Residuals, named for Ryan's ruling, never silent: Windows
+# recycled-pid identity is unpinned, a real recycle cannot be
+# staged deterministically, and creation time from the opened
+# handle is Pavel's to close or name with evidence. Windows
+# holders are empty by construction (the holder scan is /proc
+# only), so a directory still held on Windows is removed
+# without ending the holder; that shape is named here, not
+# pinned. A POSIX zombie owner reads alive until its parent
+# reaps; the ticket says POSIX unchanged.
 
 my $root;
 BEGIN {
@@ -38,14 +48,18 @@ use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::Platform::TempSteward ();
 
 my $TS = 'Developer::Dashboard::Platform::TempSteward';
-my @tracked;
-END { kill 'KILL', $_ for grep { $_ } @tracked; }
+# Only own unreaped children are ever signalled in teardown:
+# a waited pid may already be reused, so it leaves this set
+# the moment its exit is collected. An unreaped child cannot
+# be reused, zombie on POSIX, held handle on Windows.
+my %tracked;
+END { _stop($_) for keys %tracked; }
 
 sub _spawn_sleeper {
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', 'sleep 180' ],
         { stdin => File::Spec->devnull() } );
-    push @tracked, $pid;
+    $tracked{$pid} = 1;
     return $pid;
 }
 
@@ -59,13 +73,33 @@ sub _wait_until {
     return $code->() ? 1 : 0;
 }
 
+# Kill only if still standing, confirm exit inside a bound,
+# collect, and forget the pid so teardown can never signal a
+# reused one. Returns the confirmation.
+sub _stop {
+    my ($pid) = @_;
+    return 1 if !$pid || !$tracked{$pid};
+    my $exited = sub {
+        eval { Developer::Dashboard::GoRoutine::process_exited($pid) } ? 1 : 0;
+    };
+    kill 'KILL', $pid if !$exited->();
+    my $confirmed = _wait_until( $exited, 10 );
+    eval { Developer::Dashboard::GoRoutine::wait_process($pid) } if $confirmed;
+    delete $tracked{$pid};
+    return $confirmed;
+}
+
 sub _write_entry {
     my ( $dir, $pid ) = @_;
     my $reg = $TS->registry_root;
     make_path($reg);
     my $file = File::Spec->catfile( $reg, "e-issue580-$pid-" . int( rand 1e9 ) );
     open my $fh, '>', $file or die "entry: $!";
-    print {$fh} "format=percent-1\npath=$dir\npid=$pid\n";
+    # The product's own percent-1 encoder: a raw path under
+    # the format marker would decode a %HH sequence in the
+    # temp root as a different directory.
+    my $encoded = $TS->can('_encode_entry_value')->($dir);
+    print {$fh} "format=percent-1\npath=$encoded\npid=$pid\n";
     close $fh;
     return $file;
 }
@@ -74,8 +108,7 @@ sub _write_entry {
 {
     my $live = _spawn_sleeper();
     ok( $TS->can('_owner_alive')->($live), 'control: a live owner reads alive' );
-    kill 'KILL', $live;
-    eval { Developer::Dashboard::GoRoutine::wait_process($live) };
+    ok( _stop($live), 'control premise: the owner exit is confirmed and collected' );
     ok( _wait_until( sub { !$TS->can('_owner_alive')->($live) }, 10 ),
         'control: an exited owner with no handle standing reads dead' );
 }
@@ -124,9 +157,15 @@ if ( $^O eq 'MSWin32' ) {
         open my $efh, '>', $err or die $!;
         print {$efh} "dead\n";
         close $efh;
+        my $sweep_dir = File::Spec->catdir( $root, 'sweep-owned' );
+        make_path($sweep_dir);
+        my $entry = _write_entry( $sweep_dir, $pid );
         $TS->can('_sweep')->(undef);
         ok( !-e $err, 'dead steward error log dropped even with a handle standing' );
+        ok( !-d $sweep_dir && !-e $entry,
+            'sweep releases a dead owner entry and directory with a handle standing' );
         $api->{close}->Call($handle);
+        _stop($pid);
     }
 
     {
@@ -144,7 +183,7 @@ if ( $^O eq 'MSWin32' ) {
                        DD_PRODUCT_STEWARD_OWNER_PID => $pid,
                        DD_PRODUCT_STEWARD_OWNER_STARTTIME => '' },
               stdin => File::Spec->devnull() } );
-        push @tracked, $steward;
+        $tracked{$steward} = 1;
         select undef, undef, undef, 1;
         ok( -d $dir, 'steward control: a live owner is never released early' );
         kill 'KILL', $pid;
@@ -156,27 +195,22 @@ if ( $^O eq 'MSWin32' ) {
                 sub { eval { Developer::Dashboard::GoRoutine::process_exited($steward) } },
                 20 ),
             'steward itself exits, never leaks polling a dead owner' );
-        kill 'KILL', $steward;
+        _stop($steward);
         $api->{close}->Call($handle);
+        _stop($pid);
     }
 
     {
-        # Denied reads alive, probe-proven honestly: find a pid
-        # this leg really denies, or name the limit.
-        my $denied;
-        for my $pid ( 4, 0 ) {
-            next if !$pid;
-            my $h = $api->{open}->Call( 0x1000, 0, $pid );
-            my $e = $h ? 0 : $api->{err}->Call();
-            $api->{close}->Call($h) if $h;
-            $denied = $pid if !$h && $e == 5;
-        }
-        SKIP: {
-            skip 'no real ACCESS_DENIED pid stageable on this leg; residual named on issue 580', 1
-              if !$denied;
-            ok( $TS->can('_owner_alive')->($denied),
-                'access denied reads alive, never releases a live owner' );
-        }
+        # Pid 4, the System process, stands on every Windows
+        # leg: denied or queryable, it must read alive. No
+        # skip, no conditional - a denied-is-dead fix fails
+        # here wherever the leg denies the query.
+        my $h = $api->{open}->Call( 0x1000, 0, 4 );
+        my $e = $h ? 0 : $api->{err}->Call();
+        $api->{close}->Call($h) if $h;
+        diag( $h ? 'pid 4 queryable on this leg' : "pid 4 query error $e on this leg" );
+        ok( $TS->can('_owner_alive')->(4),
+            'pid 4 reads alive unconditionally, denied is never a death' );
     }
 }
 else {
@@ -219,7 +253,11 @@ PROBE
     my $child = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch", $probe, $target ],
         { stdout => $out, stderr => $out } );
-    eval { Developer::Dashboard::GoRoutine::wait_process($child) };
+    $tracked{$child} = 1;
+    my $probe_done = _wait_until(
+        sub { eval { Developer::Dashboard::GoRoutine::process_exited($child) } }, 20 );
+    ok( $probe_done, 'eperm premise: the probe finishes inside its deadline' );
+    _stop($child);
     my %r;
     if ( open my $fh, '<', $out ) {
         while (<$fh>) { $r{$1} = $2 if /\A([a-z_]+)=(.*)\n?\z/; }
@@ -234,7 +272,7 @@ PROBE
         ok( !$r{alive_wrong},
             'denied-is-alive keeps identity: a denied recycled pid is still refused' );
     }
-    kill 'KILL', $live;
+    _stop($live);
 }
 
 done_testing();
