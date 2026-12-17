@@ -41,8 +41,13 @@ my $_counter_tmp_seq = 0;
 # Output: the next sequence number (integer, starting at 1).
 sub next_write_number {
     my ($paths) = @_;
-    my $root   = $paths->state_root;
-    my $domain = $paths->state_root_key;
+    my $root = $paths->state_root;
+
+    # The domain comes from the pinned root itself - its
+    # final component is the state root key - never a
+    # second runtime resolution a nearer layer could move.
+    my ($domain) =
+      grep { $_ ne '' } reverse File::Spec->splitdir($root);
     my $file = File::Spec->catfile( $root, 'write-sequence' );
     my $lock = File::Spec->catfile( $root, 'write-sequence.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
