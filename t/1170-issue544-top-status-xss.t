@@ -132,6 +132,7 @@ SKIP: {
                                 alias  => '<script>pwn()</script>&',
                             },
                             { prog => 'alpha', status => 'OK1', alias => 'A' },
+                            { prog => 'beta', status => '&#x2705;', alias => 'B' },
                         ],
                     },
                 },
@@ -155,7 +156,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 8 if !$facts;
+        skip 'the driver produced no facts', 9 if !$facts;
         my $html = $facts->{top_html} // '';
         ok( $html ne '', 'premise: the top status area painted' );
         ok( $html !~ /<img\b/, 'status data makes no img element' );
@@ -168,9 +169,44 @@ SKIP: {
         like( $html, qr/&amp;/, 'the ampersand in data is escaped' );
         like( $html, qr/id="status-alpha"/,
             'an ordinary collector still paints under its own id' );
+        like( $html, qr/&#x2705;/,
+            'a product status entity still renders as its icon, never double-escaped' );
         ok( @{ $facts->{errors} } == 0, 'behaviour: no console errors' )
           or diag join( "\n", @{ $facts->{errors} } );
     }
+}
+
+# The server-side first paint, same surface: a configured
+# collector whose icon is hostile markup, rendered through
+# the real page. The status-on-top span must carry it as
+# escaped text before any script runs.
+{
+    $config->save_global(
+        {   collectors => [
+                {   name      => 'hostile',
+                    code      => 'return 0;',
+                    cwd       => 'home',
+                    indicator => { icon => '<img src=x onerror=pwn()>&' },
+                },
+            ],
+        }
+    );
+    my $r = $app->handle(
+        path        => '/',
+        query       => '',
+        remote_addr => '127.0.0.1',
+        headers     => { host => '127.0.0.1:7890' },
+    );
+    my ( $st, undef, $bd ) = $r ? @{$r} : ();
+    my ($span) = ( $bd // '' ) =~ /<span id="status-on-top">(.*?)<\/span>/s;
+    ok( ( $st // 0 ) == 200 && defined $span && $span ne '',
+        'server premise: the first paint carries a status summary' );
+    ok( ( $span // '' ) !~ /<img\b/,
+        'server first paint: indicator data makes no img element' );
+    ok( ( $span // '' ) !~ /<[a-z][^>]*\bonerror\s*=/i,
+        'server first paint: no event handler attribute' );
+    like( $span // '', qr/&lt;img/,
+        'server first paint: the hostile icon stands as escaped text' );
 }
 
 done_testing();
@@ -179,7 +215,7 @@ __END__
 
 =head1 NAME
 
-1169-issue544-top-status-xss - collector data never becomes markup in the top status
+1170-issue544-top-status-xss - collector data never becomes markup in the top status
 
 =head1 PURPOSE
 
@@ -204,7 +240,7 @@ shape, or the status payload fields change.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1169-issue544-top-status-xss.t
+prove -Ilib t/1170-issue544-top-status-xss.t
 
 =head1 WHAT USES IT
 

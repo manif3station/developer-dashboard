@@ -32,4 +32,4 @@
 ^node_modules/
 ^package\.json$
 ^package-lock\.json$
-^t/1169-issue544-top-status-xss\.t$
+^t/1170-issue544-top-status-xss\.t$
