@@ -4318,8 +4318,19 @@ if ( open my $mfh, '>', $marker ) {
     print {$mfh} "parked\n";
     close $mfh;
 }
-Time::HiRes::sleep($seconds);
-exit 0 if $mode eq 'wedge';
+if ( $mode =~ /\Acycle/ ) {
+    my $until = Time::HiRes::time() + $seconds;
+    my $x     = 0;
+    while ( Time::HiRes::time() < $until ) {
+        Time::HiRes::sleep(0.3);
+        $x += sin($_) for 1 .. 20000;
+    }
+    exit 0 if $mode eq 'cycle-exit';
+}
+else {
+    Time::HiRes::sleep($seconds);
+    exit 0 if $mode eq 'wedge';
+}
 my $srv = IO::Socket::INET->new(
     LocalAddr => '127.0.0.1',
     LocalPort => $port,
@@ -4502,6 +4513,72 @@ WATCH
         'issue 479 liveness: explained liveness held the wedged staging past the activity bound to the cap' );
     ok( $wedge->{elapsed} < 3 * $bound + $bound,
         'issue 479 liveness: the cap closed the wedged staging, so the wait is never open-ended' );
+
+    # The default-port settle, judged by its evidence test:
+    # under load the plain serve's startup in the stop's
+    # race is neither one long park nor CPU-bound burning -
+    # it cycles nanosleep retries and child waits, runnable
+    # between them, ticks moving, explained-alive at
+    # essentially every sample and never parked longer than
+    # a second, while its wall time stretches past the
+    # settle loop's flat 20 seconds. Same misread in kind:
+    # a flat bound against a live, progressing staging.
+    # These cells pin the settle contract against the shared
+    # judgement before the loop is wired to it: a
+    # retry-cycling tree judged by the settle's own
+    # readiness shape - the port bound, or the CLI exited -
+    # must be held past the bound to its settle, in both
+    # arms. Activity stands by construction here, so no
+    # clean box is needed: the tree's own ticks move.
+    my $run_settle = sub {
+        my ( $mode, $seconds, $tag ) = @_;
+        my $lv_port = Local::WebSocketProbe::free_port();
+        my $before  = _masters();
+        my $log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
+        my $marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
+        my $cli = spawn(
+            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($cli);
+        my $premises = $await_marker->($marker);
+        $premises = 0 if process_exited($cli);
+        $premises = 0 if _listener_pids($lv_port);
+        my $t0      = Time::HiRes::time();
+        my $settled = _await_staging(
+            $lv_home, $log, $lv_port, $cli, $before, $bound, 1,
+            sub {
+                return 'bound'  if _listener_pids($lv_port);
+                return 'exited' if process_exited($cli);
+                return undef;
+            } );
+        my $elapsed = Time::HiRes::time() - $t0;
+        kill 'KILL', $cli;
+        eval { wait_process($cli) };
+        diag( sprintf 'issue 479 settle: %s settled=%s elapsed=%.1fs',
+            $tag, $settled // 'undef', $elapsed );
+        return {
+            settled  => $settled,
+            elapsed  => $elapsed,
+            premises => $premises,
+        };
+    };
+    my $cycle = $run_settle->( 'cycle', 24, 'cycle1' );
+    ok( $cycle->{premises},
+        'issue 479 settle: the cycling tree stood on an unbound port' );
+    ok( defined $cycle->{settled} && $cycle->{settled} eq 'bound',
+        'issue 479 settle: a retry-cycling staging was held to its bind' );
+    ok( $cycle->{elapsed} > 2 * $bound,
+        'issue 479 settle: the cycling phase outlasted twice the bound a flat clock would have convicted at' );
+    my $cycle_exit = $run_settle->( 'cycle-exit', 14, 'cycleexit1' );
+    ok( $cycle_exit->{premises},
+        'issue 479 settle: the cycling-then-exiting tree stood on an unbound port' );
+    ok( defined $cycle_exit->{settled} && $cycle_exit->{settled} eq 'exited',
+        'issue 479 settle: a retry-cycling staging that exits was judged settled on its exit' );
+    ok( $cycle_exit->{elapsed} > $bound,
+        'issue 479 settle: the exit landed past the bound a flat clock would have convicted at' );
 }
 
 # Issue 384, cell four: the stop inside the staging window.
