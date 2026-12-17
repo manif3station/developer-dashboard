@@ -12,6 +12,14 @@
  * flow the helper ran before: Developer::Dashboard::PathRegistry,
  * Config, IndicatorStore, Collector (read side), CronSchedule,
  * Prompt and PathIdentity, restricted to what the ps1 flow reaches.
+ *
+ * Issue 585: every stat buffer here is Perl's Stat_t, never plain
+ * struct stat. This header is included after perl.h and XSUB.h,
+ * which redefine stat and lstat to PerlLIO_stat, and that fills
+ * Stat_t - 64 bytes on Windows against the plain struct's 48, so
+ * the first stat call smashed the stack and the Windows prompt
+ * died with an access violation before printing. On POSIX the two
+ * types are one, which is why only Windows showed it.
  */
 #ifndef DD_PS1_ENGINE_H
 #define DD_PS1_ENGINE_H
@@ -118,7 +126,7 @@ static void ps1_localtime(time_t when, struct tm *out) {
  * the existence check realpath implies is made explicitly. */
 static char *ps1_realpath(const char *path, char *resolved, size_t size) {
 #ifdef _WIN32
-    struct stat st;
+    Stat_t st;
     if (!_fullpath(resolved, path, size)) return NULL;
     if (stat(resolved, &st) != 0) return NULL;
     return resolved;
@@ -838,10 +846,10 @@ static const char *env_get(const char *name) {
     return v ? v : "";
 }
 
-static int fs_is_dir(const char *p)  { struct stat st; return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
-static int fs_is_file(const char *p) { struct stat st; return p && stat(p, &st) == 0 && S_ISREG(st.st_mode); }
-static int fs_is_link(const char *p) { struct stat st; return p && lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
-static int fs_exists(const char *p)  { struct stat st; return p && stat(p, &st) == 0; }
+static int fs_is_dir(const char *p)  { Stat_t st; return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int fs_is_file(const char *p) { Stat_t st; return p && stat(p, &st) == 0 && S_ISREG(st.st_mode); }
+static int fs_is_link(const char *p) { Stat_t st; return p && lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
+static int fs_exists(const char *p)  { Stat_t st; return p && stat(p, &st) == 0; }
 
 /* Read a whole file; NULL when it cannot be opened (missing). */
 static char *fs_read_all(const char *path, size_t *len_out) {
@@ -1065,7 +1073,7 @@ static char *path_identity_cwd(void) {
             return c;
         }
         if (logical && *logical && spec_is_absolute(logical)) {
-            struct stat ls, cs;
+            Stat_t ls, cs;
             if (stat(logical, &ls) == 0 && stat(".", &cs) == 0
                 && !(ls.st_dev == 0 && ls.st_ino == 0)
                 && ls.st_dev == cs.st_dev && ls.st_ino == cs.st_ino) {
@@ -1108,7 +1116,7 @@ static void make_path_mode(const char *dir, int mode) {
 /* _apply_dir_mode / _apply_file_mode on Unix (the degrading wrappers
  * only degrade on real Windows, so POSIX failures die here). */
 static void apply_dir_mode(const char *path) {
-    struct stat st;
+    Stat_t st;
     if (stat(path, &st) != 0) ps1_die_errno("inspect runtime directory", path);
     if ((st.st_mode & 07777) != 0700) {
         if (chmod(path, 0700) != 0) ps1_die("Unable to chmod %s to 0700: %s", path, strerror(errno));
@@ -1277,7 +1285,7 @@ static void ensure_state_dir(Paths *p, const char *dir) {
         make_path_mode(dir, 0700);
         apply_dir_mode(dir);
     } else {
-        struct stat st;
+        Stat_t st;
         if (stat(dir, &st) != 0) ps1_die_errno("inspect state directory", dir);
         if ((st.st_mode & 07777) != 0700) apply_dir_mode(dir);
     }
@@ -1346,7 +1354,7 @@ static void write_state_metadata(Paths *p, const char *dir, const char *runtime_
     json_encode_pretty(&content, meta);
     val_free(meta);
 
-    struct stat st;
+    Stat_t st;
     errno = 0;
     if (lstat(file, &st) != 0) {
         if (errno != ENOENT) ps1_die_errno("inspect runtime metadata", file);
@@ -1681,7 +1689,7 @@ static char *config_overlay_root(Paths *p) {
     char *expanded = expand_home(p, dir);
     if (fs_is_link(expanded)) ps1_die("Config overlay must not be a symbolic link: %s", expanded);
     ensure_state_dir(p, expanded);
-    struct stat st;
+    Stat_t st;
     if (stat(expanded, &st) != 0) ps1_die_errno("inspect config overlay directory", expanded);
     if (st.st_uid != geteuid()) ps1_die("Config overlay directory is not owned by the current user: %s", expanded);
     return expanded;
