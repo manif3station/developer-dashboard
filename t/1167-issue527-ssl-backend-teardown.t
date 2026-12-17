@@ -143,6 +143,24 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         _spew( "$dir/result",
             sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
     }
+    elsif ( $mode eq 'stop-orphan' ) {
+
+        # The leader dies and is reaped before the teardown is
+        # called, its resistant worker standing in the group.
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', $mixed_program, "$dir/backend-pids" ],
+            { process_group => 1 },
+        );
+        die "orphan backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
+        kill 'KILL', $pid;
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 1 );
@@ -321,6 +339,26 @@ sub _run_helper {
     ok( _wait_dead( $backend, 5 ), 'mixed: the master that took TERM is down' );
     ok( _wait_dead( $worker, 5 ),
         'mixed: the resistant worker is down too, the reap did not end it early' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# The reaped leader: the master died and was reaped before
+# the teardown, its resistant worker standing in the group
+# the master led. The group teardown is still owed.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-orphan', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 20 ), 'orphan premise: the leader was reaped' );
+    my ( $backend, $worker ) = _pids($dir);
+    my $record = _slurp("$dir/backend-pids");
+    my ($worker_pgid) = $record =~ /worker_pgid=(\d+)/;
+    ok( $backend && !_alive($backend), 'orphan premise: the leader is gone' );
+    ok( $worker && _alive($worker),    'orphan premise: its worker stands' );
+    is( $worker_pgid, $backend, 'orphan premise: in the group the leader led' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'orphan: the teardown returns' );
+    ok( _wait_dead( $worker, 5 ),
+        'orphan: the worker is down, a gone leader does not end the teardown' );
     _cleanup( $backend, $worker, $stopper );
 }
 
