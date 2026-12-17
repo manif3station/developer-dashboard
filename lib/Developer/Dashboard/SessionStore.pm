@@ -102,10 +102,17 @@ sub get {
     my ( $self, $session_id ) = @_;
     return if !defined $session_id || $session_id eq '';
     for my $file ( $self->_session_file_candidates($session_id) ) {
-        next if !-f $file;
-        open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+        my ( $state, $error ) = _path_judgement($file);
+        next if $state eq 'absent';
+        # Issue 573: an indeterminate nearer copy governs, never the
+        # deeper copy served past it. The path is not named: it carries
+        # the whole session id. from_cookie turns this into fail-closed.
+        die "Unable to judge the session record ($error)\n" if $state eq 'indeterminate';
+        open my $fh, '<:raw', $file or die "Unable to read the session record: $!";
         local $/;
-        return json_decode( scalar <$fh> );
+        my $content = scalar <$fh>;
+        close $fh;
+        return json_decode($content);
     }
     return;
 }
@@ -120,7 +127,12 @@ sub delete {
     # Issue 573: a record that stands and will not unlink is a loud failure,
     # never a logout redirected past a live session. The path is not named:
     # it carries the whole session id, the bearer token itself.
-    for my $file ( grep { -f $_ } $self->_session_file_candidates($session_id) ) {
+    # An indeterminate copy is not skipped either: its name is unlinked
+    # where storage allows, and a refusal dies loud, so logout is never
+    # a clean redirect beside a copy live again once it can be judged.
+    for my $file ( $self->_session_file_candidates($session_id) ) {
+        my ($state) = _path_judgement($file);
+        next if $state eq 'absent';
         unlink $file or die "Unable to delete the session record: $!\n";
     }
     return 1;
@@ -157,7 +169,7 @@ sub _account_session_epoch {
     return if !$self->{paths}->can('users_roots');
     my $safe = $username;
     $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
-    for my $root ( $self->{paths}->users_roots ) {
+    for my $root ( $self->{paths}->users_roots( read_only => 1 ) ) {
         my $file = File::Spec->catfile( $root, "$safe.json" );
         my ($state) = _path_judgement($file);
         next if $state eq 'absent';
@@ -179,8 +191,8 @@ sub _account_session_epoch {
 
 # list_records()
 # Lists the unexpired session records standing across the layered roots,
-# the effective copy of each session only. Corrupt and expired records are
-# skipped: this is the operator listing behind d2 auth list-sessions, which
+# the effective copy of each session only. Expired records are skipped
+# and a corrupt one dies loud (issue 573): this is the operator listing behind d2 auth list-sessions, which
 # projects username, expiry and an 8-character id prefix and never prints a
 # whole session id or an epoch.
 # Input: none.
@@ -189,7 +201,7 @@ sub list_records {
     my ($self) = @_;
     my %seen;
     my @records;
-    for my $root ( $self->{paths}->sessions_roots ) {
+    for my $root ( $self->{paths}->sessions_roots( read_only => 1 ) ) {
         my $dh;
         if ( !opendir $dh, $root ) {
             my $errno = $! + 0;
@@ -223,7 +235,10 @@ sub list_records {
                 local $/;
                 json_decode( scalar <$fh> );
             };
-            next if $@ || ref($record) ne 'HASH';
+            # A corrupt record is never dropped in silence (issue 573),
+            # and never named: its filename is the whole session id.
+            die "A session record in $root is corrupt or unreadable: the session listing would be incomplete\n"
+              if $@ || ref($record) ne 'HASH';
             next if _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) <= time;
             push @records, $record;
         }
@@ -269,7 +284,7 @@ sub delete_unreadable_presented {
     my ( $self, $cookie ) = @_;
     my $session_id = _cookie_session_id($cookie);
     return 0 if !defined $session_id || $session_id eq '';
-    return 0 if !grep { -f $_ } $self->_session_file_candidates($session_id);
+    return 0 if !grep { ( _path_judgement($_) )[0] ne 'absent' } $self->_session_file_candidates($session_id);
     my $record = eval { $self->get($session_id) };
     return 0 if !$@ && ref($record) eq 'HASH';
     $self->delete($session_id);
@@ -336,7 +351,7 @@ sub _session_file {
 sub _session_file_candidates {
     my ( $self, $session_id ) = @_;
     my $safe = _safe_session_id($session_id);
-    return map { File::Spec->catfile( $_, "$safe.json" ) } $self->{paths}->sessions_roots;
+    return map { File::Spec->catfile( $_, "$safe.json" ) } $self->{paths}->sessions_roots( read_only => 1 );
 }
 
 # sweep_expired()

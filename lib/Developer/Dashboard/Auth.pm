@@ -127,6 +127,26 @@ sub add_user {
     # correct _atomic_write_text ordering.
     my $tmp = $self->_pending_user_file($file);
     $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
+    # Issue 573, ruled: rotation reaches every visible copy. Rotating a
+    # password is the incident response a revoke is, so every other copy
+    # that stands is brought to this same record in place - none keeping
+    # the old password or epoch in a home-rooted context - and no copy is
+    # created where none stood. Best effort across the copies, then loud:
+    # a copy storage cannot judge or will not rewrite is named, never
+    # certified rotated.
+    my @failures;
+    for my $copy ( $self->_user_file_candidates($username) ) {
+        next if File::Spec->canonpath($copy) eq File::Spec->canonpath($file);
+        my ( $state, $error ) = _path_judgement($copy);
+        next if $state eq 'absent';
+        if ( $state eq 'indeterminate' ) {
+            push @failures, "the account record in $copy could not be judged ($error), so that copy was not rotated";
+            next;
+        }
+        my $ok = eval { $self->_store_user_record( $record, $copy ); 1 };
+        if ( !$ok ) { my $e = $@ || 'unknown error'; chomp $e; push @failures, $e; }
+    }
+    die "Unable to rotate every copy of $username: " . join( '; ', @failures ) . "\n" if @failures;
     return $record;
 }
 
@@ -333,18 +353,70 @@ sub _valid_session_epoch {
 # Output: sorted list of user hash references.
 sub list_users {
     my ($self) = @_;
-    my %users;
-    for my $root ( reverse $self->{paths}->users_roots ) {
-        opendir my $dh, $root or next;
-        while ( my $entry = readdir $dh ) {
-            next if $entry eq '.' || $entry eq '..';
-            next if $entry !~ /(.*)\.json$/;
-            my $user = eval { $self->get_user($1) };
-            $users{$1} = $user if $user;
+    return $self->_list_users( strict => 1 );
+}
+
+# _list_users(%args)
+# The listing behind list_users and helper_users_enabled (issue 573). The
+# operator listing is strict: a users root it cannot open or read, a copy
+# storage cannot judge and a corrupt or unreadable record each die loud in
+# generic words - the account by name, never a decode error quoting the
+# record - rather than a clean list that is not the list. A standing name
+# that can be judged and is not a regular file is not a record and is
+# skipped. The request-time enabled check is tolerant instead: a neighbour
+# corrupt record must not crash every request or hide the healthy helpers.
+# Input: optional strict boolean.
+# Output: sorted list of user hash references.
+sub _list_users {
+    my ( $self, %args ) = @_;
+    my %seen;
+    my @names;
+    for my $root ( $self->{paths}->users_roots( read_only => 1 ) ) {
+        my $dh;
+        if ( !opendir $dh, $root ) {
+            my $errno = $! + 0;
+            my $error = "$!";
+            die "Unable to open the users root $root ($error): the user listing would be incomplete\n"
+              if $args{strict} && $errno != ENOENT;
+            next;
+        }
+        while (1) {
+            $! = 0;
+            my $entry = readdir $dh;
+            if ( !defined $entry ) {
+                my $error = "$!";
+                die "Unable to read the users root $root ($error): the user listing would be incomplete\n"
+                  if $args{strict} && $!;
+                last;
+            }
+            next if $entry !~ /\A(.+)\.json\z/;
+            push @names, $1 if !$seen{$1}++;
         }
         closedir $dh;
     }
-    return sort { $a->{username} cmp $b->{username} } values %users;
+    my @users;
+    for my $name (@names) {
+        my ( $state, $error );
+        for my $file ( $self->_user_file_candidates($name) ) {
+            ( $state, $error ) = _path_judgement($file);
+            last if $state ne 'absent';
+        }
+        next if !$state || $state eq 'absent';
+        if ( $state eq 'indeterminate' ) {
+            next if $error eq 'not a regular file';
+            die "Unable to judge the account record for $name ($error): the user listing would be incomplete\n"
+              if $args{strict};
+            next;
+        }
+        my $user = eval { $self->get_user($name) };
+        if ( $@ || ref($user) ne 'HASH' ) {
+            die "The account record for $name is corrupt or unreadable: the user listing would be incomplete\n"
+              if $args{strict};
+            next;
+        }
+        push @users, $user;
+    }
+    return sort { $a->{username} cmp $b->{username} } @users;
 }
 
 # remove_user($username)
@@ -373,6 +445,9 @@ sub remove_user {
           if $state eq 'indeterminate';
         push @files, $file if $state eq 'present';
     }
+    # An unknown username is an error, never a removal certified (issue
+    # 573): a mistyped name in an incident must not read as done.
+    die "Unknown user $username: no helper account stands to remove\n" if !@files;
     for my $file ( reverse @files ) {
         unlink $file or die "Unable to remove user $username: $!\n";
     }
@@ -541,7 +616,7 @@ sub revoke_all_sessions {
     my %seen;
     my @names;
     my @failures;
-    for my $root ( $self->{paths}->users_roots ) {
+    for my $root ( $self->{paths}->users_roots( read_only => 1 ) ) {
         my $dh;
         if ( !opendir $dh, $root ) {
             my $errno = $! + 0;
@@ -656,7 +731,8 @@ HTML
 # Output: boolean true when helper login access is configured.
 sub helper_users_enabled {
     my ($self) = @_;
-    my @users = $self->list_users;
+    my @users = eval { $self->_list_users };
+    return 0 if $@;
     return @users ? 1 : 0;
 }
 
@@ -679,7 +755,7 @@ sub _user_file_candidates {
     my ( $self, $username ) = @_;
     my $safe = $username;
     $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
-    return map { File::Spec->catfile( $_, "$safe.json" ) } $self->{paths}->users_roots;
+    return map { File::Spec->catfile( $_, "$safe.json" ) } $self->{paths}->users_roots( read_only => 1 );
 }
 
 # _canonical_host($host)
@@ -988,7 +1064,13 @@ fails the shared check closed, never lets a login fall through to a deeper
 old password, and makes a revoke, a removal and C<--all> loud rather than
 certifying a copy a file test skipped; a failed directory enumeration is
 never an empty root, and a non-string epoch is repaired at login rather
-than minting a session born dead. A login that upgrades a legacy record or backfills an epoch
+than minting a session born dead. Layer discovery itself is no
+bypass: a discovered layer storage cannot judge dies loud rather than
+never entering the roots. Rotation reaches every visible copy, so a
+project rotation cuts the home session and old password at home; neither
+listing drops a corrupt record or a root it cannot open in silence, an
+unknown removal and an extra revoke argument are loud, and the session
+recheck path resolves its roots read-only, ensuring no directory. A login that upgrades a legacy record or backfills an epoch
 writes the file the account was read from, so the first login after upgrade
 keeps the account in its own layer, and no account read handle is held open
 at the rename a record is stored through. The epoch is credential material

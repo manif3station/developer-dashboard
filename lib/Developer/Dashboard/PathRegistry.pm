@@ -7,7 +7,7 @@ our $VERSION = '6.59';
 
 use Digest::MD5 qw(md5_hex);
 use Encode qw(encode);
-use Errno qw(ENOENT);
+use Errno qw(ENOENT ENOTDIR);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -217,7 +217,25 @@ sub _existing_layer_dirs_for {
 
     my $primary = File::Spec->catdir( $parent, '.developer-dashboard' );
     my $alias   = File::Spec->catdir( $parent, '.d2' );
-    my @existing = grep { -d $_ } ( $primary, $alias );
+    # Issue 573: discovery is not a classifier bypass. A directory test
+    # answers false both for a layer that is not there and for one storage
+    # cannot judge, so an unjudgeable project layer never entered the roots
+    # at all - login fell through to the deeper password and a revoke
+    # certified over a shadow it never saw. ENOENT (and ENOTDIR, where no
+    # layer can stand) alone is absent; any other stat failure dies loud,
+    # which fails a session check closed and a command non-zero. A standing
+    # name that can be judged and is not a directory is simply not a layer.
+    my @existing;
+    for my $candidate ( $primary, $alias ) {
+        my @stat = stat $candidate;
+        if ( !@stat ) {
+            my $errno = $! + 0;
+            my $error = "$!";
+            next if $errno == ENOENT || $errno == ENOTDIR;
+            die "Unable to judge the runtime layer $candidate ($error)\n";
+        }
+        push @existing, $candidate if -d _;
+    }
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;
         $scope->{existing_layer_dirs}{$key} = \@existing;
@@ -252,8 +270,8 @@ sub project_runtime_root {
 # Input: none.
 # Output: ordered list of runtime root directory path strings from deepest layer to home fallback.
 sub runtime_roots {
-    my ($self) = @_;
-    return reverse $self->runtime_layers;
+    my ( $self, %args ) = @_;
+    return reverse $self->runtime_layers(%args);
 }
 
 # alias_cache_key($paths)
@@ -284,7 +302,7 @@ sub alias_cache_key {
 # Input: none; reads the current environment and runtime-layer filesystem.
 # Output: ordered list of runtime root directory path strings from home to deepest layer.
 sub runtime_layers {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
     my $scope = $self->{_runtime_layer_candidate_scope};
     return @{ $scope->{runtime_layers} }
       if ref($scope) eq 'HASH' && exists $scope->{runtime_layers};
@@ -293,14 +311,18 @@ sub runtime_layers {
     my %seen;
     my @home_layers = $self->_existing_layer_dirs_for( $self->home );
     @home_layers = reverse @home_layers;
-    for my $root ( $self->_runtime_layers_from_env, @home_layers, $self->home_runtime_root, $self->_ancestor_runtime_layers_for_scope ) {
+    # Issue 573: a read-only resolution (the session recheck path) names
+    # the home layer without ensuring it - on Windows every ensure is an
+    # uncached icacls read, and a read has no business entering one.
+    my $home_layer = $args{read_only} ? $self->home_runtime_path : $self->home_runtime_root;
+    for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer, $self->_ancestor_runtime_layers_for_scope ) {
         next if $root eq '';
         my $identity = $self->_path_identity($root);
         next if $seen{$identity}++;
         push @roots, $root;
     }
 
-    $scope->{runtime_layers} = \@roots if ref($scope) eq 'HASH';
+    $scope->{runtime_layers} = \@roots if ref($scope) eq 'HASH' && !$args{read_only};
     return @roots;
 }
 
@@ -337,12 +359,20 @@ sub state_root_key {
 # Output: directory path string.
 sub state_base_root {
     my ($self) = @_;
+    return $self->_ensure_state_dir( $self->_state_base_root_path );
+}
+
+# _state_base_root_path()
+# Names the state base directory without creating or hardening it, for
+# read-only root resolution (issue 573).
+# Input: none.
+# Output: directory path string, which may not exist.
+sub _state_base_root_path {
+    my ($self) = @_;
     if ( my $root = $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} ) {
-        return $self->_ensure_state_dir( $self->_expand_home($root) );
+        return $self->_expand_home($root);
     }
-    return $self->_ensure_state_dir(
-        File::Spec->catdir( File::Spec->tmpdir, $self->_state_root_user, $self->app_name, 'state' )
-    );
+    return File::Spec->catdir( File::Spec->tmpdir, $self->_state_root_user, $self->app_name, 'state' );
 }
 
 # cache_root()
@@ -1038,7 +1068,13 @@ sub sessions_root {
 # Input: none.
 # Output: ordered list of session root directory path strings.
 sub sessions_roots {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
+    # Issue 573: read-only resolution ensures nothing and writes no state
+    # metadata - the roots are named from the state base path and each
+    # layer key alone, so the per-client session recheck stays a read.
+    return map {
+        File::Spec->catdir( $self->_state_base_root_path, $self->_state_root_key($_), 'sessions' )
+    } $self->runtime_roots(%args) if $args{read_only};
     return map {
         $self->_ensure_state_dir( File::Spec->catdir( $self->_state_root_for_layer($_), 'sessions' ) )
     } $self->runtime_roots;
@@ -1287,15 +1323,16 @@ sub config_roots {
     my ( $self, %args ) = @_;
     my @roots;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @roots = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        $dir = $self->_expand_home($dir);
+        @roots = ( $args{read_only} ? $dir : $self->_ensure_dir($dir) );
     }
     else {
         my @runtime_roots = ref( $args{runtime_roots} ) eq 'ARRAY'
           ? @{ $args{runtime_roots} }
-          : $self->runtime_roots;
+          : $self->runtime_roots( read_only => $args{read_only} );
         @roots = map { File::Spec->catdir( $_, 'config' ) } @runtime_roots;
     }
-    my $overlay = $self->_config_overlay_root;
+    my $overlay = $self->_config_overlay_root( read_only => $args{read_only} );
     unshift @roots, $overlay if defined $overlay;
     return @roots;
 }
@@ -1325,13 +1362,14 @@ sub config_layers {
 # Input: none; reads DEVELOPER_DASHBOARD_CONFIG_OVERLAY when set.
 # Output: expanded overlay directory path, or undef when no overlay is set.
 sub _config_overlay_root {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
     my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     return if !defined $dir || $dir eq '';
     $dir = $self->_expand_home($dir);
     die "Config overlay must not be a symbolic link: $dir" if -l $dir;
-    $self->_ensure_state_dir($dir);
+    $self->_ensure_state_dir($dir) if !$args{read_only};
     my @stat = $self->_config_overlay_stat($dir);
+    return $dir if $args{read_only} && !@stat && $! == ENOENT;
     die "Unable to inspect config overlay directory $dir: $!" if !@stat;
     die "Config overlay directory is not owned by the current user: $dir"
       if $stat[4] != $>;
@@ -1361,8 +1399,8 @@ sub auth_root {
 # Input: none.
 # Output: ordered list of auth root directory path strings.
 sub auth_roots {
-    my ($self) = @_;
-    return map { File::Spec->catdir( $_, 'auth' ) } $self->config_roots;
+    my ( $self, %args ) = @_;
+    return map { File::Spec->catdir( $_, 'auth' ) } $self->config_roots(%args);
 }
 
 # repo_dashboard_root()
@@ -1388,8 +1426,8 @@ sub users_root {
 # Input: none.
 # Output: ordered list of user storage directory path strings.
 sub users_roots {
-    my ($self) = @_;
-    return map { File::Spec->catdir( $_, 'users' ) } $self->auth_roots;
+    my ( $self, %args ) = @_;
+    return map { File::Spec->catdir( $_, 'users' ) } $self->auth_roots(%args);
 }
 
 # runtime_local_lib_roots()

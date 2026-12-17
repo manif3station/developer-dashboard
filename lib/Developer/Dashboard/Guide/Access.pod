@@ -144,7 +144,8 @@ user exists: a username, a password, and no page names.
 
 Rotating a helper password is C<d2 auth add-user> again under the same
 username: the account record is rewritten in place with a fresh salt and
-hash, so the old password stops working at once. There is no separate
+hash, and every other visible layered copy is brought to the same record,
+so the old password stops working at once in every context. There is no separate
 change-password command.
 
 B<Session revocation.> A session is judged against the account as it
@@ -189,7 +190,13 @@ is not a string is repaired at login, never a redirect carrying a session
 born dead. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more, and a sessions root it cannot open is a loud failure, never a clean
-empty list: a whole session id is the bearer token itself and appears in no auth
+empty list, and a corrupt record is loud likewise; C<list-users> is the
+same over a corrupt account or a root it cannot open. A discovered layer
+storage cannot judge is loud at discovery, never a shadow a command
+certifies over unseen, an indeterminate nearer session copy is never
+served from the deeper one, an unknown removal and an extra revoke
+argument are errors, and the session recheck resolves its roots
+read-only, ensuring no directory: a whole session id is the bearer token itself and appears in no auth
 output.
 
 Logging out through the Logout link, C</logout>, deletes only the one

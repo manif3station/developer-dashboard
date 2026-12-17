@@ -1024,6 +1024,10 @@ elsif ( $cmd eq 'auth' ) {
         # exits non-zero naming any account it could not.
         my $target = shift @ARGV
           || die "Usage: d2 auth revoke-sessions <username>|--all\n";
+        # Issue 573: an extra argument certifies nothing - never one user
+        # cut at exit 0 under a --all the operator also typed.
+        die "Usage: d2 auth revoke-sessions <username>|--all (exactly one target, no extra arguments)\n"
+          if @ARGV;
         if ( $target eq '--all' ) {
             my @failures = $auth->revoke_all_sessions;
             die "Unable to revoke every session; every other session was cut. Failures: "
