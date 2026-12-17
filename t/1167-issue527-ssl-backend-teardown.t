@@ -120,8 +120,21 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
     }
     elsif ( $mode eq 'backend' ) {
         my ( $kind, $with_worker ) = @extra;
-        $SIG{TERM} = 'IGNORE' if $kind eq 'resistant';
+        $SIG{TERM} = 'IGNORE' if $kind eq 'resistant' || $kind eq 'fakezombie';
         $0 = "ws\nbackend" if $kind eq 'newline';
+        if ( $kind =~ /\Afakezombie/ ) {
+
+            # A name carrying a closing bracket, a Z and a
+            # space: its procfs row reads "123 (a) Z b) R ...",
+            # and a zombie check that lets a greedy match
+            # backtrack to the bracket inside the name reads
+            # this standing process as a corpse. The backend
+            # records its own row, so the premise is judged
+            # from the shape the kernel truly wrote, never
+            # from the name this file asked for.
+            $0 = 'a) Z b';
+            _spew( "$dir/backend-stat", _slurp("/proc/$$/stat") );
+        }
         my $worker = 0;
         if ($with_worker) {
             $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), $kind eq 'mixed-newline' ? 'worker-newline' : 'worker', $dir ], {} );
@@ -249,6 +262,29 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
         _spew( "$dir/result", "returned\n" );
     }
+    elsif ( $mode eq 'stop-fakezombie' ) {
+        my $pid = _spawn_backend( $dir, 1, 0, 'fakezombie' );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result", "returned\n" );
+    }
+    elsif ( $mode eq 'frontend-fakezombie' ) {
+
+        # Ungrouped on purpose: the backend shares the
+        # frontend group, so no group census stands behind
+        # the exited check and the watcher judges the
+        # standing backend by that check alone.
+        $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
+        my $pid = _spawn_backend( $dir, 0, 0, 'fakezombie' );
+        Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
+        _spew( "$dir/frontend-done", "$$\n" );
+    }
+    elsif ( $mode eq 'holder-fakezombie' ) {
+        _spawn_backend( $dir, 1, 0, 'fakezombie-corpse' );
+        _spew( "$dir/holder-done", "$$\n" );
+        sleep 1 while 1;
+    }
     elsif ( $mode eq 'frontend' ) {
         $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} = "$dir/watchdog.log";
         my $pid = _spawn_backend( $dir, 1, 1 );
@@ -274,11 +310,17 @@ sub _alive {
         # The whole record, state after the last closing
         # bracket: a newline in the process name must not hide
         # a zombie from the judge, as it hid the live worker
-        # from the census.
+        # from the census. The bracket is found, never matched
+        # for: a greedy pattern backtracks to a bracket inside
+        # a name like "a) Z b" and reads a standing process as
+        # a corpse, the fault the fakezombie cells pin.
         local $/;
         my $stat = <$fh>;
         close $fh;
-        return 0 if defined $stat && $stat =~ /.*\) Z /s;
+        if ( defined $stat ) {
+            my $close = rindex $stat, ')';
+            return 0 if $close >= 0 && substr( $stat, $close + 2, 1 ) eq 'Z';
+        }
     }
     return 1;
 }
@@ -299,6 +341,19 @@ sub _pids {
     my ($backend) = $text =~ /backend=(\d+)/;
     my ($worker)  = $text =~ /worker=(\d+)/;
     return ( $backend || 0, $worker || 0 );
+}
+
+# Name and state from one procfs row, split at the last
+# closing bracket: the name may carry brackets, spaces and
+# newlines of its own, the fields after it never do.
+sub _stat_name_state {
+    my ($stat) = @_;
+    return ( '', '' ) if !defined $stat || !length $stat;
+    my $open  = index $stat, '(';
+    my $close = rindex $stat, ')';
+    return ( '', '' ) if $open < 0 || $close <= $open;
+    return ( substr( $stat, $open + 1, $close - $open - 1 ),
+        substr( $stat, $close + 2, 1 ) );
 }
 
 sub _cleanup {
@@ -664,6 +719,79 @@ SKIP: {
     ok( $line, 'newline zombie: the watcher burns no grace over it' )
       or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
     like( $line // '', qr/backend_alive=0/, 'newline zombie: and logs it dead' );
+    _cleanup( $backend, $holder );
+}
+
+# A standing process whose name carries a closing bracket, a
+# Z and a space. Its row reads "123 (a) Z b) R ...": an exited
+# check that matches for a bracket and a Z lets the greedy
+# match backtrack to the bracket inside the name and reads a
+# live, TERM-resistant backend as a corpse. On the stop road
+# that verdict waits on a child that will never exit; on the
+# watchdog road, with no group behind it, it leaves the
+# backend orphaned and logs it dead. The state stands after
+# the last closing bracket, and only there. Linux shape;
+# elsewhere it skips by name.
+SKIP: {
+    skip 'bracket process names are a procfs shape', 5 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-fakezombie', $dir );
+    ok( _wait_file( "$dir/stopper-pid", 40 ), 'fakezombie premise: the backend stands' );
+    my ($backend) = _pids($dir);
+    my ( $name, $state ) = _stat_name_state( _slurp("$dir/backend-stat") );
+    is( $name, 'a) Z b',
+        'fakezombie premise: the kernel row truly carries the bracket and Z in the name' );
+    ok( $state ne 'Z' && $backend && _alive($backend),
+        'fakezombie premise: and the process is standing, its real state is not Z' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 20 ),
+        'fakezombie: the teardown returns, it never waits on a corpse that stands' )
+      or diag('no result inside 20 s; the stopper is waiting on a live child read as exited');
+    ok( $backend && _wait_dead( $backend, 5 ),
+        'fakezombie: the resistant backend is down, its name bought it nothing' );
+    _cleanup( $backend, $stopper );
+}
+SKIP: {
+    skip 'bracket process names are a procfs shape', 4 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    _run_helper( 'frontend-fakezombie', $dir );
+    ok( _wait_file( "$dir/frontend-done", 40 ), 'watchdog fakezombie premise: the frontend left' );
+    my ($backend) = _pids($dir);
+    my ( $name, $state ) = _stat_name_state( _slurp("$dir/backend-stat") );
+    is( $name, 'a) Z b',
+        'watchdog fakezombie premise: the kernel row carries the bracket and Z in the name' );
+    isnt( $state, 'Z', 'watchdog fakezombie premise: the recorded state is not Z' );
+    ok( $backend && _wait_dead( $backend, 25 ),
+        'watchdog fakezombie: the resistant backend is not orphaned under a corpse name' )
+      or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
+    _cleanup($backend);
+}
+
+# The twin control: a true corpse under the same name. The
+# holder never reaps, the recorded state after the last
+# bracket is Z, and the watcher must still read it exited at
+# once - a fix that stops believing the state field reds here.
+SKIP: {
+    skip 'bracket process names are a procfs shape', 5 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $holder = _run_helper( 'holder-fakezombie', $dir );
+    ok( _wait_file( "$dir/holder-done", 40 ), 'bracket zombie premise: the holder stands' );
+    _run_helper( 'frontend-watch', $dir );
+    ok( _wait_file( "$dir/frontend-done", 40 ), 'bracket zombie premise: the frontend left' );
+    my $t0 = Time::HiRes::time();
+    my ($backend) = _pids($dir);
+    my $line = '';
+    while ( Time::HiRes::time() - $t0 < 4 ) {
+        ($line) = _slurp("$dir/watchdog.log") =~ /(watcher exiting.*)/;
+        last if $line;
+        select undef, undef, undef, 0.1;
+    }
+    my ( $name, $state ) = _stat_name_state( $backend ? _slurp("/proc/$backend/stat") : '' );
+    ok( $name eq 'a) Z b' && $state eq 'Z',
+        'bracket zombie premise: state Z after the last bracket, the corpse truly unreaped' );
+    ok( $line, 'bracket zombie: the watcher burns no grace over it' )
+      or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
+    like( $line // '', qr/backend_alive=0/, 'bracket zombie: and logs it dead' );
     _cleanup( $backend, $holder );
 }
 
