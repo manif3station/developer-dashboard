@@ -42,7 +42,12 @@ for my $name ( 'ws.unicode', $cjk_name ) {
     open my $fh, '>', File::Spec->catfile( $dir, 'combined' ) or die $!;
     binmode $fh;
     print {$fh} encode_utf8($unicode_line) . "\n";
-    print {$fh} "invalid \xFF\xFE here\n" if $name eq 'ws.unicode';
+    if ( $name eq 'ws.unicode' ) {
+        print {$fh} "invalid \xFF\xFE here\n";
+        print {$fh} "truncated \xC3 end\n";
+        print {$fh} "overlong \xC0\xAF end\n";
+        print {$fh} "lone \x80 end\n";
+    }
     close $fh;
 }
 
@@ -54,6 +59,11 @@ my $server = $LOADED
   : undef;
 my $started = $server && eval { $server->start; 1 };
 ok( $started, 'server starts' ) or diag $@;
+{
+    my $plain = Developer::Dashboard::WebSocket->new( paths => $paths );
+    is( $plain->{liveness_seconds}, 45,
+        'the production liveness bound is 45 seconds, ping at a third' );
+}
 
 sub _payloads {
     my (@frames) = @_;
@@ -64,7 +74,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 6 if !$started;
+    skip 'server did not start', 12 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -75,6 +85,26 @@ SKIP: {
       or diag 'payloads: ' . join( ' | ', map { encode_utf8($_) } @payloads );
     ok( ( grep { /\Ainvalid \x{FFFD}+ here\z/ } @payloads ),
         'invalid UTF-8 is replaced by U+FFFD by named rule' );
+    for my $shape (qw(truncated overlong lone)) {
+        ok( ( grep { /\A$shape \x{FFFD}+ end\z/ } @payloads ),
+            "$shape UTF-8 is replaced, never passed through or died on" );
+    }
+    # A live line written after the subscription, not only recent.
+    my $combined = File::Spec->catfile( $paths->collector_dir('ws.unicode'), 'combined' );
+    open my $afh, '>>', $combined or die $!;
+    binmode $afh;
+    print {$afh} encode_utf8("live \x{00A3}\x{4E2D}") . "\n";
+    close $afh;
+    my @live = map { $_->{payload} // '' }
+      _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 5 ) );
+    ok( ( grep { $_ eq "live \x{00A3}\x{4E2D}" } @live ),
+        'a live Unicode line roundtrips too' );
+    # A refusal naming a non-ASCII collector keeps its identity.
+    Local::WebSocketProbe::ws_send_text( $sock,
+        encode_utf8("ws:collector:no-\x{4E2D}") );
+    my @ref = _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 4 ) );
+    ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:no-\x{4E2D}" } @ref ),
+        'a non-ASCII refusal answers under its own identity' );
     close $sock;
 
     my ($named) = Local::WebSocketProbe::ws_handshake($port);
@@ -104,6 +134,9 @@ SKIP: {
     }
     ok( $freed, 'its producer is reclaimed with it' );
     close $dead;
+    my ($fresh) = Local::WebSocketProbe::ws_handshake($port);
+    ok( $fresh, 'the dropped slot takes a fresh client' );
+    close $fresh if $fresh;
 
     # Healthy idle: pong through two bounds and stay connected.
     my ($idle) = Local::WebSocketProbe::ws_handshake($port);
@@ -156,5 +189,13 @@ The issue 549 TDD cycle and its branch proof.
 
 A collector line with a pound sign and CJK arrives as itself.
 Expected at master: mojibake, unrouted name, half-open held.
+
+=head1 EXPECTED STATE
+
+Red at master on the Unicode, invalid, name, refusal, live,
+default-bound and half-open cells; the ponging control green.
+The client stale contract in t/1069 stays a neighbour: browsers
+pong protocol pings themselves, so a healthy page is never
+dropped by the server clock.
 
 =cut
