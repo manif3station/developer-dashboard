@@ -338,6 +338,52 @@ SKIP: {
     $server2->stop if $started2;
 }
 
+
+# A UTF-8 home root joined to a decoded skill name.
+SKIP: {
+    skip 'server not loaded', 1 if !$LOADED;
+    my $uhome = File::Spec->catdir( Local::WebSocketProbe::make_home(),
+        encode_utf8("caf\x{00E9}home549") );
+    make_path($uhome);
+    local $ENV{HOME} = $uhome;
+    my ( $upaths, $uconfig ) = Local::WebSocketProbe::paths_and_config($uhome);
+    my $ufiles = Developer::Dashboard::FileRegistry->new( paths => $upaths );
+    my $uauth = Developer::Dashboard::Auth->new( paths => $upaths, files => $ufiles );
+    $uauth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+    my $usessions = Developer::Dashboard::SessionStore->new( paths => $upaths );
+    my $usession = $usessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+    my $ucookie = 'dashboard_session=' . $usession->{session_id};
+    my $udir = $upaths->skill_root( encode_utf8("caf\x{00E9}skill549") );
+    make_path( File::Spec->catdir( $udir, 'cli' ) );
+    open my $sf, '>', File::Spec->catfile( $udir, 'SKILL.md' ) or die $!;
+    print {$sf} "# u\n"; close $sf;
+    open my $ef, '>', File::Spec->catfile( $udir, 'cli', 'echo' ) or die $!;
+    print {$ef} "#!$^X\n\$| = 1;\nprint qq(args: home\\n);\nsleep 30;\n";
+    close $ef;
+    chmod 0755, File::Spec->catfile( $udir, 'cli', 'echo' );
+    my $uport = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $uconfig, { websocket_port => $uport } );
+    my $userver = Developer::Dashboard::WebSocket->new(
+        paths => $upaths, idle_seconds => 2, liveness_seconds => 30 );
+    my $ustarted = eval { $userver->start; 1 };
+    if ( !$ustarted ) {
+        fail('a Unicode skill under a UTF-8 home runs');
+        diag "utf8 home server did not start: $@";
+    }
+    else {
+        my ($uc) = Local::WebSocketProbe::ws_handshake( $uport, cookie => $ucookie );
+        Local::WebSocketProbe::ws_send_text( $uc,
+            encode_utf8("ws:cmd\@caf\x{00E9}skill549.echo") );
+        my @uruns = map { $_->{payload} // '' }
+          _payloads( Local::WebSocketProbe::ws_collect_text( $uc, 6 ) );
+        ok( ( grep { !ref $_ && $_ =~ /\Aargs:/ } @uruns ),
+            'a Unicode skill under a UTF-8 home runs' )
+          or diag 'uhome: ' . join( ' | ', map { ref $_ ? 'obj' : encode_utf8($_) } @uruns );
+        close $uc;
+        $userver->stop;
+    }
+}
+
 done_testing();
 
 __END__
