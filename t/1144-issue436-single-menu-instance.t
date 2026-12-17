@@ -3637,7 +3637,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 20 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 27 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -3944,6 +3944,11 @@ K521DEAF
             'issue 521: a recycled pid stands in the census (premise)' );
         ok( process_running($foreign),
             'issue 521: a pid whose start token moved is never KILLed' );
+        my $real_table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my ($foreign_row) = grep { $_->{pid} && $_->{pid} == $foreign }
+          @{ $real_table->{rows} || [] };
+        ok( $foreign_row && ( $foreign_row->{state} // '' ) ne 'T',
+            'issue 521: a pid whose start token moved is not stopped either' );
         terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
         _write_lock('');
@@ -3983,6 +3988,88 @@ K521DEAF
         ok( !$stopped,
             'issue 521: a census that runs out of rounds is unconfirmed, never gone' );
         terminate_process( $_, 'KILL' ) for grep { process_running($_) } @sleepers;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit round (17 Dec 2026), the verified findings:
+    # an unconfirmed shutdown stays unconfirmed on retry, a
+    # zombie member is gone, and an unreadable identity is
+    # never signalled.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my ( $first, $second );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table
+              = sub { return { table_absent => 1, rows => [] } };
+            $first  = $ready ? eval { $runner->stop } : undef;
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: the first unseen teardown stands unconfirmed (premise)' );
+        ok( !$second,
+            'issue 521: a retry never confirms a family the first stop could not see' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $zombie = spawn( [ '/bin/sleep', '0' ], {} );
+        my $z_row;
+        for ( 1 .. 100 ) {
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+            ($z_row) = grep { $_->{pid} && $_->{pid} == $zombie } @{ $table->{rows} || [] };
+            last if $z_row && ( $z_row->{state} // '' ) eq 'Z';
+            select undef, undef, undef, 0.05;
+        }
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $zombie, ppid => $pid, state => 'Z', start_token => 'Z1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $pid,
+                         state => ( $want == $zombie ? 'Z' : 'S' ),
+                         start_token => ( $want == $zombie ? 'Z1' : 'W1' ) };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $z_row && ( $z_row->{state} // '' ) eq 'Z',
+            'issue 521: a zombie member stands in the family (premise)' );
+        ok( $stopped,
+            'issue 521: a zombie helper is gone, not running forever' );
+        waitpid( $zombie, 0 ) if $zombie;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $foreign = spawn( [ '/bin/sleep', '60' ], {} );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $foreign, ppid => $pid, state => 'S', start_token => 'F1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub { return undef };
+            eval { $runner->stop } if $ready;
+        }
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my ($f_row) = grep { $_->{pid} && $_->{pid} == $foreign } @{ $table->{rows} || [] };
+        ok( $ready && $foreign,
+            'issue 521: an unreadable identity stands in the census (premise)' );
+        ok( $f_row && ( $f_row->{state} // '' ) ne 'T',
+            'issue 521: an unreadable identity is never signalled, stopped or killed' );
+        terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
         _write_lock('');
     }
