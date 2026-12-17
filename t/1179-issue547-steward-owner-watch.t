@@ -107,11 +107,26 @@ sub _spawn_owner {
 sub _collect {
     my ($pid) = @_;
     return if !$pid;
+
+    # Off the cleanup list first: a collected pid left standing
+    # there can be reused by the system before the final sweep,
+    # and the sweep would kill a stranger.
+    @children = grep { $_ != $pid } @children;
     if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
         eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
         _wait_until( 10, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
     }
-    eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+
+    # A blocking wait only on a confirmed exit: past the
+    # deadline wait_process is an infinite Windows wait or a
+    # blocking waitpid, and eval imposes no bound - the very
+    # hang this file pins, in its own teardown.
+    if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+    }
+    else {
+        diag "cleanup: pid $pid still stands past its bound, left unwaited";
+    }
     return;
 }
 
@@ -130,7 +145,7 @@ sub _spawn_steward {
     open my $fh, '>', File::Spec->catfile( $root, "e-issue547-$owner_pid" )
       or die $!;
     print {$fh} "format=percent-1\n";
-    print {$fh} "path=$dir\n";
+    print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
     print {$fh} "pid=$owner_pid\n";
     close $fh;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
@@ -212,7 +227,7 @@ SKIP: {
 
 # Teardown inline and bounded: anything still standing is
 # killed by name, so this file can never be the hang it pins.
-_collect($_) for @children;
+_collect($children[0]) while @children;
 
 done_testing();
 
