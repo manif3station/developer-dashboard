@@ -121,6 +121,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
     elsif ( $mode eq 'backend' ) {
         my ( $kind, $with_worker ) = @extra;
         $SIG{TERM} = 'IGNORE' if $kind eq 'resistant';
+        $0 = "ws\nbackend" if $kind eq 'newline';
         my $worker = 0;
         if ($with_worker) {
             $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), $kind eq 'mixed-newline' ? 'worker-newline' : 'worker', $dir ], {} );
@@ -226,12 +227,12 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         Developer::Dashboard::Web::Server::_start_ssl_backend_watchdog($pid);
         _spew( "$dir/frontend-done", "$$\n" );
     }
-    elsif ( $mode eq 'holder' ) {
+    elsif ( $mode eq 'holder' || $mode eq 'holder-newline' ) {
 
         # A parent that never reaps: the bare container PID 1
         # shape. The backend it holds becomes a standing zombie
         # the moment it takes TERM.
-        _spawn_backend( $dir, 1, 0, 'mixed' );
+        _spawn_backend( $dir, 1, 0, $mode eq 'holder-newline' ? 'newline' : 'mixed' );
         _spew( "$dir/holder-done", "$$\n" );
         sleep 1 while 1;
     }
@@ -637,6 +638,33 @@ SKIP: {
     ok( $worker && _wait_dead( $worker, 5 ),
         'newline: a live worker the census cannot parse does not survive the teardown' );
     _cleanup( $backend, $worker, $stopper );
+}
+
+# The unreaped newline corpse: holder parentage guarantees
+# no reap, the name carries a newline, and the state is
+# recorded Z before the judge is believed.
+SKIP: {
+    skip 'newline process names are a procfs shape', 5 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $holder = _run_helper( 'holder-newline', $dir );
+    ok( _wait_file( "$dir/holder-done", 40 ), 'newline zombie premise: the holder stands' );
+    _run_helper( 'frontend-watch', $dir );
+    ok( _wait_file( "$dir/frontend-done", 40 ), 'newline zombie premise: the frontend left' );
+    my $t0 = Time::HiRes::time();
+    my ($backend) = _pids($dir);
+    my $line = '';
+    while ( Time::HiRes::time() - $t0 < 4 ) {
+        ($line) = _slurp("$dir/watchdog.log") =~ /(watcher exiting.*)/;
+        last if $line;
+        Time::HiRes::sleep(0.1);
+    }
+    my $stat = $backend ? _slurp("/proc/$backend/stat") : '';
+    like( $stat, qr/.*\) Z /s,
+        'newline zombie premise: state Z recorded, the corpse truly unreaped' );
+    ok( $line, 'newline zombie: the watcher burns no grace over it' )
+      or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
+    like( $line // '', qr/backend_alive=0/, 'newline zombie: and logs it dead' );
+    _cleanup( $backend, $holder );
 }
 
 done_testing();
