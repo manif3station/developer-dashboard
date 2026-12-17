@@ -42,21 +42,32 @@ def find_font(filename):
         + ". Install DejaVu Sans, or set D2_FONT_DIR to a directory "
           "holding the DejaVu fonts.")
 
-B = find_font("DejaVuSans-Bold.ttf")
-R = find_font("DejaVuSans.ttf")
 S = 2  # draw at 2x, downscale for clean edges
 INK, NAVY, GREY, FILL, EDGE = "#111111", "#14324f", "#3d3d3d", "#edf2fa", "#1d4066"
-TITLE = ImageFont.truetype(B, 30 * S)
-BOX_T = ImageFont.truetype(B, 20 * S)
-BOX_B = ImageFont.truetype(R, 17 * S)
-NOTE = ImageFont.truetype(R, 17 * S)
-LABEL = ImageFont.truetype(R, 16 * S)
 PAD_X, PAD_Y, GAP = 18 * S, 14 * S, 64 * S
+TITLE = BOX_T = BOX_B = NOTE = LABEL = None
+
+def load_fonts():
+    """Resolve and load the fonts on first use, never at import: a
+    machine without DejaVu can still import this file, and only an
+    attempt to draw fails, with find_font's message saying how to
+    fix it."""
+    global TITLE, BOX_T, BOX_B, NOTE, LABEL
+    if TITLE is not None:
+        return
+    bold = find_font("DejaVuSans-Bold.ttf")
+    regular = find_font("DejaVuSans.ttf")
+    loaded = (ImageFont.truetype(bold, 30 * S),
+              ImageFont.truetype(bold, 20 * S),
+              ImageFont.truetype(regular, 17 * S),
+              ImageFont.truetype(regular, 17 * S),
+              ImageFont.truetype(regular, 16 * S))
+    TITLE, BOX_T, BOX_B, NOTE, LABEL = loaded
 
 def w(d, t, f): return d.textbbox((0, 0), t, font=f)[2]
 def h(f): return f.size + 6 * S
 
-def wrap(d, text, font, maxw):
+def wrap(d, text, font, maxw, where=None):
     lines, cur = [], ""
     for word in text.split():
         trial = (cur + " " + word).strip()
@@ -66,10 +77,16 @@ def wrap(d, text, font, maxw):
             cur = trial
     if cur: lines.append(cur)
     for line in lines:
-        assert w(d, line, font) <= maxw, f"text does not fit: {line!r}"
+        # An explicit raise, not an assert: python -O strips asserts,
+        # and this guard is the whole point of measuring first.
+        if w(d, line, font) > maxw:
+            raise ValueError(
+                (f"{where}: " if where else "")
+                + f"text does not fit: {line!r}")
     return lines
 
 def box_size(d, title, body, maxw):
+    load_fonts()
     inner = maxw - 2 * PAD_X
     tl = wrap(d, title, BOX_T, inner)
     bl = wrap(d, body, BOX_B, inner) if body else []
@@ -77,6 +94,7 @@ def box_size(d, title, body, maxw):
     return need + 2 * PAD_X, 2 * PAD_Y + len(tl) * h(BOX_T) + (6 * S + len(bl) * h(BOX_B) if bl else 0), tl, bl
 
 def draw_box(d, x, y, bw, bh, tl, bl, fill=FILL):
+    load_fonts()
     d.rounded_rectangle([x, y, x + bw, y + bh], 14 * S, fill=fill, outline=EDGE, width=2 * S)
     total = len(tl) * h(BOX_T) + (6 * S + len(bl) * h(BOX_B) if bl else 0)
     cy = y + (bh - total) // 2
@@ -97,6 +115,7 @@ def arrow(d, x1, y1, x2, y2):
                (x2 - head * math.cos(a + spread), y2 - head * math.sin(a + spread))], fill=EDGE)
 
 def canvas(title, width, height):
+    load_fonts()
     img = Image.new("RGB", (width, height), "white")
     d = ImageDraw.Draw(img)
     d.text((28 * S, 22 * S), title, font=TITLE, fill=INK)
@@ -107,6 +126,7 @@ def save(img, name):
     print(name, img.width // S, "x", img.height // S)
 
 def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
+    load_fonts()
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     sized = [box_size(probe, t, b, maxw) for t, b in boxes]
     bw = max(s[0] for s in sized); bh = max(s[1] for s in sized)
@@ -115,7 +135,7 @@ def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
     top = 96 * S if labels else 84 * S
     # Wrap the note with the probe before sizing the canvas, so the
     # height carries every line it will draw and none is clipped.
-    lines = wrap(probe, note, NOTE, width - 56 * S) if note else []
+    lines = wrap(probe, note, NOTE, width - 56 * S, where=name + " note") if note else []
     height = top + bh + (22 * S + len(lines) * h(NOTE) + 19 * S if lines else 30 * S)
     img, d = canvas(title, width, height)
     xs = [28 * S + i * (bw + GAP) for i in range(n)]
@@ -134,12 +154,13 @@ def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
     save(img, name)
 
 def stack(name, title, boxes, note):
+    load_fonts()
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     bw, gap = 560 * S, 52 * S
     sized = [box_size(probe, t, b, bw) for t, b in boxes]
     bh = max(s[1] for s in sized)
     width = 820 * S; top = 84 * S
-    lines = wrap(probe, note, NOTE, width - 56 * S)
+    lines = wrap(probe, note, NOTE, width - 56 * S, where=name + " note")
     height = (top + len(boxes) * bh + (len(boxes) - 1) * gap
               + 20 * S + len(lines) * h(NOTE) + 27 * S)
     img, d = canvas(title, width, height)
@@ -155,6 +176,7 @@ def stack(name, title, boxes, note):
     save(img, name)
 
 def tree(name, title, root, children):
+    load_fonts()
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     sized = [box_size(probe, t, b, 240 * S) for t, b in children]
     bw = max(s[0] for s in sized); bh = max(s[1] for s in sized)
@@ -173,6 +195,7 @@ def tree(name, title, root, children):
     save(img, name)
 
 def collector():
+    load_fonts()
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     top_boxes = [("1. You define it", "A command and an interval, saved in config.json."),
                  ("2. The runner runs it", "On its interval, in the background, no window open."),
