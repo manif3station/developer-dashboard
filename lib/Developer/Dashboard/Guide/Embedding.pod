@@ -68,10 +68,15 @@ a bare C<$ENV{BOB}>:
     env->include('foo.bar');      # foo's nested bar sub-skill only
     env->include('foo.bar.*');    # foo.bar, plus every sub-skill nested under it
 
-That example assumes a skill C<foo> with a nested C<bar> is installed: a
-name no layer has installed is not an error, it loads nothing and returns
-an empty list of files, so check the return value where the skill must be
-there.
+That example assumes a skill C<foo> with a nested C<bar> is installed.
+The return is always an array reference, the env files loaded in order:
+a name no layer has installed is not an error, it loads nothing and
+returns an empty array reference - which is true, so a plain truth
+check on it detects nothing - and an installed skill with no env files
+returns the same empty reference. Dereference it to see whether any
+file loaded, and where installation itself must be checked, ask
+C<Developer::Dashboard::SkillManager> (C<get_skill_path>, or C<list>)
+rather than reading anything into this return.
 
 Unlike C<d2>, C<env> cannot be a plain exported sub: Perl resolves a bareword
 immediately before C<-E<gt>> as a literal package name at parse time

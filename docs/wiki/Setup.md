@@ -92,12 +92,20 @@ user's policy and, unless it already stands at `RemoteSigned`,
 `Unrestricted` or `Bypass`, sets the current user to `RemoteSigned` -
 a change that outlives the product, as the removal account says. Where
 the current session already overrides the policy it keeps the saved
-policy and says so. A higher-precedence policy, machine or group policy,
-still wins over the current user's: if `Get-ExecutionPolicy` reads
-`Restricted` or `AllSigned` after the install, only whoever manages the
-machine can lift it, and the prompt and completion integration will not
-load until they do. The `d2` command itself still runs where it is on
-`PATH`.
+policy and says so. Precedence decides the rest, in this order:
+`MachinePolicy` and `UserPolicy` (Group Policy), then `Process`, then
+`CurrentUser`, then `LocalMachine` - so the current user's policy
+outranks the machine's own, and a `LocalMachine` `Restricted` does not
+block a user the installer set to `RemoteSigned`. If
+`Get-ExecutionPolicy` still reads `Restricted` or `AllSigned` after the
+install, run `Get-ExecutionPolicy -List` and see which scope set it
+before assuming the machine is managed: a `Process` policy is this
+session's own, yours to change with
+`Set-ExecutionPolicy -Scope Process` or simply gone in a new session,
+and `CurrentUser` is yours too. Only a `MachinePolicy` or `UserPolicy`
+value is Group Policy, and only whoever manages the machine can lift
+that; until they do, the prompt and completion integration will not
+load. The `d2` command itself still runs where it is on `PATH`.
 
 There is no product uninstall command. The manual removal procedure,
 per platform, and exactly what is left behind are in

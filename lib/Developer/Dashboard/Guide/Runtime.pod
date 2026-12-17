@@ -543,8 +543,12 @@ table on stdout. Source: a real C<d2 restart> on an interactive terminal
 (a tmux pane) against a fresh demo home serving on port 17890 with two
 demo collectors, captured 17 December 2026; the pane text stands beside
 the picture as F<task-board-session.txt>, and process ids and the port
-are that run's own. A non-interactive run prints the table or JSON
-without the board.
+are that run's own. By default a non-interactive run prints the table or JSON without the
+board; with C<DEVELOPER_DASHBOARD_PROGRESS=1> set it prints the board
+to standard error as well, plain rather than redrawn in place and
+without colour, so a script or a log can still see every step while
+standard output stays the table or JSON alone. The same override
+covers C<d2 stop>.
 
 =head1 SEE ALSO
 

@@ -102,8 +102,15 @@ d2 stop
 Close any `d2 workspace` tmux sessions too; they are ordinary tmux
 sessions on your tmux server and survive `d2 stop`. Then copy
 `~/.developer-dashboard/` somewhere safe if there is any chance you want
-your saved pages, config, skills, helper accounts or certificates back.
-Deleting that tree deletes that data, and no step below can undo it.
+your saved pages, config, skills, helper accounts or certificates back,
+and do the same for any project layer whose data you want: each project's
+`.developer-dashboard/` and `.d2/` can hold project-specific
+configuration, pages and installed skills, and a repo-local
+`.developer-dashboard.json` is configuration too. Step 4 deletes those
+layers as well as the home runtime, nothing keeps a list of them, so
+search your project trees now, while the dashboard is still there to
+show you where they stand. Deleting any of those trees deletes that
+data, and no step below can undo it.
 
 ### 2. Remove the shell integration first
 
@@ -153,12 +160,35 @@ its CPAN dependencies sit there beside anything else you installed into
 the same tree. Do not delete `~/perl5` wholesale unless the dashboard is
 the only thing that ever used it.
 
-With `cpanm` available, its own uninstall removes the files the
-distribution's packlist names:
+Its own uninstall removes the files the distribution's packlist names,
+but name the install root and the `cpanm` itself outright. Step 2 took
+the `local::lib` setup and the profile block away, so a bare `cpanm`
+either is not found at all or, where Perl's site directories are
+writable, searches the site tree instead of `~/perl5`, reports the
+distribution absent and leaves it installed. `--local-lib-contained`
+with the root is what the installers installed with, and it aims the
+uninstall at the same tree whatever the shell environment now says.
+
+Linux and macOS, where the installer put `App::cpanminus` into the
+root beside everything else:
 
 ```sh
-cpanm --uninstall -f Developer::Dashboard
+~/perl5/bin/cpanm --local-lib-contained ~/perl5 --uninstall -f Developer::Dashboard
 ```
+
+Windows, where the installer saved `cpanm` as an extensionless script
+in the root's `bin` and always ran it through Perl, so it was never a
+command Windows could find by name:
+
+```powershell
+perl "$HOME\perl5\bin\cpanm" --local-lib-contained "$HOME\perl5" --uninstall -f Developer::Dashboard
+```
+
+Substitute the root `DD_INSTALL_ROOT` named at install time where one
+was, and where `perl` is no longer on `PATH` after step 2, give
+Strawberry Perl's `perl.exe` by its full path instead. An install into
+another Perl's tree is uninstalled with that Perl's `cpanm` and no
+`--local-lib-contained`, or with that tree named the same way.
 
 That removes the `Developer::Dashboard` modules, the compiled XS bundle,
 the shared assets (the staged-helper sources among them), the manual
