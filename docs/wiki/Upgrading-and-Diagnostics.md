@@ -168,11 +168,26 @@ DEVELOPER_DASHBOARD_RUNTIME_LAYERS="$(printf '%s\n%s\n%s' \
 ```
 
 ```powershell
-Set-Location $HOME
-$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS = "$HOME\.d2`n$HOME\.developer-dashboard`nC:\absolute\path\to\layer"
+$runtimeHome = if ($env:HOME) { $env:HOME }
+    elseif ($env:USERPROFILE) { $env:USERPROFILE }
+    else { Join-Path $env:HOMEDRIVE $env:HOMEPATH }
+Set-Location $runtimeHome
+$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS = "$runtimeHome\.d2`n$runtimeHome\.developer-dashboard`nC:\absolute\path\to\layer"
 d2 stop
 Remove-Item Env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS
 ```
+
+The PowerShell form does not use `$HOME`, deliberately. PowerShell's
+`$HOME` is its own user profile directory, while the dashboard resolves
+its home from `HOME` first, then `USERPROFILE`, then `HOMEDRIVE` with
+`HOMEPATH` - the order the snippet repeats. Where `HOME` names a
+different directory, a chain built from `$HOME` names neither home
+layer the registry appends, so the registry's own home runtime lands
+after the layer to stop and that layer is no longer the last one
+standing, leaving its collectors running. That resolved directory is
+also the home every stop and home-runtime path below means on Windows;
+only the default install root in step 3 stays under PowerShell's
+`$HOME`, which is where the installer put it.
 
 Substitute the absolute path you recorded, and carry that layer's
 state-root value as above. Entries are not checked for existence, so this
@@ -382,10 +397,22 @@ on Windows) are not cleaned up by the installers and can be deleted.
   menu heartbeat. `DEVELOPER_DASHBOARD_STATE_ROOT` moves that base where
   it is set, so every absolute base you recorded in step 1 stands beside
   the default one, each with its own hashed roots, and a base outside the
-  temp tree is cleared by no temp cleanup. Delete the default base and
-  each recorded one to leave no session records behind, and remove the
-  variable's setting itself from any startup file or service unit where
-  you put it.
+  temp tree is cleared by no temp cleanup. Do not delete a recorded base
+  whole on the variable's say-so: the value is taken as written, with no
+  check that the dashboard created the directory, so it can name a
+  directory that already stood and holds files that are not the
+  dashboard's, and deleting it entire deletes those too. Look inside
+  each base, the default one included, and remove only the confirmed
+  dashboard roots in it. A root is a directory named with 32 hexadecimal
+  characters, the hash of its runtime layer's path identity, holding a
+  `runtime.json` that names that layer as `runtime_root` and
+  `developer-dashboard` as `app_name`, with any `collectors/`,
+  `indicators/` or `sessions/` state it has. A directory of that shape
+  with no readable `runtime.json` is judged on its contents, not its name alone,
+  and anything else in the base stays. The base directory itself goes
+  only where that look shows it held nothing but those roots and was the
+  dashboard's to remove. Then remove the variable's setting itself from
+  any startup file or service unit where you put it.
 - Docker: images, containers and volumes your Compose stacks and skill
   dockerfiles created belong to Docker, not to this product, and nothing
   here removes them. `docker compose down` in each stack, and your usual
