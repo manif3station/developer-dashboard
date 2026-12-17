@@ -844,11 +844,50 @@ sub _entry_payloads {
                                         seq    => $seq,
                                         domain => $domain,
                                         mtime  => $mtime,
-                                        pos    => $position++ };
+                                        terminal_seq =>
+                                          $record->{terminal_capture_seq},
+                                        terminal_domain => $record
+                                          ->{terminal_capture_domain},
+                                        terminal_marker => $record
+                                          ->{terminal_capture_marker},
+                                        pos => $position++ };
                                 }
                                 return (1)
                                   if $membership_moved && defined $list;
                                 return ( 0, 0, () ) if !@writes;
+                                # A terminal record carrying
+                                # the judged capture's exact
+                                # identity confirms that
+                                # generation even where its
+                                # standing write number, kept
+                                # through a failed allocation,
+                                # lies below the capture. All
+                                # three parts must agree.
+                                if ( $capture_state eq 'numbered'
+                                    && defined $capture_seq
+                                    && defined $capture_marker )
+                                {
+                                    my @identified = grep {
+                                        defined $_->{terminal_seq}
+                                          && $_->{terminal_seq}
+                                          =~ /\A\d+\z/
+                                          && $_->{terminal_seq}
+                                          == $capture_seq
+                                          && _same_domain(
+                                            $_->{terminal_domain},
+                                            $capture_domain )
+                                          && defined
+                                          $_->{terminal_marker}
+                                          && $_->{terminal_marker}
+                                          eq $capture_marker
+                                    } @writes;
+                                    return ( 0, 1,
+                                        map { $_->{name} }
+                                          sort {
+                                            $a->{pos} <=> $b->{pos}
+                                          } @identified )
+                                      if @identified;
+                                }
                                 my @after =
                                   grep {
                                     _write_follows(
@@ -1001,6 +1040,26 @@ sub _entry_payloads {
                                               $evidence->(undef);
                                         }
                                     }
+                                }
+                            }
+                            if ( $index && !$judged ) {
+                                # Empty cached evidence - no
+                                # writes at all after the
+                                # snapshot, refresh and
+                                # freshness doors - must consult
+                                # live membership. A candidate
+                                # can vanish before
+                                # revalidation or an owner land
+                                # after the spent refresh; live
+                                # evidence may reject or confirm
+                                # the entry, and no live
+                                # evidence withholds instead of
+                                # settling unjudged.
+                                ( $judged, @after ) =
+                                  $evidence->(undef);
+                                if ( !$judged ) {
+                                    $judged = 1;
+                                    @after  = ();
                                 }
                             }
                             if ($judged) {

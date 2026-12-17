@@ -127,23 +127,35 @@ sub write_result {
     # releases the run mark exactly once through the
     # caller's status callback, so the collector does not
     # stay marked running over a run that never completed.
+    my $released = 0;
+    my $release_once = sub {
+        return if $released || !defined $status_callback;
+        $released = 1;
+        $self->update_status(
+            $name,
+            sub {
+                my ($previous) = @_;
+                my %extra =
+                  %{ $status_callback->($previous) || {} };
+                return { %{$previous}, %extra };
+            }
+        );
+    };
     my $capture_seq = eval { next_write_number( $self->{paths} ) };
     if ( !defined $capture_seq ) {
         my $allocation_error = $@;
-        if ( defined $status_callback ) {
-            $self->update_status(
-                $name,
-                sub {
-                    my ($previous) = @_;
-                    my %extra =
-                      %{ $status_callback->($previous) || {} };
-                    return { %{$previous}, %extra };
-                }
-            );
-        }
+        $release_once->();
         die $allocation_error;
     }
     my $domain = $self->{paths}->state_root_key;
+    my ( $timestamp, $written );
+
+    # Any publication failure before the completion status
+    # commits - output, marker or sidecar - releases the
+    # run mark exactly once and preserves the original
+    # error. The log write after the commit stands outside
+    # this guard, so its failure cannot release again.
+    my $committed = eval {
 
     $self->_atomic_write_text( $paths->{stdout}, defined $result{stdout} ? $result{stdout} : '' );
     $self->_atomic_write_text( $paths->{stderr}, defined $result{stderr} ? $result{stderr} : '' );
@@ -161,13 +173,13 @@ sub write_result {
     # no numbered generation standing at all. The tie orders
     # by this sequence instead of by filesystem clock. The
     # marker file itself stays a bare timestamp.
-    my $timestamp = _now_iso8601( tz => "local" );
+    $timestamp = _now_iso8601( tz => "local" );
     $self->_atomic_write_text( $paths->{last_run}, $timestamp . "\n" );
     $self->_atomic_write_text(
         File::Spec->catfile( $paths->{dir}, 'last_run.seq' ),
         $domain . ':' . $capture_seq . "\n" );
 
-    my $written = $self->update_status(
+    $written = $self->update_status(
         $name,
         sub {
             my ($previous) = @_;
@@ -203,6 +215,13 @@ sub write_result {
             };
         }
     );
+    1;
+    };
+    if ( !$committed ) {
+        my $publication_error = $@;
+        eval { $release_once->(); 1 };
+        die $publication_error;
+    }
     $self->append_log_entry(
         $name,
         happened_at => $timestamp,

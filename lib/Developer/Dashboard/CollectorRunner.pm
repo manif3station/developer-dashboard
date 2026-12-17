@@ -260,6 +260,32 @@ sub run_once {
     if ($indicator_payload) {
         $indicator_payload->{status} =
           ( $finished && !$exit_code ) ? 'ok' : 'error';
+        delete @{$indicator_payload}{
+            qw(terminal_capture_seq terminal_capture_domain
+              terminal_capture_marker)
+        };
+        if ($finished) {
+            # The terminal write carries the completed
+            # capture's exact identity. If its own sequence
+            # allocation fails and it keeps the running
+            # record's standing number, only this exact
+            # generation - sequence, domain and marker - is
+            # confirmed by the record; the standing number
+            # is never treated as a new write.
+            my $collector_status =
+              eval { $self->{collectors}->read_status($name) } || {};
+            if ( defined $collector_status->{capture_seq}
+                && defined $collector_status->{capture_domain}
+                && defined $collector_status->{last_run} )
+            {
+                $indicator_payload->{terminal_capture_seq} =
+                  $collector_status->{capture_seq};
+                $indicator_payload->{terminal_capture_domain} =
+                  $collector_status->{capture_domain};
+                $indicator_payload->{terminal_capture_marker} =
+                  $collector_status->{last_run};
+            }
+        }
         if ($finished) {
             $self->{indicators}->set_indicator(
                 $indicator_payload->{name},
