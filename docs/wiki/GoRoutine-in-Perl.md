@@ -1,4 +1,4 @@
-<!-- verified-at: 6609f4149659ece044556828bbef156e329c1d8c -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # GoRoutine in Perl
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -6,7 +6,10 @@
 > `Developer::Dashboard::GoRoutine` POD and code, the C and XS engine
 > under `xlib/`, and the source guard that keeps direct Perl `fork()`
 > out of the distribution. Every program on this page was run live
-> against that code, and the output shown is the output it printed.
+> against that code, and the output shown is the output it printed;
+> the two timing lines in it - an elapsed time and a beat count -
+> vary with the machine and its load, and are marked where they
+> stand.
 > The repository is the source of truth, and the module's own POD,
 > indexed in [API Reference](API-Reference), is the reference for
 > arguments, return values and exceptions.
@@ -46,10 +49,12 @@ printf "elapsed: about %.1f seconds, not ten\n", time - $started;
 
 ```text
 routines: 1 2 3 4 5 6 7 8 9 10
-elapsed: about 1.1 seconds, not ten
+elapsed: about 1.2 seconds, not ten
 ```
 
-Ten seconds of sleeping, done in about one. That is the point of the
+Ten seconds of sleeping, done in about one - the elapsed line is
+that run's own, on a busy shared machine, and yours will differ in
+the decimal. That is the point of the
 whole page, and everything below is the machinery that makes it
 ordinary.
 
@@ -152,11 +157,17 @@ to that routine: it unwinds the routine instead of terminating the
 whole process. `exit` in the main interpreter keeps its normal
 meaning.
 
-`wait_all()` waits until every finite routine started before the call
-has finished. Repeating routines are services, not tasks, and are not
-waited for. At normal process exit an `END` block drains outstanding
-finite routines first, with a 30 second bound, so a routine that was
-started but never waited for still runs before the process ends.
+`wait_all()` waits until no finite routine is outstanding: the ones
+started before the call, and any a routine or callback starts during
+the wait itself, since the wait re-reads what is outstanding after
+every pass. Repeating routines are services, not tasks, and are not
+waited for. Call it - do not rely on exit. At normal process exit an
+`END` block cancels repeating routines and drains pending triggered
+routines with a 30 second bound, but a plain `go` routine never
+registers in the table that drain reads, so a plain routine started
+and never waited for is abandoned at exit, its work unfinished.
+That is a defect, named as one, and `wait_all()` is the way round it
+today: it does wait for plain engine routines.
 
 ## Channels
 
@@ -345,6 +356,10 @@ wait_all();
 stopped after 5 beats: deadline
 ```
 
+The beat count is that run's own: five 0.2 second sleeps inside a
+one second deadline is the ordinary shape, and a loaded machine can
+print one either side of it.
+
 Cancellation is cooperative, exactly as in Go: a routine watches its
 context and stops itself, and a routine that never looks is never
 forced. Context deadlines are closed by the engine itself, from its
@@ -372,7 +387,8 @@ The C loop waits with `poll` on Unix and `select` on Windows, on a
 monotonic clock, and collects due routines before any callback runs,
 so a callback that registers or cancels other routines cannot corrupt
 the lists it was dispatched from. The web frontend's SSL stepping runs
-as one repeating routine of exactly this kind.
+as repeating routines of exactly this kind, one per accepted client,
+each stepping its own client's state machine every 0.05 seconds.
 
 Blocking work, though, does not need a trigger at all. A plain routine
 can simply block, because it has a thread and an interpreter of its
@@ -504,17 +520,25 @@ This is not a demonstration piece kept in a drawer. It is how Developer
 Dashboard itself runs. The runtime manager supervises collector and
 web-service processes through the native process API; collector workers
 are launched and managed through the same API; the web frontend steps
-its SSL work from one repeating routine. See [Architecture](Architecture)
+its SSL work from a repeating routine per accepted client. See [Architecture](Architecture)
 for where GoRoutine sits in the whole, and [Runtime](Runtime) and
 [Collectors](Collectors) for the services it carries.
 
-The migration is enforced, not merely intended. A source guard test,
-`t/246-no-direct-perl-fork.t`, scans the distribution's Perl modules,
-scripts and tests and fails on any executable direct `fork()` call,
-and rejects stale fork-based descriptions in the collector supervisor
-as well. Every concurrent path in the product goes through the routine
-or process API above, chosen by whether the work needs a routine
-inside this process or an operating system process of its own. That is
+The migration is enforced, not merely intended, inside the fence the
+guard actually walks. A source guard test,
+`t/246-no-direct-perl-fork.t`, scans the Perl modules under `lib/` and
+the tests under `t/` - not `share/`, `script/`, `bin/` or the
+integration tree, which it does not open - and fails on any executable
+direct `fork()` call there, and rejects stale fork-based descriptions
+in the collector supervisor as well. Nor is every concurrent path in
+the product this API: the web server pre-forks its workers through
+Starman off Windows, collector commands run through the platform shell
+under a capture, and ordinary `system` and open3 paths stand in several
+Perl modules. What the guard proves is narrower and still worth having:
+no direct Perl `fork()` in the library or its tests, and the supervised
+concurrency - routines, services, stream producers - chosen between a
+routine inside this process and an operating system process of its
+own. That is
 what lets one codebase run the same way on Linux, macOS and Windows;
 [Platform Differences](Platform-Differences) lists the few places the
 platforms still genuinely differ.
@@ -560,8 +584,9 @@ Proud and true means naming the edges.
   while it waits.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
-  in most languages. The bounded drain at exit stops a stuck routine
-  hanging process exit for ever, and the database proxy chain detects
+  in most languages. The bounded drain at exit stops a stuck triggered
+  routine hanging process exit for ever - a plain routine is not in
+  that drain at all, as above - and the database proxy chain detects
   its own deadlock, but channel discipline is the program's job. Named
   channels make that discipline readable; they do not do it for you.
 - **Platform edges remain platform edges.** On Windows an IO trigger is

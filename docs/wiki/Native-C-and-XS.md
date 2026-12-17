@@ -1,4 +1,4 @@
-<!-- verified-at: 6609f4149659ece044556828bbef156e329c1d8c -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # Native C and XS: the engine room
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -10,9 +10,9 @@
 > not measured, this page does not print one.
 
 Developer Dashboard is a Perl product with a C engine room, and the
-engine room is not a garnish. **12,852 lines of native source in 15
-files** - 10,027 lines under `xlib/` compiled into one XS extension,
-2,825 lines of desktop helper under `native/` - carrying **66
+engine room is not a garnish. **12,872 lines of native source in 15
+files** - 10,047 lines under `xlib/` compiled into one XS extension,
+2,825 lines of desktop helper under `native/` - carrying **67
 XSUBs** across six `.xs` files and six C headers. The whole shell
 prompt is C. The concurrency engine is C. Process spawning, process
 identity, file watching, password derivation and HTML escaping all
@@ -25,10 +25,13 @@ fast change win; C underneath for the things Perl should never be
 asked to do - start in milliseconds on every shell draw, run
 interpreters in true parallel on operating system threads, prove a
 pid is still the process a start token was captured for, and
-speak to the kernel in its own language. No shelling out to `ps`. No
+speak to the kernel in its own language. The native process table shells
+out to no `ps` - a narrower claim than this page used to make, because
+Perl paths outside that table still run `ps` for a pid's arguments, state
+or start time, and for a pid list where procfs does not stand. No
 `git branch` in the prompt. No thread module loaded by your code.
 One compiled extension, loaded once, about 200 KB on x86_64 Linux
-(204,720 bytes as built at the verified commit).
+(204,848 bytes as built at the verified commit).
 
 ## The whole engine room on one table
 
@@ -39,14 +42,14 @@ the comments carry the reasoning, and there are a lot of them.
 | --- | --- | --- | --- | --- |
 | Prompt engine | `xlib/Ps1Engine.h`, `xlib/Ps1.xs` | 4,197 | 1 | The entire `d2 ps1` flow in C: options, layered config, collector sync, git metadata, render |
 | GoRoutine engine and event loop | `xlib/GoRoutineEngine.h`, `xlib/GoRoutineEvent.h`, `xlib/GoRoutine012.xs` | 2,968 | 34 | Operating system threads, cloned interpreters, channels, wait groups, contexts, timers, IO readiness |
-| Process layer | `xlib/GoRoutineProcessNative.h`, `xlib/GoRoutineProcess.xs` | 1,770 | 14 | Spawn, stdin pipes, job objects, process tables, identity-checked signalling |
+| Process layer | `xlib/GoRoutineProcessNative.h`, `xlib/GoRoutineProcess.xs` | 1,790 | 15 | Spawn, stdin pipes, job objects, process tables, identity-checked signalling |
 | Crypto and file watching | `xlib/Native.h`, `xlib/Native.xs` | 444 | 9 | OpenSSL PBKDF2-HMAC-SHA256, Linux inotify, Windows change notifications |
 | System menu bridge | `xlib/SystemMenu.xs`, `xlib/SystemMenuNative.h` | 426 | 5 | Starts the desktop helper beside the extension, speaks JSON to it over pipes |
 | HTML escaping | `xlib/HtmlEscape.xs` | 222 | 3 | One-pass and chunked escapers; also the root of the single translation unit |
 | macOS menu helper | `native/system_menu_helper_mac.m` | 867 | - | Objective-C, AppKit status item: the one supported system menu |
-| Linux menu helper source | `native/system_menu_helper_linux.c` | 863 | - | GTK 3 and Ayatana AppIndicator; ships and builds, not a supported menu |
+| Linux menu helper source | `native/system_menu_helper_linux.c` | 863 | - | GTK 3 and Ayatana AppIndicator; ships, built only where its packages stand, not a supported menu |
 | Windows menu helper source | `native/system_menu_helper_win.c` | 1,095 | - | Win32 tray icon and owner-drawn popups; ships and builds, not a supported menu |
-| **Total** | **15 files** | **12,852** | **66** | |
+| **Total** | **15 files** | **12,872** | **67** | |
 
 That table is exhaustive for this distribution's own native code:
 there is no other `.xs`, `.c`, `.h`, `.m`, C++ or assembly in the
@@ -172,15 +175,21 @@ long before it was dispatched.
 
 ## 3. The process layer: spawn like you mean it
 
-Everything the product spawns - collectors, services, workers -
-goes through one native layer, and it does not go through a shell
-unless the work itself is a shell command.
+The spawns this layer owns - native child processes, stream producers,
+the menu helper - go through it without a shell unless the work itself is
+a shell command. Not everything does, and this page used to say it did:
+saved Ajax workers and some streaming children are `IPC::Open3` children,
+collector commands run through the platform shell by design, and ordinary
+`system` calls stand in several Perl paths. The native layer is the
+supervised path, not the only one.
 
 - **POSIX: `posix_spawnp`**, with file actions for stdin, stdout
   and stderr redirection (output files created `0600`), an explicit
   child environment, working directory, and an optional new process
-  group. No fork of a large interpreter, no shell quoting to get
-  wrong.
+  group. This path forks no large interpreter and has no shell
+  quoting to get wrong. One C `fork()` does stand elsewhere in the
+  engine room: the prompt engine forks to ask tmux for `TICKET_REF`
+  where the environment does not already carry it, off Windows.
 - **Windows: `CreateProcess`**, with a command line built by the
   real quoting rules - backslash runs before quotes handled, not
   hoped about - inheritable redirect handles, and optional **Job
@@ -197,7 +206,9 @@ unless the work itself is a shell command.
   parses `/proc`, macOS reads `kinfo_proc` through `sysctl`, and
   every row carries a start token - procfs start ticks, or the
   macOS start time at microsecond granularity. Descendant walks run
-  over those rows in C.
+  over those rows in C. Windows reads no table at all: its command
+  producers terminate over their Job Object, and the table there is
+  reported absent, as on any platform with no table reader.
 - **Identity-checked signalling, where a token is held.**
   `validate_and_signal` is that path: before it signals, the process
   now holding the pid must prove it is the very process the token
@@ -277,15 +288,21 @@ byte-identical in result.
 The supported system menu is macOS only, and it is not a web view in
 a trench coat. `native/system_menu_helper_mac.m` is Objective-C
 with ARC against AppKit and Foundation: an `NSStatusBar` item,
-custom menu item views with tracking areas so a click can run a
-collector and keep the menu standing, tooltips for the hover hint,
-Option-click opening a real detail window, and `NSJSONSerialization`
-on the wire. The XS bridge finds the helper beside the extension
+tooltips for the hover hint, Option-click opening a real detail
+window and running nothing, a plain click running the collector,
+and `NSJSONSerialization` on the wire. A collector entry takes the
+standard target and action path, so the menu closes on the click:
+collector wire entries set no `click_stay`. The custom menu item
+views with tracking areas exist only for `click_stay` entries
+handed to the menu API directly, which is a different caller. The XS bridge finds the helper beside the extension
 itself - by the loaded module's own path, not by searching `PATH` -
 spawns it with pipes both ways, and speaks line-delimited JSON under
 a lock.
 
-The Linux and Windows helper sources still ship and still build - a
+The Linux and Windows helper sources still stand in the tree. The Windows
+one builds; the Linux one is skipped, with the reason printed, where
+`pkg-config` or the GTK and AppIndicator development packages are absent,
+and no installer manifest brings them. They are a
 GTK 3 and Ayatana AppIndicator program and a Win32 tray program with
 owner-drawn popups and `TaskbarCreated` handling, each carrying its
 own small JSON parser - and this page counts their lines because
@@ -321,50 +338,51 @@ and `JSON::XS`, `YAML::XS`, `HTML::Parser`, `HTTP::Parser::XS`,
 `XML::Parser` over expat, `Digest::SHA` and `Digest::MD5`,
 `Compress::Raw::Zlib`, `Storable`, `Socket`, `POSIX`,
 `Time::HiRes`, `Crypt::URandom`, `String::Compare::ConstantTime`,
-and `Mac::FSEvents` where installed. The 12,852 lines above count
+and `Mac::FSEvents` where installed. The 12,872 lines above count
 none of them. A Perl product standing on CPAN's C as well as its
 own is not a weakness in the story; it is the story of the whole
 language.
 
 ## Measured, not asserted
 
-Method, so you can judge the numbers: the extension built from the
-verified commit, Perl 5.40.5 with interpreter threads, x86_64
-Linux, on a shared virtual machine that was busy with other work
-throughout (load average well above its core count). Absolute times
-on a quiet machine will be better; the ratios and the
-least-contended runs are the honest evidence, and every native
-result was checked byte-identical to the Perl path before it was
-timed.
+Method, so you can judge the numbers, and their limits first: no
+benchmark script stands in the tree, so these are one run's numbers,
+re-measured for this page at the verified commit, not a gate anyone
+can re-run from a checkout. The extension built from that commit,
+Perl 5.40.5 with interpreter threads, x86_64 Linux, a shared virtual
+machine of 4 cores carrying a load average around 5.5 throughout.
+Best of seven batches, and every native result checked identical to
+the Perl path before it was timed. Absolute times on a quiet machine
+will differ; the ratios are the evidence, and only for these inputs.
 
-**The prompt.** A whole process per draw - interpreter start,
-extension load, five configured collectors with indicators, colour,
-a git working tree with a branch - least-contended run of 51:
-**12.2 milliseconds**, median 22.0 under that load, against 3.1
-milliseconds least-contended for an empty `perl -e 1`. The module's
-own record of the port says why it was done: the Perl flow, loading
-the config, indicator, path and prompt module graph, measured a
-median of 129 milliseconds end to end for an ordinary
-five-collector state, and the C engine cut that to about 13. Your
-prompt costs roughly the interpreter it stands on, and nothing
-else.
+**The prompt.** No fresh whole-process number is printed here, because
+the setup behind the old one - five collectors, colour, a git tree -
+is not in the tree to re-run. What stands in the source is the module's
+own record of the port: the Perl flow, loading the config, indicator,
+path and prompt module graph, measured a median of 129 milliseconds
+end to end for an ordinary five-collector state, and the C engine cut
+that to about 13. That record is in `Developer::Dashboard::Ps1`'s own
+POD, with no machine named beside it, so read it as the reason the port
+was done, not as a promise about your prompt.
 
-**HTML escaping**, about 104 KB per call, best of seven batches of
-200:
+**HTML escaping**, best of seven batches of 200 calls, through the
+product's own dispatcher against its Perl three-pass fallback. Sparse
+is 103,000 bytes of ordinary text carrying a short tag every 515
+bytes; dense is 108,000 bytes of repeated markup:
 
 | Text | XS | Perl three-pass | Ratio |
 | --- | --- | --- | --- |
-| Sparse, page-like | 0.013 ms | 0.036 ms | 2.9x |
-| Dense markup | 0.461 ms | 1.525 ms | 3.3x |
+| Sparse, page-like | 0.023 ms | 0.079 ms | 3.4x |
+| Dense markup | 0.280 ms | 1.255 ms | 4.5x |
 
 **Password derivation**, PBKDF2-HMAC-SHA256 at the product's 210,000
-iterations, best batch: **211 milliseconds native against 1,161
-milliseconds for the Perl loop over `Digest::SHA` - 5.5x**, same
-digest, same work factor. The win is not a cheaper derivation; it
-is 210,000 rounds that never cross the Perl boundary. Note what
-this number is not: PBKDF2 is meant to be slow, and the native path
-spends the saving on your login not feeling broken, not on fewer
-iterations.
+iterations, one 32-byte block, best batch: **82 milliseconds native
+against 662 milliseconds for a Perl loop over `Digest::SHA` - about
+8x**, same digest, same work factor. The win is not a cheaper
+derivation; it is 210,000 rounds that never cross the Perl boundary.
+Note what this number is not: PBKDF2 is meant to be slow, and the
+native path spends the saving on your login not feeling broken, not
+on fewer iterations.
 
 **Parallelism** is not given a multiplier here, because the honest
 multiplier depends on your cores and your work. What the code
@@ -385,8 +403,10 @@ shows the programs that shape makes possible.
   and `ccflags` of the Perl it is built for, adds `-pthread` off
   Windows and `-ldl` on Linux, and links no OpenSSL, no GTK and no
   AppKit into the extension itself. The Perl floor is 5.40.0.
-- **Three platforms, one source.** Linux, macOS and Windows
-  (Strawberry Perl) from the same `xlib/`, with the platform
+- **Three platforms, one source.** Linux, macOS and Windows from
+  the same `xlib/` - Strawberry Perl is what the Windows installer
+  brings and what is tested there, not a constraint the source
+  states - with the platform
   differences held behind macros and narrow adapters: pthreads
   against Win32 synchronisation, `poll` against `select`,
   `posix_spawn` against `CreateProcess`, `/proc` against `sysctl`,
@@ -416,7 +436,7 @@ shows the programs that shape makes possible.
 | PBKDF2 | Portable Perl over `Digest::SHA`, same iterations |
 | File watching | Portable metadata and content validation |
 | HTML escaping | Perl implementation, identical output |
-| System menu helper | No menu; collectors stay in the prompt and the page strip |
+| System menu helper | No menu - and on macOS a `macmenu` collector stays out of the prompt and the page strip too, because neither filter checks a helper is running, so it is invisible everywhere. A defect, named as one |
 | Process table | Reported absent, with capabilities named; nothing invented |
 
 ## The honest limits

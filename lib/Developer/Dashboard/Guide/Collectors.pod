@@ -95,14 +95,33 @@ Collector jobs support two execution fields:
 
 =item *
 
-C<command> runs a shell command string through the native platform shell:
-C<sh -lc> on Unix-like systems and PowerShell on Windows
+C<command> runs a shell command string. On POSIX the shell is C<$SHELL>
+where it names bash, zsh or sh, else the first of bash, zsh and sh on the
+path, run with C<-c> and no login flag, so no login startup files are read
+and a C<$SHELL> naming anything else is refused. On Windows a POSIX shell
+found on the path or in the well-known Git locations takes every
+command-mode run - Git C<sh> on an ordinary install, since the installer
+brings Git - and PowerShell serves only where no such shell stands
 
 =item *
 
 C<code> runs Perl code directly inside the collector runtime
 
 =back
+
+A run is bounded, and it leaves nothing behind it on POSIX. The
+timeout is C<timeout_ms> where a non-zero one stands, else C<timeout>
+seconds, else 30 seconds, and a millisecond value means what it says
+for a command: a sub-second bound is not rounded up to a whole second.
+Every POSIX command ending - clean, non-zero and timed out alike -
+tears the command's own session down, TERM first and KILL where it
+still answers, so a background descendant does not accumulate tick by
+tick; a descendant that starts a session of its own is the named limit
+of that mechanism. Kept output is capped at 1,000,000 bytes per stream,
+head and tail behind a marker carrying the true byte count, while an
+icon template still judges the complete standard output. Under the cap
+the output is byte exact, and the exit code and status are unchanged by
+the cap.
 
 A collector may use C<interval> polling or a standard five-field local-time
 C<cron> expression in F<config/config.json>. The fields are minute, hour,
@@ -380,10 +399,14 @@ its symbol with its count beside it, in this order: a green
 circle for good (an C<ok> state and nothing else), a red
 circle for done (an C<error> state and nothing else), an
 orange circle for collecting (C<running>) and a pause symbol
-for not started (a collector that has never run). A bucket
-whose count is zero does not show at all. Every opted-in
-collector sits in exactly one of the four, so the counts
-always add up to the number that opted in. The face is
+for not started, which is every other status word: a collector
+that has never run, a paused one, and any word that is not
+C<ok>, C<error> or C<running> all land there. A bucket
+whose count is zero does not show at all. Every listed entry
+sits in exactly one of the four, so the counts add up to the
+number of listed entries, not to the number that opted in:
+a disabled or user-stopped opted-in collector is not a member
+and is counted nowhere. The face is
 chosen in this order: the see-no-evil monkey when at least
 one collector is done; otherwise the monkey when at least
 one is collecting; otherwise the hear-no-evil monkey when at
@@ -406,9 +429,16 @@ carries it. On any other platform, where no system menu
 renders the collector, the opt-in changes nothing: the
 collector stays on the C<d2 ps1> line exactly as if it
 had not opted in. The page's status strip follows the prompt:
-where a system menu renders the collector, it leaves the
-strip as it leaves the prompt, and on any other platform
-it shows in the strip exactly as it shows on the prompt.
+on macOS the collector leaves the strip as it leaves the
+prompt, and on any other platform it shows in the strip
+exactly as it shows on the prompt. A user-stopped collector
+is the exception on the strip: the move never takes it, so it
+stays there. Neither filter checks whether a menu or its
+helper is actually running - both read the platform and the
+opt-in only - so on macOS with no helper standing, a
+C<macmenu> collector is invisible on the prompt, the strip
+and the menu bar alike. That is a defect, named as one, not
+a contract to build on.
 
 =begin html
 

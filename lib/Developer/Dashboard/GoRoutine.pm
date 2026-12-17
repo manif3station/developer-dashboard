@@ -2448,10 +2448,13 @@ C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It waits until no finite
 routine is still running.  Repeating routines (a repeating timer, the accept loop)
 are services, not tasks, and are not waited for.  At normal process exit an
-END block drains outstanding finite routines first (repeating routines are
-cancelled), with a 30 second bound, so a routine that was scheduled but never
-waited for still runs before the process ends.  C<POSIX::_exit> skips the
-drain, as before.
+END block cancels repeating routines and drains pending triggered
+routines, with a 30 second bound.  A plain C<go> routine never registers
+in the table that drain reads, so a plain routine started and never waited
+for is abandoned at exit, its work unfinished: that is a defect, and
+C<wait_all()> - which does wait for plain engine routines, and for routines
+started during the wait - is the way round it today.  C<POSIX::_exit> skips
+the drain, as before.
 
 =head1 NATIVE PROCESSES
 

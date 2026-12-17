@@ -99,7 +99,7 @@ full account, with the commands, options and limits.
 | Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
 | tmux status modes | `d2 ps1 --mode tmux-status`, `tmux-status-top` and `tmux-status-bottom`: the indicator strip alone, split by `--width`, runnable yourself | [Prompt-Modes](Prompt-Modes) |
 | Core indicators | Built-in `project` and `git` records from `d2 indicator refresh-core`, never prompt-visible; no built-in Docker indicator | [Prompt-Modes](Prompt-Modes) |
-| tmux status block | Workspace sessions put indicators on the first of two bottom rows, session-local options only, 15 second refresh | [Features](Features) |
+| tmux status block | Workspace sessions put indicators on the first of two bottom rows, 15 second refresh. The options are set globally on that tmux server, not session-locally, so another session inheriting them picks up the same block - a defect, named as one | [Features](Features) |
 | macOS menu bar item | One D2 item, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
 | Menu interaction | Clicking a collector entry inside the menu runs it once where a persisted job stands, its hint is its tooltip, Option-clicking it opens the full detail window and runs nothing; the menu bar item itself only lists the collectors, membership live | [Collectors](Collectors) |
 
