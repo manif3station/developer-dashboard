@@ -1200,10 +1200,12 @@ sub stop_web {
         # the port number alone; on a recorded port the
         # established port wait stands.
         my $port_released = !$port ? 1
-          : $port_from_record ? $self->_wait_for_port_release($port)
+          : $port_from_record ? $self->_wait_for_port_release( $port, $state->{host} )
           : $self->_wait_for_windows_proven_port_release($port);
         if ( $port && !$port_released ) {
-            my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+            my @late_listeners = $self->_port_listeners_contending(
+                $port, $state->{host},
+                grep { kill 0, $_ } $self->_listener_pids_for_port($port) );
             # Issue 384, third CodeRabbit round, finding
             # 4911214144: on a port the record named, the
             # listeners are the recorded serve's own, as in
@@ -1222,7 +1224,7 @@ sub stop_web {
             }
             $self->_send_signal( 'KILL', @late_listeners );
             if ($port_from_record) {
-                $self->_wait_for_port_release($port);
+                $self->_wait_for_port_release( $port, $state->{host} );
             }
             else {
                 $self->_wait_for_windows_proven_port_release($port);
@@ -1316,9 +1318,11 @@ sub stop_web {
     $self->_send_signal( 'KILL', @still_listening );
     $self->_send_signal( 'KILL', grep { $self->_pid_is_running($_) } @legacy_web_pids );
     sleep $self->_runtime_poll_interval;
-    my $released = $self->_wait_for_port_release($port);
+    my $released = $self->_wait_for_port_release( $port, $state->{host} );
     if ( !$released && $port ) {
-        my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+        my @late_listeners = $self->_port_listeners_contending(
+            $port, $state->{host},
+            grep { kill 0, $_ } $self->_listener_pids_for_port($port) );
         # On a port the record named, the listeners are the
         # recorded serve's own (the established discipline).
         # On a port taken from the configuration alone, the
@@ -1330,7 +1334,7 @@ sub stop_web {
           if !$port_from_record;
         $self->_send_signal( 'KILL', @late_listeners );
         $self->_reap_child_processes(@late_listeners);
-        $self->_wait_for_port_release($port);
+        $self->_wait_for_port_release( $port, $state->{host} );
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
 
@@ -5974,7 +5978,10 @@ sub _listener_pids_from_state {
     return () if ref($state) ne 'HASH';
     my $port = $state->{port};
     return () if !defined $port || $port eq '';
-    return grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($port);
+    return $self->_port_listeners_contending(
+        $port, $state->{host},
+        grep { $self->_same_pid_namespace($_) }
+          $self->_listener_pids_for_port($port) );
 }
 
 # _proc_owned_by_current_user($proc)
@@ -6715,6 +6722,7 @@ sub _port_listeners_contending {
     my ( $self, $port, $host, @pids ) = @_;
     return @pids if !defined $host || $host =~ /:/;
     $host = '127.0.0.1' if $host eq 'localhost';
+    return @pids if $host !~ /^\d+\.\d+\.\d+\.\d+$/;
     my $wildcard_host = $host eq '0.0.0.0';
     my $addrs = $self->_listener_addrs_for_port($port);
     my @contending;
@@ -6809,7 +6817,7 @@ sub _process_fd_paths {
 # Input: TCP port integer.
 # Output: true when the port is no longer listening.
 sub _wait_for_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
     # R290: gate the PowerShell fallback on the port accepting, as the
     # readiness waits already do. Without the flag every poll while the
@@ -6820,10 +6828,13 @@ sub _wait_for_port_release {
     # poll; a live listener netstat cannot see is still found once the
     # port accepts.
     for ( 1 .. 50 ) {
-        return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
+        return 1
+          if !scalar $self->_port_listeners_contending(
+            $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
         sleep 0.1;
     }
-    return !scalar $self->_listener_pids_for_port( $port, 1 );
+    return !scalar $self->_port_listeners_contending(
+        $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
 }
 
 # _restart_time_budget()

@@ -1220,6 +1220,10 @@ sub save_global_web_settings {
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
 
     for my $key ( keys %{$result} ) {
+        # Issue 546: no_editor never rides the layered
+        # write - a failed operator save must leave the
+        # standing policy exactly as it was.
+        next if $key eq 'no_editor';
         $cfg->{web}{$key} = $result->{$key};
     }
     # Issue 546: the explicit choice is never the layered
