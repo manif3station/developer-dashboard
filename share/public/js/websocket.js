@@ -1011,6 +1011,9 @@
     if (entry.tracks[declared]) return;
     var handler = function (frame) {
       if (!frame || typeof frame.raw !== 'string') return;
+      // A send refusal answers an input, not a declaration:
+      // it rolls nothing back, whatever session state drew it.
+      if (frame.json && frame.json.refusal_kind === 'send') return;
       if (frame.kind === 'refusal'
         || (frame.kind === undefined
           && /^(Subscription|Send) refused:/.test(frame.raw))) {
@@ -1772,6 +1775,10 @@
             if (frame.kind === 'refusal'
               || (frame.kind === undefined
                 && /^(Subscription|Send) refused:/.test(frame.raw))) {
+              // A send refusal is not a declaration failure:
+              // the watch stands, and the revocation refusal
+              // that follows settles the call by its field.
+              if (frame.json && frame.json.refusal_kind === 'send') return;
               // A session-ended refusal, told by its field and
               // never by text, is terminal for the following
               // call too: the server detached the run it
@@ -2116,6 +2123,12 @@
           // of kind 'closing', never a reading of the output
           // text. The text tests stand only for a frame
           // whose envelope carried no kind.
+          // A send refusal answers an input, not this call:
+          // failing on it marks the entry not live and the
+          // revocation refusal that follows can never reach
+          // the follower. The call settles on its run, or on
+          // the session-ended field.
+          if (frame.json && frame.json.refusal_kind === 'send') return;
           if (frame.kind === 'refusal'
             || (frame.kind === undefined
               && /^(Subscription|Send) refused:/.test(line))) {
