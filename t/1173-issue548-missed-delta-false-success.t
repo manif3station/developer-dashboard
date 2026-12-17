@@ -405,7 +405,9 @@ SKIP: {
         if ( !$not_target || !$a_clean || $frac > 0.70
             || int( Time::HiRes::time() ) != int($flip_at) )
         {
-            close $b; recv_frames( $a, 1.2 ); next;
+            close $b;
+            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
+            next;
         }
         my $subscribed_at = Time::HiRes::time();
         Local::WebSocketProbe::ws_send_text( $b, 'ws:collectors' );
@@ -419,7 +421,9 @@ SKIP: {
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int( Time::HiRes::time() );
         if ( !$b_snapshot_new || !$clean_at_snapshot || !$same_second ) {
-            close $b; recv_frames( $a, 1.2 ); next;
+            close $b;
+            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
+            next;
         }
         $staged = $b;
         last;
@@ -622,13 +626,27 @@ SKIP: {
         'premise: collectors ticks met the throw before the new tab subscribed' )
       or diag 'throwing builder calls in window: '
       . ( $throw_calls_ticks - $throw_calls_before );
-    my $throw_at_subscribe = -e $throw_flag;
+    align_tick();
+    my $throw_calls_aligned = throw_call_count();
+    my $throw_at_subscribe  = -e $throw_flag;
     Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
+
+    # The count must move inside this tick second, before the
+    # next tick can explain it: only the subscription itself
+    # can have met the throwing builder.
+    my $subscribe_threw = 0;
+    my $poll_until      = int( Time::HiRes::time() ) + 0.90;
+    while ( Time::HiRes::time() < $poll_until ) {
+        if ( throw_call_count() > $throw_calls_aligned ) {
+            $subscribe_threw = 1;
+            last;
+        }
+        Time::HiRes::sleep(0.01);
+    }
     my @thrown_window = recv_frames( $thrown_tab, 1.4 );
     push @a_throw_window, recv_frames( $a, 0.2 );
-    ok( $throw_at_subscribe && -e $throw_flag
-          && throw_call_count() > $throw_calls_ticks,
-        'premise: the new tab subscribed while the builder stood throwing' );
+    ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
+        'premise: the subscription itself met the throwing builder, inside one tick second' );
     unlink $throw_flag;
     my $thrown_converged = sub {
         my $rows = picture_rows( @thrown_window, @_ );
@@ -827,7 +845,7 @@ SKIP: {
 
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this leg: JS cells NOT judged here', 15 if !command_in_path('node');
+    skip 'node is not available on this leg: JS cells NOT judged here', 16 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
@@ -920,6 +938,13 @@ SKIP: {
           && ( $r->{kind} // '' ) eq 'error'
           && ( $r->{output} // '' ) eq $output,
         'JS: exit_code 3 under the unknown line rejects error, never failed' )
+      or diag $JSON->encode($c);
+    $c = $obs{failedTextFieldless} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{output} // '' ) eq $output,
+        'JS: a fieldless failure line is not the ordinary finished line and rejects error' )
       or diag $JSON->encode($c);
     $c = $obs{timeout} || {};
     $r = $c->{rejected} || {};
