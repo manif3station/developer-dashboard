@@ -101,41 +101,103 @@ it stands.
 d2 stop
 ```
 
-Before that first stop, check `DEVELOPER_DASHBOARD_RUNTIME_LAYERS`.
-The page runtime sets it for handler children, so an ordinary shell
-usually has it unset, but where your shell - or a service unit or
-startup file of your own - carries it, write its entries down first:
-one directory per line, taken exactly as written and put before the
-home and ancestor layers a command discovers, so an entry can name a
-layer outside every project tree you are about to search. Those
-entries join the list below, to be backed up and removed with the
-rest. `printf '%s\n' "$DEVELOPER_DASHBOARD_RUNTIME_LAYERS"` shows it
-on Linux and macOS, `$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS` in
-PowerShell.
+Before that first stop, check two variables, in your shell and in any
+service unit or startup file of your own that starts the dashboard.
 
-Run that first `d2 stop` from home with the variable still as you
-found it - putting the same value into your shell first, where the
-setting stood only in a unit or startup file - so the root the chain
-ends at, an environment-supplied layer where that is what it ends at,
-is stopped too. Then clear the
-variable for every stop that follows
-(`unset DEVELOPER_DASHBOARD_RUNTIME_LAYERS`, or in PowerShell, where
-it was set, `Remove-Item Env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS`) and
-run `d2 stop` from home again. Clearing it is not optional tidiness:
-entries are not checked for existence, so a chain naming a directory
-you have since moved aside still carries that stale path, duplicates
-removed, and a stop can resolve to the path that is no longer there
-instead of the layer in front of you.
+`DEVELOPER_DASHBOARD_RUNTIME_LAYERS` first. The page runtime sets it for
+handler children, so an ordinary shell usually has it unset, but where
+yours carries it, write its entries down: one directory per line, taken
+exactly as written and put before the home and ancestor layers a command
+discovers, so an entry can name a layer outside every project tree you are
+about to search. Those entries join the list below, to be stopped, backed
+up and removed with the rest. `printf '%s\n' "$DEVELOPER_DASHBOARD_RUNTIME_LAYERS"`
+shows it on Linux and macOS, `$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS` in
+PowerShell. Write every entry down as an absolute path before you change
+directory anywhere. Entries get no home expansion, and a relative entry
+resolves against the working directory of the process that ran with it -
+the service unit's working directory, or the directory you ran the command
+from - not against wherever you happen to read it now. Resolve it against
+that original directory; the same relative value used from two directories
+named two different layers, so record both. A relative spelling carried
+home and used there can name a different directory altogether, and the
+check in step 4 cannot tell you it is the wrong layer if both are layers.
 
-Then, before deleting anything, find every
-project layer - nothing keeps a list of them, so search your project
-trees for `.developer-dashboard/` and `.d2/` now, while the dashboard
-is still there to show you where they stand - and run `d2 stop` again
-from each such project's own directory. The collector loops a layer
-started are recorded in that layer's own hashed state root, so only a
-stop that resolves to that layer sees them; a plain `d2 stop` from home
-does not stop them, and loops left running would keep running after
-steps 3 and 4 delete the installed program and their state.
+`DEVELOPER_DASHBOARD_STATE_ROOT` second. Where it is set it moves the base
+the hashed per-layer state roots live under, and a stop reads the web
+record and the collector loops from the base its own environment names:
+stopped with a different value from the one its collectors started with,
+or with none where they had one, a layer's stop searches a different base
+and can leave those collectors running. Record
+each value you have used, and which runtime it was for, as an absolute path
+too - a leading home reference is expanded in this one, but any other
+relative value resolves against the original working directory, exactly as
+above. Unset is a case of its own, the default base. Every stop below
+carries the value that layer's processes started with, set to that absolute
+path or unset where they started unset; where a layer may have run under
+more than one, or you are unsure, repeat its stop once per recorded value
+and once unset. In the Unix form below that means adding
+`DEVELOPER_DASHBOARD_STATE_ROOT='/absolute/state/base'` before `d2 stop`,
+or `unset DEVELOPER_DASHBOARD_STATE_ROOT` first; in PowerShell, setting
+`$env:DEVELOPER_DASHBOARD_STATE_ROOT` first, or
+`Remove-Item Env:DEVELOPER_DASHBOARD_STATE_ROOT` where it was set.
+
+Listing a layer in `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` does not stop it.
+Environment entries go first in the chain, the home layers and any ancestor
+layers are appended after them, duplicates removed, the layer a command
+acts on is the last one standing, and collector discovery reads only that
+selected layer's hashed state root. A stop from home therefore does not
+select a recorded layer in, say, `/srv/work/project` merely because the
+variable names it. Stop each recorded entry you actually used as a layer,
+other than the home names themselves, deliberately and one at a time.
+Standing in its own project directory is enough only where discovery
+selects it there - a `.developer-dashboard/` or `.d2/` under your home
+directory or inside a git checkout, meaning a `.git` directory at or above
+it, so a linked worktree or submodule does not count; a layer outside
+both, or one under any other name, is not discovered from its own
+directory either. The form that
+does not depend on discovery at all is a chain naming both home names
+first, so the home layers the registry appends are duplicates of entries
+already there, and the layer to stop last, run from home so no ancestor
+layer is appended after it:
+
+```sh
+cd ~
+DEVELOPER_DASHBOARD_RUNTIME_LAYERS="$(printf '%s\n%s\n%s' \
+  "$HOME/.d2" "$HOME/.developer-dashboard" \
+  '/absolute/path/to/layer')" d2 stop
+```
+
+```powershell
+Set-Location $HOME
+$env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS = "$HOME\.d2`n$HOME\.developer-dashboard`nC:\absolute\path\to\layer"
+d2 stop
+Remove-Item Env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS
+```
+
+Substitute the absolute path you recorded, and carry that layer's
+state-root value as above. Entries are not checked for existence, so this
+also reaches the hashed state of a layer whose directory has since gone.
+
+Then clear `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` for every stop that follows
+(`unset DEVELOPER_DASHBOARD_RUNTIME_LAYERS`, or in PowerShell, where it was
+set, `Remove-Item Env:DEVELOPER_DASHBOARD_RUNTIME_LAYERS`) and run the
+home `d2 stop` from home, with the home runtime's state-root value.
+Clearing it is not optional tidiness: a chain naming a directory you have
+since moved aside still carries that stale path, and a stop can resolve to
+the path that is no longer there instead of the layer in front of you.
+
+Then, before deleting anything, find every project layer - nothing keeps a
+list of them, so search your project trees for `.developer-dashboard/` and
+`.d2/` now, while the dashboard is still there to show you where they
+stand - and run `d2 stop` again from each such project's own directory,
+with that project's state-root value. The collector loops a layer started
+are recorded in that layer's own hashed state root, so only a stop that
+resolves to that layer sees them; a plain `d2 stop` from home does not stop
+them, and loops left running would keep running after steps 3 and 4 delete
+the installed program and their state. A project outside your home
+directory and outside a git checkout is not discovered from its own
+directory, as above: stop a layer like that, and any layer you are in doubt
+about, with the chain form above and that layer last instead.
 
 One directory can hold two layers. Where `.developer-dashboard/` and
 `.d2/` both stand in the same project - or both in your home directory -
@@ -146,9 +208,12 @@ layer separately, before deleting anything: move `.developer-dashboard/`
 aside under another name, run `d2 stop` from that same directory with
 `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` still cleared, so it resolves to
 `.d2/` rather than to a stale long-name entry an inherited chain
-carried, then move `.developer-dashboard/` back. A directory
-holding only `.d2/` needs no such step - it is already the root its stop
-resolves to.
+carried, and with that layer's state-root value, then move
+`.developer-dashboard/` back. Where discovery does not select that
+directory at all, as above, moving anything aside changes nothing: use
+the chain form with the `.d2/` path last, which names it outright. A
+directory holding only `.d2/` needs no such step where discovery selects
+it - it is already the root its stop resolves to.
 
 Close any `d2 workspace` tmux sessions too; they are ordinary tmux
 sessions on your tmux server and survive `d2 stop`. Then copy the home
@@ -303,7 +368,9 @@ on Windows) are not cleaned up by the installers and can be deleted.
   so a layer nowhere above where you stand is one it never sees unless
   that variable named it. Only you know where they all are. Search your
   project trees and check the entries you wrote down in step 1 rather
-  than assuming: delete each such entry that still stands and is not
+  than assuming, using the absolute paths you recorded there and never a
+  relative spelling re-read from wherever you now stand: delete each
+  such entry that still stands and is not
   already covered above, having first looked inside it and confirmed it
   is a dashboard runtime layer - entries are taken exactly as written,
   with no check on the name, so a mistyped entry can point at a directory
@@ -313,8 +380,12 @@ on Windows) are not cleaned up by the installers and can be deleted.
   `<tmp>/<user>/developer-dashboard/state/`, one hashed root per runtime
   layer, holding collector and indicator state, sessions and the macOS
   menu heartbeat. `DEVELOPER_DASHBOARD_STATE_ROOT` moves that base where
-  it is set. It is recreated on use and cleared by temp cleanup
-  eventually; delete it to leave no session records behind.
+  it is set, so every absolute base you recorded in step 1 stands beside
+  the default one, each with its own hashed roots, and a base outside the
+  temp tree is cleared by no temp cleanup. Delete the default base and
+  each recorded one to leave no session records behind, and remove the
+  variable's setting itself from any startup file or service unit where
+  you put it.
 - Docker: images, containers and volumes your Compose stacks and skill
   dockerfiles created belong to Docker, not to this product, and nothing
   here removes them. `docker compose down` in each stack, and your usual
