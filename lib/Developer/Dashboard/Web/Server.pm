@@ -938,10 +938,16 @@ sub _stop_ssl_backend {
     my ( $pid, $reaped_children ) = @_;
     return 1 if !$pid;
     return 1 if $SSL_BACKEND_REAPED{$pid};
+    # The caller's reaped set says our backend is gone, so a
+    # live process at that id is a recycled stranger, never the
+    # backend, and is never signalled. Only a leaderless group
+    # standing at the id is still owed the teardown.
     return 1
       if ref($reaped_children) eq 'HASH'
       && $reaped_children->{$pid}
-      && ( is_windows() || !_ssl_backend_group($pid) );
+      && ( is_windows()
+        || Developer::Dashboard::GoRoutine::process_running($pid)
+        || !_ssl_backend_group($pid) );
     if ( is_windows() ) {
 
         # Windows unchanged: TERM is native termination over the
