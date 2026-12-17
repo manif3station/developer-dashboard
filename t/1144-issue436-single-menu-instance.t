@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 37 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 41 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4242,6 +4242,38 @@ K521DEAF
         _write_lock('');
     }
 
+    # Lena hostile (17 Dec 2026): the worker STOP is confirmed
+    # like a member's, and an unconfirmed teardown clears
+    # neither claim nor items.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $$, state => 'S', start_token => 'W1' };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready,
+            'issue 521: a worker that never reads stopped stands (premise)' );
+        ok( !$stopped,
+            'issue 521: an unconfirmed worker stop leaves the teardown unconfirmed' );
+        ok( _read_lock() ne '',
+            'issue 521: an unconfirmed teardown does not clear the claim' );
+        ok( $runner->{items_file} && -e $runner->{items_file},
+            'issue 521: an unconfirmed teardown does not clear the items file' );
+        kill 'CONT', $pid if $pid;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
     # The XS half, as source: the POSIX _stop must carry no
     # unbounded blocking wait, and must escalate to KILL when
     # its bound runs out, as the Windows stop does.
@@ -4340,13 +4372,11 @@ K521DEAF
     pos($k_tail) = 0;
     while ( $k_tail =~ /\bwaitpid\s*\(([^()]*)\)/g ) {
         my ( $args, $at ) = ( $1, $-[0] );
-        push @k_blocking, $args
-          if $args !~ /\bWNOHANG\b/
-          && !( defined $k_kill_at && $at > $k_kill_at && $at < $k_branch_end );
+        push @k_blocking, $args if $args !~ /\bWNOHANG\b/;
     }
     push @k_blocking, 'bare wait' if $k_tail =~ /\bwait\s*\(/;
     is_deeply( \@k_blocking, [],
-        'issue 521: no blocking wait in the POSIX stop, the reap after SIGKILL apart' );
+        'issue 521: no blocking wait in the POSIX stop, the reap after SIGKILL included' );
 }
 
 done_testing;
