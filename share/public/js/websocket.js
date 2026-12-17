@@ -3012,6 +3012,10 @@
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
       bridgeDown = false;
+      // The backoff is this session's, not the next one's:
+      // a close at the 30 second cap must not hand a later
+      // connect() the stale cap as its first reconnect step.
+      reconnectDelay = 1000;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }

@@ -53,6 +53,18 @@ use constant SELECT_SET_BOUND => 60;
 # the client's own backed-off retry is its road back.
 use constant MAX_HANDSHAKE_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
+# Issue 547, Q review: every certificate death carries this
+# sentinel as its first bytes, so the one caller that must tell
+# a certificate death from any other start failure
+# (RuntimeManager's companion) discriminates on the sentinel
+# alone, never on user-visible wording an OS message could
+# share or a wording change could demote. A string, not a
+# blessed error, on purpose: the serving setup's death crosses
+# a channel from the cloned interpreter as a string, and the
+# sentinel must survive that road. The caller strips it before
+# anything is shown; the message behind it still names the
+# certificate.
+use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
 my $NEXT_PRODUCER_RUN_ID = 0;
@@ -161,14 +173,14 @@ sub _ssl_pair_or_die {
         $key_file  = $dash_key  if !defined $key_file;
     }
     my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
-    die "websocket certificate $cert_file is unusable: "
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
       . ( $@ || 'it does not parse as a certificate' ) . "\n"
       if !$cert;
     my $standing = IO::Socket::SSL::Utils::CERT_asHash($cert);
     my $now      = time();
-    die "websocket certificate $cert_file has expired\n"
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file has expired\n"
       if defined $standing->{not_after} && $standing->{not_after} <= $now;
-    die "websocket certificate $cert_file is not yet valid\n"
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is not yet valid\n"
       if defined $standing->{not_before} && $standing->{not_before} > $now;
     my $context = eval {
         IO::Socket::SSL::SSL_Context->new(
@@ -177,7 +189,7 @@ sub _ssl_pair_or_die {
             SSL_key_file  => $key_file,
         );
     };
-    die "websocket certificate $cert_file and its key are unusable together: "
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file and its key are unusable together: "
       . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
       if !$context;
     return ( $cert_file, $key_file );
@@ -1212,7 +1224,7 @@ sub _serve_setup {
                 SSL_key_file  => $cfg->{ssl_key_file},
             );
         };
-        die "websocket certificate $cfg->{ssl_cert_file} and its key are unusable together: "
+        die CERTIFICATE_DEATH . "websocket certificate $cfg->{ssl_cert_file} and its key are unusable together: "
           . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
           if !$ssl_context;
     }
@@ -1582,6 +1594,18 @@ sub _advance_tls_clients {
 # would leave a whole frame waiting for traffic that may
 # never come. Every established TLS client holding pending
 # bytes is read once a slice on the ordinary read path.
+# The filter is every phase past 'tls', deliberately, not
+# 'open' alone (Q review asked): in an ssl server a
+# 'handshake' client has completed its TLS handshake on the
+# same upgraded socket - _advance_tls_clients moves it there
+# - and its websocket upgrade request can stand whole in the
+# TLS record buffer, sent in the same flight, while the
+# descriptor reads quiet. Draining only 'open' clients would
+# leave that upgrade waiting for traffic that may never come,
+# until the handshake reap drops a client that did
+# everything right. There is no plain socket in an ssl
+# server's client table to mask: every accept is upgraded
+# before it is recorded, or dropped.
 # Input: configuration, serving state and the worker-side
 #        helpers the read path carries.
 # Output: nothing.

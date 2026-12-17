@@ -309,9 +309,17 @@ sub _start_websocket_companion {
         # Issue 547: the certificate death in the ssl form is
         # the one failure that leaves here as a death, named,
         # so the serve fails loudly instead of standing with
-        # a dead bridge.
-        die "Dashboard websocket companion did not start: $error\n"
-          if $ssl && $error =~ /certificate/i;
+        # a dead bridge. Judged by the sentinel WebSocket puts
+        # first on every certificate death (Q review), never
+        # by the wording behind it, and stripped before the
+        # death is shown.
+        my $sentinel = Developer::Dashboard::WebSocket->can('CERTIFICATE_DEATH')
+          ? Developer::Dashboard::WebSocket::CERTIFICATE_DEATH()
+          : undef;
+        if ( $ssl && defined $sentinel && index( $error, $sentinel ) == 0 ) {
+            $error = substr( $error, length $sentinel );
+            die "Dashboard websocket companion did not start: $error\n";
+        }
         warn "Dashboard websocket companion did not start: $error\n";
         return 0;
     }
