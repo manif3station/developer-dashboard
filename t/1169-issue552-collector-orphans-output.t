@@ -1,0 +1,237 @@
+use strict;
+use warnings;
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::CommandRunner ();
+use Developer::Dashboard::GoRoutine ();
+
+# Issue 552 pins: collector commands leave no descendant, cap
+# their output, and keep their timeout to the millisecond.
+#
+# From the issue 539 hostile round, live at master f664bcc62: a
+# collector command that exits cleanly beside a background
+# descendant orphans it, and a collector runs on a cadence, so
+# the orphans accumulate tick by tick; 20 MB of stdout was held
+# whole in memory and persisted into the status JSON; and the
+# timeout alarm rounds up to whole seconds, 100 ms taking 1.01
+# seconds and 1500 ms taking 2.01.
+#
+# Rulings (Ryan, 17 Dec 2026): the command group is torn down on
+# every ending, normal included, a setsid escapee the named
+# limit as in issues 520 and 525; output keeps 1 MB per stream,
+# head and tail with the middle elided behind a named marker
+# carrying the true byte count, exit and status unchanged;
+# secrets are a separate ticket; a sub-second timeout means what
+# it says.
+#
+# SKIP on real Windows: the staged commands are POSIX shell, and
+# the Windows routes carry their own tree kill and poll.
+
+if ( $^O eq 'MSWin32' ) {
+    plan skip_all => 'POSIX shell stagings; Windows routes carry their own teardown';
+}
+
+my $home = tempdir( CLEANUP => 1 );
+my @tracked;
+END { kill 'KILL', $_ for grep { $_ } @tracked; }
+
+# _run($command, $timeout_ms)
+# One collector command through the real runner, timed.
+# Input: command string and timeout in milliseconds.
+# Output: stdout, stderr, exit, timed_out and elapsed seconds.
+sub _run {
+    my ( $command, $timeout_ms ) = @_;
+    my $t0 = Time::HiRes::time();
+    my @r  = Developer::Dashboard::CommandRunner::run_command(
+        source     => $command,
+        cwd        => $home,
+        timeout_ms => $timeout_ms || 10_000,
+    );
+    return ( @r, Time::HiRes::time() - $t0 );
+}
+
+# _published($file)
+# Input: pidfile path. Output: pid or undef.
+sub _published {
+    my ($file) = @_;
+    return undef if !open my $fh, '<', $file;
+    my $pid = <$fh>;
+    close $fh;
+    return undef if !defined $pid || $pid !~ /\A(\d+)/;
+    push @tracked, $1;
+    return $1;
+}
+
+# _gone_within($pid)
+# Input: pid. Output: true when gone inside five seconds.
+sub _gone_within {
+    my ($pid) = @_;
+    return 0 if !$pid;
+    for ( 1 .. 100 ) {
+        return 1 if !kill( 0, $pid );
+        select undef, undef, undef, 0.05;
+    }
+    return kill( 0, $pid ) ? 0 : 1;
+}
+
+my $bystander = Developer::Dashboard::GoRoutine::spawn(
+    [ $^X, '-e', 'sleep 120' ],
+    { cwd => $home, stdin => File::Spec->devnull() },
+);
+push @tracked, $bystander;
+
+# --- No descendant survives any ending ------------------------
+{
+    my $pidfile = File::Spec->catfile( $home, 'normal.pid' );
+    my ( $out, $err, $exit, $tout ) = _run("sleep 60 & echo \$! > $pidfile; echo done");
+    my $desc = _published($pidfile);
+    ok( $desc, 'normal premise: the descendant published its pid' );
+    is( $exit, 0, 'normal: the command exit stands' );
+    like( $out, qr/done/, 'normal: the transcript stands' );
+    ok( _gone_within($desc), 'normal: no descendant is orphaned tick by tick' );
+}
+{
+    my $pidfile = File::Spec->catfile( $home, 'nonzero.pid' );
+    my ( $out, $err, $exit, $tout ) = _run("sleep 60 & echo \$! > $pidfile; exit 7");
+    my $desc = _published($pidfile);
+    ok( $desc, 'nonzero premise: the descendant published its pid' );
+    is( $exit, 7, 'nonzero: the command exit stands exact' );
+    ok( _gone_within($desc), 'nonzero: no descendant survives' );
+}
+{
+    # The descendant ignores TERM, so teardown must escalate.
+    my $fixture = File::Spec->catfile( $home, 'resistant.pl' );
+    open my $fh, '>', $fixture or die "write $fixture: $!";
+    print {$fh} <<'FIXTURE';
+use strict;
+use warnings;
+$SIG{TERM} = 'IGNORE';
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
+sleep 60;
+FIXTURE
+    close $fh;
+    my $pidfile = File::Spec->catfile( $home, 'resistant.pid' );
+    my ( $out, $err, $exit, $tout )
+      = _run(qq{"$^X" "$fixture" "$pidfile" & for i in \$(seq 1 100); do [ -e $pidfile ] && break; sleep 0.05; done; echo done});
+    my $desc = _published($pidfile);
+    ok( $desc, 'resistant premise: the descendant published its own pid' );
+    is( $exit, 0, 'resistant: the command exit stands' );
+    ok( _gone_within($desc), 'resistant: the teardown escalates and the descendant is gone' );
+}
+ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
+
+# --- Output capped, head and tail, true count named -----------
+{
+    my $total = 5 + 3_000_000 + 5;
+    my ( $out, $err, $exit, $tout )
+      = _run( q{perl -e 'print "HEAD\n", "x" x 3000000, "TAIL\n"'}, 30_000 );
+    is( $exit, 0, 'huge stdout: the exit stands' );
+    cmp_ok( length($out), '<=', 1_100_000, 'huge stdout: kept to the 1 MB order, not whole' );
+    like( $out, qr/\AHEAD\n/, 'huge stdout: the head stands' );
+    like( $out, qr/TAIL\n\z/, 'huge stdout: the tail stands, where the error usually is' );
+    like( $out, qr/elided|truncated/i, 'huge stdout: the elision is named, never silent' );
+    like( $out, qr/$total/, 'huge stdout: the marker carries the true byte count' );
+}
+{
+    my ( $out, $err, $exit, $tout )
+      = _run( q{perl -e 'print STDERR "EHEAD\n", "y" x 3000000, "ETAIL\n"; exit 3'}, 30_000 );
+    is( $exit, 3, 'huge stderr: the exit stands exact' );
+    cmp_ok( length($err), '<=', 1_100_000, 'huge stderr: capped per stream' );
+    like( $err, qr/ETAIL\n\z/, 'huge stderr: the tail stands' );
+}
+{
+    my ( $out, $err, $exit, $tout ) = _run(q{perl -e 'print "z" x 500000'});
+    is( length($out), 500_000, 'under the cap: output is byte exact, no marker' );
+    unlike( $out, qr/elided|truncated/i, 'under the cap: nothing invented' );
+}
+
+# --- A sub-second timeout means what it says ------------------
+{
+    my ( $out, $err, $exit, $tout, $elapsed ) = _run( 'sleep 30', 200 );
+    ok( $tout, 'sub-second: reported as a timeout' );
+    is( $exit, 124, 'sub-second: the timeout exit stands' );
+    cmp_ok( $elapsed, '<', 0.85,
+        'sub-second: 200 ms is not rounded up to a whole second' )
+      or diag "elapsed $elapsed";
+    cmp_ok( $elapsed, '>=', 0.15, 'sub-second: and not fired early either' );
+}
+
+kill 'KILL', $bystander;
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1169-issue552-collector-orphans-output.t - issue 552 pins: collector commands leave no descendant, cap output at 1 MB head and tail, and keep sub-second timeouts
+
+=head1 PURPOSE
+
+Pins the collector command runner against the issue 539 hostile
+findings: a descendant orphaned on a clean exit and accumulated
+tick by tick, uncapped output held in memory and persisted, and
+a timeout alarm rounded up to whole seconds.
+
+=head1 WHY IT EXISTS
+
+Live at master f664bcc62: a normal-exit descendant stood alive
+after the return, 20 MB of stdout came back whole, and 100 ms of
+timeout took 1.01 seconds. Issues 520 and 525 closed the same
+orphan shape in the action and streaming runners; the collector
+runner never got the discipline.
+
+=head1 WHEN TO USE
+
+Run it when changing CommandRunner spawn, capture, teardown or
+timeout, or the collector result persistence.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1169-issue552-collector-orphans-output.t
+
+Each case runs one real collector command through
+CommandRunner::run_command in a temporary home. Descendants
+publish their own pids and are judged by existence inside a
+bounded wait, with a bystander in the test's own group standing
+through every teardown. The output cases stage three megabytes
+around named head and tail lines and judge the kept length, both
+ends, the named elision and the true byte count, beside an
+under-cap control that must stay byte exact. The timeout case
+times a 200 millisecond bound against a sleeping command.
+
+=head1 WHAT USES IT
+
+The issue 552 TDD cycle: these pins first, then group teardown
+on every ending, the per-stream cap and the millisecond alarm,
+the neighbour set and the branch proof. Secrets are a separate
+ticket by ruling.
+
+=head1 EXAMPLES
+
+A collector command starts a background sleep and exits 0: the
+exit and transcript stand and the descendant is gone, where at
+master it stood orphaned.
+
+Three megabytes of stdout come back at the 1 MB order with HEAD
+first, TAIL last, and a marker naming the elision and the true
+3,000,010 bytes.
+
+A 200 millisecond timeout over sleep 30 returns 124 well under
+a second, where at master the alarm rounded it up.
+
+Expected state: on the master this file was written against,
+the orphan, cap and sub-second cells fail and every premise,
+exit and under-cap cell passes.
+
+=cut
