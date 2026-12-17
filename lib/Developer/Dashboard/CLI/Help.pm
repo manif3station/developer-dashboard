@@ -44,7 +44,7 @@ my %COMMANDS = (
             'list-users'  => [ 'd2 auth list-users', 'List configured helper usernames and roles.' ],
             'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login; its sessions are refused from the next request.' ],
             'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions by username, expiry and an 8-character session id prefix, never a whole session id.' ],
-            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, password unchanged; revoke is accepted as an alias. An unknown user is an error, and --all reports any account it could not revoke.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, password unchanged; revoke is accepted as an alias. An unknown user is an error, and --all reports accounts it could not revoke and standing users roots it could not open.' ],
             'revoke' => [ 'd2 auth revoke <username>|--all', 'Alias for revoke-sessions.' ],
         },
     },

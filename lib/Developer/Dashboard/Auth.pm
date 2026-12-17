@@ -157,7 +157,7 @@ sub verify_user {
     my ( $self, %args ) = @_;
     my $username = $args{username} || return;
     my $password = $args{password} || return;
-    my $user = $self->get_user($username);
+    my ( $user, $user_file ) = $self->_load_user($username);
     if ( !$user ) {
         # DD-783: burn an equivalent derivation before refusing, so an absent
         # account costs what a present one costs. This used to return here
@@ -182,26 +182,31 @@ sub verify_user {
     my $expected = $self->_expected_password_hash( $user, $username, $password );
     return if !_secure_compare( $expected, $user->{password_hash} );
     my $verified = ( $user->{password_scheme} || '' ) ne $PBKDF2_SCHEME
-      ? $self->_upgrade_legacy_record( $user, $password )
+      ? $self->_upgrade_legacy_record( $user, $password, $user_file )
       : $user;
-    return $self->_ensure_session_epoch($verified);
+    return $self->_ensure_session_epoch( $verified, $user_file );
 }
 
-# _upgrade_legacy_record($user, $password)
+# _upgrade_legacy_record($user, $password, $file)
 # Rehashes a legacy single-round SHA-256 record to the PBKDF2 scheme at the
 # moment its owner has just proven the password, and stores the upgraded
 # record through the same secure write route add_user uses (a per-writer
-# staging file secured before the atomic rename, DD-599). The construction
+# staging file secured before the atomic rename, DD-599), in the very file
+# the account was read from (issue 573): writing the write root instead
+# turned an inherited home account first logged in under a project layer
+# into an independent project grant a home-only revoke or removal could
+# not reach. The construction
 # mirrors add_user's record fields but never calls add_user: its username
 # and password validations belong to account creation, and a legacy password
 # that predates them must not fail a login that has already succeeded.
 # Best-effort by ruling: a storage failure never refuses a proven login -
 # the failure is warned, the original record is returned unchanged, and the
 # record upgrades on a later successful login instead.
-# Input: verified legacy user hash reference, proven plaintext password.
+# Input: verified legacy user hash reference, proven plaintext password,
+# and the record file the account was read from.
 # Output: the upgraded user hash reference, or the original on write failure.
 sub _upgrade_legacy_record {
-    my ( $self, $user, $password ) = @_;
+    my ( $self, $user, $password, $file ) = @_;
     my $username = $user->{username};
     local $@;
     my $upgraded = eval {
@@ -217,8 +222,7 @@ sub _upgrade_legacy_record {
             session_epoch   => $user->{session_epoch} || _mint_session_epoch(),
             updated_at      => _now_iso8601( tz => "utc" ),
         };
-        my $file = $self->_user_file($username);
-        my $tmp  = $self->_pending_user_file($file);
+        my $tmp = $self->_pending_user_file($file);
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
         $record;
     };
@@ -253,11 +257,28 @@ sub _expected_password_hash {
 # Output: user hash reference or undef when missing.
 sub get_user {
     my ( $self, $username ) = @_;
+    my ($user) = $self->_load_user($username);
+    return $user;
+}
+
+# _load_user($username)
+# Loads a single stored user record with the file it was read from, so a
+# write that follows a login (the legacy password upgrade, the session
+# epoch backfill) lands in the account's own layer rather than the write
+# root (issue 573). The read handle is closed before the record is even
+# decoded: on Windows a file this process still holds open cannot be
+# renamed over, so no caller can inherit a held handle.
+# Input: username string.
+# Output: user hash reference and record file path, or nothing when missing.
+sub _load_user {
+    my ( $self, $username ) = @_;
     for my $file ( $self->_user_file_candidates($username) ) {
         next if !-f $file;
         open my $fh, '<:raw', $file or die "Unable to read $file: $!";
         local $/;
-        return json_decode( scalar <$fh> );
+        my $content = scalar <$fh>;
+        close $fh;
+        return ( json_decode($content), $file );
     }
     return;
 }
@@ -316,35 +337,39 @@ sub _mint_session_epoch {
 
 # _store_user_record($record, $file)
 # Stores one account record through the secure write route add_user uses (a
-# per-writer staging file secured before the atomic rename). Without a file
-# it lands in the write root, so the effective lookup sees it over any
-# inherited-layer copy; with one it rewrites that exact copy in place, which
-# is how a revoke reaches an inherited record without shadowing it.
-# Input: user hash reference, optional record file path.
+# per-writer staging file secured before the atomic rename), rewriting the
+# exact copy named in place. There is deliberately no write-root default:
+# every caller names the file the account was read from, which is how a
+# revoke and a login backfill reach an inherited record without shadowing
+# it into a nearer layer (issue 573).
+# Input: user hash reference, record file path.
 # Output: the stored record; dies when storage refuses the write.
 sub _store_user_record {
     my ( $self, $record, $file ) = @_;
-    $file = $self->_user_file( $record->{username} ) if !defined $file;
-    my $tmp  = $self->_pending_user_file($file);
+    my $tmp = $self->_pending_user_file($file);
     $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
     return $record;
 }
 
-# _ensure_session_epoch($user)
+# _ensure_session_epoch($user, $file)
 # Gives a verified epoch-less (legacy) account a session epoch at login, so
-# the session about to be issued can stand (issue 573). The write is
-# best-effort here, as the legacy password upgrade is: a storage failure is
-# warned and the original record returned without an epoch, and the login
-# route then refuses to issue a session that could never validate, rather
-# than minting a born-invalid one.
-# Input: verified user hash reference.
+# the session about to be issued can stand (issue 573). The backfill lands
+# in the very file the account was read from, never the write root: an
+# epoch-less home account first logged in under a project layer keeps its
+# own layer, so a home-only revoke or removal afterwards still cuts the
+# session that login minted and leaves no project password standing. The
+# write is best-effort here, as the legacy password upgrade is: a storage
+# failure is warned and the original record returned without an epoch, and
+# the login route then refuses to issue a session that could never
+# validate, rather than minting a born-invalid one.
+# Input: verified user hash reference, the record file it was read from.
 # Output: user hash reference, carrying an epoch when the write landed.
 sub _ensure_session_epoch {
-    my ( $self, $user ) = @_;
+    my ( $self, $user, $file ) = @_;
     return $user if defined $user->{session_epoch} && $user->{session_epoch} ne '';
     my $record = { %{$user}, session_epoch => _mint_session_epoch(),
         updated_at => _now_iso8601( tz => "utc" ) };
-    my $stored = eval { $self->_store_user_record($record) };
+    my $stored = eval { $self->_store_user_record( $record, $file ) };
     if ( !$stored ) {
         my $error = $@ || 'unknown error';
         chomp $error;
@@ -406,9 +431,15 @@ sub revoke_sessions {
         my $ok = eval {
             open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
             local $/;
+            my $content = scalar <$fh>;
+            # Closed before the store below renames a staging file over
+            # this record: on Windows a file this process still holds
+            # open cannot be renamed over, so a held handle refused the
+            # revoke there and only there (issue 573).
+            close $fh;
             # Generic words only: a decode error can quote the record it
             # choked on, and credential material appears in no output.
-            my $user = eval { json_decode( scalar <$fh> ) };
+            my $user = eval { json_decode($content) };
             die "the account record in $file is corrupt\n" if $@ || ref($user) ne 'HASH';
             $self->_store_user_record(
                 { %{$user}, session_epoch => _mint_session_epoch(),
@@ -433,22 +464,31 @@ sub revoke_sessions {
 # account neither leaves every other session live nor is swallowed. Every
 # account name in every users root is attempted - a corrupt record is a name
 # list_users would skip, so the roots are read directly - the failures are
-# collected, and the caller reports them non-zero.
+# collected, and the caller reports them non-zero. A standing root storage
+# will not open is a failure of the same kind, never a skipped directory
+# beside a success certified from the accounts that happened to be seen:
+# its records still work by name, so sessions behind it stand uncut. An
+# absent root is different - no account can stand in it - and stays quiet.
 # Input: none.
 # Output: list of failure strings, empty when everyone was cut.
 sub revoke_all_sessions {
     my ($self) = @_;
     my %seen;
     my @names;
+    my @failures;
     for my $root ( $self->{paths}->users_roots ) {
-        opendir my $dh, $root or next;
+        opendir my $dh, $root or do {
+            my $error = "$!";
+            push @failures, "the users root $root could not be opened ($error), so any account in it was not cut"
+              if -e $root;
+            next;
+        };
         while ( my $entry = readdir $dh ) {
             next if $entry !~ /\A(.+)\.json\z/;
             push @names, $1 if !$seen{$1}++;
         }
         closedir $dh;
     }
-    my @failures;
     for my $name ( sort @names ) {
         my $ok = eval { $self->revoke_sessions($name); 1 };
         if ( !$ok ) {
@@ -860,7 +900,12 @@ unknown user or any copy it could not cut. C<remove_user> unlinks deepest
 copy first and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
 cuts everyone best effort and returns the failures for the caller to report
-non-zero. The epoch is credential material and is never printed.
+non-zero, a standing users root it could not open among them (an absent one
+stays quiet). A login that upgrades a legacy record or backfills an epoch
+writes the file the account was read from, so the first login after upgrade
+keeps the account in its own layer, and no account read handle is held open
+at the rename a record is stored through. The epoch is credential material
+and is never printed.
 
 =head2 host_is_local_alias
 

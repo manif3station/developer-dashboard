@@ -169,7 +169,10 @@ C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> the same
 command) cuts every session of one helper with the password unchanged and
 the account kept, for a stolen session; C<--all> cuts everyone, best effort
 then loud - every session that can be cut is cut and the command still exits
-non-zero naming any account it could not. A revoke bumps every visible
+non-zero naming any account it could not, and any standing users root it
+could not open at all; an absent root is quiet. The first login after
+upgrade writes the account's own layer, so it grants nothing a home-only
+revoke or removal cannot reach. A revoke bumps every visible
 layered copy of the account in place, so one run in a project layer cuts
 the inherited session in a home-rooted context too, and no copy is created
 where none stood. Removing a user unlinks the deepest copy first and stops
