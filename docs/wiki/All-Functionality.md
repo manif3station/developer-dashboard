@@ -64,7 +64,7 @@ full account, with the commands, options and limits.
 | Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
 | Outsider default | `401` with an empty body and no login form until a helper user exists | [Access](Access) |
-| Helper sessions | File-backed, bound to the remote address, expiring; logout removes session and account | [Access](Access) |
+| Helper sessions | File-backed, bound to the remote address, expiring; logout ends that one session and deletes the named account record; removal revokes no issued session | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
 | Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method, at one choke point before trust tiers | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated | [Features](Features) |
@@ -124,7 +124,7 @@ full account, with the commands, options and limits.
 | Java source lookup | Live sources, then local archives and caches, then a fetched Maven source jar, cached | [Namespacing](Namespacing) |
 | Data queries | `jq`, `yq`, `tomq`, `propq`, `iniq`, `csvq`, `xmlq`: dotted path or a Perl expression over `$d` | [Namespacing](Namespacing) |
 | User CLI extensions | Executable `cli/` commands in Perl, Python, JavaScript, Go, Java, shell and PowerShell forms | [Namespacing](Namespacing) |
-| Workspace | `d2 workspace <ref> [-c] [-d]`, an interactive tmux workspace, optionally inside a Compose service | [CLI-Reference](CLI-Reference) |
+| Workspace | `d2 workspace <ref> [-c]`, an interactive tmux workspace; `-c -d` (or `-C -d` to build) puts a registered alias inside a Compose service, `-d` alone refused | [CLI-Reference](CLI-Reference) |
 | `d2 config init` and `show` | Init creates `{}` without seeding collectors; `show` prints the merged runtime configuration | [Collectors](Collectors) |
 | `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
 | `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |

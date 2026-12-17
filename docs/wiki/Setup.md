@@ -203,8 +203,11 @@ before the dashboard is shared, forwarded or bound wider.
   `config/config.json` and still arriving from loopback.
 - `d2 auth add-user <username> <password>` creates the first helper login,
   and until one exists outsiders get `401` with no login page at all.
-  Passwords are at least 8 characters. `d2 auth remove-user` removes one;
-  logging out removes the session and that helper account.
+  Passwords are at least 8 characters. `d2 auth remove-user` removes the
+  account record only, blocking new password logins; it does not revoke
+  sessions already issued. Logging out ends that one session and deletes
+  the account record named by it, not any other session. See the session
+  revocation limit in [Access](Access) before sharing a dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under
   `~/.developer-dashboard/certs/`, covering localhost, loopback, a concrete
   `--host` and the configured names, and redirects plain HTTP. In SSL mode
@@ -220,8 +223,9 @@ before the dashboard is shared, forwarded or bound wider.
   [WebSocket](WebSocket).
 
 Rotating a helper password is `d2 auth add-user` again under the same
-username, which rewrites the record with a fresh salt; an issued session is
-not ended by it. Putting the dashboard behind another proxy, and trusting the
+username, which rewrites the record with a fresh salt; no issued session is
+ended by rotation or by removing the user, and there is no in-product
+command that revokes every session. Putting the dashboard behind another proxy, and trusting the
 generated self-signed certificate in an operating system trust store, are not
 supported paths the product configures: trust is decided from the request
 origin and Host header, so a proxy in front changes what the dashboard sees,
@@ -302,8 +306,31 @@ eval "$($HOME/perl5/bin/d2 shell sh)"
 ```
 
 One line, for the shell that file belongs to. In a `.bashrc` put it before any
-non-interactive return guard. PowerShell is not a line you write: `d2 shell ps`
-generates the environment and bootstrap files and the profile loads them.
+non-interactive return guard.
+
+PowerShell needs a profile step of its own. `d2 shell ps` writes the cached
+environment and bootstrap files under `~/.developer-dashboard/cache/` and
+prints the bootstrap; it does not edit any profile. The Windows installer
+adds a loader for those files to the current user's profile, so installer
+users already have it. For a CPAN install, or a new profile, run
+`d2 shell ps` once, then add this loader to `$PROFILE` (creating that file
+first where none exists):
+
+```powershell
+if ([string]::IsNullOrWhiteSpace($env:HOME)) { $env:HOME = $HOME }
+$ddCacheRoot = Join-Path $env:HOME '.developer-dashboard\cache'
+$ddEnvironmentCache = Join-Path $ddCacheRoot 'powershell-env.ps1'
+$ddBootstrapCache = Join-Path $ddCacheRoot 'powershell-bootstrap.ps1'
+if ((Test-Path -LiteralPath $ddEnvironmentCache) -and
+    (Test-Path -LiteralPath $ddBootstrapCache)) {
+    . $ddEnvironmentCache
+    . $ddBootstrapCache
+}
+```
+
+Without that loader, later PowerShell sessions have no prompt or completion
+integration, however often the cache files are refreshed. The `d2` command
+itself must also be on `PATH`, which a manual install arranges separately.
 
 Full account: [Prompt](Prompt).
 
@@ -411,8 +438,11 @@ entrypoint, last because skills and layers both contribute services.
   wrapper; everything else passes to `docker compose`. `DDDC` and per-skill
   roots are exported for the YAML, participating skills' `.env` is loaded,
   and `.env.pl` is not executed on this path.
-- `d2 workspace <ref> -d` starts the tmux workspace inside a configured
-  `workspace` service, which is where steps 7 and 10 meet.
+- `d2 workspace <ref> -c -d` starts the tmux workspace inside a configured
+  `workspace` service, which is where steps 7 and 10 meet. The reference
+  must be a registered directory alias, and `-d` on its own is refused:
+  `-c` is the directory change Docker mode requires, and `-C -d` asks for a
+  cached build first.
 
 An addon and a mode are declarations in the `docker` hash of
 `config/config.json`, not discovered files: each name carries its Compose

@@ -387,7 +387,7 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
-=item * C<D2WS.unsubscribeAll()> - unsubscribes every identity the page currently holds, each exactly as C<D2WS.unsubscribe(identity)> would. The socket stays open.
+=item * C<D2WS.unsubscribeAll()> - unsubscribes every identity the page currently holds, each exactly as C<D2WS.unsubscribe(identity)> would. The socket stays open. It settles nothing: a C<runCommand> call still pending stops receiving frames, and without a timeout or an abort signal its promise can remain pending for as long as the socket stays open. Cancel pending calls through their abort signal first, or use C<D2WS.close()>, which settles every pending call as a C<connection> failure.
 
 =item * C<D2WS.close()> - closes the page's socket on purpose. Every pending C<runCommand> call settles as a C<connection> failure through its own cleanup, no reconnect is armed, the remembered state is cleared so a hook registered afterwards hears nothing until the next state fires, and a later C<D2WS.connect()> starts again. It stops no run on the server: a run with no listener left ends under the Idle Rule below.
 

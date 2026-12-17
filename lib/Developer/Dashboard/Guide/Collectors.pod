@@ -66,9 +66,14 @@ visible timestamps line up with cron scheduling on the same machine instead of
 looking one hour behind during daylight-saving transitions.
 
 One collector can be read at three depths. C<d2 collector job
-E<lt>nameE<gt>> prints its job definition as JSON - the command or code,
-the schedule and the rest of what was configured, or an empty object
-where no job stands under that name. C<d2 collector inspect
+E<lt>nameE<gt>> prints the stored job snapshot as JSON, not the complete
+current configuration: it is whatever the last run or loop start wrote
+under that name, so it can lag an edited config, and the snapshot a
+single run writes carries only the fields that run used - settings such
+as C<multiple> and C<rotation> are absent from it. A configured collector
+with no stored job yet returns an empty object, C<{}>, exactly as an
+unknown name does. The config file, not this output, is the whole current
+configuration. C<d2 collector inspect
 E<lt>nameE<gt>> prints job, latest output and status together in one
 JSON document, which is the one to reach for when a collector looks
 wrong and you do not yet know which of the three is lying. Status and

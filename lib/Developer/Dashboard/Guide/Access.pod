@@ -137,11 +137,34 @@ user exists: a username, a password, and no page names.
 Rotating a helper password is C<d2 auth add-user> again under the same
 username: the account record is rewritten in place with a fresh salt and
 hash, so the old password stops working at once. There is no separate
-change-password command, and a session already issued is a file of its own -
-rotation does not end it, so where a session must go too, remove the user or
-have that helper log out. Logging out through the Logout link, C</logout>,
-deletes the session and the helper account itself, which is why a helper
-login is a thing you issue again rather than a permanent account.
+change-password command.
+
+B<Session revocation limit - read this before sharing a dashboard.>
+Neither rotation nor C<d2 auth remove-user> revokes a session already
+issued. Removal deletes the account record, so it blocks new password
+logins, but session checks read the session record, its expiry and the
+remote address it was issued to, not the account record. An unexpired
+session can therefore keep working after its account is rotated or
+removed, for the rest of its lifetime - twelve hours from issue - while
+helper access is enabled, and removing the last helper is not a revocation
+either: the session record survives, so enabling helper access again
+before it expires can make it usable again. Logging out through the
+Logout link, C</logout>, ends only the one session presented, and deletes
+the account record named by that session; any other session for the same
+username stays valid. There is no in-product command that lists sessions
+or revokes them all, and no supported procedure here for deleting session
+records by hand, so do not present account removal as cutting a helper
+off. Where access must stop at once, take the dashboard off the network
+or stop the web service and keep it unreachable until the issued sessions
+have expired.
+
+The same limit makes reusing a username unsafe while older sessions may
+still stand. A session is not bound to the particular account record it
+was issued against, so an older session for that username logging out
+after a replacement account is issued deletes the replacement record.
+Reissuing again restores password login but still invalidates nothing.
+Issue a replacement under a new username, and do not reuse the old one
+until every session issued under it has expired.
 
 C<d2 auth list-users> takes no arguments and prints the stored helper
 records as JSON, sorted by username, so it is how you see who has a

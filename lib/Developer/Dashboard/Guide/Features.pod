@@ -586,9 +586,14 @@ C<--file> or C<-f> attaches a file and may be repeated: a PNG, JPEG, GIF or
 WebP is attached natively as an image where the backend takes one, and
 anything else is inlined as text. On the direct Claude API path the assistant
 is also offered two read-only tools, reading a file and searching the
-repository, both refusing any path outside the current project root; there is
-no write or execute tool, so an ask can look and answer but cannot change
-your tree.
+repository; there is no write or execute tool, so an ask can look and answer
+but cannot change your tree. Their project-root check is lexical, not a
+filesystem sandbox: a path spelled outside the current project root is
+refused, but a symbolic link inside the project pointing outside it is
+followed, and what it points at can be read or searched and sent to the API
+as a tool result, with no attachment named by you. Before using the direct
+API path in a tree carrying such links, treat everything reachable through
+them as material that may leave the machine.
 
 C<--new> or C<--reset> discards the workspace transcript and starts fresh,
 and C<--no-memory> answers one turn with no history and saves nothing.

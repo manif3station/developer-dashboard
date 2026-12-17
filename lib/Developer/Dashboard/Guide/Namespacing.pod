@@ -318,8 +318,10 @@ the block already printed.
 =item * C<void(\%values)> stashes its input where one stands and returns
 nothing at all, for an update with no display need.
 
-=item * C<stop($message)> ends the current CODE block early, carrying an
-optional message. It never returns.
+=item * C<stop($message)> ends the current CODE block early and skips every
+CODE block after it, carrying an optional message. It never returns, and it
+is not a block-local return: a page whose first block stops runs no later
+block at all.
 
 =item * C<params()> returns the current request's parameters as a hash
 reference, empty where none stand.
