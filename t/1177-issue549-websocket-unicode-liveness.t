@@ -6,6 +6,9 @@ use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
 use Test::More;
+use Config ();
+plan skip_all => 'this perl is built without interpreter threads, so the WebSocket server cannot start here'
+  if !$Config::Config{useithreads};
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
