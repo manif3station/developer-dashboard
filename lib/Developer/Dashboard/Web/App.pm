@@ -4791,6 +4791,23 @@ sub _top_chrome_html {
     return escapeTopText(value)
       .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
   }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
       // The id carries the name percent-encoded outside a
@@ -4801,7 +4818,7 @@ sub _top_chrome_html {
           var h = c.charCodeAt(0).toString(16).toUpperCase();
           return '%' + (h.length < 2 ? '0' + h : h);
         });
-      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopText(row.alias) + '</span> ';
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -5103,6 +5120,29 @@ sub _escape_top_status {
     return $escaped;
 }
 
+# _escape_top_alias($text)
+# An alias that is nothing but numeric character references,
+# every one naming a real character (1 to 0x10FFFF, surrogates
+# refused), renders as those characters - the product's whale
+# alias. Anything else is text, escaped whole. Twin of the
+# header script's escapeTopAlias.
+# Input: raw alias text, possibly undefined.
+# Output: escaped alias string.
+sub _escape_top_alias {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    if ( $text =~ /\A(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+\z/ ) {
+        my @cps;
+        while ( $text =~ /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g ) {
+            push @cps, defined $1 ? hex($1) : $2;
+        }
+        return $text
+          if @cps
+          && !grep { $_ < 1 || $_ > 0x10FFFF || ( $_ >= 0xD800 && $_ <= 0xDFFF ) } @cps;
+    }
+    return _escape_html($text);
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -5118,7 +5158,7 @@ sub _prompt_summary {
     return $cached_summary if $unchanged && defined $cached_summary;
 
     my $summary = join ' ',
-      map { _escape_top_status( $_->{status} ) . _escape_html( $_->{alias} ) }
+      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
       @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
