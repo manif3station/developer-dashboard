@@ -65,6 +65,30 @@ system time with an explicit numeric timezone offset such as C<+0100>, so the
 visible timestamps line up with cron scheduling on the same machine instead of
 looking one hour behind during daylight-saving transitions.
 
+One collector can be read at three depths. C<d2 collector job
+E<lt>nameE<gt>> prints the stored job snapshot as JSON, not the complete
+current configuration: it is whatever the last run or loop start wrote
+under that name, so it can lag an edited config, and the snapshot a
+single run writes carries only the fields that run used - settings such
+as C<multiple> and C<rotation> are absent from it. A configured collector
+with no stored job yet returns an empty object, C<{}>, exactly as an
+unknown name does. The config file, not this output, is the whole current
+configuration. C<d2 collector inspect
+E<lt>nameE<gt>> prints job, latest output and status together in one
+JSON document, which is the one to reach for when a collector looks
+wrong and you do not yet know which of the three is lying. Status and
+output on their own stay available as above. To start one collector's
+loop without touching the web service or the others, C<d2 collector start
+E<lt>nameE<gt>> starts that named collector and prints its
+process id; a disabled collector is refused by name rather than
+started, and C<d2 collector run E<lt>nameE<gt>> remains the single
+run, not a loop. C<d2 collector write-result E<lt>nameE<gt>
+E<lt>exit-codeE<gt>> is plumbing, not a way to run anything: it reads
+standard input and stores it as that collector's result under the exit
+code given, with no standard error recorded, for a wrapper that has
+already run the work itself and wants the dashboard to hold the
+outcome.
+
 Collector jobs support two execution fields:
 
 =over 4

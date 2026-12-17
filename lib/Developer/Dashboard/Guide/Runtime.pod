@@ -395,7 +395,43 @@ a concurrent start does not fork a second loop.
 
 =back
 
+The serve switches are negatable, and the positive forms are how a
+saved mode is turned back. C<d2 serve --endit> is C<--editor> under its
+other name - both set the one editor flag, so C<--endit> undoes a saved
+C<--no-editor> just as C<--editor> does - and C<d2 serve --indicator>
+likewise sets the one indicators flag C<--indicators> sets, clearing a
+saved C<--no-indicator>. C<--no-foreground> keeps the ordinary
+background start where a wrapper asked for the foreground, and
+C<--no-ssl> serves plain HTTP and saves that, instead of the HTTPS a
+previous C<--ssl> left standing; C<d2 stop>, C<d2 restart> and the
+collector stop and restart forms accept the same C<--ssl> and
+C<--no-ssl> pair, so the listener being addressed is named the same way
+in every lifecycle command.
+
 =head1 Updating Runtime State
+
+What the layers add up to can be read before anything is changed:
+C<d2 config show> prints the merged runtime configuration as JSON,
+configured path aliases loaded first, which is the effective
+configuration the commands run with rather than any one layer's file -
+and, being the merged whole, it can carry whatever a layer put in it,
+so read it on the machine rather than pasting it about. Upgrading the
+install itself is C<d2 upgrade>: it downloads the canonical installer
+for the platform over HTTPS - F<install.sh> on Unix-like hosts,
+F<install.ps1> on Windows - checks the download is that installer
+before running anything, then runs it through the platform interpreter
+with its output and exit status left visible; Windows prefers C<pwsh>
+and falls back to C<powershell>. C<d2 upgrade --dry-run> prints the
+platform, the installer address and the command it would run, and
+downloads and executes nothing, which is how to see what an upgrade
+would do before letting it. That is the install; your own project
+update stays the command below. The housekeeping and audit commands
+negate in the same shape as the serve switches: C<d2 housekeeper
+--dry-run> reports the stale state, temporary files, log rotation and
+expired sessions it would clear without clearing them, and
+C<--no-dry-run> is the real sweep where a wrapper said otherwise,
+while C<d2 doctor --no-fix> audits and reports only, repairing nothing
+even where C<--fix> stood earlier on the line.
 
 Run your user-provided update command:
 

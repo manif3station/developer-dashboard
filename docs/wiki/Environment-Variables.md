@@ -27,6 +27,7 @@ highest precedence and no env file can replace them. See also
 | `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` | The collector runner | The safety floor for collectors whose command re-enters `d2`, 30 seconds by default. Set it, or the collector keys in [Collectors](Collectors), when a faster cadence is intentional |
 | `DEVELOPER_DASHBOARD_RESULT_INLINE_MAX` | The hook result channel | The byte limit, 65536 by default, above which a hook payload spills from `RESULT` into its file-backed channel |
 | `DEVELOPER_DASHBOARD_SKILL_INSTALL_TIMEOUT_MS` | The skill manager | The skill install timeout in milliseconds, generous by default at 300000 because an install runs far longer than a typical action command |
+| `DEVELOPER_DASHBOARD_STATE_ROOT` | The path registry | Moves the base directory runtime state roots are created under, instead of a per-user directory under the system temporary area. A leading home reference is expanded. Set it the same way for every command of one runtime, or the commands will not find each other's state |
 | `ANTHROPIC_API_KEY` | `d2 ask` | The Anthropic key for the Claude backend, preferred over the `claude` config domain. With no key, the local `claude` command is the fallback, and image attachments need the key |
 | `NOVA_API_KEY` | `d2 ask` | The plain bearer key the Amazon Nova backend requires. It is not an AWS credential |
 
@@ -68,6 +69,8 @@ Invalid or non-positive values fall through to the next source.
 | `DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT` | Set by the skill dispatcher | The skill local root the dispatcher resolved for this run |
 | `DDDC` | Set by the Compose resolver | The runtime `config/docker` directory for the current runtime, so Compose YAML can use `${DDDC}` paths inside itself. See [Docker](Docker) |
 | `<skill-name>_DDDC` | Set by the Compose resolver | One per participating skill, the leaf name with non-identifier characters normalised to underscores, pointing at the owning `config/docker/` root. Nested services also export the cumulative alias, such as `foo_bar_zzz_DDDC`, while the leaf alias stays available |
+| `DEVELOPER_DASHBOARD_ENTRYPOINT` | Set by the `d2` entrypoint to its own absolute path; read by the workspace and which commands | The `d2` program that is running, so a dispatched command or a generated shell line can call the same installation back instead of whatever `d2` the path finds. `d2` sets it only at the moment it dispatches a command, overwriting whatever was there, so setting it yourself beforehand does not redirect the command: `d2 which --edit` and the workspace commands always re-enter the `d2` that was run. The main-gate hooks and the per-command hooks run earlier than that, before `d2` has set anything, so a hook must not rely on it: it sees the variable unset, or holding whatever value the caller or the loaded env files left there, which may point at another installation |
+| `DEVELOPER_DASHBOARD_ENV_AUDIT` | Set by the env loader; read by the audit module | The provenance inventory of the layered env files as JSON, names and origins, mirrored into the environment so an exec'd child can inspect the same record. Read it through the audit module rather than by hand, and never set it yourself: a value that is not a JSON object is refused |
 
 Skill hooks and commands also receive `PERL5LIB`, prefixed with the shared
 `~/perl5/lib/perl5` tree and then any participating skill-local trees. See
@@ -89,6 +92,8 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `DEVELOPER_DASHBOARD_AJAX_QUERY_STRING_FILE` | Set by the page runtime; read by the Perl Ajax runner | A temporary file holding an over-long query string, restored into `QUERY_STRING` |
 | `QUERY_STRING` | Set by the page runtime | The request query string, empty when it spilled to its file |
 | `REQUEST_METHOD` | Set by the page runtime | `GET` for a saved Ajax run |
+| `DEVELOPER_DASHBOARD_RUNTIME_ROOT` | Set by the page runtime | The state root of the runtime serving the handler, so handler code can find that runtime's state without resolving it again |
+| `DEVELOPER_DASHBOARD_RUNTIME_LAYERS` | Set by the page runtime; read by the path registry | Runtime layer directories, one per line. These are only the first layers, not a pin: the path registry puts them first and then still appends the home layers and the ancestor layers it discovers from the child's own working directory, duplicates removed. A handler therefore starts from the serving runtime's layers, but a child standing under home or a project root can still pick up that directory's own runtime layers after them, and setting the variable yourself does not keep a child in one runtime alone |
 
 ## Workspace and prompt
 
@@ -98,12 +103,13 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `TICKET_REF` | Set by the workspace workflow; read by the prompt | The older session reference, still treated as a fallback signal so older workspace sessions do not duplicate indicators |
 | `DEVELOPER_DASHBOARD_TMUX_STATUS` | Set by the workspace workflow; read by the prompt and shell bootstraps | With `1` in a `d2 workspace` session, indicators appear on the first row of the two-line tmux status block, and the second row keeps the session and window list. See [Prompt](Prompt) |
 
-## Web host and port variables
+## Web server variables
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
 | `DEVELOPER_DASHBOARD_WEB_HOST` | `app.psgi` | Read by `app.psgi` (default `127.0.0.1`) and handed to the web server object. It does not choose the listener under a PSGI host: `psgi_app` binds nothing, so the host tool's own host option decides where it listens |
 | `DEVELOPER_DASHBOARD_WEB_PORT` | `app.psgi` | Read by `app.psgi` (default `7890`) the same way. It does not set the PSGI listening port; give the port to the host tool, for example `plackup -s Starman --port 7891 app.psgi` |
+| `DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG` | The SSL backend watchdog in the web server | A diagnostic file path, unset by default. An HTTPS serve runs a public SSL frontend, an internal SSL backend and a small watchdog that ends the backend if the frontend disappears without a chance to stop it, for example after a hard kill. Unset or empty, the watchdog is silent. Set it to a file before starting the server and the watchdog appends one timestamped line per decision there: watcher started with both process ids, frontend gone and the backend being ended, and watcher exiting with whether the backend was still alive. It is read once when the watchdog starts, so changing it on a running server does nothing until the next start, and a file that cannot be opened for appending is skipped without an error. Nothing is rotated or trimmed, and a plain HTTP serve starts no such watchdog, so no file appears |
 
 ## Install scripts
 
@@ -113,6 +119,22 @@ optional singleton name and request parameters, plus the skill env overlay.
 | Variable | Read where | Meaning |
 | --- | --- | --- |
 | `DD_INSTALL_CPAN_TARGET` | Both installers | The archive, checkout or other target to install instead of the default. On Windows this is how a particular checkout is installed: without it `install.ps1` clones current GitHub `master`, even when run from a checkout |
+| `DD_INSTALL_BOOTSTRAP_REPOSITORY_URL` | `install.sh` | The repository cloned, depth 1 from `master`, when the installer is run outside a checkout and no install target is named. Default the project repository on GitHub |
+| `DD_INSTALL_BOOTSTRAP_CHECKOUT_DIR` | `install.sh` | Where that clone lands, instead of a fresh temporary directory. The directory is removed first, so name only a directory the installer may replace |
+| `DD_INSTALL_PERLBREW_APP_DIST_URL` | `install.sh` | The App::perlbrew archive the bootstrap installs, for a mirror or an offline copy. Default the pinned CPAN archive |
+| `DD_INSTALL_PERLBREW_PERL` | `install.sh` | The perlbrew Perl to build when no usable Perl stands, `perl-5.44.0` by default. The product floor still applies |
+| `DD_INSTALL_AUTO_SHELL` | `install.sh` | `0`, `false` or `no` stops the installer handing an interactive terminal over to an activated shell at the end. Default `auto`; a non-interactive run never hands over, and neither does a run with post-install commands |
+| `DD_INSTALL_SHELL_COMMANDS` | Both installers | Commands run once after installation inside the activated shell, with the profile or activation file sourced first. Only the exit status the shell returns is checked, so the sequence must end non-zero to fail the install: on Unix `false; true` succeeds, because the earlier failure is not the final status. On Unix this also replaces the interactive shell handover |
+| `DD_INSTALL_SHELL_BIN` | `install.sh` | The shell program that runs the post-install commands and the handover, instead of `SHELL` or the account's preferred shell |
+| `DD_INSTALL_PREFERRED_SHELL` | Both installers | On Unix, the preferred shell path the bootstrap is written for, before `SHELL` and the account record. The Windows installer reads it with a `powershell` default and makes no further use of it today |
+| `DD_INSTALL_ROOT` | `install.ps1` | The install root, the `perl5` directory under the home directory when unset |
+| `DD_INSTALL_PROFILE_PATH` | `install.ps1` | The PowerShell profile the bootstrap block is written into, the current user current host profile when unset |
+
+## Building from a checkout
+
+| Variable | Read where | Meaning |
+| --- | --- | --- |
+| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes an unbuildable Linux system menu helper - missing helper dependencies, such as pkg-config or the GTK and appindicator development files - a configuration failure instead of a build without the helper, and likewise fails configuration on an unsupported platform. The macOS and Windows branches do not check it. |
 
 ## Standard and third-party variables read
 
@@ -132,6 +154,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `ComSpec` | The platform | The Windows command interpreter |
 | `SystemRoot` | The Perl environment and supervision | The Windows system directory |
 | `ProgramFiles` | The platform and Windows installer | The Windows program files directory |
+| `ProgramFiles(x86)` | The platform | The 32-bit program files directory, searched after `ProgramFiles` when a Windows tool is looked for |
 | `PROCESSOR_ARCHITECTURE` | The Windows installer | The process architecture |
 | `PROCESSOR_ARCHITEW6432` | The Windows installer | The native architecture seen from a 32-bit process, under the spelling Windows itself uses |
 | `PWD` | Path identity | An absolute logical working directory is preserved only when its device and inode match the process directory, so valid symlink paths survive and stale ones do not |
