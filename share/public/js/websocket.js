@@ -2510,7 +2510,20 @@
                 && typeof env.exit_code !== 'number')
               || ('signal' in env && env.signal !== null
                 && typeof env.signal !== 'number');
-            if (deathSignal !== null
+            // Unknown and malformed beat the numeric
+            // reading: a closing whose line says the status
+            // could not be read, or whose status fields do
+            // not parse, carries no trustworthy code even
+            // when a number rides beside the fault, so it
+            // rejects error and never failed. The remaining
+            // unknown shape - fields present, no numeric
+            // code or signal - is read after failure, so a
+            // signal death, whose exit_code stands null,
+            // still rejects failed.
+            if (line === expected.unknown || malformedStatus) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
+            else if (deathSignal !== null
               || (exitCode !== null && exitCode !== 0)) {
               var failure = outcomeError('failed',
                 'D2WS.runCommand: ' + line, collected());
@@ -2518,9 +2531,8 @@
               failure.signal = deathSignal;
               settle(reject, failure, true);
             }
-            else if (line === expected.unknown || malformedStatus
-              || (exitCode === null
-                && ('exit_code' in env || 'signal' in env))) {
+            else if (exitCode === null
+              && ('exit_code' in env || 'signal' in env)) {
               fail('error', 'D2WS.runCommand: ' + line, true);
             }
             else {
