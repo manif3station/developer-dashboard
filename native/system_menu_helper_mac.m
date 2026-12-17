@@ -521,7 +521,7 @@ static DDSystemMenuController *DDSystemMenuControllerInstance = nil;
         // run states it, whatever surface the item
         // carries - an item with a real submenu included,
         // whose detail is recorded here.
-        if (detail) self.detailsByName[name] = detail;
+        if (detail || hint.length) self.detailsByName[name] = detail ?: @"";
 
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:icon action:nil keyEquivalent:@""];
         self.objectsByName[name] = item;
