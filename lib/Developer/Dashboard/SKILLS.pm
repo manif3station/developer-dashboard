@@ -276,8 +276,13 @@ instead of the default C</ajax/E<lt>repo-nameE<gt>/...> url. The smart
 longest-prefix C</app/...>, C</ajax/...>, C</js/...>, C</css/...>, and
 C</others/...> routes still stay the parent resolvers, custom paths are
 fallback-only after smart route lookup misses, and a total miss still returns
-the normal C<404>. Ajax custom routes default to C<json> unless an explicit
-C<type> such as C<html>, C<text>, or a raw mime type string is supplied.
+the normal C<404>. These skill-owned Ajax custom routes default to C<json>
+unless an explicit C<type> such as C<html>, C<text>, or a raw mime type
+string is supplied, and a request that carries its own C<type> parameter
+does not get the configured one. A runtime-level C<routes.json> route is
+different: it is re-dispatched to its smart path without the configured
+type, so its Ajax alias to a normal saved handler answers C<text/plain>
+unless the request itself sets C<type>.
 
 =over 4
 

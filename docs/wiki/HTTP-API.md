@@ -145,8 +145,20 @@ one smart local route string or an object with `to` plus an optional `type`.
 Custom paths are fallback-only: the smart longest-prefix `/app`, `/ajax`,
 `/js`, `/css` and `/others` routes are checked first, a declared custom path
 only after the normal route misses, and a total miss is the normal 404.
-Ajax custom routes default to `json`; `type` may be `html`, `text`, or a raw
-mime type. Full detail in [Namespacing](Namespacing).
+That `type` takes effect only on a skill-owned route. A skill-owned Ajax
+route declared this way defaults to `json` when no explicit `type` stands;
+`type` may be `html`, `text`, or a raw mime type, and a request that carries
+its own `type` parameter does not get the configured one. A runtime-level
+route is instead re-dispatched to its smart path, `/ajax/<file>` and so on,
+without the configured type at all: the `type` in a runtime `routes.json`,
+explicit or the `json` filled in for an Ajax entry, is dropped. So a runtime
+Ajax alias to a normal saved handler answers `text/plain; charset=utf-8`
+when the request carries no `type`, and only a `type` on the request can
+change that - put `?type=json` on the request, not only in the file, where
+JSON is wanted. The smart path still resolves as
+itself, so a target that lands on a skill-local handler is served as that
+skill route, under the skill's own metadata and never the runtime type. Full
+detail in [Namespacing](Namespacing).
 
 Skills may also register routes, settings and request hooks of their own
 through `lib/Dashboard.pm` on the shared Dancer2 app - see [Skills](Skills)

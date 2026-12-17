@@ -330,7 +330,7 @@ The schema is flat: public custom paths as keys.
 | --- | --- | --- | --- |
 | `/<custom-path>` | `config/routes.json`, skills included | A canonical custom path. Its value is either one smart local route string such as `/app/learn.ai`, or the object below. Targets must be `/ajax/`, `/app/`, `/js/`, `/css/` or `/others/` | [Namespacing](Namespacing) |
 | `<path>.to` | `config/routes.json` | The smart local route the custom path points at | [Namespacing](Namespacing) |
-| `<path>.type` | `config/routes.json` | Optional response type. Ajax custom routes default to `json`; `html`, `text` or a raw mime type also work. The code refuses `type` for app, js and css targets | [Namespacing](Namespacing) |
+| `<path>.type` | `config/routes.json` | Optional response type, effective only on a skill-owned route: a skill Ajax route defaults to `json`, and `html`, `text` or a raw mime type also work, unless the request carries its own `type`. A runtime-level route is re-dispatched to its smart path without the configured type, so a runtime Ajax alias to a normal saved handler answers `text/plain` unless the request sets `type`. The code refuses `type` for app, js and css targets | [Namespacing](Namespacing) |
 
 ## Environment files and skill metadata
 

@@ -85,8 +85,8 @@ Perl API and errors are other AC2 classes and are not double-claimed here.
 | 56 | POST | `/action` | HTTP-API |  |
 | 57 | GET | `custom routes.json -> app` | HTTP-API |  |
 | 58 | POST | `custom routes.json -> app` | HTTP-API |  |
-| 59 | GET | `custom routes.json -> ajax` | HTTP-API |  |
-| 60 | POST | `custom routes.json -> ajax` | HTTP-API |  |
+| 59 | GET | `custom routes.json -> ajax` | HTTP-API | skill type defaults json; runtime type dropped, text/plain unless the request sets type |
+| 60 | POST | `custom routes.json -> ajax` | HTTP-API | skill type defaults json; runtime type dropped, text/plain unless the request sets type |
 | 61 | GET | `custom routes.json -> js` | HTTP-API |  |
 | 62 | POST | `custom routes.json -> js` | HTTP-API |  |
 | 63 | GET | `custom routes.json -> css` | HTTP-API |  |
@@ -102,8 +102,9 @@ catch-all plain 404.
 Parameters (12 named plus arbitrary): `instruction`, `mode`, `token`,
 `atoken`, `id`, `file`, `page`, `type`, `singleton`, `username`,
 `password`, `redirect_to`; arbitrary parameters pass to pages, CODE, Ajax
-and actions, plus routes.json `type`. Body parameters are POST only
-on the generic routes; a skill Ajax route parses the body whatever
+and actions, plus routes.json `type` (effective on skill-owned routes
+only; a runtime route is re-dispatched without it). Body parameters
+are POST only on the generic routes; a skill Ajax route parses the body whatever
 the method, GET included. Both read it as urlencoded pairs whatever
 the Content-Type says, with no check
 on it; a JSON body is never decoded as JSON, only split on `&`
