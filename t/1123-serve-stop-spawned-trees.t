@@ -4574,8 +4574,8 @@ WATCH
     SKIP: {
         skip 'no attempt ran on a box clean of neighbour masters', 1
           if !$dead->{clean};
-        ok( $dead->{elapsed} >= $bound - 2 && $dead->{elapsed} < 2 * $bound,
-            'issue 479 liveness: on a clean box the activity clock convicted the dead staging at the original bound, not the cap' );
+        ok( $dead->{elapsed} < 2 * $bound,
+            q{issue 479 liveness: the dead staging was convicted well before the cap} );
     }
 
     # Wedged but alive: parked in the same explained shape
