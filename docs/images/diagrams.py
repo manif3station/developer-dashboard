@@ -10,11 +10,40 @@ boxes with a filled head that no box can cover.
 Run: python3 docs/images/diagrams.py   (needs Pillow and DejaVu Sans)
 """
 from PIL import Image, ImageDraw, ImageFont
-import os, textwrap
+import math, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-R = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+FONT_DIRS = [
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/dejavu-sans-fonts",
+    "/usr/local/share/fonts",
+    "/Library/Fonts",
+    os.path.expanduser("~/Library/Fonts"),
+    "/opt/local/share/fonts/dejavu",
+    "/Applications/LibreOffice.app/Contents/Resources/fonts/truetype",
+    "C:\\Windows\\Fonts",
+]
+
+def find_font(filename):
+    """Same discovery as the script/draw-*.py generators: D2_FONT_DIR
+    first when set, then the usual system directories, and a message
+    that says how to fix it rather than a bare OSError."""
+    tried = []
+    override = os.environ.get("D2_FONT_DIR")
+    for directory in ([override] if override else []) + FONT_DIRS:
+        path = os.path.join(directory, filename)
+        tried.append(path)
+        if os.path.exists(path):
+            return path
+    raise SystemExit(
+        "no usable font found for " + filename + "; tried: "
+        + ", ".join(tried)
+        + ". Install DejaVu Sans, or set D2_FONT_DIR to a directory "
+          "holding the DejaVu fonts.")
+
+B = find_font("DejaVuSans-Bold.ttf")
+R = find_font("DejaVuSans.ttf")
 S = 2  # draw at 2x, downscale for clean edges
 INK, NAVY, GREY, FILL, EDGE = "#111111", "#14324f", "#3d3d3d", "#edf2fa", "#1d4066"
 TITLE = ImageFont.truetype(B, 30 * S)
@@ -59,7 +88,6 @@ def draw_box(d, x, y, bw, bh, tl, bl, fill=FILL):
 
 def arrow(d, x1, y1, x2, y2):
     """Straight arrow; head is a filled triangle ending at (x2, y2)."""
-    import math
     a = math.atan2(y2 - y1, x2 - x1)
     head, spread = 16 * S, 0.45
     bx, by = x2 - head * math.cos(a), y2 - head * math.sin(a)
@@ -85,7 +113,10 @@ def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
     n = len(boxes)
     width = 56 * S + n * bw + (n - 1) * GAP
     top = 96 * S if labels else 84 * S
-    height = top + bh + (64 * S if note else 30 * S)
+    # Wrap the note with the probe before sizing the canvas, so the
+    # height carries every line it will draw and none is clipped.
+    lines = wrap(probe, note, NOTE, width - 56 * S) if note else []
+    height = top + bh + (22 * S + len(lines) * h(NOTE) + 19 * S if lines else 30 * S)
     img, d = canvas(title, width, height)
     xs = [28 * S + i * (bw + GAP) for i in range(n)]
     for x, s in zip(xs, sized):
@@ -96,8 +127,7 @@ def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
         if labels:
             t = labels[i]
             d.text((xs[i] + bw + GAP // 2 - w(d, t, LABEL) // 2, top - 30 * S), t, font=LABEL, fill=EDGE)
-    if note:
-        lines = wrap(d, note, NOTE, width - 56 * S)
+    if lines:
         cy = top + bh + 22 * S
         for line in lines:
             d.text(((width - w(d, line, NOTE)) // 2, cy), line, font=NOTE, fill=GREY); cy += h(NOTE)
@@ -109,7 +139,9 @@ def stack(name, title, boxes, note):
     sized = [box_size(probe, t, b, bw) for t, b in boxes]
     bh = max(s[1] for s in sized)
     width = 820 * S; top = 84 * S
-    height = top + len(boxes) * bh + (len(boxes) - 1) * gap + 70 * S
+    lines = wrap(probe, note, NOTE, width - 56 * S)
+    height = (top + len(boxes) * bh + (len(boxes) - 1) * gap
+              + 20 * S + len(lines) * h(NOTE) + 27 * S)
     img, d = canvas(title, width, height)
     x = (width - bw) // 2
     for i, s in enumerate(sized):
@@ -117,7 +149,6 @@ def stack(name, title, boxes, note):
         draw_box(d, x, y, bw, bh, s[2], s[3])
         if i < len(boxes) - 1:
             arrow(d, width // 2, y + bh + 7 * S, width // 2, y + bh + gap - 7 * S)
-    lines = wrap(d, note, NOTE, width - 56 * S)
     cy = top + len(boxes) * bh + (len(boxes) - 1) * gap + 20 * S
     for line in lines:
         d.text(((width - w(d, line, NOTE)) // 2, cy), line, font=NOTE, fill=GREY); cy += h(NOTE)
