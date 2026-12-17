@@ -96,7 +96,10 @@ sub set_indicator {
 
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     $self->_lock_indicator_file($lock_fh) or die "Unable to lock $lock: $!";
-    my $existing = $self->_read_indicator_file($file) || {};
+    # The locked write reads the live record, never a
+    # plan-time sync cache: another store can land a run
+    # between the sync plan and this write.
+    my $existing = $self->_read_indicator_file_uncached($file) || {};
 
     for my $field (@preserve_existing) {
         next if !exists $existing->{$field};
@@ -120,10 +123,15 @@ sub set_indicator {
     # lands carrying its standing number, so a terminal write
     # over a completed run still reaches its terminal state
     # when the counter is unavailable at that moment.
-    my $allocated = eval { next_write_number( $self->{paths} ) };
+    my ( $allocated, $allocated_domain );
+    eval {
+        ( $allocated, $allocated_domain ) =
+          next_write_number( $self->{paths} );
+        1;
+    };
     if ( defined $allocated ) {
         $data{write_seq}    = $allocated;
-        $data{write_domain} = $self->{paths}->state_root_key;
+        $data{write_domain} = $allocated_domain;
     }
     elsif ( exists $existing->{write_seq} ) {
         $data{write_seq}    = $existing->{write_seq};

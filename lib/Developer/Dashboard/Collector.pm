@@ -142,13 +142,17 @@ sub write_result {
             }
         );
     };
-    my $capture_seq = eval { next_write_number( $self->{paths} ) };
+    my ( $capture_seq, $domain );
+    eval {
+        ( $capture_seq, $domain ) =
+          next_write_number( $self->{paths} );
+        1;
+    };
     if ( !defined $capture_seq ) {
         my $allocation_error = $@;
         eval { $release_once->(); 1 };
         die $allocation_error;
     }
-    my $domain = $self->{paths}->state_root_key;
     my ( $timestamp, $written );
 
     # Any publication failure before the completion status

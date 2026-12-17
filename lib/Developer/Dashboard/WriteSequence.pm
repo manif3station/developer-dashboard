@@ -41,7 +41,8 @@ my $_counter_tmp_seq = 0;
 # Output: the next sequence number (integer, starting at 1).
 sub next_write_number {
     my ($paths) = @_;
-    my $root = $paths->state_root;
+    my $root   = $paths->state_root;
+    my $domain = $paths->state_root_key;
     my $file = File::Spec->catfile( $root, 'write-sequence' );
     my $lock = File::Spec->catfile( $root, 'write-sequence.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
@@ -68,7 +69,11 @@ sub next_write_number {
       ++$_counter_tmp_seq;
     $paths->atomic_write_secure( $tmp, $file, "$next\n" );
     close $lock_fh or die "Unable to close $lock: $!";
-    return $next;
+    # Number and domain travel together: the domain is
+    # the counter's own, read before the number issues,
+    # so a nearer layer appearing afterwards cannot
+    # relabel the sequence.
+    return wantarray ? ( $next, $domain ) : $next;
 }
 
 1;
