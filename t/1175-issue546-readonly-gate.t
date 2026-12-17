@@ -43,6 +43,13 @@ use Developer::Dashboard::Web::App;
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+# Inherited config roots would defeat the temporary HOME
+# (CodeRabbit 4970800484): the first save_global below
+# would replace the operator's real config.json. Cases
+# that test an override set it locally themselves.
+delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+delete local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
 chdir $home or die "Unable to chdir to $home: $!";
@@ -1350,6 +1357,78 @@ CHILD
           && $after =~ /no_editor_explicit/ && $after =~ /"no_editor"\s*:\s*1/,
         'valid home config: other keys preserved beside the explicit choice' )
       or diag "after=$after";
+}
+
+# A failed explicit save never changes the standing
+# policy (CodeRabbit 4970800463): with a project layer
+# active the layered write carries no_editor before the
+# operator write is even attempted, so an --editor whose
+# operator lock cannot be opened dies loudly and still
+# leaves the layer saying editor - the next read, finding
+# no marker, has read-only off. The choice and its
+# provenance publish together or not at all; other
+# settings may stay layered.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $repo  = File::Spec->catdir( $fresh, 'repo' );
+    my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+    _wfile( File::Spec->catfile( $layer, 'config', 'config.json' ),
+        qq|{"web":{"no_editor":1}}\n|, 0644 );
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fcfg   = Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $repo );
+    # The operator lock path standing as a directory can
+    # never be opened as a lock file, on any platform or
+    # as root: the operator write must fail.
+    make_path( File::Spec->catfile( $fpaths->home_runtime_path,
+        'config', 'config.json.lock' ) );
+    chdir $repo or die "chdir $repo: $!";
+    ok( $fpaths->runtime_root eq $layer
+          && $fcfg->web_settings->{no_editor} == 1,
+        'failed-save premise: layer active, read-only standing, no marker' )
+      or diag 'runtime_root=' . $fpaths->runtime_root;
+    my $saved = eval {
+        $fcfg->save_global_web_settings( no_editor => 0, workers => 3 ); 1;
+    };
+    my $error = $@ // '';
+    my $after = $fcfg->web_settings->{no_editor};
+    chdir $home or die "chdir $home: $!";
+    ok( !$saved && $error =~ /Unable to persist the explicit --editor/,
+        'failed explicit --editor dies naming the choice' )
+      or diag "saved=" . ( $saved // 'undef' ) . " error=$error";
+    is( $after, 1,
+        'a failed explicit --editor leaves read-only in force' );
+}
+
+# Hostname starts (CodeRabbit 4970800475): the CLI and
+# config preserve a hostname, the child binds its numeric
+# address, and the contending filter compares the literal
+# name with that address and removes our own listener -
+# startup then exhausts its budget and kills a healthy
+# child. The helper's own contract is that a host form it
+# cannot compare falls back to the port-only judgement,
+# never a weaker one (the IPv6 arm); a nonnumeric host is
+# exactly that, resolved or not. Numeric filtering must
+# not weaken in the same fix.
+{
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+      sub { return { 111 => ['127.0.0.1'], 222 => ['127.0.0.2'] } };
+    my @numeric = $manager->_port_listeners_contending( 17925, '127.0.0.1', 111, 222 );
+    ok( grep( { $_ == 111 } @numeric ) && !grep( { $_ == 222 } @numeric ),
+        'hostname guard: a numeric host still excludes another specific address' );
+    my @named = $manager->_port_listeners_contending( 17925, 'myhost', 111, 222 );
+    ok( grep( { $_ == 111 } @named ),
+        'a hostname host never filters out the listener it bound' )
+      or diag 'contending=' . join( ',', @named );
 }
 
 done_testing();
