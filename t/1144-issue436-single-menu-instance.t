@@ -3654,7 +3654,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 33 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 35 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4161,6 +4161,37 @@ K521DEAF
             'issue 521: the unreadable member stands unconfirmed first (premise)' );
         ok( $second,
             'issue 521: a member that exited before the retry is ended, not unreadable forever' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit minor (17 Dec 2026): a member that disappears
+    # before its STOP is confirmed may have forked a descendant
+    # outside the tree, so the census stands unclosed. The
+    # exited-member recovery belongs to contained members on
+    # retry, never to the census itself.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        terminate_process( $child, 'KILL' ) if $child;
+        $k_gone_within->( $child, 5 );
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub { return undef };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $child && !process_running($child),
+            'issue 521: a censused member vanished before its stop (premise)' );
+        ok( !$stopped,
+            'issue 521: a member gone before STOP confirmation leaves the census unclosed' );
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
         _write_lock('');
     }
