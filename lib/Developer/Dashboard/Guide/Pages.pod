@@ -50,6 +50,22 @@ Run a page action:
 
   d2 action run system-status paths
 
+A trusted command action run in the background is supervised
+until it ends, its timeout expires, or the supervisor is
+stopped. On a timeout or a stop the whole command is ended,
+not only the shell that started it: on POSIX the command runs
+in its own process group and that group is sent TERM, given a
+brief grace, and then KILL where it still stands, and on
+Windows the process tree is ended. A pipeline, a background
+job or a helper the command spawned therefore does not linger
+after the action is timed out or stopped, holding a port or a
+log open. A command that finishes normally is different, on
+purpose: a background job it leaves running stays running, so
+an action can still start something lasting by starting it
+and exiting cleanly. A process that deliberately detaches
+into a new session has left supervision and is not ended
+either way.
+
 Bookmark documents use the original separator-line format with directive
 headers such as C<TITLE:>, C<STASH:>, C<HEAD:>, C<HTML:>, and C<CODE1:>.
 C<HEAD:> accepts trusted raw HTML and inserts it inside the rendered document's
@@ -174,6 +190,179 @@ presentation only: the document model and the save behaviour are
 unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
+
+=head1 Page addresses and canonical source
+
+C<d2 page urls E<lt>idE<gt>> prints the three addresses of a saved page
+as one JSON object - C<edit>, C<render> and C<source> - so a script can
+link to a page, or open its editor, without building the addresses
+itself and getting the shapes wrong. The page must be a saved one: the
+id is loaded, not guessed at. C<d2 page source E<lt>id-or-tokenE<gt>>
+prints the page's canonical instruction text, the document in its own
+format rather than the HTML it renders to or the JSON C<d2 page show>
+prints. A name is tried first, built-in provider pages included, and
+what is not a name is read as a transient page token of the kind
+C<d2 page encode> makes - so the same command reads back a page
+somebody sent you as a token, without saving it first.
+
+=head1 Configuring Page Actions
+
+Actions are configuration, not page directives. A saved-page
+document carries no action section; actions stand on a provider
+page declared in C<config.json> under C<providers>, or on the page
+object such a provider carries under C<page>. A provider needs an
+C<id>, and may carry C<title>, C<description>, C<body>, C<state> and
+C<actions>; a saved page of the same id is found first. Run an
+action with C<d2 action run E<lt>pageE<gt> E<lt>actionE<gt>> or
+through the saved page action route.
+
+  {
+    "providers": [
+      {
+        "id": "reports",
+        "title": "Reports",
+        "body": "Build the daily report.",
+        "actions": [
+          { "id": "state", "kind": "builtin", "builtin": "page.state" },
+          {
+            "id": "build",
+            "kind": "command",
+            "command": "make report",
+            "cwd": "home",
+            "env": { "REPORT": "daily" },
+            "timeout_ms": 120000,
+            "background": true
+          }
+        ]
+      }
+    ]
+  }
+
+Every key an action reads:
+
+=over 4
+
+=item C<id>
+
+The name the action is run by. An action with no id gets no route.
+
+=item C<kind>
+
+C<builtin> when unset, or C<command>. Any other value is refused
+by name.
+
+=item C<builtin>
+
+For a built-in action, which one runs: C<page.source>,
+C<page.state> or C<paths.list>. Unset, the action C<id> is read as
+the built-in name, and any other name is refused.
+
+=item C<command>
+
+For a command action, the shell command string. It is required,
+and it runs through the native platform shell.
+
+=item C<cwd>
+
+The working directory: an absolute path, or a built-in accessor
+name such as C<home> or C<runtime_root>. Unset, the current
+directory. A directory that does not exist is refused before
+anything runs, and configured path aliases are not resolved here,
+unlike a collector C<cwd>.
+
+=item C<env>
+
+An object of environment values for the command. A value that is
+not an object is ignored.
+
+=item C<timeout_ms>
+
+The timeout in milliseconds, C<30000> when unset or zero, so a
+long build must say so, as the example does. There is no seconds
+spelling on an action. A foreground run that times out returns
+exit code 124 with a timed-out flag; a background supervisor ends
+its child at the deadline.
+
+=item C<background>
+
+True starts the command under a supervisor and returns at once,
+with the supervisor pid and the start time, and the command's
+output goes to the dashboard log instead of back to the caller.
+False or unset waits for the command and returns its stdout,
+stderr, exit code and timed-out flag. Choose background for work
+nobody is waiting to read, and foreground where the output is the
+point.
+
+=item C<safe>
+
+True marks a command action trusted on a page that is neither a
+saved page nor a provider. Saved and provider pages are already
+trusted, so it buys nothing there, and an encoded action token
+never runs a command at all, whatever the action claims. The
+other route on such a page is its C<permissions> object:
+C<allow_untrusted_actions> true together with C<trusted_actions>,
+the array of action ids allowed. Either half alone allows
+nothing.
+
+=back
+
+A C<label> on an action is carried in the page hash and rendered
+nowhere today.
+
+=head2 The built-in actions
+
+There are three, and no other name is accepted. A built-in takes no
+arguments of its own: C<command>, C<cwd>, C<env>, C<timeout_ms>,
+C<background> and C<safe> beside it are not read, and parameters
+handed to the runner do not change what it returns. No trust check
+stands in front of a built-in either, so one also runs through an
+encoded action token where transient URLs are enabled, which a
+command action never does.
+
+Over HTTP the result body is the response, with the content type
+named below. C<d2 action run> prints the whole result as one JSON
+object instead, C<kind>, C<content_type> and C<body>, so a JSON body
+arrives there as a JSON string inside that object, not as a nested
+object.
+
+=over 4
+
+=item C<paths.list>
+
+Answers C<application/json>: an object of five directories and
+nothing else. C<home> is the home directory the runtime resolved,
+C<runtime> the deepest runtime layer in force, and C<dashboards>,
+C<config> and C<cli> the roots under it, with the bookmarks and
+config environment overrides and a private config overlay honoured
+where they stand. It is a roots list, not an inventory: no layers,
+no aliases and no files, for which C<d2 paths> and C<d2 path list>
+are the commands. Reading the last three roots creates them where
+they are missing. The built-in C<system-status> page carries this
+action already, as C<paths>, so C<d2 action run system-status paths>
+needs no configuration at all.
+
+=item C<page.state>
+
+Answers C<application/json>: the page state object, C<{}> where the
+page carries none. For a provider that is its C<state>, or the
+C<state> of the page object it carries; for a document it is the
+decoded C<STASH>. What else stands in it depends on the route.
+C<d2 action run> loads the page and answers as loaded, so no CODE
+block runs first. The named HTTP action route prepares the page as
+a render does, and merges the request parameters into the state
+before that, apart from C<token>, C<atoken>, C<id>, C<mode> and
+C<instruction>, so CODE stash updates and the caller's own parameters
+can both appear in the answer there. Do not read it over HTTP as the
+stored state alone. The built-in C<project-context> page carries
+this action as C<state>, and its state is the one key
+C<current_project_root>.
+
+=item C<page.source>
+
+Answers C<text/plain>: the page as canonical separator-line
+instruction text, whatever form it was loaded from.
+
+=back
 
 =head1 SEE ALSO
 

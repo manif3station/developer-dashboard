@@ -33,6 +33,62 @@ else in a section position is not a section. That is also why a standalone
 `---` after a code block matters: it stops pasted prose being compiled into
 the saved CODE body.
 
+### The heading form, and older JSON pages
+
+The separator-line document above is the canonical format and the one
+the editor writes, but a saved file may also use heading sections:
+
+```text
+=== TITLE ===
+Reading list
+=== HTML ===
+<h1>[% title %]</h1>
+```
+
+One line of the form `=== NAME ===` anywhere in the document puts the
+whole document in this form, so a separator-line page carrying such a
+line in its body is read as headings, not as sections. Names are upper
+case, and the same names mean the same things: TITLE, ICON, BOOKMARK,
+NOTE, STASH, HEAD, HTML and the numbered CODE sections, run in numeric
+order. This form alone also accepts `DESCRIPTION` where the separator
+form says `NOTE`; where both stand, NOTE wins, even where NOTE is
+empty. Text before the first heading is dropped, a repeated heading
+replaces the earlier section of that name rather than adding to it, a
+name the page model does not know is carried nowhere, and a document
+with no sections at all is refused. Saving through the editor or
+`d2 page save` writes the canonical separator form back, so the
+heading form is a way in, not a second format to maintain.
+
+Older JSON page files are migrated, not read in place, and the
+migration is wider and more destructive than that sounds. Any
+`.json` file at the top of the dashboards root whose top level is a
+JSON object is taken as a page, page fields or not: a `weather.json`
+holding only `{"temperature":25}` becomes an Untitled page, the
+unknown field carried nowhere, and the original is deleted. The
+page is rewritten as the canonical instruction file under its `id`,
+or the file's base name where it carries none, secured, and the JSON
+original removed. An existing page of the same id is overwritten in
+place, its content lost, with no prompt and no backup. A file that
+does not decode as an object, or whose id is not a valid page id, is
+left where it stands, and a symlinked file is not followed. That
+migration runs on `d2 init` and before the page, action and serve
+commands, so an old runtime converges on one format without a
+conversion step of your own - and so, before running any of those
+on a dashboards root you have not checked, move or back up unrelated
+JSON objects there and resolve any name collision with a page you
+mean to keep.
+
+`d2 page save <id>` also accepts a JSON page document on standard
+input directly: input opening with a brace, after any whitespace, is
+read as JSON, anything else as instruction text, and the id on the
+command line wins over any `id` inside it. Either way the canonical
+form is what is written, and that is lossy by design: only what the
+canonical document carries survives - title, icon, head, bookmark,
+note, stash, HTML body and CODE blocks. Actions, permissions, tags,
+inputs, mode and the rest of a JSON page object are not written into a
+saved page, in the migration or in the save. Actions belong on a
+provider in `config.json`; see [Pages](Pages).
+
 Rules that bite:
 
 - Template Toolkit includes are skill-aware: `[% INCLUDE "fragment.tt" %]`
@@ -104,6 +160,9 @@ The smallest useful config is one collector printing a line every minute:
 | `disable` | Read by truth value: `true` or any other non-empty value disables; `false`, `0`, `"false"`, `"no"` and `"off"` keep it enabled. A disabled collector is not started, named starts reject it, a running loop is stopped at the next lifecycle action, and its indicator state is removed. |
 | `rotation` / `rotations` | Log transcript retention, applied by the housekeeper. `lines` keeps a trailing line count; `minute(s)`, `hour(s)`, `day(s)`, `week(s)` and `month(s)` keep entries newer than the window. Both cut on entry boundaries. |
 | `allow_fast_poll` / `allow_fast_dashboard_poll` | Lifts the 30 second safety floor on collectors whose `command` re-enters `d2` through a shell path. `DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS` does the same globally. |
+| `env` / `environment` | Objects of environment values for the run. The two merge, `environment` winning a clash, and apply to the command or code only. |
+| `timeout` / `timeout_ms` | The run timeout in seconds, or in milliseconds. A non-zero `timeout_ms` is preferred when both stand; `timeout_ms: 0` does not override a non-zero `timeout`, it falls through to it, and with neither usable the timeout is 30 seconds. On POSIX the limit is a whole-second alarm rounded up, so `timeout_ms: 1500` allows two seconds; a Windows shell command is held to the millisecond deadline itself. A timed-out run records exit code 124. |
+| `output_format` | A free label copied into the job and status records and read back by nothing. It changes no parsing or display. |
 | `indicator` | Display metadata, below. No indicator hash at all means the collector is displayed nowhere: not in the menu, not on the dashboard, not in the prompt. |
 
 The indicator hash:
@@ -114,6 +173,9 @@ The indicator hash:
 | `label` | Display text. A label equal to the indicator name counts as no label at all. See [Prompt and ps1 Modes](Prompt-Modes) for where a real label shows in full, as one character, or not at all. |
 | `icon` | The icon, or a Template Toolkit template such as `[% a %]`: a collector printing `{"a":123}` on stdout renders the live icon `123`, and the rendered icon is kept between runs. |
 | `alias` | The configured alias the page status strip prefers, before the icon and then a real label. |
+| `page_status_icon` | An explicit page-header status icon. Non-empty, it wins over the run-state circle in every state. |
+| `prompt_visible` | `false` keeps the indicator out of the prompt and the page status list. A new indicator with the key unset is visible, but removing the key later keeps a stored `false`, so the indicator stays hidden in both views until the key is set `true`. |
+| `priority` | Sort number, lower first, `999` for a new indicator with the key unset; removing the key later keeps the stored priority, so set `999` explicitly to reset it. Ties fall to collector order, then name. |
 | `macmenu` | `true` opts the collector into the macOS menu bar item. macOS only; on every other platform it changes nothing. See [Platform Differences](Platform-Differences). |
 
 Status follows the exit code automatically: 0 stores `ok`, any non-zero code
@@ -157,7 +219,7 @@ and, for the operating-system ones, only on a matching host family:
 | `dnfile` | Fedora packages, missing ones only, through `dnf install -y` (`sudo` for a non-root user). |
 | `wingetfile` | Windows only. Each line is an exact winget package id, not a display name or a search term; each id is installed separately through `winget install --id <id> --exact --accept-package-agreements --accept-source-agreements --disable-interactivity`. Unlike `aptfile`, `apkfile` and `dnfile`, there is no missing-only check first, and a failed id fails the step. Skipped where the file is empty or the host is not Windows. |
 | `brewfile` | macOS Homebrew packages, one name per line, through `brew install`. |
-| `package.json` | Node dependencies, installed in a private staging workspace and then merged into `$HOME/node_modules`. |
+| `package.json` | Node dependencies, installed in a private staging workspace and then merged into `$HOME/node_modules`. Only four sections are read, all of them installed: `dependencies`, `devDependencies`, `optionalDependencies` and `peerDependencies`, each name at its stated version, or bare where the version is empty. A dependency name starting with `-` is refused by name, and every other key of the file is ignored. |
 | `requirements.txt` | Python dependencies through `python -m pip install --user --requirement requirements.txt`. |
 | `cpanfile` | Shared Perl dependencies into `~/perl5`. |
 | `cpanfile.local` | Skill-local Perl dependencies into the skill root's own `perl5`. |
@@ -165,6 +227,15 @@ and, for the operating-system ones, only on a matching host family:
 | `dockerfile` | Lower case exactly. Built through `docker build` with the skill root as context, tagged with the lower-cased skill root directory name. A failed build fails the install. |
 | `ddfile` | Dependent skills, installed after the package managers. |
 | `ddfile.local` | Skill-private dependent skills, into the owning skill's own `skills/<repo-name>/` tree, separate from the runtime-wide inventory. |
+
+The line manifests, `ddfile`, `ddfile.local`, `aptfile`, `apkfile`,
+`dnfile`, `wingetfile` and `brewfile`, share one line rule: one entry
+per line, surrounding whitespace trimmed, blank lines and lines
+starting with `#` skipped, order kept. There is no inline comment
+and no quoting, so a `#` inside an entry is part of the entry. A
+ddfile entry is a skill source exactly as `d2 skills install` takes
+one, a repository or a local checkout; no branch or version suffix
+is read from the line.
 
 The automatic order in the Skills guide is aptfile, apkfile, dnfile,
 wingetfile, brewfile, package.json, requirements.txt, cpanfile,

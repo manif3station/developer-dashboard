@@ -1,0 +1,7 @@
+Screenshot source for editor-phone.png (issue 517 coverage).
+
+The same fresh-home blank editor body as editor-workspace.png at
+master f664bcc62 (status 200, 38,991 bytes), rendered in a headless
+Chromium at 430 x 1200, below the 900px stacking point: one column,
+the editing column first, the rail and guidance below it rather than
+folded away. Username, host and date-time are volatile.

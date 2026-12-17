@@ -21,12 +21,12 @@ my %COMMANDS = (
         actions => {
             ls  => [ 'd2 api ls [--key <name>] [-o|--output json|table]', 'List registered keys and routes (the default action).' ],
             add => [ 'd2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/... ]... [-o json|table]', 'Create a key or add routes to a key.' ],
-            rm  => [ 'd2 api rm --key <name> [--route /ajax/... ]... [-o json|table]', 'Remove a key or one of its routes.' ],
+            rm  => [ 'd2 api rm --key <name> [--route /ajax/...] [-o json|table]', 'Remove a key, or the one route named.' ],
         },
     },
     ask => {
-        usage => 'd2 ask [--claude|--codex|--copilot|--gemini|--nova] [options] <question>',
-        description => 'Ask a configured coding assistant with optional file and workspace context.',
+        usage => 'd2 ask [--claude|--codex|--copilot|--gemini|--nova] [options] [question ...]',
+        description => 'Ask a configured coding assistant with optional file and workspace context. Question words are joined with spaces; piped standard input supplies the question, or is appended to it.',
         options => [
             '--claude|--codex|--copilot|--gemini|--nova  Select the assistant backend (default: claude)',
             '--model, -m <name>                              Select a backend model',
@@ -51,11 +51,11 @@ my %COMMANDS = (
         actions => {
             'write-result' => [ 'd2 collector write-result <name> <exit-code>', 'Read collector stdout from standard input and store a result.' ],
             status         => [ 'd2 collector status <name>', 'Print the collector status record.' ],
-            list           => [ 'd2 collector list', 'List known collectors.' ],
+            list           => [ 'd2 collector list [-o|--output json|table|csv]', 'List known collectors, as a table by default.' ],
             job            => [ 'd2 collector job <name>', 'Print the collector job definition.' ],
             output         => [ 'd2 collector output <name>', 'Print the latest collector output record.' ],
             inspect        => [ 'd2 collector inspect <name>', 'Print combined collector diagnostics.' ],
-            log            => [ 'd2 collector log [name] [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Print one or all collector logs.' ],
+            log            => [ 'd2 collector log [name] [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Print one or all collector logs; logs is accepted as a spelling of this action. -t adds timestamps, -f follows, and --tail or -n limits the lines.' ],
             run            => [ 'd2 collector run <name>', 'Run a configured collector once.' ],
             start          => [ 'd2 collector start <name>', 'Start one collector.' ],
             stop           => [ 'd2 collector stop [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]', 'Stop one or all collectors.' ],
@@ -64,7 +64,7 @@ my %COMMANDS = (
     },
     complete => {
         usage => 'd2 complete <index> <word0> <word1> ...',
-        description => 'Print shell-completion candidates, one per line.',
+        description => 'Print shell-completion candidates, one per line. The shell integration calls this with the active word index and every word on the line.',
     },
     config => {
         usage => 'd2 config <init|show>',
@@ -76,15 +76,15 @@ my %COMMANDS = (
     },
     cpan => {
         usage => 'd2 cpan <module> [module ...]',
-        description => 'Install Perl modules into the active dashboard runtime.',
+        description => 'Install Perl modules into the active dashboard runtime and record them in its cpanfile; a DBD:: module also installs DBI.',
     },
-    csvq => { usage => 'd2 csvq [file] [query]', description => 'Query CSV input from a file or standard input.' },
+    csvq => { usage => 'd2 csvq [file] [query]', description => 'Query CSV input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     decode => { usage => 'd2 decode < token.txt', description => 'Decode a dashboard payload token read from standard input.' },
     docker => {
         usage => 'd2 docker <compose|list|enable|disable|development> [arguments]',
         description => 'Resolve Docker Compose configuration and manage service enablement.',
         actions => {
-            compose     => [ 'd2 docker compose [selectors] <compose-arguments...>', 'Resolve layered Compose files and execute Docker Compose; supports --addon, --mode, --service, --project, and --dry-run.' ],
+            compose     => [ 'd2 docker compose [selectors] <compose-arguments...>', 'Resolve layered Compose files and execute Docker Compose; supports --addon, --mode, --service, --project, and --dry-run, and --dry-run needs no Compose arguments.' ],
             list        => [ 'd2 docker list [--enabled|--disabled]', 'List detected Docker services.' ],
             enable      => [ 'd2 docker enable <service> [service ...]', 'Enable one or more services.' ],
             disable     => [ 'd2 docker disable <service> [service ...]', 'Disable one or more services.' ],
@@ -100,19 +100,19 @@ my %COMMANDS = (
         },
     },
     'docker compose' => {
-        usage => 'd2 docker compose [selectors] <compose-arguments...>',
-        description => 'Resolve layered Compose configuration and pass remaining arguments to Docker Compose.',
+        usage => 'd2 docker compose [--addon <name>]... [--mode <name>]... [--service <name>]... [--project <dir>] [--dry-run] <compose-arguments...> | d2 docker compose [selectors] --dry-run',
+        description => 'Resolve layered Compose configuration and pass remaining arguments to Docker Compose. Addon, mode and service selectors may be repeated; --dry-run prints the resolved configuration as JSON without running Compose, and needs no Compose arguments at all.',
         passthrough_arguments => 1,
     },
     doctor => { usage => 'd2 doctor [--fix]', description => 'Check the installation and optionally repair supported drift.' },
-    encode => { usage => 'd2 encode <text from standard input>', description => 'Encode input as a dashboard payload token.' },
+    encode => { usage => 'd2 encode < input.txt', description => 'Encode input as a dashboard payload token.' },
     file => {
         usage => 'd2 file <resolve|locate|add|del|list> [arguments]',
         description => 'Manage named file aliases and locate files.',
         actions => {
             resolve => [ 'd2 file resolve <name>', 'Print the resolved alias path.' ],
             locate  => [ 'd2 file locate [root-or-alias] <term...> [-o json|table]', 'Search beneath a directory for file names.' ],
-            add     => [ 'd2 file add <name> <path> [-c|--create[=MODE]] [-o json|table]', 'Register a named file alias.' ],
+            add     => [ 'd2 file add <name> <path> [-c|--create[=MODE]] [-o json|table]', 'Register a named file alias; -c or --create creates the missing parent directory, with its own parents, when the alias is resolved; the named file itself is not created, and an optional octal MODE such as 0755 is applied to that parent directory, so it must allow traversal.' ],
             del     => [ 'd2 file del <name> [-o json|table]', 'Remove a named file alias.' ],
             list    => [ 'd2 file list [-o json|table]', 'List named file aliases.' ],
         },
@@ -128,22 +128,22 @@ my %COMMANDS = (
             'refresh-core' => [ 'd2 indicator refresh-core [cwd]', 'Refresh local project and Git indicators; Docker remains collector-configured.' ],
         },
     },
-    iniq => { usage => 'd2 iniq [file] [query]', description => 'Query INI input from a file or standard input.' },
+    iniq => { usage => 'd2 iniq [file] [query]', description => 'Query INI input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     init => { usage => 'd2 init', description => 'Initialize the user runtime and stage managed helper assets.' },
-    jq => { usage => 'd2 jq [file] [query]', description => 'Query JSON input from a file or standard input.' },
+    jq => { usage => 'd2 jq [file] [query]', description => 'Query JSON input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     log => {
-        usage => 'd2 log [-t] [-f] [web] [--tail <lines>|--tail=<lines>] [-n <lines>]',
-        description => 'Print, timestamp, follow, and tail dashboard or collector logs.',
+        usage => 'd2 log [-t] [-f] [web|all] [--tail <lines>|--tail=<lines>] [-n <lines>]',
+        description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, and logs is an alias for this command. Collector logs on their own are d2 collector log [name].',
         actions => {
             web       => [ 'd2 log web [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Read, timestamp, follow, or tail the web service log.' ],
         },
     },
     of => {
-        usage => 'd2 of [options] <file-or-scope> [pattern ...] | grep <grep-args...>',
-        description => 'Open, print, or content-search matching files.',
+        usage => 'd2 of [--print] [--line <n>] [--editor <cmd>] [--online] <file-or-scope> [pattern ...] | [--print] grep <grep-args...> | [--print] rg <rg-args...>',
+        description => 'Open, print, or content-search matching files. A target may be a path, a file or path alias, file:line, a Perl module or a Java class; patterns are case-insensitive regexes that must all match, and --online allows a Maven Central source download. A leading --print before grep or rg prints the matching files instead of opening them, and arguments after grep or rg belong to that search tool, with one exception: --help, -h or a trailing help after rg is intercepted by Dashboard help routing and never reaches rg, while grep help is forwarded to grep.',
         passthrough_actions => { grep => 1 },
     },
-    'open-file' => { usage => 'd2 open-file [options] <file-or-scope> [pattern ...]', description => 'Alias for the file-opening helper.' },
+    'open-file' => { usage => 'd2 open-file [--print] [--line <n>] [--editor <cmd>] [--online] <file-or-scope> [pattern ...] | [--print] grep <grep-args...> | [--print] rg <rg-args...>', description => 'The same file-opening helper as d2 of, with the same targets, options and grep and rg content search forms, except that --help, -h or a trailing help after either grep or rg is intercepted by Dashboard help routing and never reaches the search tool.' },
     page => {
         usage => 'd2 page <new|save|list|show|encode|decode|urls|render|source> [arguments]',
         description => 'Create, edit, inspect, encode, and render dashboard pages.',
@@ -167,26 +167,26 @@ my %COMMANDS = (
             locate       => [ 'd2 path locate <term...> [-o json|table]', 'Search for project paths.' ],
             cdr          => [ 'd2 path cdr [name] [term...]', 'Resolve a path alias or find a matching project directory.' ],
             'complete-cdr' => [ 'd2 path complete-cdr <index> <word...>', 'Print path candidates for the shell cdr helper.' ],
-            add          => [ 'd2 path add <name> <path> [-c|--create[=MODE]] [-o json|table]', 'Register a path alias.' ],
-            del          => [ 'd2 path del <name> [-o json|table]', 'Remove a path alias.' ],
-            rm           => [ 'd2 path rm <name> [-o json|table]', 'Compatibility alias for path del.' ],
+            add          => [ 'd2 path add <name> <path> [-c|--create[=MODE]] [-o json|table] | d2 path add .', 'Register a path alias. A lone . registers the current directory under its basename, and . as the path means the current directory; -c or --create marks the directory to be created when missing, with an optional octal MODE such as 0777.' ],
+            del          => [ 'd2 path del <name> [-o json|table]', 'Remove a path alias; . removes the alias pointing at the current directory, but when no alias points there it falls back to the directory basename, so an alias of that name pointing elsewhere is removed instead - check d2 paths first.' ],
+            rm           => [ 'd2 path rm <name> [-o json|table]', 'Compatibility alias for path del, including the . form and its basename fallback, which can remove a same-named alias pointing elsewhere when no alias points at the current directory.' ],
             'project-root' => [ 'd2 path project-root', 'Print the resolved project root.' ],
             list         => [ 'd2 path list [-o json|table]', 'List effective path aliases.' ],
         },
     },
     paths => { usage => 'd2 paths [-o json|table]', description => 'List effective path aliases.' },
-    ps1 => { usage => 'd2 ps1 [options]', description => 'Render the shell prompt status line.', options => [] },
-    propq => { usage => 'd2 propq [file] [query]', description => 'Query Java properties input.' },
+    ps1 => { usage => 'd2 ps1 [--jobs <n>] [--cwd <dir>] [--mode compact|extended|tmux-status|tmux-status-top|tmux-status-bottom] [--color|--no-color] [--max-age <seconds>] [--width <cells>] [--no-indicators]', description => 'Render the shell prompt status line. The tmux-status modes render a tmux status line instead, fitted to --width; --max-age is the indicator staleness limit in seconds, and --no-indicators leaves indicators out.', options => [] },
+    propq => { usage => 'd2 propq [file] [query]', description => 'Query Java properties input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     restart => {
-        usage => 'd2 restart [web] [options]',
-        description => 'Restart dashboard services or collectors.',
+        usage => 'd2 restart [web] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]',
+        description => 'Restart the web service and the collectors, or the web service only; one collector is d2 collector restart.',
         actions => {
-            web       => [ 'd2 restart web [options]', 'Restart the web service.' ],
+            web       => [ 'd2 restart web [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]', 'Restart the web service.' ],
         },
     },
     serve => {
-        usage => 'd2 serve [logs|workers] [arguments]',
-        description => 'Start the web service or manage its logs and worker count.',
+        usage => 'd2 serve [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl] [--foreground] | logs [log-options] | workers <count>',
+        description => 'Start the web service and collectors, or manage web logs and worker count; logs and workers must come first. --no-editor, also spelled --no-endit, keeps the browser read-only, --no-indicators, also spelled --no-indicator, hides the indicators, and the settings are saved.',
         actions => {
             logs    => [ 'd2 serve logs [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Read, timestamp, follow, or tail web-service logs.' ],
             workers => [ 'd2 serve workers <count> [--host <host>] [--port <port>]', 'Set the web worker count.' ],
@@ -194,7 +194,7 @@ my %COMMANDS = (
     },
     shell => {
         usage => 'd2 shell [bash|zsh|sh|ps|powershell|pwsh]',
-        description => 'Print shell bootstrap code and install supported shell integrations.',
+        description => 'Print shell bootstrap code; with no shell named the native shell is used, and powershell.exe and pwsh.exe are also accepted. The bootstrap defines cdr, dd_cdr and which_dir, tab completion and the prompt.',
         actions => {
             bash       => [ 'd2 shell bash', 'Print Bash bootstrap code.' ],
             zsh        => [ 'd2 shell zsh', 'Print Zsh bootstrap code.' ],
@@ -208,7 +208,7 @@ my %COMMANDS = (
         usage => 'd2 skills <install|uninstall|enable|disable|list|usage> [arguments]',
         description => 'Install, inspect, and manage installed skills.',
         actions => {
-            install   => [ 'd2 skills install [--notest] [-b branch] [-o json|table] <git-url-or-local-dir> ...', 'Install one or more skills; branch selection applies to Git sources.' ],
+            install   => [ 'd2 skills install [--ddfile] [--notest] [-b|--branch <branch>] [-o json|table] [<git-url-or-local-dir> ...]', 'Install skills. With no source the registered skills are installed; --ddfile installs from the project skill files and takes no source or branch; branch selection applies to Git sources, and --notest skips the skill tests.' ],
             uninstall => [ 'd2 skills uninstall <repo-name> [-o json|table]', 'Uninstall an installed skill.' ],
             enable    => [ 'd2 skills enable <repo-name> [-o json|table]', 'Enable an installed skill.' ],
             disable   => [ 'd2 skills disable <repo-name> [-o json|table]', 'Disable an installed skill.' ],
@@ -218,22 +218,22 @@ my %COMMANDS = (
     },
     source => { usage => 'd2 source --files', description => 'List installed d2 source files.' },
     stop => {
-        usage => 'd2 stop [web]',
-        description => 'Stop dashboard services or collectors.',
+        usage => 'd2 stop [web] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]',
+        description => 'Stop the web service and the collectors, or the web service only; one collector is d2 collector stop.',
         actions => {
-            web       => [ 'd2 stop web', 'Stop the web service.' ],
+            web       => [ 'd2 stop web [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]', 'Stop the web service.' ],
         },
     },
-    tomq => { usage => 'd2 tomq [file] [query]', description => 'Query TOML input from a file or standard input.' },
+    tomq => { usage => 'd2 tomq [file] [query]', description => 'Query TOML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     upgrade => { usage => 'd2 upgrade [--dry-run]', description => 'Download and run the canonical dashboard installer.' },
     version => { usage => 'd2 version', description => 'Print the installed Developer Dashboard version.' },
-    which => { usage => 'd2 which [--edit] <cmd-or-skill-command>', description => 'Resolve a command and show its hook chain.' },
+    which => { usage => 'd2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>', description => 'Resolve a built-in, layered or nested skill command and show the file behind it and its hook chain; --edit opens that file instead.' },
     workspace => {
         usage => 'd2 workspace <name> [-c|-C] [-d|--docker]',
-        description => 'Create or attach to a tmux workspace session. Docker mode uses the Compose service named workspace, which must mount the alias at /workspace. A stopped service starts without building by default; uppercase -C requests a cached build with live progress. Running containers are reused.',
+        description => 'Create or attach to a tmux workspace session. Docker mode uses the Compose service named workspace, which must mount the alias at /workspace. A stopped service starts without building by default; uppercase -C requests a cached build with live progress. Running containers are reused. The name may instead come from WORKSPACE_REF or TICKET_REF, and the options may stand before or after it. -C is rejected without -d or --docker, and Docker is rejected without -c or -C and a registered path alias, so the valid forms are plain, -c alone, and -c or -C with Docker.',
     },
-    xmlq => { usage => 'd2 xmlq [file] [query]', description => 'Query XML input from a file or standard input.' },
-    yq => { usage => 'd2 yq [file] [query]', description => 'Query YAML input from a file or standard input.' },
+    xmlq => { usage => 'd2 xmlq [file] [query]', description => 'Query XML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
+    yq => { usage => 'd2 yq [file] [query]', description => 'Query YAML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
 );
 
 my %ACTION_ORDER = (

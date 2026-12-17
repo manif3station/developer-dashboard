@@ -13,6 +13,7 @@ use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
 use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
+use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
@@ -95,7 +96,10 @@ sub set_indicator {
 
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     $self->_lock_indicator_file($lock_fh) or die "Unable to lock $lock: $!";
-    my $existing = $self->_read_indicator_file($file) || {};
+    # The locked write reads the live record, never a
+    # plan-time sync cache: another store can land a run
+    # between the sync plan and this write.
+    my $existing = $self->_read_indicator_file_uncached($file) || {};
 
     for my $field (@preserve_existing) {
         next if !exists $existing->{$field};
@@ -104,6 +108,35 @@ sub set_indicator {
 
     $data{name}       = $name;
     $data{updated_at} = time if !exists $data{updated_at};
+
+    # Issue 472, limb 2: every record write through the store
+    # takes the next number from the state root's monotonic
+    # write sequence and carries it in the record, taken here
+    # inside the record's own lock so the number and the write
+    # land together. A re-persist takes a new number, exactly
+    # as it takes a new stamp. The number carries its counter
+    # domain (this root's key) beside it: numbers compare only
+    # inside one domain, and a cross-domain pair falls back to
+    # the timestamp ordering. The capture-ownership tie orders
+    # by this sequence instead of by filesystem clock. A
+    # failed allocation does not lose the write: the record
+    # lands carrying its standing number, so a terminal write
+    # over a completed run still reaches its terminal state
+    # when the counter is unavailable at that moment.
+    my ( $allocated, $allocated_domain );
+    eval {
+        ( $allocated, $allocated_domain ) = next_write_number(
+            $self->{paths}, destination_state_root($dir) );
+        1;
+    };
+    if ( defined $allocated ) {
+        $data{write_seq}    = $allocated;
+        $data{write_domain} = $allocated_domain;
+    }
+    elsif ( exists $existing->{write_seq} ) {
+        $data{write_seq}    = $existing->{write_seq};
+        $data{write_domain} = $existing->{write_domain};
+    }
 
     # DD-989: the staging path used to be the bare literal "$file.pending"
     # (no uniquifier at all) and permissions were secured only AFTER the
@@ -1158,7 +1191,12 @@ sub _collector_sync_plan {
     my $comparison_existing = %{ $local_existing }
       ? $local_existing
       : $existing;
-    my @preserve_existing = $healed_from_inherited ? () : qw(status updated_at stale);
+    # Terminal capture identity is preserved from the live
+    # record under the store lock: a sync plan may predate
+    # a run that landed before its write.
+    my @preserve_existing = $healed_from_inherited ? ()
+      : qw(status updated_at stale terminal_capture_seq
+      terminal_capture_domain terminal_capture_marker);
     if (
         ( $effective_existing->{managed_by_collector} || 0 )
         && ( $effective_existing->{collector_name} || '' ) eq $job->{name}

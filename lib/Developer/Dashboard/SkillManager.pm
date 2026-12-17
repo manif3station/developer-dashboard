@@ -1698,9 +1698,32 @@ sub _run_streaming_command {
     return {
         stdout    => $stdout,
         stderr    => $stderr,
-        exit      => $timed_out ? -1 : $? >> 8,
+        exit      => $timed_out ? -1 : _streaming_exit_from_status($?),
         timed_out => $timed_out,
     };
+}
+
+# _streaming_exit_from_status($status)
+# Reads a streaming child's wait status as the exit its callers
+# judge (issue 535). A command killed by a signal carries the
+# signal in the status low bits and nothing in the exit byte,
+# so the shifted byte alone read an OOM-killed clone or a
+# segfaulted installer as exit 0, and every exit-zero caller
+# installed its partial tree as success. A signal death reads
+# 128 plus the signal, the shell convention this product
+# already uses in CommandRunner and DockerCompose; the signal
+# is the low seven bits, so the core-dump bit beside it never
+# inflates the number. An ordinary exit reads its own byte
+# unchanged, the ECHILD ending named 255 included, and the
+# Windows path is untouched by construction: it writes its
+# process code shifted into the exit byte with the low bits
+# clear, there being no signal death to name there.
+# Input: wait status integer.
+# Output: exit integer.
+sub _streaming_exit_from_status {
+    my ($status) = @_;
+    my $signal = $status & 127;
+    return $signal ? 128 + $signal : $status >> 8;
 }
 
 # The bounded grace a streaming command's pipes get after the

@@ -1,0 +1,28 @@
+Screenshot source for runtime-error.png (issue 517 coverage).
+
+Master f664bcc62. A fresh home with one saved page, broken-page,
+carrying TITLE, BOOKMARK, NOTE, a JSON STASH, an HTML body reading
+the title and stash, and a CODE1 block opening checks.txt, which
+does not exist, and dying on it. Served over HTTP from this
+worktree's lib (Web::App->handle behind a loopback socket, so the
+page assets load as a browser loads them):
+
+  GET /app/broken-page
+  status 200, page body 10,233 bytes, one pre.runtime-error block:
+  checks.txt is missing: No such file or directory at (eval 65)
+  line 4.
+
+Rendered in a headless Chromium at 1280 x 520, and the error block
+viewed as a crop as well as whole. The eval number, username, host
+and date-time are volatile. The page still answers 200 and renders
+around the error; a dying block stops the blocks after it.
+
+The token form named beside this picture in the audit was not
+captured, because there is no such surface. No code in lib, share or
+bin reads a {{token}} placeholder - the only occurrence in the tree
+was the guide sentence claiming it - and a probe page carrying
+{{token}} in its body and in a link answered 200 with the placeholder
+literal and no form and no input at all, with and without a token
+parameter; its editor carried the one instruction form and its hidden
+mode input, nothing else. The claim is removed from the guide and the
+functionality list in the same pass rather than pictured.
