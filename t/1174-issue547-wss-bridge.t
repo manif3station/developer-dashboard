@@ -330,7 +330,7 @@ __END__
 
 =head1 NAME
 
-t/1172-issue547-wss-bridge.t - pins for the HTTPS WebSocket bridge: TLS on the websocket port, capped backoff, a named disconnected state
+t/1174-issue547-wss-bridge.t - pins for the HTTPS WebSocket bridge: TLS on the websocket port, capped backoff, a named disconnected state
 
 =head1 PURPOSE
 
@@ -361,7 +361,7 @@ library reconnect, and as the TDD pins for issue 547.
 
 =head1 HOW TO USE
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1172-issue547-wss-bridge.t
+    prove -Ilib -Iblib/lib -Iblib/arch t/1174-issue547-wss-bridge.t
 
 The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded
