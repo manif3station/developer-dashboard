@@ -48,8 +48,12 @@ follows the peer, not the bind and not the kind. A non-loopback
 peer, and a connection carrying a forwarded-for header even from
 loopback, must present a valid session bound to its real peer;
 the header's value is never trusted as an identity, it only
-removes the exemption, so a loopback proxy exempts nobody behind
-it. A session that ends, by logout or expiry, ends the power of
+removes the exemption. That cuts both ways: a proxy connecting
+over loopback that adds neither C<Forwarded> nor
+C<X-Forwarded-For> is, to the server, just a loopback peer, and
+is exempt. Before relying on this gate behind a proxy, configure
+the proxy to add one of those headers to every proxied WebSocket
+upgrade; no server can see a proxy that does not declare itself. A session that ends, by logout or expiry, ends the power of
 the socket it admitted: its streams stop, its send channel is
 refused by name, and other subscribers continue. The web port,
 7890 by default, serves pages and HTTP routes only and accepts

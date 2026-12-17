@@ -1674,10 +1674,17 @@ sub _client_requires_session {
 # Output: session hash reference, or undef.
 sub _client_session_valid {
     my ( $sessions, $client ) = @_;
-    return $sessions->from_cookie(
-        $client->{cookie},
-        remote_addr => $client->{peer},
-    );
+    # An unreadable or torn session file is no session, never an
+    # exception: the gate, the send check and the revocation sweep
+    # all fail closed for that one socket, and the sweep carries on
+    # to the clients after it.
+    my $session = eval {
+        $sessions->from_cookie(
+            $client->{cookie},
+            remote_addr => $client->{peer},
+        );
+    };
+    return $@ ? undef : $session;
 }
 
 # _revoke_ended_sessions($cfg, $state, $sessions)
@@ -1715,10 +1722,16 @@ sub _revoke_ended_sessions {
             $producer->{last_empty_at} = time()
               if !keys %{ $producer->{subscribers} };
         }
+        my @detached = keys %{ $client->{subs} };
         $client->{subs}             = {};
         $client->{session_admitted} = 0;
-        _queue_text( $client,
-            'Session ended: subscriptions refused until the helper login is presented again' );
+        # One typed refusal under each detached identity, never a
+        # bare notice: the bridge drops non-envelopes by design, so
+        # only a routable refusal rejects a pending command call and
+        # marks the subscription no longer live.
+        _queue_subscription_refusal( $client, $_,
+            'Subscription refused: the helper login session has ended' )
+          for @detached;
         _flush_client( $state, $client );
     }
     return;

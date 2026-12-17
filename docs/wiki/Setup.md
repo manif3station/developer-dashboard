@@ -192,7 +192,9 @@ before the dashboard is shared, forwarded or bound wider.
   every subscription from a non-loopback peer on every bind, a specific
   LAN or Tailscale address included, and any connection carrying a
   forwarded-for claim even from loopback; a loopback peer with no such
-  claim is exempt, and a session that ends ends the socket's power. See
+  claim is exempt - a loopback proxy must add Forwarded or
+  X-Forwarded-For to every proxied upgrade before the gate can be
+  relied on - and a session that ends ends the socket's power. See
   [WebSocket](WebSocket).
 
 Gap: no guide covers putting the dashboard behind another proxy, trusting
