@@ -939,6 +939,15 @@ sub _shutdown_worker {
     my ($self) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
+        if ( $self->{_unconfirmed_pid} && $self->{_unconfirmed_pid} == $pid ) {
+            # Issue 521: a teardown that could not close the
+            # family stays unconfirmed on retry. The worker
+            # may stand dead by then, but its children stand
+            # reparented and unnamed, so a later stop seeing
+            # no worker has seen no family either.
+            $self->_reap_within( $pid, 1 );
+            return 0;
+        }
         if ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
@@ -955,13 +964,22 @@ sub _shutdown_worker {
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
                 my ( $family, $closed ) = $self->_close_worker_family($pid);
-                my @pids = map { $_->{pid} }
-                  grep { $self->_member_identity_stands($_) } @{$family};
+                my @pids;
+                for my $member ( @{$family} ) {
+                    my $identity = $self->_member_identity($member);
+                    $closed = 0 if $identity eq 'unreadable';
+                    push @pids, $member->{pid} if $identity eq 'stands';
+                }
                 terminate_process( $_, 'KILL' ) for @pids;
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
                 my $reaped      = $self->_reap_within( $pid, 5 );
                 my $family_gone = $self->_family_gone_within( \@pids, 5 );
                 $gone = ( $closed && $reaped && $family_gone ) ? 1 : 0;
+                # Only the unclosed family is unretryable: a
+                # closed family whose reap merely failed to
+                # confirm stays the retry the stop contract
+                # has always promised.
+                $self->{_unconfirmed_pid} = $pid if !$closed;
             }
         }
         else {
@@ -1020,22 +1038,24 @@ sub _worker_descendants {
     return \@family;
 }
 
-# _member_identity_stands($member)
+# _member_identity($member)
 # One censused member judged by its start token against a
-# fresh per-process read: a pid whose token has moved is a
-# recycled pid holding a foreign process, never the worker
-# child, and no signal may touch it. Where no token stands
-# on either side there is no mismatch to judge, and the
-# census itself - the pid standing under the stopped
-# worker - is the identity evidence.
+# fresh per-process read, fail-closed. A pid whose token
+# has moved is a recycled pid holding a foreign process,
+# never the worker child, and drops out of the family. An
+# identity that cannot be read - no token in the census, no
+# row, no token in the row - is never signalled either, and
+# leaves the family unclosed: unproven is not the child,
+# and not gone.
 # Input: runner object and the member hash.
-# Output: true unless the token positively moved.
-sub _member_identity_stands {
+# Output: stands, moved or unreadable.
+sub _member_identity {
     my ( $self, $member ) = @_;
-    return 1 if !defined $member->{start_token} || $member->{start_token} eq '';
+    return 'unreadable'
+      if !defined $member->{start_token} || $member->{start_token} eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row( $member->{pid} ) };
-    return 1 if !$row || !defined $row->{start_token};
-    return $row->{start_token} eq $member->{start_token} ? 1 : 0;
+    return 'unreadable' if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $member->{start_token} ? 'stands' : 'moved';
 }
 
 # _close_worker_family($pid)
@@ -1062,17 +1082,24 @@ sub _close_worker_family {
     my ( $self, $pid ) = @_;
     return ( [], 1 ) if $^O eq 'MSWin32';
     require Time::HiRes;
-    kill 'STOP', $pid;
+    my $closed = 1;
+    $closed = 0 if !kill( 'STOP', $pid ) && process_running($pid);
     my @family;
     my %seen;
     for ( 1 .. 20 ) {
         my $found = $self->_worker_descendants($pid);
         return ( \@family, 0 ) if !defined $found;
         my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
-        return ( \@family, 1 ) if !@new;
-        my @members = grep { $self->_member_identity_stands($_) } @new;
-        kill 'STOP', map { $_->{pid} } @members if @members;
-        push @family, @members;
+        return ( \@family, $closed ) if !@new;
+        for my $member (@new) {
+            my $identity = $self->_member_identity($member);
+            $closed = 0 if $identity eq 'unreadable';
+            next if $identity ne 'stands';
+            $closed = 0
+              if !kill( 'STOP', $member->{pid} )
+              && process_running( $member->{pid} );
+            push @family, $member;
+        }
         Time::HiRes::sleep(0.05);
     }
     return ( \@family, 0 );
@@ -1092,10 +1119,24 @@ sub _family_gone_within {
     require Time::HiRes;
     my $tries = int( $seconds / 0.05 );
     for ( 1 .. $tries ) {
-        return 1 if !grep { process_running($_) } @{$family};
+        return 1 if !grep { !$self->_member_gone($_) } @{$family};
         Time::HiRes::sleep(0.05);
     }
-    return ( !grep { process_running($_) } @{$family} ) ? 1 : 0;
+    return ( !grep { !$self->_member_gone($_) } @{$family} ) ? 1 : 0;
+}
+
+# _member_gone($pid)
+# One family member judged ended: no longer running, or
+# standing as a zombie - a zombie helper has already ended
+# and only its record waits on a parent that may never reap
+# it, so running forever is the one thing it is not.
+# Input: runner object and the member's process id.
+# Output: true when the member stands ended.
+sub _member_gone {
+    my ( $self, $pid ) = @_;
+    return 1 if !process_running($pid);
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return ( $row && ( $row->{state} // '' ) eq 'Z' ) ? 1 : 0;
 }
 
 # _spawned_child_exited($pid)
