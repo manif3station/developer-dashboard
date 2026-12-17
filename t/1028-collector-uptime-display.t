@@ -353,8 +353,16 @@ my $loss_started      = _start_loop($loss_job);
 ok( $loss_started, 'the loss-route loop starts' );
 my $carried        = _backdate_carried( 'loss.loop', _iso_local( time() - 390 ) );
 my $carry_observed = time();
-diag 'the loss-route backdate was not carried by a tick inside the bound'
-    if !$carried;
+
+# The carry as a load-bearing premise of its own (issue 506,
+# the visiting attack's fault): the recreated-age cell below
+# anchors its lower bracket on the observed carry, so the carry
+# must be proven, not assumed. Unasserted, a backdate standing
+# on disk uncarried passes the 386 floor while a slow loop's
+# own seed can still land after the carry instant, and a correct
+# product renders below the anchor. With the carry proven here,
+# the loop's seed predates the anchor by construction.
+ok( $carried, 'a tick carried the loss-route backdate before the loss' );
 my $pre_loss_row     = _list_row_wait('loss.loop');
 my $pre_loss_seconds = _uptime_seconds( $pre_loss_row->{Uptime} );
 ok( defined $pre_loss_seconds && $pre_loss_seconds >= 386, 'the loss-route loop shows its uptime before the loss' )
