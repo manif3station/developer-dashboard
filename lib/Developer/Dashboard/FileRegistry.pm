@@ -462,11 +462,16 @@ directory.
 
 Returns the L<Developer::Dashboard::PathRegistry> this registry was built on.
 
+  my $paths = $files->paths;
+
 =head2 register_named_files
 
 Takes a hash reference of alias names to file paths and registers them for
 later resolution, skipping empty names and empty paths. A non-hash argument
 changes nothing. Returns the invocant. The registration is in memory only.
+
+  $files->register_named_files(
+      { notes => '/home/example/notes.txt' } );
 
 =head2 unregister_named_file
 
@@ -479,13 +484,25 @@ registration stands in its place. Removing it for good means removing it from
 the configuration that supplies it, through
 L<Developer::Dashboard::Config> - for example C<remove_global_file_alias> for
 an alias stored in the writable global configuration, or C<remove_file_alias>,
-which routes a dotted skill name to the skill removal instead.
+which routes a dotted skill name to the skill removal instead. Even that
+removal has a limit worth knowing: a skill's own configuration is never a
+write target, so when a dotted alias such as C<foo.bar> comes from skill
+C<foo>'s own config, C<remove_file_alias> edits only the writable parent or
+global override location. An alias that stands only in the skill's config is
+not removed at all, and removing an override that shadowed it reveals the
+skill's own value again, so either way the alias is back on the next
+C<named_files>. Only the skill itself can withdraw its own default.
+
+  $files->unregister_named_file('notes');
 
 =head2 all_files
 
 Takes no arguments and returns a hash reference of the complete file inventory:
 the built-in logical files from C<all_file_aliases> with the named aliases laid
 over them, configured aliases loaded first, so a named alias wins a shared key.
+
+  my $inventory = $files->all_files;
+  my $log = $inventory->{dashboard_log};
 
 =head2 all_file_aliases
 
@@ -494,10 +511,15 @@ names C<d2 file list> exposes - the prompt, collector, dashboard and auth logs,
 the global config, the dashboard index, and the web pid and state files - each
 to its absolute path.
 
+  my $built_in = $files->all_file_aliases;
+  my $config = $built_in->{global_config};
+
 =head2 locate_files
 
 Takes one or more search terms and returns the ordered list of matching files
 below the registry's current directory. No usable term returns an empty list.
+
+  my @matches = $files->locate_files( 'dashboard', 'log' );
 
 =head2 locate_files_under
 
@@ -506,11 +528,16 @@ files whose path matches every term, case-insensitively and literally. Returns
 the sorted list with duplicates removed, or an empty list when the root is
 missing, is not a directory, or no usable term was given.
 
+  my @configs = $files->locate_files_under( $root, 'config', '.json' );
+
 =head2 last_remove_error
 
 Returns the operating system error captured by the most recent C<remove> call
 whose unlink failed, or undef when that call removed the file or the file was
 absent.
+
+  $files->remove('notes');
+  my $error = $files->last_remove_error;
 
 =head1 PURPOSE
 

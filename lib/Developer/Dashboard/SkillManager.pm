@@ -3541,11 +3541,16 @@ Takes no argument and returns an array reference of the ordered progress task
 hashes, each an C<id> and a C<label>, one skill install reports against: fetching
 the source, preparing the layout, then each dependency manifest kind in turn.
 
+  my $tasks = $manager->install_progress_tasks;
+
 =head2 dependency_progress_tasks_for_skill_path
 
 Takes an installed skill root and returns only the dependency tasks that skill's
 manifest files on disk actually call for, in install order, so a board never
 shows a step that will not run.
+
+  my $tasks = $manager->dependency_progress_tasks_for_skill_path(
+      $skill_path );
 
 =head2 install_progress_tasks_for_sources
 
@@ -3553,17 +3558,27 @@ Class method taking skill source strings in the order they will be installed,
 empty ones skipped, and returning the source-level progress tasks for a
 multi-skill install or a bare update-all run, one per source.
 
+  my $tasks =
+      Developer::Dashboard::SkillManager
+          ->install_progress_tasks_for_sources( 'example', 'other' );
+
 =head2 install_many
 
 Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
 repository shorthands, or direct local checked-out repository paths - and
 installs or reinstalls them in the order given. Returns a hash reference with
-the batch status, the original sources and the individual results. No source
+the batch status, the sources and the individual results. That C<sources>
+field is the filtered list, not the arguments as given: undefined and empty
+sources are dropped before anything runs, so C<install_many('', 'example')>
+reports C<example> alone, in the success hash and the failure hash alike. No source
 left after empty ones are dropped returns an error hash reference carrying the
 error alone, with no results. A source that fails stops the batch and returns
 an error hash reference whose results hold the earlier completed attempts and
 the failed attempt itself, so a partial batch is never reported as nothing
 having happened.
+
+  my $result = $manager->install_many( 'example', 'other' );
+  warn $result->{error} if $result->{error};
 
 =head2 install_from_ddfiles
 
@@ -3573,6 +3588,8 @@ so a local entry can override a shared one. Returns a hash reference describing
 the manifest-driven operations, or an error hash reference when the directory
 carries neither file or a manifest's install fails.
 
+  my $result = $manager->install_from_ddfiles($directory);
+
 =head2 install_registered_skills
 
 Takes no argument and reinstalls or updates every source the home runtime
@@ -3581,11 +3598,15 @@ hash reference when that root registry is missing, when it lists no skills, or
 when an install fails - three different answers, because they need three
 different things from the operator.
 
+  my $result = $manager->install_registered_skills;
+
 =head2 registered_skill_sources
 
 Takes no argument and returns the installable source strings the home root
 F<ddfile> lists, comments and blank lines left out, or an empty list when there
 is no such file.
+
+  my @sources = $manager->registered_skill_sources;
 
 =head2 enable, disable, is_enabled
 
@@ -3596,12 +3617,18 @@ is not installed, or a marker that cannot be written or removed returns an error
 hash reference naming it. C<is_enabled> answers the boolean alone: true only for
 an installed skill carrying no disabled marker.
 
+  $manager->disable('example');
+  my $on = $manager->is_enabled('example');
+  $manager->enable('example');
+
 =head2 usage
 
 Takes a skill name and returns a hash reference of that installed skill's detailed
 usage metadata, disabled skills included, since asking what a disabled skill
 offers is how an operator decides whether to enable it. A missing name or an
 uninstalled skill returns an error hash reference.
+
+  my $usage = $manager->usage('example');
 
 =head1 PURPOSE
 

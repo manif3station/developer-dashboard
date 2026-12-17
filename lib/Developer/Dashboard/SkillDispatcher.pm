@@ -2680,11 +2680,17 @@ final exec itself fails, the error hash names the command path and the system
 error; on Windows there is no such return, because the command runs as a child
 and this process exits with its status.
 
+  my $error = $dispatcher->exec_command(
+      'example', 'hello', @args );
+  # Reached only when the command did not replace this process.
+
 =head2 config_fragment
 
 Takes a skill name and returns that installed skill's decoded configuration
 wrapped under its underscored runtime key, ready to merge. An empty name, or a
 skill with no configuration, returns an empty hash reference.
+
+  my $fragment = $dispatcher->config_fragment('example');
 
 =head2 command_path, command_spec
 
@@ -2694,12 +2700,17 @@ does not resolve. C<command_path> returns the executable file path alone.
 C<command_spec> returns the whole specification dispatch uses: the command
 path, the skill path, the participating skill layers and the command name.
 
+  my $path = $dispatcher->command_path( 'example', 'hello' );
+  my $spec = $dispatcher->command_spec( 'example', 'hello' );
+
 =head2 command_hook_paths
 
 Takes a skill name and a command name and returns the ordered list of absolute
 hook file paths that would execute before that resolved command, across every
 participating skill layer. An empty list when the names are empty or the command
 does not resolve; a hooks directory that cannot be read dies. Nothing is run.
+
+  my @hooks = $dispatcher->command_hook_paths( 'example', 'hello' );
 
 =head2 skill_nav_pages, all_skill_nav_pages
 
@@ -2713,6 +2724,9 @@ per-dispatcher cache, and a native watcher can validate an aggregate snapshot
 of them; dynamic and structured pages are read and parsed for each request, so
 a page that depends on runtime state is never served stale.
 
+  my $pages = $dispatcher->skill_nav_pages('example');
+  my $every = $dispatcher->all_skill_nav_pages;
+
 =head2 all_skill_nav_literal_items_html
 
 Takes an attribute-escaping code reference, and dies on anything else. It
@@ -2721,6 +2735,9 @@ skill navigation fragments, an empty string included when the valid snapshot is
 empty. Undef when the pages are dynamic, non-aggregated or unavailable, which is
 the caller's signal to use the ordinary per-request renderer. A malformed cache,
 page, route id or escaper result dies rather than rendering something guessed.
+
+  my $items = $dispatcher->all_skill_nav_literal_items_html(
+      $escape_attribute );
 
 =head2 skill_env
 
@@ -2732,6 +2749,12 @@ and logs roots among them. It is public so a caller outside the dispatcher, the
 WebSocket command producer in particular, builds the same base environment for a
 subscribed command instead of a second one that drifts.
 
+  my %env = $dispatcher->skill_env(
+      skill_name => 'example',
+      skill_path => $skill_path,
+      command    => 'hello',
+  );
+
 =head2 resolve_route_segments
 
 Takes an array reference of route path segments and an optional
@@ -2740,12 +2763,20 @@ that slash-delimited tail, so a skill whose name itself carries a slash wins
 over a shorter one. Returns a hash reference of the skill name, the segments
 left over and the skill layers, or undef when no prefix is an installed skill.
 
+  my $route = $dispatcher->resolve_route_segments(
+      [ 'example', 'bookmarks', 'home' ] );
+
 =head2 skill_route_spec, skill_ajax_route_spec
 
 C<skill_route_spec> takes a route kind, a skill name and a relative route target
 and returns that skill's custom route definition for the kind, normalised, or
 undef when the skill declares none or a value is empty.
 C<skill_ajax_route_spec> is the same lookup with the kind fixed to ajax.
+
+  my $app_route =
+      $dispatcher->skill_route_spec( 'app', 'example', $target );
+  my $ajax_route =
+      $dispatcher->skill_ajax_route_spec( 'example', $target );
 
 =head2 resolve_custom_route_path, resolve_ajax_route_path
 
@@ -2755,18 +2786,28 @@ aliases is exactly that path, across installed skills and route kinds, or undef.
 C<resolve_ajax_route_path> returns that specification only when its kind is
 ajax, so an ajax caller can never be handed a page route.
 
+  my $route = $dispatcher->resolve_custom_route_path($request_path);
+  my $ajax  = $dispatcher->resolve_ajax_route_path($request_path);
+
 =head2 skill_ajax_file_path, skill_static_file_path
 
 C<skill_ajax_file_path> takes a skill name and a relative ajax file path and
 resolves that file in the skill's layered ajax tree, deepest layer first.
 C<skill_static_file_path> takes a skill name, a static asset type and a relative
 file path and does the same for the skill's public assets. Both refuse any path
-whose segments fail the shared path validation - no absolute path, no empty,
-dot or parent segment - and both return the absolute path of a file that
-exists, or undef. Segment validation is not filesystem containment: a symlink
-inside the tree can still point outside it, and the existence check follows it,
+whose segments fail the shared path validation - no absolute path, no dot or
+parent segment, and no trailing empty segment - and both return the absolute
+path of a file that exists, or undef. Repeated separators are not an empty
+segment: the shared validation splits on runs of slashes, so C<a//b> is read
+as C<a/b> and resolves wherever that file exists. Segment validation is not
+filesystem containment: a symlink inside the tree can still point outside it, and the existence check follows it,
 so a caller that needs resolved containment must assert it itself, as the web
 static-file route does before serving.
+
+  my $handler =
+      $dispatcher->skill_ajax_file_path( 'example', 'status.pl' );
+  my $asset = $dispatcher->skill_static_file_path(
+      'example', 'css', 'site.css' );
 
 =head1 PURPOSE
 

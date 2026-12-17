@@ -2551,10 +2551,16 @@ L<Developer::Dashboard::Folder> compatibility inventory, so a caller holding
 that older inventory gets the same registry the runtime resolves, and returns
 it.
 
+  my $paths =
+      Developer::Dashboard::PathRegistry->new_from_all_folders;
+
 =head2 home, app_name
 
 The configured home directory and the runtime application name this registry
 was built with. Neither takes an argument and neither touches the filesystem.
+
+  my $home = $paths->home;
+  my $app  = $paths->app_name;
 
 =head2 register_named_paths, unregister_named_path
 
@@ -2563,6 +2569,10 @@ adds them to the in-memory registry, skipping empty names; a non-hash argument
 changes nothing. C<unregister_named_path> takes one alias name and drops it
 when present. Both return the registry, and neither writes configuration: a
 saved alias is the config module's work.
+
+  $paths->register_named_paths(
+      { work => '/home/example/work' } );
+  $paths->unregister_named_path('work');
 
 =head2 home_runtime_path, project_runtime_root, repo_dashboard_root
 
@@ -2573,6 +2583,10 @@ C<project_runtime_root> is the active project-local runtime root, and undef
 when there is no project, when the project is the home runtime itself, or when
 the project carries no runtime directory. C<repo_dashboard_root> is that same
 project root under its older name.
+
+  my $home_runtime = $paths->home_runtime_path;
+  my $project      = $paths->project_runtime_root;  # may be undef
+  my $older_name   = $paths->repo_dashboard_root;
 
 =head2 state_root, state_root_key, state_base_root
 
@@ -2589,6 +2603,10 @@ under the system temporary directory; it creates and hardens that directory
 owner-only. C<state_root> joins the two, creates and hardens the directory and
 writes its runtime metadata before returning it, so asking for it is never a
 read-only act.
+
+  my $key   = $paths->state_root_key;
+  my $base  = $paths->state_base_root;
+  my $state = $paths->state_root;
 
 =head2 Roots that create what they return
 
@@ -2635,6 +2653,17 @@ The F<auth> directory under the config root, and the F<users> helper-user
 storage inside it.
 
 =back
+
+  my $logs       = $paths->logs_root;
+  my $dashboards = $paths->dashboards_root;
+  my $cli        = $paths->cli_root;
+  my $skills     = $paths->skills_root;
+  my $collectors = $paths->collectors_root;
+  my $indicators = $paths->indicators_root;
+  my $sessions   = $paths->sessions_root;
+  my $tmp        = $paths->temp_root;
+  my $auth       = $paths->auth_root;
+  my $users      = $paths->users_root;
 
 =head2 Roots in lookup and inheritance order
 
@@ -2691,6 +2720,14 @@ the order given. Configuration, not discovery.
 
 =back
 
+  my @dashboards = $paths->dashboards_roots;   # deepest first
+  my @layers     = $paths->dashboards_layers;  # home first
+  my @cli        = $paths->cli_roots;
+  my @collectors = $paths->collectors_roots;
+  my @auth       = $paths->auth_roots;
+  my @libs       = $paths->runtime_local_lib_roots;
+  my @workspaces = $paths->workspace_roots;
+
 =head2 all_path_aliases
 
 Takes no argument and returns the hash reference C<d2 path list> prints: home,
@@ -2699,6 +2736,9 @@ state, cache, logs, dashboards, bookmarks, cli, config, collectors and
 indicators, with the named aliases laid over them so a named alias wins a
 shared key. Several of those roots create their directories, so listing the
 inventory is not read-only.
+
+  my $aliases = $paths->all_path_aliases;
+  my $config  = $aliases->{config};
 
 =head2 skill_root, skill_roots_for
 
@@ -2712,6 +2752,11 @@ being returned, but it is not read-only: for a valid name the lookup can
 discover the runtime layers, and that discovery ensures the selected home
 runtime directory, creating it when missing and applying its hardening.
 
+  my $target = $paths->skill_root('example');
+  my @roots  = $paths->skill_roots_for('example');
+  my @all    = $paths->skill_roots_for( 'example',
+      include_disabled => 1 );
+
 =head2 nested_skill_dir_chain
 
 Takes an array reference of one or more skill-name segments, such as the two a
@@ -2724,6 +2769,8 @@ wherever its parent's tree put it. An empty list when the segments are missing
 or empty, when a segment is not one valid path segment, or when any segment is
 not an installed directory.
 
+  my @chain = $paths->nested_skill_dir_chain( [ 'foo', 'bar' ] );
+
 =head2 nested_skill_entries
 
 Takes optional C<include_disabled> and C<include_config_write_location> flags
@@ -2735,6 +2782,10 @@ target derived from that already-discovered chain when asked for, and, under
 C<include_disabled>, which entries are disabled skills or their descendants. It
 is the read-side counterpart of C<nested_skill_dir_chain>, shared so discovery
 never drifts from resolution.
+
+  my @entries = $paths->nested_skill_entries;
+  my @with_targets = $paths->nested_skill_entries(
+      include_config_write_location => 1 );
 
 =head2 skill_config_write_location
 
@@ -2751,6 +2802,9 @@ the full segment list when no git-free parent exists, which includes every
 depth-one target by construction. Undef when the segments resolve to no
 installed chain at all.
 
+  my $where =
+      $paths->skill_config_write_location( [ 'foo', 'bar' ] );
+
 =head2 installed_skill_docker_roots, installed_skill_docker_roots_for_runtime
 
 C<installed_skill_docker_roots> returns the F<config/docker> root of every
@@ -2759,6 +2813,10 @@ the same optional flags they do. C<installed_skill_docker_roots_for_runtime>
 takes one runtime root and returns only the effective skill docker roots
 belonging to that layer, or an empty list for an empty root. Neither checks
 that a skill ships a docker directory; the path is named either way.
+
+  my @docker = $paths->installed_skill_docker_roots;
+  my @here   = $paths->installed_skill_docker_roots_for_runtime(
+      $paths->home_runtime_path );
 
 =head2 ls, with_dir
 
@@ -2770,9 +2828,17 @@ that directory, and restores the previous directory before returning. The code
 is always called in list context, whatever context C<with_dir> itself was
 called in: a list-context caller gets the whole list it returned, and a scalar
 caller gets that list's first value - undef when the list was empty - not what
-the code would have returned in scalar context. The restore happens even when
-the code dies, and that error is then rethrown, so a failing callback never
-leaves the process standing somewhere else.
+the code would have returned in scalar context. The restore is attempted even
+when the code dies, and that error is then rethrown, so an ordinary failing
+callback does not leave the process standing somewhere else. The guarantee
+ends where the restore itself can fail: if the callback renamed or removed
+the saved working directory and then died, the C<chdir> back fails and
+C<with_dir> dies with the restoration error instead of the callback's, which
+is lost, and the process is left standing in the target directory.
+
+  my @children = $paths->ls('logs_root');
+  my $here = $paths->with_dir( 'logs_root',
+      sub { my ($dir) = @_; return $dir } );
 
 =head2 collector_dir, indicator_dir, ensure_dir
 
@@ -2782,6 +2848,10 @@ hardening it. C<ensure_dir> takes any directory path and is the public form of
 the ensuring step every root above uses: create it when missing, owner-only
 from birth inside a runtime layer so there is no group-writable window, secure
 it, and return it.
+
+  my $collector = $paths->collector_dir('build');
+  my $indicator = $paths->indicator_dir('build');
+  my $dir = $paths->ensure_dir($wanted_directory);
 
 =head2 is_home_runtime_path, runtime_layer_root_for, is_runtime_layer_path
 
@@ -2796,6 +2866,10 @@ C<is_runtime_layer_path> is that answer as a boolean, and it is the predicate
 the securing helpers gate on, so a project-local layer is protected exactly as
 the home layer is. Identity is compared on the filesystem, not on spelling, so
 a symlinked route into a layer is still inside it.
+
+  my $at_home = $paths->is_home_runtime_path($candidate);
+  my $layer   = $paths->runtime_layer_root_for($candidate);
+  my $inside  = $paths->is_runtime_layer_path($candidate);
 
 =head1 PURPOSE
 

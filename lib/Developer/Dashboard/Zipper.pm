@@ -401,11 +401,21 @@ filesystem containment: a symlink already inside the ajax tree can still lead
 outside it, so a caller that needs containment must assert it itself. Nothing
 is created.
 
+  my $path = Developer::Dashboard::Zipper::saved_ajax_file_path(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );
+
 =head2 load_saved_ajax_code
 
 Takes the same C<runtime_root> and C<file> values and returns the stored code
 of that saved Ajax handler, or undef when the file does not exist. A file that
 exists and cannot be read dies rather than reading as absent.
+
+  my $code = Developer::Dashboard::Zipper::load_saved_ajax_code(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );  # undef when no such handler is stored
 
 =head1 PURPOSE
 

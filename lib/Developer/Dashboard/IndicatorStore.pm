@@ -1479,10 +1479,15 @@ those indicators. Nothing is written here.
 =head2 delete_indicator
 
 Takes an indicator name and an optional array reference of roots, defaulting
-to the indicator roots in lookup order, and removes that indicator's persisted
-status file and directory under each root where present, invalidating matching
-request-local cache entries during collector synchronisation. An empty name is
-a no-op. Always returns true.
+to the indicator roots in lookup order, and makes a best effort to remove that
+indicator's persisted status file and directory under each root where present,
+invalidating matching request-local cache entries during collector
+synchronisation. Best effort is the contract: the C<.lock> file
+C<set_indicator> creates beside the status file is not removed, so the
+directory is normally still occupied and the C<rmdir> leaves it behind, and a
+failed C<unlink> or C<rmdir> is ignored rather than reported. An empty name is
+a no-op. It always returns true, and that true confirms nothing about what was
+actually removed; a caller that needs to know must look.
 
 =head2 prompt_status_icon
 

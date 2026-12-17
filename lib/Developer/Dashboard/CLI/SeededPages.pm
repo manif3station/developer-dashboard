@@ -230,7 +230,12 @@ the manifest recording the last shipped md5 written for each
 dashboard-managed seeded page. The manifest file is not created, but this is
 not a read-only lookup: resolving the config root ensures that directory, so
 an absent overlay, configured or runtime config directory (and any missing
-parents) is created and its permissions secured on the way through.
+parents) is created on the way through. The permission guarantee stops at the
+supported roots, though: an overlay is hardened owner-only and a directory
+inside a runtime layer is secured, but a C<DEVELOPER_DASHBOARD_CONFIGS> root
+outside every runtime layer is created with a plain C<make_path> and the
+securing step returns without hardening it, so it keeps whatever permissions
+the umask gave it and a caller must not rely on more.
 
 =head2 known_managed_page_md5s
 

@@ -458,6 +458,7 @@ Developer::Dashboard::System::Menu - native system-menu adapter
   use Developer::Dashboard::System::Menu;
 
   my $menu = menu();
+  my $text = 'The last build passed.';
   $menu->run( [
       { name => 'build', icon => 'B', hint => 'Build', detail => $text,
         click => sub {
@@ -495,10 +496,14 @@ item, a worker refreshing a status item from fresh state for example.
 
 An item's C<payloads> method reads and writes the pair the native face shows
 beside the icon. With no argument it returns the current hint and detail, either
-of which may be undef. With exactly two it stores both, sends the pair to the
-helper, and returns the item; any other count dies. Unlike the icon, the pair
-stays settable and readable for the item's whole recorded life, a removed item
-included, because it is the item's stored data as well as its native face.
+of which may be undef. With exactly two, each a defined plain scalar, it stores
+both, sends the pair to the helper, and returns the item; any other count dies.
+Unlike the icon, a removed item is not refused, because the pair is the item's
+stored data as well as its native face - but the setter still needs the helper
+running to return. After C<stop>, or on a command write that fails, a retained
+item's setter stores the new pair first and then dies with the helper error, so
+it returns nothing and the update is partial: the getter answers the new pair
+although no native face was ever told.
 
 =head1 PURPOSE
 

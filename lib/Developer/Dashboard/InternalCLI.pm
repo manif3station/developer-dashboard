@@ -850,12 +850,19 @@ directory nor the F<dd> namespace under it, but it is not a read-only lookup:
 resolving the home runtime root ensures that directory, so an absent home
 runtime directory is created and its permissions secured on the way through.
 
+  my $core = Developer::Dashboard::InternalCLI::dashboard_core_path(
+      paths => $paths );
+
 =head2 ensure_dashboard_core
 
 Takes a required C<paths> registry and stages only the shared
 F<_dashboard-core> helper, creating its parent roots. Returns an array
 reference holding the core helper path when it was written, or an empty array
 reference when it was already current or staging was deliberately deferred.
+
+  my $written =
+      Developer::Dashboard::InternalCLI::ensure_dashboard_core(
+          paths => $paths );
 
 =head2 ensure_helper
 
@@ -865,11 +872,19 @@ delegates through it, without refreshing every helper on the hot command path.
 An unsupported helper name dies. Returns an array reference of the helper file
 paths this focused sync wrote.
 
+  my $written = Developer::Dashboard::InternalCLI::ensure_helper(
+      paths => $paths,
+      name  => 'doctor',
+  );
+
 =head2 dist_dir
 
 Takes a distribution name and returns its installed share directory, resolving
 it lazily through L<File::ShareDir> so the module does not load that machinery
 until a share root is actually asked for.
+
+  my $share = Developer::Dashboard::InternalCLI::dist_dir(
+      'Developer-Dashboard' );
 
 =head1 PURPOSE
 

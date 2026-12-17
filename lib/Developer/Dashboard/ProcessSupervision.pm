@@ -811,13 +811,22 @@ for a native child that cannot inherit in-memory library changes.
 The first three here are the plain functions named above, called with no
 invocant. C<_powershell_command> resolves the PowerShell executable, trying
 PATH under both spellings and then the system install path, because a Windows
-host commonly has it present where PATH does not name it. C<_taskkill_command>
-resolves taskkill the same way, a bare name handed to C<system> being resolved
-by CreateProcess, which only appends C<.exe>. C<_powershell_single_quote>
+host commonly has it present where PATH does not name it, and answers the
+empty string when nothing resolves, a non-Windows host included, so an empty
+answer is its failure check. C<_taskkill_command> is not the same contract: it
+resolves taskkill through PATH, PATHEXT expansion included, because a bare
+name handed to C<system> is resolved by CreateProcess, which only appends
+C<.exe>, then tries the System32 copy, and when even that is absent - or the
+host is not Windows - it answers the bare name C<taskkill>, never the empty
+string. A caller must not use one helper's failure check for the other.
+C<_powershell_single_quote>
 escapes one value as a single-quoted PowerShell literal.
 C<_dashboard_core_helper_path> resolves the private core helper advertising
 one internal command, the command required, preferring the staged working
-copy over the shipped asset, and
+copy over the shipped asset. When neither copy advertises the command it
+still answers the staged path, unvalidated - that file may be stale, or
+absent altogether - so the returned path is where the helper belongs, never
+proof that a helper implementing the command stands there. And
 C<_helper_file_supports_internal_command> answers whether a helper file implements
 a command, decided by the command name in its text.
 
