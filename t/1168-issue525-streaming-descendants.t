@@ -198,7 +198,7 @@ __END__
 
 =head1 NAME
 
-t/1166-issue525-streaming-descendants.t - issue 525 pins
+t/1168-issue525-streaming-descendants.t - issue 525 pins
 
 =head1 PURPOSE
 
@@ -220,7 +220,7 @@ teardown.
 
 =head1 HOW TO USE
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1166-issue525-streaming-descendants.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1168-issue525-streaming-descendants.t
 
 =head1 WHAT USES IT
 
