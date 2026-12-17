@@ -154,11 +154,15 @@ use warnings;
 my ( $entries, $mode ) = @ARGV;
 local $/;
 my $json = <STDIN>;
+$SIG{TERM} = 'IGNORE' if $mode eq 'term-ignore';
 open my $fh, '>>', $entries or die "entries: $!";
 require Time::HiRes;
 print {$fh} "$$ ", Time::HiRes::time(), " ", getppid(), "\n";
 close $fh;
 if ( $mode eq 'die-once' ) {
+    # $/ stands undefined from the stdin slurp above: read
+    # lines, or every worker reads one row and dies.
+    local $/ = "\n";
     open my $seen, '<', $entries or die "entries: $!";
     my @rows = <$seen>;
     close $seen;
@@ -851,7 +855,7 @@ SKIP: {
 # triggered timer routine would never fire - the restart must
 # land while the callback simply blocks.
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 15
+    skip 'runner lifecycle cells stage POSIX processes', 20
       if $^O eq 'MSWin32';
 
     # In-process, and $? belongs to the caller.
@@ -990,6 +994,52 @@ SKIP: {
             'leaked retry: clearing the lock after the service '
               . 'ended stands no worker, the retry routine died '
               . 'with its service' );
+    }
+    # Hostile read of the in-process shape: a worker that
+    # ignores TERM still ends inside the watch stop bound,
+    # never wedging the service on the done channel.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'term-ignore' );
+        my ( $stood, $returned_at );
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 );
+                $returned_at = Time::HiRes::time();
+                return 'served';
+            } );
+        };
+        ok( $stood, 'term-ignore premise: the worker entered' );
+        cmp_ok( Time::HiRes::time() - $returned_at, '<', 25,
+            'term-ignore: the stop confirms inside its bound, '
+              . 'the KILL path never wedging the service' );
+        ok( $result eq 'served' && _all_gone( _entries($entries) )
+              && _record_clear($lock),
+            'term-ignore cleanup: no worker, no record' );
+    }
+
+    # A service that dies after a restart: its error stands
+    # whole and the restarted worker, known only to the
+    # watch clone, is still stopped and cleared.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'die-once' );
+        eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 2, 30 );
+                die "service boom\n";
+            } );
+        };
+        like( $@, qr/service boom/,
+            'dies after restart: the service error stands whole' );
+        ok( _entries($entries) >= 2 && _all_gone( _entries($entries) )
+              && _record_clear($lock),
+            'dies after restart cleanup: the restarted worker '
+              . 'stopped, no record' );
     }
 }
 
